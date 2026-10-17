@@ -1,0 +1,329 @@
+import Foundation
+
+public enum JSONValue: Hashable, Sendable {
+    case null
+    case bool(Bool)
+    case int(Int64)
+    case double(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    public static func parse(_ data: Data) throws -> JSONValue {
+        var parser = JSONParser(text: String(decoding: data, as: UTF8.self))
+        let value = try parser.parseValue()
+        parser.skipWhitespace()
+        guard parser.reachedEnd else {
+            throw AeroError.invalidJSON("trailing data")
+        }
+        return value
+    }
+
+    public func utf8() -> Data {
+        Data(jsonText().utf8)
+    }
+
+    public func jsonText() -> String {
+        switch self {
+        case .null:
+            return "null"
+        case let .bool(value):
+            return value ? "true" : "false"
+        case let .int(value):
+            return String(value)
+        case let .double(value):
+            return Self.encodeDouble(value)
+        case let .string(value):
+            return Self.encodeString(value)
+        case let .array(values):
+            return "[" + values.map { $0.jsonText() }.joined(separator: ",") + "]"
+        case let .object(fields):
+            let pairs = fields.keys.sorted().map { key in
+                Self.encodeString(key) + ":" + fields[key]!.jsonText()
+            }
+            return "{" + pairs.joined(separator: ",") + "}"
+        }
+    }
+
+    private static func encodeDouble(_ value: Double) -> String {
+        if value.isNaN || value.isInfinite {
+            return "null"
+        }
+        return String(value)
+    }
+
+    private static func encodeString(_ value: String) -> String {
+        var out = "\""
+        for scalar in value.unicodeScalars {
+            switch scalar {
+            case "\"":
+                out += "\\\""
+            case "\\":
+                out += "\\\\"
+            case "\n":
+                out += "\\n"
+            case "\r":
+                out += "\\r"
+            case "\t":
+                out += "\\t"
+            default:
+                if scalar.value < 0x20 {
+                    out += String(format: "\\u%04x", scalar.value)
+                } else {
+                    out.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        out += "\""
+        return out
+    }
+}
+
+private struct JSONParser {
+    let scalars: [Unicode.Scalar]
+    var index = 0
+
+    init(text: String) {
+        scalars = Array(text.unicodeScalars)
+    }
+
+    var reachedEnd: Bool { index >= scalars.count }
+
+    mutating func parseValue() throws -> JSONValue {
+        skipWhitespace()
+        guard let scalar = peek() else {
+            throw AeroError.invalidJSON("empty")
+        }
+        switch scalar {
+        case "{":
+            return try parseObject()
+        case "[":
+            return try parseArray()
+        case "\"":
+            return .string(try parseString())
+        case "t":
+            try consume("true")
+            return .bool(true)
+        case "f":
+            try consume("false")
+            return .bool(false)
+        case "n":
+            try consume("null")
+            return .null
+        case "-", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9":
+            return try parseNumber()
+        default:
+            throw AeroError.invalidJSON("unexpected character")
+        }
+    }
+
+    mutating func parseObject() throws -> JSONValue {
+        try pop("{")
+        skipWhitespace()
+        var fields: [String: JSONValue] = [:]
+        if peek() == "}" {
+            index += 1
+            return .object(fields)
+        }
+        while true {
+            skipWhitespace()
+            let key = try parseString()
+            skipWhitespace()
+            try pop(":")
+            let value = try parseValue()
+            fields[key] = value
+            skipWhitespace()
+            if peek() == "," {
+                index += 1
+                continue
+            }
+            try pop("}")
+            return .object(fields)
+        }
+    }
+
+    mutating func parseArray() throws -> JSONValue {
+        try pop("[")
+        skipWhitespace()
+        var values: [JSONValue] = []
+        if peek() == "]" {
+            index += 1
+            return .array(values)
+        }
+        while true {
+            values.append(try parseValue())
+            skipWhitespace()
+            if peek() == "," {
+                index += 1
+                continue
+            }
+            try pop("]")
+            return .array(values)
+        }
+    }
+
+    mutating func parseString() throws -> String {
+        try pop("\"")
+        var out = ""
+        while let scalar = peek() {
+            index += 1
+            if scalar == "\"" {
+                return out
+            }
+            if scalar == "\\" {
+                guard let escaped = popRaw() else {
+                    throw AeroError.invalidJSON("bad escape")
+                }
+                switch escaped {
+                case "\"": out.append("\"")
+                case "\\": out.append("\\")
+                case "/": out.append("/")
+                case "b": out.append("\u{08}")
+                case "f": out.append("\u{0c}")
+                case "n": out.append("\n")
+                case "r": out.append("\r")
+                case "t": out.append("\t")
+                case "u":
+                    let scalar = try parseHexScalar()
+                    out.unicodeScalars.append(scalar)
+                default:
+                    throw AeroError.invalidJSON("bad escape")
+                }
+            } else if scalar.value < 0x20 {
+                throw AeroError.invalidJSON("raw control")
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        throw AeroError.invalidJSON("unterminated string")
+    }
+
+    mutating func parseHexScalar() throws -> Unicode.Scalar {
+        let unit = try parseHex4()
+        if (0xD800...0xDBFF).contains(unit) {
+            guard popRaw() == "\\", popRaw() == "u" else {
+                throw AeroError.invalidJSON("bad unicode")
+            }
+            let trail = try parseHex4()
+            guard (0xDC00...0xDFFF).contains(trail) else {
+                throw AeroError.invalidJSON("bad unicode")
+            }
+            let value = 0x10000 + ((unit - 0xD800) << 10) + (trail - 0xDC00)
+            guard let scalar = Unicode.Scalar(value) else {
+                throw AeroError.invalidJSON("bad unicode")
+            }
+            return scalar
+        }
+        if (0xDC00...0xDFFF).contains(unit) {
+            throw AeroError.invalidJSON("bad unicode")
+        }
+        guard let scalar = Unicode.Scalar(unit) else {
+            throw AeroError.invalidJSON("bad unicode")
+        }
+        return scalar
+    }
+
+    mutating func parseHex4() throws -> UInt32 {
+        var value: UInt32 = 0
+        for _ in 0..<4 {
+            guard let scalar = popRaw(), let digit = hex(scalar) else {
+                throw AeroError.invalidJSON("bad unicode")
+            }
+            value = (value << 4) | UInt32(digit)
+        }
+        return value
+    }
+
+    mutating func parseNumber() throws -> JSONValue {
+        let start = index
+        if peek() == "-" {
+            index += 1
+        }
+        if peek() == "0" {
+            index += 1
+        } else if let scalar = peek(), ("1"..."9").contains(scalar) {
+            while let scalar = peek(), ("0"..."9").contains(scalar) {
+                index += 1
+            }
+        } else {
+            throw AeroError.invalidJSON("bad number")
+        }
+        var isFloat = false
+        if peek() == "." {
+            isFloat = true
+            index += 1
+            var digits = 0
+            while let scalar = peek(), ("0"..."9").contains(scalar) {
+                index += 1
+                digits += 1
+            }
+            guard digits > 0 else { throw AeroError.invalidJSON("bad number") }
+        }
+        if peek() == "e" || peek() == "E" {
+            isFloat = true
+            index += 1
+            if peek() == "+" || peek() == "-" {
+                index += 1
+            }
+            var digits = 0
+            while let scalar = peek(), ("0"..."9").contains(scalar) {
+                index += 1
+                digits += 1
+            }
+            guard digits > 0 else { throw AeroError.invalidJSON("bad number") }
+        }
+        let token = String(String.UnicodeScalarView(scalars[start..<index]))
+        if !isFloat {
+            guard let int = Int64(token) else {
+                throw AeroError.invalidJSON("bad number")
+            }
+            return .int(int)
+        }
+        guard let double = Double(token), double.isFinite else {
+            throw AeroError.invalidJSON("bad number")
+        }
+        return .double(double)
+    }
+
+    mutating func skipWhitespace() {
+        while let scalar = peek(), scalar == " " || scalar == "\n" || scalar == "\r" || scalar == "\t" {
+            index += 1
+        }
+    }
+
+    func peek() -> Unicode.Scalar? {
+        index < scalars.count ? scalars[index] : nil
+    }
+
+    mutating func popRaw() -> Unicode.Scalar? {
+        guard index < scalars.count else { return nil }
+        let scalar = scalars[index]
+        index += 1
+        return scalar
+    }
+
+    mutating func pop(_ expected: Unicode.Scalar) throws {
+        guard popRaw() == expected else {
+            throw AeroError.invalidJSON("expected \(expected)")
+        }
+    }
+
+    mutating func consume(_ word: String) throws {
+        for scalar in word.unicodeScalars {
+            try pop(scalar)
+        }
+    }
+
+    func hex(_ scalar: Unicode.Scalar) -> Int? {
+        switch scalar {
+        case "0"..."9":
+            return Int(scalar.value - Unicode.Scalar("0").value)
+        case "a"..."f":
+            return Int(scalar.value - Unicode.Scalar("a").value) + 10
+        case "A"..."F":
+            return Int(scalar.value - Unicode.Scalar("A").value) + 10
+        default:
+            return nil
+        }
+    }
+}

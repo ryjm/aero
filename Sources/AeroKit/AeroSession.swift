@@ -1,0 +1,1238 @@
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+import Foundation
+
+public struct Subscription: Sendable {
+    public let events: AsyncThrowingStream<ChannelEvent, Error>
+    fileprivate let token: UUID
+}
+
+public actor AeroSession {
+    private let transport: EyreTransport
+    private let ackTimeout: Duration
+    private let reconnectBaseMS: Int
+    private let ackEvery: Int
+    private var phase: Phase = .signedOut
+    private var live: Incarnation?
+    private var watches: [UUID: Watch] = [:]
+    private var pokes: [UUID: PokeOp] = [:]
+    private var timers: [UUID: Task<Void, Never>] = [:]
+    private var recoveryTask: Task<Void, Never>?
+    private var closeTask: Task<Void, Error>?
+    private var inRecover = false
+    private var queuedFailure: (auth: Bool, failure: AeroError)?
+    private var authStrikes = 0
+    private var loginJoins = 0
+    private var refreshTask: Task<Void, Error>?
+    private var loginsInFlight = 0
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
+    private var recoveryCount = 0
+    private var pendingDeletes: [Incarnation] = []
+
+    public init(shipURL: URL) {
+        self.init(shipURL: shipURL, ackTimeout: .seconds(30), reconnectBaseMS: 750, ackEvery: 20)
+    }
+
+    init(shipURL: URL, ackTimeout: Duration, reconnectBaseMS: Int, ackEvery: Int) {
+        transport = EyreTransport(shipURL: shipURL)
+        self.ackTimeout = ackTimeout
+        self.reconnectBaseMS = reconnectBaseMS
+        self.ackEvery = ackEvery
+    }
+
+    var openEventSessions: Int { transport.sessions.open }
+    var invalidatedEventSessions: Int { transport.sessions.invalidated }
+    var recoveries: Int { recoveryCount }
+    var sharedLogins: Int { loginJoins }
+
+    public var ship: Ship? {
+        if case let .ready(auth) = phase { return auth.ship }
+        return nil
+    }
+
+    func settled() async {
+        while recoveryTask != nil || loginsInFlight > 0 {
+            await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+                if self.recoveryTask == nil, self.loginsInFlight == 0 {
+                    waiter.resume()
+                } else {
+                    self.idleWaiters.append(waiter)
+                }
+            }
+        }
+    }
+
+    public func login(code: String) async throws {
+        if case .closed = phase { throw AeroError.closed }
+        if case .closing = phase { throw AeroError.closed }
+        try await performLogin(code: code)
+    }
+
+    public func scry(app: Term, path: ShipPath) async throws -> JSONValue {
+        let wire = "/~/scry/\(app.value)\(path.wire).json"
+        return try await withReauth {
+            try await self.requestJSON(path: wire, method: "GET", body: nil)
+        }
+    }
+
+    public func thread(
+        desk: Term,
+        inputMark: Term,
+        name: Term,
+        outputMark: Term,
+        body: JSONValue
+    ) async throws -> JSONValue {
+        let wire = "/spider/\(desk.value)/\(inputMark.value)/\(name.value)/\(outputMark.value)"
+        return try await withReauth {
+            try await self.requestJSON(path: wire, method: "POST", body: body)
+        }
+    }
+
+    public func poke(app: Term, mark: Term, json: JSONValue, ship: Ship? = nil) async throws {
+        try admit()
+        let token = UUID()
+        let poke = PokeOp(
+            token: token,
+            app: app.value,
+            mark: mark.value,
+            ship: try targetShip(ship),
+            json: json,
+            deadline: ContinuousClock.now + ackTimeout
+        )
+        pokes[token] = poke
+        armTimer(token, deadline: poke.deadline, poke: true)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    self.failPoke(poke, CancellationError())
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                poke.wait = continuation
+                Task { await self.sendPoke(token) }
+            }
+        } onCancel: {
+            Task { await self.cancelPoke(token) }
+        }
+    }
+
+    public func subscribe(app: Term, path: ShipPath, ship: Ship? = nil) async throws -> Subscription {
+        try admit()
+        let token = UUID()
+        let (stream, continuation) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
+        continuation.onTermination = { [token] _ in
+            Task { await self.subscriberEnded(token) }
+        }
+        let watch = Watch(
+            token: token,
+            app: app.value,
+            path: path.wire,
+            ship: try targetShip(ship),
+            events: continuation,
+            deadline: ContinuousClock.now + ackTimeout
+        )
+        watches[token] = watch
+        armTimer(token, deadline: watch.deadline, poke: false)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    self.failWatch(watch, CancellationError())
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                watch.wait = continuation
+                Task.detached { await self.sendSubscribe(token) }
+            }
+        } onCancel: {
+            Task { await self.cancelWatch(token) }
+        }
+        return Subscription(events: stream, token: token)
+    }
+
+    public func unsubscribe(_ subscription: Subscription) async throws {
+        let token = subscription.token
+        guard let watch = watches[token], !watch.finished else { return }
+        watch.dropping = true
+        timers[token]?.cancel()
+        timers[token] = nil
+        guard let (channel, id) = watch.bound else {
+            finishWatch(watch)
+            return
+        }
+        do {
+            try await sendUnsubscribe(channel, subscription: id)
+        } catch {
+            if let current = watches[token], !current.finished, current.bound?.0 === channel {
+                current.dropping = false
+            }
+            throw error
+        }
+        if let current = watches[token], current.bound?.0 === channel {
+            finishWatch(current)
+        }
+    }
+
+    public func close() async throws {
+        if let closeTask {
+            try await closeTask.value
+            return
+        }
+        if case .closed = phase { return }
+        let task = Task { try await self.runClose() }
+        closeTask = task
+        do {
+            try await task.value
+        } catch {
+            closeTask = nil
+            throw error
+        }
+    }
+
+    private func runClose() async throws {
+        phase = .closing
+        retireLive()
+        for timer in timers.values { timer.cancel() }
+        timers.removeAll()
+        failEveryone(AeroError.closed)
+        var failure: Error?
+        let channels = pendingDeletes
+        for channel in channels {
+            do {
+                try await awaitDelete(channel)
+            } catch {
+                if failure == nil { failure = error }
+            }
+        }
+        if failure == nil {
+            pendingDeletes.removeAll()
+            phase = .closed
+        }
+        wakeIdle()
+        if let failure { throw failure }
+    }
+
+    private func admit() throws {
+        switch phase {
+        case .closed, .closing:
+            throw AeroError.closed
+        case .signedOut:
+            throw AeroError.notAuthenticated
+        case .ready:
+            return
+        }
+    }
+
+    private func performLogin(code: String) async throws {
+        if case .closed = phase { throw AeroError.closed }
+        if case .closing = phase { throw AeroError.closed }
+        loginsInFlight += 1
+        defer {
+            loginsInFlight -= 1
+            wakeIdle()
+        }
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-")
+        let encoded = code.addingPercentEncoding(withAllowedCharacters: allowed) ?? code
+        let response = try await transport.send(
+            path: "/~/login",
+            method: "POST",
+            cookie: nil,
+            body: Data("password=\(encoded)".utf8),
+            contentType: "application/x-www-form-urlencoded"
+        )
+        guard (200..<300).contains(response.status) else {
+            throw AeroError.loginRejected(status: response.status)
+        }
+        guard let header = response.header("set-cookie"), let cookie = SessionCookie(setCookie: header) else {
+            throw AeroError.invalidShip(response.header("set-cookie") ?? "")
+        }
+        if case .closed = phase { throw AeroError.closed }
+        if case .closing = phase { throw AeroError.closed }
+        phase = .ready(Auth(ship: cookie.ship, cookie: cookie.headerValue, code: code))
+    }
+
+    private func requestJSON(path: String, method: String, body: JSONValue?) async throws -> JSONValue {
+        let response = try await authed(
+            path: path,
+            method: method,
+            body: body?.utf8(),
+            contentType: body == nil ? nil : "application/json"
+        )
+        if response.body.isEmpty { return .null }
+        return try JSONValue.parse(response.body)
+    }
+
+    private func authed(
+        path: String,
+        method: String,
+        body: Data?,
+        contentType: String?
+    ) async throws -> HTTPResult {
+        guard case let .ready(auth) = phase else {
+            throw AeroError.notAuthenticated
+        }
+        let response = try await transport.send(
+            path: path,
+            method: method,
+            cookie: auth.cookie,
+            body: body,
+            contentType: contentType
+        )
+        switch response.status {
+        case 200..<300:
+            return response
+        case 401:
+            throw AeroError.unauthorized
+        case 403:
+            throw AeroError.forbidden
+        default:
+            throw AeroError.http(status: response.status, body: Self.snippet(response.body))
+        }
+    }
+
+    private func withReauth<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
+        guard case let .ready(auth) = phase else { throw AeroError.notAuthenticated }
+        let sent = auth.cookie
+        do {
+            let value = try await body()
+            authStrikes = 0
+            return value
+        } catch let error as AeroError where error == .unauthorized || error == .forbidden {
+            try await refreshSession(failedCookie: sent, failure: error)
+            let value = try await body()
+            authStrikes = 0
+            return value
+        }
+    }
+
+    private func refreshSession(failedCookie: String, failure: AeroError) async throws {
+        if let refreshTask {
+            loginJoins += 1
+            try await refreshTask.value
+            return
+        }
+        if case let .ready(auth) = phase, auth.cookie != failedCookie {
+            return
+        }
+        if authStrikes >= 1 {
+            throw failure
+        }
+        guard case .ready = phase else { throw AeroError.notAuthenticated }
+        authStrikes = 1
+        let task = Task { try await self.loginAgain() }
+        refreshTask = task
+        do {
+            try await task.value
+            refreshTask = nil
+        } catch {
+            refreshTask = nil
+            throw error
+        }
+    }
+
+    private func loginAgain() async throws {
+        guard case let .ready(auth) = phase else { throw AeroError.notAuthenticated }
+        try await performLogin(code: auth.code)
+    }
+
+    private func sendPoke(_ token: UUID) async {
+        while let poke = pokes[token], !poke.finished {
+            let channel: Incarnation
+            do {
+                channel = try await ensureLive()
+            } catch {
+                if let poke = pokes[token], !poke.finished { failPoke(poke, error) }
+                return
+            }
+            guard let poke = pokes[token], !poke.finished else { return }
+            if poke.bound?.0 === channel, !poke.needsRetry { return }
+            poke.needsRetry = false
+            let id = allocate(channel)
+            channel.wires[id] = token
+            poke.bound = (channel, id)
+            let action: JSONValue = .object([
+                "id": .int(Int64(id)),
+                "action": .string("poke"),
+                "ship": .string(poke.ship),
+                "app": .string(poke.app),
+                "mark": .string(poke.mark),
+                "json": poke.json,
+            ])
+            do {
+                try await put(channel, [action])
+                guard let poke = pokes[token], !poke.finished else { return }
+                if channel.retired || poke.bound?.0 !== channel {
+                    // The ship accepted this attempt. Sending it again would run it twice.
+                    failPoke(poke, AeroError.outcomeUnknown)
+                    return
+                }
+                poke.parked = true
+                channel.planted = true
+                startStream(channel)
+                return
+            } catch let error as AeroError where error == .unauthorized || error == .forbidden {
+                guard let poke = pokes[token], !poke.finished else { return }
+                if channel.retired {
+                    if poke.triedAuth {
+                        failPoke(poke, AeroError.channelReset)
+                        return
+                    }
+                    poke.triedAuth = true
+                    poke.needsRetry = true
+                    continue
+                }
+                if poke.triedAuth {
+                    failPoke(poke, error)
+                    await recover(auth: true, failure: error)
+                    return
+                }
+                poke.triedAuth = true
+                poke.needsRetry = true
+                await recover(auth: true, failure: error)
+                guard pokes[token]?.finished == false else { return }
+            } catch {
+                guard let poke = pokes[token], !poke.finished else { return }
+                if channel.retired {
+                    failPoke(poke, AeroError.channelReset)
+                    return
+                }
+                failPoke(poke, error)
+                return
+            }
+        }
+    }
+
+    private func sendSubscribe(_ token: UUID) async {
+        guard let watch = watches[token], !watch.finished, !watch.dropping else { return }
+        let channel: Incarnation
+        do {
+            channel = try await ensureLive()
+        } catch {
+            if let watch = watches[token], !watch.finished { failWatch(watch, error) }
+            return
+        }
+        guard let watch = watches[token], !watch.finished, !watch.dropping else { return }
+        if watch.bound?.0 === channel { return }
+        let id = allocate(channel)
+        channel.wires[id] = token
+        watch.bound = (channel, id)
+        watch.subscribeSettled = false
+        do {
+            try await put(channel, [subscribeAction(watch, id: id)])
+            await finishSubscribeAttempt(watch, channel: channel, id: id)
+        } catch let error as AeroError where error == .unauthorized || error == .forbidden {
+            guard let current = watches[token], current.bound?.0 === channel, !current.finished else { return }
+            if channel.retired { return }
+            await recover(auth: true, failure: error)
+        } catch {
+            guard let current = watches[token], current.bound?.0 === channel, !current.finished else {
+                if !channel.retired, !channel.deleteStarted {
+                    try? await sendUnsubscribe(channel, subscription: id)
+                }
+                return
+            }
+            if channel.retired { return }
+            failWatch(current, error)
+        }
+    }
+
+    private func finishSubscribeAttempt(_ watch: Watch, channel: Incarnation, id: Int) async {
+        channel.planted = true
+        let owns = watches[watch.token] === watch
+            && watch.bound?.0 === channel
+            && watch.bound?.1 == id
+            && !watch.finished
+            && !watch.dropping
+        if owns {
+            watch.subscribeSettled = true
+            // The first successful PUT creates the channel. Later acks must not wait behind the rest.
+            if !channel.retired { startStream(channel) }
+            return
+        }
+        if !channel.retired, !channel.deleteStarted {
+            try? await sendUnsubscribe(channel, subscription: id)
+        }
+    }
+
+    private func ensureLive() async throws -> Incarnation {
+        if let recoveryTask {
+            await recoveryTask.value
+        }
+        try admit()
+        if let live, !live.retired { return live }
+        guard case let .ready(auth) = phase else { throw AeroError.notAuthenticated }
+        let channel = Incarnation(uid: makeUID(), cookie: auth.cookie)
+        live = channel
+        return channel
+    }
+
+    private func cancelPoke(_ token: UUID) {
+        guard let poke = pokes[token], !poke.finished else { return }
+        failPoke(poke, CancellationError())
+    }
+
+    private func cancelWatch(_ token: UUID) async {
+        guard let watch = watches[token], !watch.finished else { return }
+        let bound = watch.bound
+        let settled = watch.subscribeSettled
+        failWatch(watch, CancellationError())
+        if settled, let (channel, id) = bound {
+            try? await sendUnsubscribe(channel, subscription: id)
+        }
+    }
+
+    private func failPoke(_ poke: PokeOp, _ error: Error) {
+        guard !poke.finished else { return }
+        poke.finished = true
+        timers[poke.token]?.cancel()
+        timers[poke.token] = nil
+        pokes[poke.token] = nil
+        if let (channel, id) = poke.bound, channel.wires[id] == poke.token {
+            channel.wires[id] = nil
+        }
+        poke.wait?.resume(throwing: error)
+        poke.wait = nil
+    }
+
+    private func failWatch(_ watch: Watch, _ error: Error) {
+        guard !watch.finished else { return }
+        watch.finished = true
+        watch.awaiting = false
+        timers[watch.token]?.cancel()
+        timers[watch.token] = nil
+        watches[watch.token] = nil
+        if let (channel, id) = watch.bound, channel.wires[id] == watch.token {
+            channel.wires[id] = nil
+        }
+        watch.wait?.resume(throwing: error)
+        watch.wait = nil
+        if let aero = error as? AeroError, aero == .closed {
+            watch.events.finish()
+        } else {
+            watch.events.finish(throwing: error)
+        }
+    }
+
+    private func finishWatch(_ watch: Watch) {
+        guard !watch.finished else { return }
+        watch.finished = true
+        watch.awaiting = false
+        timers[watch.token]?.cancel()
+        timers[watch.token] = nil
+        watches[watch.token] = nil
+        if let (channel, id) = watch.bound, channel.wires[id] == watch.token {
+            channel.wires[id] = nil
+        }
+        if let wait = watch.wait {
+            watch.wait = nil
+            wait.resume(throwing: CancellationError())
+        }
+        watch.events.finish()
+    }
+
+    private func failEveryone(_ error: Error) {
+        for poke in Array(pokes.values) where !poke.finished {
+            failPoke(poke, error)
+        }
+        for watch in Array(watches.values) where !watch.finished {
+            failWatch(watch, error)
+        }
+    }
+
+    private func subscriberEnded(_ token: UUID) async {
+        guard let watch = watches[token], !watch.finished else { return }
+        let bound = watch.bound
+        let settled = watch.subscribeSettled
+        watch.dropping = true
+        finishWatch(watch)
+        if settled, let (channel, id) = bound {
+            try? await sendUnsubscribe(channel, subscription: id)
+        }
+    }
+
+    private func put(_ channel: Incarnation, _ actions: [JSONValue]) async throws {
+        if channel.deleteStarted { throw AeroError.channelReset }
+        channel.inflight += 1
+        defer { finishInflight(channel) }
+        let response = try await transport.send(
+            path: "/~/channel/\(channel.uid)",
+            method: "PUT",
+            cookie: channel.cookie,
+            body: JSONValue.array(actions).utf8(),
+            contentType: "application/json"
+        )
+        switch response.status {
+        case 200..<300:
+            return
+        case 401:
+            throw AeroError.unauthorized
+        case 403:
+            throw AeroError.forbidden
+        default:
+            throw AeroError.http(status: response.status, body: Self.snippet(response.body))
+        }
+    }
+
+    private func finishInflight(_ channel: Incarnation) {
+        channel.inflight -= 1
+        guard channel.inflight == 0 else { return }
+        let waiters = channel.waiters
+        channel.waiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
+    private func sendUnsubscribe(_ channel: Incarnation, subscription: Int) async throws {
+        if channel.retired || channel.deleteStarted { return }
+        let id = allocate(channel)
+        try await put(channel, [.object([
+            "id": .int(Int64(id)),
+            "action": .string("unsubscribe"),
+            "subscription": .int(Int64(subscription)),
+        ])])
+    }
+
+    private func subscribeAction(_ watch: Watch, id: Int) -> JSONValue {
+        .object([
+            "id": .int(Int64(id)),
+            "action": .string("subscribe"),
+            "ship": .string(watch.ship),
+            "app": .string(watch.app),
+            "path": .string(watch.path),
+        ])
+    }
+
+    private func allocate(_ channel: Incarnation) -> Int {
+        channel.nextID += 1
+        return channel.nextID
+    }
+
+    private func startStream(_ channel: Incarnation) {
+        // A GET before the first successful PUT is a 404, and that 404 looks like a reap.
+        guard channel.planted, channel.streamTask == nil, !channel.retired, live === channel else { return }
+        guard case .ready = phase else { return }
+        channel.streamTask = Task { await self.streamLoop(channel) }
+    }
+
+    private func streamLoop(_ channel: Incarnation) async {
+        var attempt = 0
+        defer {
+            if self.live === channel { channel.streamTask = nil }
+        }
+        while !channel.retired {
+            let end = await readOnce(channel)
+            if channel.retired { return }
+            switch end {
+            case let .dropped(received):
+                attempt = received ? 1 : attempt + 1
+            case let .status(code) where code == 404 || code == 500:
+                await recover(auth: false, failure: .channelReset)
+                return
+            case let .status(code) where code == 401:
+                await recover(auth: true, failure: .unauthorized)
+                return
+            case let .status(code) where code == 403:
+                await recover(auth: true, failure: .forbidden)
+                return
+            case .cancelled:
+                return
+            case let .status(code) where Self.retriesOn(code):
+                attempt += 1
+            case let .status(code):
+                failEveryone(AeroError.http(status: code, body: ""))
+                retire(channel, cancelTask: false)
+                return
+            }
+            if channel.retired { return }
+            do {
+                try await Task.sleep(for: backoff(attempt))
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func readOnce(_ channel: Incarnation) async -> StreamEnd {
+        guard case .ready = phase else { return .cancelled }
+        var extra: [String: String] = [:]
+        if channel.lastHeard >= 0 {
+            extra["Last-Event-ID"] = String(channel.lastHeard)
+        }
+        let request: URLRequest
+        do {
+            request = try transport.makeRequest(
+                path: "/~/channel/\(channel.uid)",
+                method: "GET",
+                cookie: channel.cookie,
+                body: nil,
+                contentType: nil,
+                extra: extra
+            )
+        } catch {
+            return .cancelled
+        }
+        let connection = transport.stream(request)
+        channel.stream = connection
+        var parser = SSEParser()
+        var status = 0
+        var received = false
+        for await signal in connection.signals {
+            if channel.retired {
+                connection.cancel()
+                return .cancelled
+            }
+            switch signal {
+            case let .status(code):
+                status = code
+                if code != 200 {
+                    connection.cancel()
+                    return .status(code)
+                }
+            case let .data(chunk):
+                for frame in parser.append(chunk) {
+                    received = true
+                    apply(frame, on: channel)
+                }
+            case .done:
+                if channel.stream === connection { channel.stream = nil }
+                return status == 200 || status == 0 ? .dropped(received: received) : .status(status)
+            }
+        }
+        return .dropped(received: received)
+    }
+
+    private func apply(_ frame: (id: String, data: Data), on channel: Incarnation) {
+        guard !channel.retired, live === channel else { return }
+        guard let eventID = Int(frame.id), eventID > channel.lastHeard else { return }
+        channel.lastHeard = eventID
+        // tlon-apps acks when the gap since the last ack is more than 20.
+        // Eyre clogs a subscription at 50 unacked facts once that ack is 30s old.
+        var pendingAck: (eventID: Int, previous: Int)?
+        if eventID - channel.lastAcked > ackEvery {
+            pendingAck = (eventID, channel.lastAcked)
+            channel.lastAcked = eventID
+        }
+        do {
+            let json = try JSONValue.parse(frame.data)
+            let event = try ChannelEvent(json)
+            authStrikes = 0
+            deliver(event, on: channel)
+        } catch {
+            if let token = token(in: frame.data, on: channel) {
+                if let watch = watches[token], watch.bound?.0 === channel {
+                    failWatch(watch, error)
+                } else if let poke = pokes[token], poke.bound?.0 === channel {
+                    failPoke(poke, error)
+                }
+            }
+        }
+        if let pendingAck {
+            Task { await self.putAck(channel, eventID: pendingAck.eventID, previous: pendingAck.previous) }
+        }
+    }
+
+    private func token(in data: Data, on channel: Incarnation) -> UUID? {
+        guard let json = try? JSONValue.parse(data),
+              case let .object(fields) = json,
+              case let .int(number) = fields["id"],
+              let id = Int(exactly: number)
+        else { return nil }
+        return channel.wires[id]
+    }
+
+    private func deliver(_ event: ChannelEvent, on channel: Incarnation) {
+        switch event {
+        case let .pokeAck(id, result):
+            guard let token = channel.wires[id],
+                  let poke = pokes[token],
+                  poke.bound?.0 === channel,
+                  !poke.finished
+            else { return }
+            poke.finished = true
+            timers[token]?.cancel()
+            timers[token] = nil
+            pokes[token] = nil
+            channel.wires[id] = nil
+            switch result {
+            case .ok:
+                poke.wait?.resume()
+            case let .err(message):
+                poke.wait?.resume(throwing: AeroError.pokeRejected(message))
+            }
+            poke.wait = nil
+        case let .watchAck(id, result):
+            guard let token = channel.wires[id],
+                  let watch = watches[token],
+                  watch.bound?.0 === channel
+            else { return }
+            timers[token]?.cancel()
+            timers[token] = nil
+            watch.awaiting = false
+            switch result {
+            case .ok:
+                watch.wait?.resume()
+                watch.wait = nil
+            case let .err(message):
+                failWatch(watch, AeroError.subscribeRejected(message))
+            }
+        case let .fact(id, json, mark):
+            guard let token = channel.wires[id],
+                  let watch = watches[token],
+                  watch.bound?.0 === channel,
+                  !watch.finished
+            else { return }
+            watch.events.yield(.fact(id: id, json: json, mark: mark))
+        case let .kick(id):
+            guard let token = channel.wires[id],
+                  let watch = watches[token],
+                  watch.bound?.0 === channel,
+                  !watch.finished
+            else { return }
+            watch.finished = true
+            watch.awaiting = false
+            timers[token]?.cancel()
+            timers[token] = nil
+            watches[token] = nil
+            channel.wires[id] = nil
+            if let wait = watch.wait {
+                watch.wait = nil
+                wait.resume(throwing: AeroError.channelReset)
+            }
+            watch.events.yield(.kick(id: id))
+            watch.events.finish()
+        }
+    }
+
+    private func putAck(_ channel: Incarnation, eventID: Int, previous: Int) async {
+        if channel.retired { return }
+        do {
+            try await put(channel, [.object([
+                "action": .string("ack"),
+                "event-id": .int(Int64(eventID)),
+            ])])
+        } catch let error as AeroError where error == .unauthorized || error == .forbidden {
+            if !channel.retired {
+                await recover(auth: true, failure: error)
+            }
+        } catch {
+            if !channel.retired, channel.lastAcked == eventID {
+                channel.lastAcked = previous
+            }
+        }
+    }
+
+    private static func retriesOn(_ code: Int) -> Bool {
+        switch code {
+        case 408, 429, 502, 503, 504:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func armTimer(_ token: UUID, deadline: ContinuousClock.Instant, poke: Bool) {
+        timers[token]?.cancel()
+        let remaining = deadline - ContinuousClock.now
+        timers[token] = Task {
+            if remaining > .zero {
+                do {
+                    try await Task.sleep(for: remaining)
+                } catch {
+                    return
+                }
+            }
+            await self.fireTimer(token, poke: poke)
+        }
+    }
+
+    private func fireTimer(_ token: UUID, poke: Bool) async {
+        if poke {
+            guard let poke = pokes[token], !poke.finished else { return }
+            failPoke(poke, AeroError.pokeTimedOut)
+            return
+        }
+        guard let watch = watches[token], !watch.finished, watch.awaiting else { return }
+        let bound = watch.bound
+        let settled = watch.subscribeSettled
+        failWatch(watch, AeroError.subscribeTimedOut)
+        if settled, let (channel, id) = bound {
+            try? await sendUnsubscribe(channel, subscription: id)
+        }
+    }
+
+    private func recover(auth: Bool, failure: AeroError) async {
+        if inRecover {
+            if queuedFailure == nil || auth {
+                queuedFailure = (auth, failure)
+            }
+            return
+        }
+        if let recoveryTask {
+            await recoveryTask.value
+            return
+        }
+        let task = Task { await self.recoverLoop(auth: auth, failure: failure) }
+        recoveryTask = task
+        await task.value
+        recoveryTask = nil
+        recoveryCount += 1
+        wakeIdle()
+    }
+
+    private func recoverLoop(auth: Bool, failure: AeroError) async {
+        inRecover = true
+        defer { inRecover = false }
+        var step = (auth, failure)
+        while !isClosed {
+            await runRecover(auth: step.0, failure: step.1)
+            guard let next = queuedFailure, !isClosed else { return }
+            queuedFailure = nil
+            step = next
+        }
+    }
+
+    private var isClosed: Bool {
+        if case .closed = phase { return true }
+        if case .closing = phase { return true }
+        return false
+    }
+
+    private func runRecover(auth: Bool, failure: AeroError) async {
+        let old = live
+        if let old {
+            old.retired = true
+            old.stream?.cancel()
+            old.stream = nil
+            old.streamTask?.cancel()
+            old.streamTask = nil
+            live = nil
+            if auth {
+                for poke in Array(pokes.values) where !poke.finished && poke.parked && poke.bound?.0 === old {
+                    failPoke(poke, AeroError.outcomeUnknown)
+                }
+            } else {
+                for poke in Array(pokes.values) where !poke.finished && !poke.needsRetry && poke.bound?.0 === old {
+                    failPoke(poke, AeroError.channelReset)
+                }
+            }
+            scheduleDelete(old)
+        }
+        guard !isClosed else {
+            failEveryone(AeroError.closed)
+            return
+        }
+        if auth {
+            let failedCookie: String
+            if let old {
+                failedCookie = old.cookie
+            } else if case let .ready(authState) = phase {
+                failedCookie = authState.cookie
+            } else {
+                failEveryone(AeroError.notAuthenticated)
+                return
+            }
+            do {
+                try await refreshSession(failedCookie: failedCookie, failure: failure)
+            } catch {
+                failEveryone(error)
+                return
+            }
+            guard !isClosed, case .ready = phase else {
+                failEveryone(AeroError.closed)
+                return
+            }
+        }
+        guard case let .ready(authState) = phase else {
+            failEveryone(AeroError.closed)
+            return
+        }
+        let channel = Incarnation(uid: makeUID(), cookie: authState.cookie)
+        live = channel
+        let plan = watches.values
+            .filter { !$0.finished && !$0.dropping }
+            .sorted { lhs, rhs in
+                let left = lhs.bound?.1 ?? Int.max
+                let right = rhs.bound?.1 ?? Int.max
+                if left == right { return lhs.token.uuidString < rhs.token.uuidString }
+                return left < right
+            }
+        for watch in plan {
+            if queuedFailure != nil || isClosed || live !== channel { return }
+            if watch.finished || watch.dropping { continue }
+            let id = allocate(channel)
+            channel.wires[id] = watch.token
+            watch.subscribeSettled = false
+            watch.bound = (channel, id)
+            watch.awaiting = true
+            if timers[watch.token] == nil {
+                watch.deadline = ContinuousClock.now + ackTimeout
+                armTimer(watch.token, deadline: watch.deadline, poke: false)
+            }
+            do {
+                try await put(channel, [subscribeAction(watch, id: id)])
+                await finishSubscribeAttempt(watch, channel: channel, id: id)
+            } catch let error as AeroError where error == .unauthorized || error == .forbidden {
+                queuedFailure = (true, error)
+                return
+            } catch {
+                guard watch.bound?.0 === channel, !watch.finished else { continue }
+                failWatch(watch, error)
+            }
+        }
+    }
+
+    private func retireLive() {
+        guard let channel = live else { return }
+        retire(channel, cancelTask: true)
+    }
+
+    private func retire(_ channel: Incarnation, cancelTask: Bool) {
+        if live === channel { live = nil }
+        channel.retired = true
+        channel.stream?.cancel()
+        channel.stream = nil
+        if cancelTask {
+            channel.streamTask?.cancel()
+        }
+        channel.streamTask = nil
+        scheduleDelete(channel)
+    }
+
+    private func scheduleDelete(_ channel: Incarnation) {
+        if channel.cleanup != nil { return }
+        if !channel.planted, channel.inflight == 0 { return }
+        if !pendingDeletes.contains(where: { $0 === channel }) {
+            pendingDeletes.append(channel)
+        }
+        channel.cleanup = Task { try await self.drainAndDelete(channel) }
+    }
+
+    private func awaitDelete(_ channel: Incarnation) async throws {
+        if channel.cleanup == nil { scheduleDelete(channel) }
+        guard let task = channel.cleanup else { return }
+        do {
+            try await task.value
+        } catch {
+            if channel.cleanup == task {
+                channel.cleanup = nil
+                channel.deleteStarted = false
+            }
+            throw error
+        }
+    }
+
+    private func drainAndDelete(_ channel: Incarnation) async throws {
+        while true {
+            if channel.inflight > 0 {
+                await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+                    if channel.inflight == 0 {
+                        waiter.resume()
+                    } else {
+                        channel.waiters.append(waiter)
+                    }
+                }
+                continue
+            }
+            channel.deleteStarted = true
+            if channel.inflight > 0 {
+                channel.deleteStarted = false
+                continue
+            }
+            break
+        }
+        try await deleteHTTP(channel)
+    }
+
+    private func deleteHTTP(_ channel: Incarnation) async throws {
+        let body = JSONValue.array([.object(["action": .string("delete")])]).utf8()
+        var last = AeroError.http(status: 0, body: "")
+        for _ in 0..<2 {
+            do {
+                let response = try await transport.send(
+                    path: "/~/channel/\(channel.uid)",
+                    method: "PUT",
+                    cookie: channel.cookie,
+                    body: body,
+                    contentType: "application/json",
+                    session: transport.cleanup
+                )
+                switch response.status {
+                case 200..<300, 401, 403, 404:
+                    return
+                case 500..<600:
+                    last = AeroError.http(status: response.status, body: Self.snippet(response.body))
+                default:
+                    throw AeroError.http(status: response.status, body: Self.snippet(response.body))
+                }
+            } catch let error as AeroError {
+                if case let .http(status, _) = error, status != 0, !(500..<600).contains(status) {
+                    throw error
+                }
+                last = error
+            }
+        }
+        throw last
+    }
+
+    private func targetShip(_ ship: Ship?) throws -> String {
+        if let ship { return ship.bare }
+        guard case let .ready(auth) = phase else { throw AeroError.notAuthenticated }
+        return auth.ship.bare
+    }
+
+    private func wakeIdle() {
+        let waiters = idleWaiters
+        idleWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
+    private func backoff(_ attempt: Int) -> Duration {
+        let shift = min(max(attempt - 1, 0), 6)
+        let delay = min(5000, reconnectBaseMS * (1 << shift))
+        return .milliseconds(delay)
+    }
+
+    private func makeUID() -> String {
+        let seconds = Int(Date().timeIntervalSince1970)
+        let hex = (0..<6).map { _ in String(Int.random(in: 0...15), radix: 16) }.joined()
+        return "\(seconds)-\(hex)"
+    }
+
+    private static func snippet(_ data: Data) -> String {
+        String(decoding: data.prefix(180), as: UTF8.self)
+    }
+}
+
+private enum Phase: Sendable {
+    case signedOut
+    case ready(Auth)
+    case closing
+    case closed
+}
+
+private struct Auth: Sendable {
+    var ship: Ship
+    var cookie: String
+    var code: String
+}
+
+private final class Incarnation: @unchecked Sendable {
+    let uid: String
+    let cookie: String
+    var nextID = 0
+    var lastHeard = -1
+    var lastAcked = -1
+    var wires: [Int: UUID] = [:]
+    var inflight = 0
+    var waiters: [CheckedContinuation<Void, Never>] = []
+    var stream: SSEConnection?
+    var streamTask: Task<Void, Never>?
+    var retired = false
+    var planted = false
+    var deleteStarted = false
+    var cleanup: Task<Void, Error>?
+
+    init(uid: String, cookie: String) {
+        self.uid = uid
+        self.cookie = cookie
+    }
+}
+
+private final class Watch: @unchecked Sendable {
+    let token: UUID
+    let app: String
+    let path: String
+    let ship: String
+    let events: AsyncThrowingStream<ChannelEvent, Error>.Continuation
+    var wait: CheckedContinuation<Void, Error>?
+    var deadline: ContinuousClock.Instant
+    var awaiting = true
+    var dropping = false
+    var finished = false
+    var subscribeSettled = false
+    var bound: (Incarnation, Int)?
+
+    init(
+        token: UUID,
+        app: String,
+        path: String,
+        ship: String,
+        events: AsyncThrowingStream<ChannelEvent, Error>.Continuation,
+        deadline: ContinuousClock.Instant
+    ) {
+        self.token = token
+        self.app = app
+        self.path = path
+        self.ship = ship
+        self.events = events
+        self.deadline = deadline
+    }
+}
+
+private final class PokeOp: @unchecked Sendable {
+    let token: UUID
+    let app: String
+    let mark: String
+    let ship: String
+    let json: JSONValue
+    var wait: CheckedContinuation<Void, Error>?
+    var deadline: ContinuousClock.Instant
+    var finished = false
+    var needsRetry = false
+    var triedAuth = false
+    var parked = false
+    var bound: (Incarnation, Int)?
+
+    init(token: UUID, app: String, mark: String, ship: String, json: JSONValue, deadline: ContinuousClock.Instant) {
+        self.token = token
+        self.app = app
+        self.mark = mark
+        self.ship = ship
+        self.json = json
+        self.deadline = deadline
+    }
+}
+
+private enum StreamEnd {
+    case dropped(received: Bool)
+    case status(Int)
+    case cancelled
+}
+
+struct SSEParser {
+    private var buffer = Data()
+    private var eventID: String?
+    private var payload = Data()
+
+    mutating func append(_ chunk: Data) -> [(id: String, data: Data)] {
+        buffer.append(chunk)
+        var frames: [(id: String, data: Data)] = []
+        while let newline = buffer.firstIndex(of: 0x0A) {
+            var line = Data(buffer[..<newline])
+            buffer.removeSubrange(...newline)
+            if line.last == 0x0D { line.removeLast() }
+            if line.isEmpty {
+                if let eventID, !payload.isEmpty {
+                    frames.append((eventID, payload))
+                }
+                eventID = nil
+                payload.removeAll(keepingCapacity: true)
+                continue
+            }
+            if line.first == UInt8(ascii: ":") { continue }
+            if line.starts(with: Data("id:".utf8)) {
+                eventID = text(line.dropFirst(3))
+            } else if line.starts(with: Data("data:".utf8)) {
+                var body = line.dropFirst(5)
+                if body.first == UInt8(ascii: " ") { body = body.dropFirst() }
+                if !payload.isEmpty { payload.append(0x0A) }
+                payload.append(contentsOf: body)
+            }
+        }
+        return frames
+    }
+
+    private func text(_ bytes: Data.SubSequence) -> String {
+        String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+    }
+}

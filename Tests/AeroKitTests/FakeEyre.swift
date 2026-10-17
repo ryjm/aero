@@ -1,0 +1,784 @@
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
+import Foundation
+@testable import AeroKit
+
+struct RecordedRequest: Equatable, Sendable {
+    var method: String
+    var path: String
+    var headers: [String: String]
+    var body: String
+}
+
+final class FakeEyre: @unchecked Sendable {
+    let url: URL
+    let shipName: String
+    private let lock = NSCondition()
+    private var listenFD: Int32 = -1
+    private var stopped = false
+    private var recorded: [RecordedRequest] = []
+    private var serial = 0
+    private var token = ""
+    private var validSessions: Set<String> = []
+    private var channels: [String: Channel] = [:]
+    private var uidOrder: [String] = []
+    private var latestSubscription = 0
+    private var streamFDs: [Int32] = []
+    private var heldWatches: [(uid: String, id: Int)] = []
+    private var code: String
+    private var scryBody = #"{"initial":{}}"#
+    private var scryForbiddenRemaining = 0
+    private var scryStatuses: [Int] = []
+    private var extraSetCookie: String?
+    private var holdPokeAck = false
+    private var holdWatchAck = false
+    private var nextPokeError: String?
+    private var resendPrevious = false
+    private var channelGetFailures: [Int] = []
+    private var channelPutFailures: [Int] = []
+    private var delayNextAcceptedChannelPut = false
+    private var subscribeErrors = 0
+    private var holdLogin = false
+    private var putsToHold = 0
+    private var acceptPutsBeforeHold = 0
+    private var heldPuts: [HeldExchange] = []
+    private var heldLogin: HeldExchange?
+    private var executedPokes: [String] = []
+
+    init(code: String = "lidlut-tabwed-pillex-ridrup", shipName: String = "~sampel-palnet") {
+        self.code = code
+        self.shipName = shipName
+        signal(SIGPIPE, SIG_IGN)
+        let fd = socket(AF_INET, streamType, 0)
+        precondition(fd >= 0)
+        var reuse: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        precondition(bound == 0)
+        precondition(listen(fd, 16) == 0)
+        var boundAddr = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let named = withUnsafeMutablePointer(to: &boundAddr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(fd, $0, &length)
+            }
+        }
+        precondition(named == 0)
+        let port = UInt16(bigEndian: boundAddr.sin_port)
+        listenFD = fd
+        url = URL(string: "http://127.0.0.1:\(port)")!
+        Thread.detachNewThread { [self] in
+            self.acceptLoop()
+        }
+    }
+
+    deinit {
+        stop()
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        let fd = listenFD
+        listenFD = -1
+        let streams = streamFDs
+        lock.broadcast()
+        lock.unlock()
+        if fd >= 0 { close(fd) }
+        for stream in streams { shutdownBoth(stream) }
+    }
+
+    func requests() -> [RecordedRequest] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+
+    func setCode(_ value: String) {
+        lock.lock()
+        code = value
+        lock.unlock()
+    }
+
+    func setScryBody(_ value: String) {
+        lock.lock()
+        scryBody = value
+        lock.unlock()
+    }
+
+    func failNextScrys(_ statuses: [Int]) {
+        lock.lock()
+        scryStatuses.append(contentsOf: statuses)
+        lock.unlock()
+    }
+
+    func setScryForbiddenRemaining(_ value: Int) {
+        lock.lock()
+        scryForbiddenRemaining = value
+        lock.unlock()
+    }
+
+    func setExtraSetCookie(_ value: String?) {
+        lock.lock()
+        extraSetCookie = value
+        lock.unlock()
+    }
+
+    func setHoldPokeAck(_ value: Bool) {
+        lock.lock()
+        holdPokeAck = value
+        lock.unlock()
+    }
+
+    func setHoldWatchAck(_ value: Bool) {
+        lock.lock()
+        holdWatchAck = value
+        lock.unlock()
+    }
+
+    func setNextPokeError(_ value: String?) {
+        lock.lock()
+        nextPokeError = value
+        lock.unlock()
+    }
+
+    func setResendPrevious(_ value: Bool) {
+        lock.lock()
+        resendPrevious = value
+        lock.unlock()
+    }
+
+    func setDelayNextAcceptedChannelPut(_ value: Bool) {
+        lock.lock()
+        delayNextAcceptedChannelPut = value
+        lock.unlock()
+    }
+
+    func setSubscribeErrors(_ value: Int) {
+        lock.lock()
+        subscribeErrors = value
+        lock.unlock()
+    }
+
+    func setHoldLogin(_ value: Bool) {
+        lock.lock()
+        holdLogin = value
+        lock.unlock()
+    }
+
+    func expireSessions() {
+        lock.lock()
+        validSessions.removeAll()
+        lock.unlock()
+    }
+
+    func failNextChannelGets(_ statuses: [Int]) {
+        lock.lock()
+        channelGetFailures.append(contentsOf: statuses)
+        lock.unlock()
+    }
+
+    func failNextChannelPuts(_ statuses: [Int]) {
+        lock.lock()
+        channelPutFailures.append(contentsOf: statuses)
+        lock.unlock()
+    }
+
+    func holdNextPuts(_ count: Int) {
+        lock.lock()
+        putsToHold += count
+        lock.unlock()
+    }
+
+    func holdThePutAfterNextAccepted() {
+        lock.lock()
+        acceptPutsBeforeHold += 1
+        putsToHold += 1
+        lock.unlock()
+    }
+
+    func heldPutCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return heldPuts.count
+    }
+
+    func channelLive(_ uid: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return channels[uid]?.deleted == false
+    }
+
+    func releaseHeldPutsAsAccepted() {
+        lock.lock()
+        let held = heldPuts
+        heldPuts.removeAll()
+        var responses: [(Int32, FakeResponse)] = []
+        for item in held {
+            if let uid = channelUID(item.request.path) {
+                if channels[uid] == nil || channels[uid]?.deleted == true {
+                    channels[uid] = Channel(identity: shipName)
+                    if !uidOrder.contains(uid) { uidOrder.append(uid) }
+                }
+                applyActions(item.request.body, uid: uid)
+            }
+            responses.append((item.fd, FakeResponse(status: 204, headers: [], body: "")))
+        }
+        lock.broadcast()
+        lock.unlock()
+        for (fd, response) in responses {
+            writeResponse(fd, response)
+            close(fd)
+        }
+    }
+
+    func releaseNewestHeldPut() {
+        lock.lock()
+        guard !heldPuts.isEmpty else {
+            lock.unlock()
+            return
+        }
+        let item = heldPuts.removeLast()
+        let response: FakeResponse?
+        if case let .http(routed) = route(item.request) {
+            response = routed
+        } else {
+            response = nil
+        }
+        lock.unlock()
+        guard let response else { return }
+        writeResponse(item.fd, response)
+        close(item.fd)
+    }
+
+    func releaseHeldPuts(status: Int? = nil) {
+        lock.lock()
+        let held = heldPuts
+        heldPuts.removeAll()
+        var responses: [(Int32, FakeResponse)] = []
+        for item in held {
+            if let status {
+                responses.append((item.fd, FakeResponse(status: status, headers: [], body: "no")))
+            } else if case let .http(response) = route(item.request) {
+                responses.append((item.fd, response))
+            }
+        }
+        lock.unlock()
+        for (fd, response) in responses {
+            writeResponse(fd, response)
+            close(fd)
+        }
+    }
+
+    func releaseLogin() {
+        lock.lock()
+        let held = heldLogin
+        heldLogin = nil
+        let response: FakeResponse?
+        if let held, case let .http(routed) = route(held.request) {
+            response = routed
+        } else {
+            response = nil
+        }
+        lock.unlock()
+        guard let held, let response else { return }
+        writeResponse(held.fd, response)
+        close(held.fd)
+    }
+
+    func subscriptionIDs() -> [Int] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let uid = liveUID(), let channel = channels[uid] else { return [] }
+        return channel.subscriptions.sorted()
+    }
+
+    func ackedEvent() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let uid = liveUID(), let channel = channels[uid] else { return -1 }
+        return channel.acked
+    }
+
+    func pokeExecutions() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return executedPokes
+    }
+
+    func liveChannelCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return channels.values.filter { !$0.deleted }.count
+    }
+
+    func reap() {
+        lock.lock()
+        for uid in channels.keys {
+            channels[uid]?.deleted = true
+        }
+        lock.broadcast()
+        lock.unlock()
+    }
+
+    func releaseWatchAcks() {
+        lock.lock()
+        holdWatchAck = false
+        let held = heldWatches
+        heldWatches.removeAll()
+        for item in held {
+            enqueue(item.uid, "{\"id\":\(item.id),\"ok\":\"ok\",\"response\":\"subscribe\"}")
+        }
+        lock.broadcast()
+        lock.unlock()
+    }
+
+    func dropStreams() {
+        lock.lock()
+        let streams = streamFDs
+        lock.unlock()
+        for stream in streams { shutdownBoth(stream) }
+    }
+
+    func pushFact(_ json: JSONValue) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let uid = liveUID() else { return }
+        let payload = "{\"id\":\(latestSubscription),\"json\":\(json.jsonText()),\"response\":\"diff\"}"
+        enqueue(uid, payload)
+        lock.broadcast()
+    }
+
+    func pushRaw(_ body: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let uid = liveUID() else { return }
+        enqueue(uid, body)
+        lock.broadcast()
+    }
+
+    func pushKick() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let uid = liveUID() else { return }
+        enqueue(uid, "{\"id\":\(latestSubscription),\"response\":\"quit\"}")
+        lock.broadcast()
+    }
+
+    private func acceptLoop() {
+        while true {
+            lock.lock()
+            let stop = stopped
+            let fd = listenFD
+            lock.unlock()
+            if stop || fd < 0 { return }
+            let client = accept(fd, nil, nil)
+            if client < 0 { return }
+            Thread.detachNewThread { [self] in
+                self.handle(client)
+            }
+        }
+    }
+
+    private func handle(_ fd: Int32) {
+        var timeout = timeval(tv_sec: 2, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        guard let request = readRequest(fd) else {
+            close(fd)
+            return
+        }
+        lock.lock()
+        recorded.append(request)
+        if holdLogin, request.method == "POST", request.path == "/~/login" {
+            heldLogin = HeldExchange(fd: fd, request: request)
+            lock.unlock()
+            return
+        }
+        if acceptPutsBeforeHold > 0, request.method == "PUT", channelUID(request.path) != nil,
+           channelPutFailures.isEmpty, !request.body.contains("\"delete\"")
+        {
+            acceptPutsBeforeHold -= 1
+        } else if putsToHold > 0, request.method == "PUT", channelUID(request.path) != nil,
+           !request.body.contains("\"delete\"")
+        {
+            putsToHold -= 1
+            heldPuts.append(HeldExchange(fd: fd, request: request))
+            lock.unlock()
+            return
+        }
+        if delayNextAcceptedChannelPut, request.method == "PUT", channelUID(request.path) != nil,
+           channelPutFailures.isEmpty, request.body.contains("\"poke\"")
+        {
+            delayNextAcceptedChannelPut = false
+            heldPuts.append(HeldExchange(fd: fd, request: request))
+            lock.unlock()
+            Thread.detachNewThread { [self] in
+                Thread.sleep(forTimeInterval: 0.2)
+                self.releaseHeldPuts()
+            }
+            return
+        }
+        let routed = route(request)
+        lock.unlock()
+        switch routed {
+        case let .http(response):
+            writeResponse(fd, response)
+            close(fd)
+        case let .stream(plan):
+            streamChannel(fd, plan)
+        }
+    }
+
+    private func route(_ request: RecordedRequest) -> Route {
+        if request.method == "POST", request.path == "/~/login" {
+            serial += 1
+            guard request.body == "password=\(code)" else {
+                return .http(FakeResponse(status: 400, headers: [], body: "no"))
+            }
+            token = "0vsession.\(serial)"
+            validSessions.insert(token)
+            let cookie = "urbauth-\(shipName)=\(token); Path=/; Max-Age=2592000"
+            return .http(FakeResponse(status: 200, headers: [("Set-Cookie", cookie)], body: token))
+        }
+        if let uid = channelUID(request.path) {
+            return routeChannel(request, uid: uid)
+        }
+        let authed = sessionToken(request.headers["cookie"]) != nil
+        if !authed {
+            let guest = "urbauth-\(shipName)=0vguest; Path=/; Max-Age=604800"
+            return .http(FakeResponse(status: 200, headers: [("Set-Cookie", guest)], body: #"{"guest":true}"#))
+        }
+        if request.method == "GET", request.path.hasPrefix("/~/scry/") {
+            if !scryStatuses.isEmpty {
+                let status = scryStatuses.removeFirst()
+                return .http(FakeResponse(status: status, headers: [], body: "no"))
+            }
+            if scryForbiddenRemaining > 0 {
+                scryForbiddenRemaining -= 1
+                return .http(FakeResponse(status: 403, headers: [], body: "no"))
+            }
+            var headers: [(String, String)] = []
+            if let extraSetCookie {
+                headers.append(("Set-Cookie", extraSetCookie))
+            }
+            return .http(FakeResponse(status: 200, headers: headers, body: scryBody))
+        }
+        if request.method == "POST", request.path.hasPrefix("/spider/") {
+            return .http(FakeResponse(status: 200, headers: [], body: #"{"ran":true}"#))
+        }
+        return .http(FakeResponse(status: 404, headers: [], body: "missing"))
+    }
+
+    private func routeChannel(_ request: RecordedRequest, uid: String) -> Route {
+        if request.method == "PUT" {
+            if !channelPutFailures.isEmpty {
+                let status = channelPutFailures.removeFirst()
+                return .http(FakeResponse(status: status, headers: [], body: "no"))
+            }
+            guard sessionToken(request.headers["cookie"]) != nil else {
+                return .http(FakeResponse(status: 401, headers: [], body: "no"))
+            }
+            if let existing = channels[uid], !existing.deleted, existing.identity != shipName {
+                return .http(FakeResponse(status: 403, headers: [], body: "no"))
+            }
+            if channels[uid] == nil || channels[uid]?.deleted == true {
+                channels[uid] = Channel(identity: shipName)
+                if !uidOrder.contains(uid) { uidOrder.append(uid) }
+            }
+            applyActions(request.body, uid: uid)
+            lock.broadcast()
+            return .http(FakeResponse(status: 204, headers: [], body: ""))
+        }
+        if request.method == "GET" {
+            if !channelGetFailures.isEmpty {
+                let status = channelGetFailures.removeFirst()
+                return .http(FakeResponse(status: status, headers: [], body: "no"))
+            }
+            guard sessionToken(request.headers["cookie"]) != nil else {
+                return .http(FakeResponse(status: 401, headers: [], body: "no"))
+            }
+            guard let channel = channels[uid], !channel.deleted else {
+                return .http(FakeResponse(status: 404, headers: [], body: "no"))
+            }
+            if channel.identity != shipName {
+                return .http(FakeResponse(status: 403, headers: [], body: "no"))
+            }
+            let cursor = Int(request.headers["last-event-id"] ?? "") ?? -1
+            let resend = resendPrevious
+            resendPrevious = false
+            return .stream(StreamPlan(uid: uid, cursor: cursor, resend: resend))
+        }
+        return .http(FakeResponse(status: 404, headers: [], body: "missing"))
+    }
+
+    private func applyActions(_ body: String, uid: String) {
+        guard let data = body.data(using: .utf8),
+              let actions = try? JSONSerialization.jsonObject(with: data) as? [Any]
+        else { return }
+        for item in actions {
+            guard let action = item as? [String: Any], let name = action["action"] as? String else { continue }
+            let id = intValue(action["id"])
+            switch name {
+            case "poke":
+                executedPokes.append(pokeMarker(action["json"]))
+                guard !holdPokeAck else { continue }
+                if let err = nextPokeError {
+                    nextPokeError = nil
+                    let escaped = err.replacingOccurrences(of: "\"", with: "\\\"")
+                    enqueue(uid, "{\"err\":\"\(escaped)\",\"id\":\(id),\"response\":\"poke\"}")
+                } else {
+                    enqueue(uid, "{\"id\":\(id),\"ok\":\"ok\",\"response\":\"poke\"}")
+                }
+            case "subscribe":
+                latestSubscription = id
+                channels[uid]?.subscriptions.insert(id)
+                if subscribeErrors > 0 {
+                    subscribeErrors -= 1
+                    enqueue(uid, "{\"err\":\"no\",\"id\":\(id),\"response\":\"subscribe\"}")
+                    continue
+                }
+                if holdWatchAck {
+                    heldWatches.append((uid, id))
+                    continue
+                }
+                enqueue(uid, "{\"id\":\(id),\"ok\":\"ok\",\"response\":\"subscribe\"}")
+            case "unsubscribe":
+                channels[uid]?.subscriptions.remove(intValue(action["subscription"]))
+            case "ack":
+                let event = intValue(action["event-id"])
+                if var channel = channels[uid], event > channel.acked {
+                    channel.acked = event
+                    channels[uid] = channel
+                }
+            case "delete":
+                channels[uid]?.deleted = true
+                channels[uid]?.subscriptions.removeAll()
+            default:
+                break
+            }
+        }
+    }
+
+    private func enqueue(_ uid: String, _ body: String) {
+        guard var channel = channels[uid] else { return }
+        channel.events.append(ChanEvent(id: channel.next, body: body))
+        channel.next += 1
+        channels[uid] = channel
+    }
+
+    private func liveUID() -> String? {
+        uidOrder.last { uid in
+            channels[uid]?.deleted == false
+        }
+    }
+
+    private func streamChannel(_ fd: Int32, _ plan: StreamPlan) {
+        lock.lock()
+        streamFDs.append(fd)
+        lock.unlock()
+        defer {
+            lock.lock()
+            streamFDs.removeAll { $0 == fd }
+            lock.unlock()
+            close(fd)
+        }
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n:\n"
+        if !writeAll(fd, Data(header.utf8)) { return }
+        var cursor = plan.cursor
+        var needResend = plan.resend && plan.cursor >= 0
+        while true {
+            lock.lock()
+            if stopped {
+                lock.unlock()
+                return
+            }
+            guard let channel = channels[plan.uid], !channel.deleted else {
+                lock.unlock()
+                return
+            }
+            var outgoing: [String] = []
+            if needResend, let event = channel.events.first(where: { $0.id == cursor }) {
+                outgoing.append(frame(event))
+            }
+            needResend = false
+            for event in channel.events where event.id > cursor {
+                outgoing.append(frame(event))
+                cursor = event.id
+            }
+            if outgoing.isEmpty {
+                _ = lock.wait(until: Date().addingTimeInterval(0.2))
+                lock.unlock()
+                continue
+            }
+            lock.unlock()
+            for text in outgoing {
+                if !writeAll(fd, Data(text.utf8)) { return }
+            }
+        }
+    }
+
+    private func frame(_ event: ChanEvent) -> String {
+        "id: \(event.id)\ndata: \(event.body)\n\n"
+    }
+
+    private func sessionToken(_ cookie: String?) -> String? {
+        guard let cookie else { return nil }
+        let prefix = "urbauth-\(shipName)="
+        guard cookie.hasPrefix(prefix) else { return nil }
+        let value = String(cookie.dropFirst(prefix.count))
+        guard validSessions.contains(value) else { return nil }
+        return value
+    }
+
+    private func channelUID(_ path: String) -> String? {
+        let prefix = "/~/channel/"
+        guard path.hasPrefix(prefix) else { return nil }
+        let uid = String(path.dropFirst(prefix.count))
+        guard !uid.isEmpty, !uid.contains("/") else { return nil }
+        return uid
+    }
+
+    private func pokeMarker(_ value: Any?) -> String {
+        if let text = value as? String { return text }
+        if let number = value as? NSNumber { return number.stringValue }
+        guard let value, JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value),
+              let text = String(data: data, encoding: .utf8)
+        else { return "" }
+        return text
+    }
+
+    private func intValue(_ value: Any?) -> Int {
+        if let number = value as? Int { return number }
+        if let number = value as? NSNumber { return number.intValue }
+        return 0
+    }
+
+    private func readRequest(_ fd: Int32) -> RecordedRequest? {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while data.range(of: Data("\r\n\r\n".utf8)) == nil {
+            let count = buffer.withUnsafeMutableBytes { raw in
+                read(fd, raw.baseAddress, raw.count)
+            }
+            if count <= 0 { return nil }
+            data.append(buffer, count: count)
+            if data.count > 1_000_000 { return nil }
+        }
+        guard let split = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        let head = String(decoding: data[..<split.lowerBound], as: UTF8.self)
+        let lines = head.split(separator: "\r\n", omittingEmptySubsequences: false)
+        guard let start = lines.first else { return nil }
+        let parts = start.split(separator: " ")
+        guard parts.count >= 2 else { return nil }
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() where !line.isEmpty {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = String(line[..<colon]).lowercased()
+            let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            headers[name] = value
+        }
+        let length = Int(headers["content-length"] ?? "") ?? 0
+        var body = Data(data[split.upperBound...])
+        while body.count < length {
+            let count = buffer.withUnsafeMutableBytes { raw in
+                read(fd, raw.baseAddress, raw.count)
+            }
+            if count <= 0 { break }
+            body.append(buffer, count: count)
+        }
+        if body.count > length { body = body.prefix(length) }
+        return RecordedRequest(
+            method: String(parts[0]),
+            path: String(parts[1]),
+            headers: headers,
+            body: String(decoding: body, as: UTF8.self)
+        )
+    }
+
+    private func writeResponse(_ fd: Int32, _ response: FakeResponse) {
+        let reason = response.status == 204 ? "No Content" : "OK"
+        var text = "HTTP/1.1 \(response.status) \(reason)\r\nContent-Length: \(response.body.utf8.count)\r\nConnection: close\r\n"
+        for (name, value) in response.headers {
+            text += "\(name): \(value)\r\n"
+        }
+        text += "\r\n\(response.body)"
+        _ = writeAll(fd, Data(text.utf8))
+    }
+
+    private func writeAll(_ fd: Int32, _ data: Data) -> Bool {
+        var offset = 0
+        let bytes = [UInt8](data)
+        while offset < bytes.count {
+            let wrote = bytes.withUnsafeBytes { raw in
+                write(fd, raw.baseAddress! + offset, bytes.count - offset)
+            }
+            if wrote <= 0 { return false }
+            offset += wrote
+        }
+        return true
+    }
+}
+
+private struct Channel {
+    var identity: String
+    var events: [ChanEvent] = []
+    var next = 0
+    var deleted = false
+    var subscriptions: Set<Int> = []
+    var acked = -1
+}
+
+private struct HeldExchange {
+    var fd: Int32
+    var request: RecordedRequest
+}
+
+private struct ChanEvent {
+    var id: Int
+    var body: String
+}
+
+private struct StreamPlan {
+    var uid: String
+    var cursor: Int
+    var resend: Bool
+}
+
+private enum Route {
+    case http(FakeResponse)
+    case stream(StreamPlan)
+}
+
+private struct FakeResponse {
+    var status: Int
+    var headers: [(String, String)]
+    var body: String
+}
+
+private let streamType: Int32 = {
+    #if os(Linux)
+    Int32(SOCK_STREAM.rawValue)
+    #else
+    SOCK_STREAM
+    #endif
+}()
+
+private func shutdownBoth(_ fd: Int32) {
+    #if os(Linux)
+    _ = shutdown(fd, Int32(SHUT_RDWR))
+    #else
+    _ = shutdown(fd, SHUT_RDWR)
+    #endif
+}
