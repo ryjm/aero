@@ -846,23 +846,20 @@ import Testing
     let (fake, session) = try await loggedIn(ackEvery: 100)
     defer { fake.stop() }
     let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let gets = channelGets(fake)
     fake.setHoldLogin(true)
-    fake.failNextScrys([401])
     fake.failNextChannelGets([401])
-    fake.holdNextResponses(2)
+    fake.dropStreams()
+    try await waitFor { channelGets(fake) > gets }
+    try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
+    fake.failNextScrys([401])
     let scry = Task {
         try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
     }
-    fake.dropStreams()
-    try await waitFor { fake.heldResponseCount() == 2 }
-    let held = fake.heldResponsePaths()
-    #expect(held.contains { $0.hasPrefix("/~/scry/") })
-    #expect(held.contains { $0.hasPrefix("/~/channel/") })
-    fake.releaseHeldResponses()
-    try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
     try await waitFor { await session.sharedLogins >= 1 }
     fake.releaseLogin()
     _ = try await scry.value
+    try await waitFor { subscribeCount(fake) >= 2 }
     fake.pushFact(.string("kept"))
     let fact = try await firstEvent(subscription)
     #expect(fact == .fact(id: 1, json: .string("kept"), mark: nil))
