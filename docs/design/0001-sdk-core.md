@@ -18,16 +18,16 @@ The behavior to follow is the tlon-apps fork of the Urbit HTTP client. It acks o
 let session = AeroSession(shipURL: shipURL)
 try await session.login(code: code)
 let path = try ShipPath("/charges")
-let charges = try await session.scry(app: "docket", path: path)
-try await session.poke(app: "hood", mark: "helm-hi", json: .string("hi"))
-let subscription = try await session.subscribe(app: "docket", path: path)
+let charges = try await session.scry(app: try Term("docket"), path: path)
+try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("hi"))
+let subscription = try await session.subscribe(app: try Term("docket"), path: path)
 for try await event in subscription.events {
     print(event)
 }
 await session.close()
 ```
 
-`login` reads the ship name from the cookie. `scry` and `thread` return `JSONValue`. `poke` returns when the poke ack is ok, and throws when it is not. `subscribe` returns when the watch ack is ok and keeps that ack on the subscription. If the ack does not arrive within 30 seconds, `subscribe` throws `subscribeTimedOut`. A poke uses the same bound. The stream then yields facts and kicks.
+`login` reads the ship name from the cookie. `scry` and `thread` return `JSONValue`. `poke` returns when the poke ack is ok, and throws when it is not. `subscribe` returns when the watch ack is ok. If the ack does not arrive within 30 seconds, `subscribe` throws `subscribeTimedOut`. A poke uses the same bound. The stream then yields facts and kicks. App, desk, and mark names are a `Term`.
 
 ## Shape
 

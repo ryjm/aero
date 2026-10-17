@@ -5,7 +5,6 @@ import Foundation
 
 public struct Subscription: Sendable {
     public let events: AsyncThrowingStream<ChannelEvent, Error>
-    let watchAck: ChannelEvent
     fileprivate let token: UUID
 }
 
@@ -49,34 +48,27 @@ public actor AeroSession {
         try await performLogin(code: code)
     }
 
-    public func scry(app: String, path: ShipPath) async throws -> JSONValue {
-        try Term.check(app)
-        let wire = "/~/scry/\(app)\(path.wire).json"
+    public func scry(app: Term, path: ShipPath) async throws -> JSONValue {
+        let wire = "/~/scry/\(app.value)\(path.wire).json"
         return try await withReauth {
             try await self.requestJSON(path: wire, method: "GET", body: nil)
         }
     }
 
     public func thread(
-        desk: String,
-        inputMark: String,
-        name: String,
-        outputMark: String,
+        desk: Term,
+        inputMark: Term,
+        name: Term,
+        outputMark: Term,
         body: JSONValue
     ) async throws -> JSONValue {
-        try Term.check(desk)
-        try Term.check(inputMark)
-        try Term.check(name)
-        try Term.check(outputMark)
-        let wire = "/spider/\(desk)/\(inputMark)/\(name)/\(outputMark)"
+        let wire = "/spider/\(desk.value)/\(inputMark.value)/\(name.value)/\(outputMark.value)"
         return try await withReauth {
             try await self.requestJSON(path: wire, method: "POST", body: body)
         }
     }
 
-    public func poke(app: String, mark: String, json: JSONValue, ship: Ship? = nil) async throws {
-        try Term.check(app)
-        try Term.check(mark)
+    public func poke(app: Term, mark: Term, json: JSONValue, ship: Ship? = nil) async throws {
         let id = try beginChannelAction()
         let target = try targetShip(ship)
         try await withTaskCancellationHandler {
@@ -88,7 +80,7 @@ public actor AeroSession {
                 self.lanes.pokes[id] = continuation
                 self.armPoke(id)
                 Task {
-                    await self.dispatchPoke(id: id, app: app, mark: mark, json: json, ship: target)
+                    await self.dispatchPoke(id: id, app: app.value, mark: mark.value, json: json, ship: target)
                 }
             }
         } onCancel: {
@@ -96,8 +88,7 @@ public actor AeroSession {
         }
     }
 
-    public func subscribe(app: String, path: ShipPath, ship: Ship? = nil) async throws -> Subscription {
-        try Term.check(app)
+    public func subscribe(app: Term, path: ShipPath, ship: Ship? = nil) async throws -> Subscription {
         let token = UUID()
         let (stream, continuation) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
         continuation.onTermination = { [token] _ in
@@ -112,10 +103,10 @@ public actor AeroSession {
             continuation.finish(throwing: error)
             throw error
         }
-        lanes.open[id] = OpenSub(token: token, app: app, path: path.wire, ship: target, stream: continuation)
+        lanes.open[id] = OpenSub(token: token, app: app.value, path: path.wire, ship: target, stream: continuation)
         lanes.tokens[token] = id
-        let watchAck = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (wait: CheckedContinuation<ChannelEvent, Error>) in
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (wait: CheckedContinuation<Void, Error>) in
                 if Task.isCancelled {
                     wait.resume(throwing: CancellationError())
                     continuation.finish(throwing: CancellationError())
@@ -126,12 +117,12 @@ public actor AeroSession {
                 let deadline = ContinuousClock.now + self.ackTimeout
                 self.lanes.deadlines[id] = deadline
                 self.armWatch(id, deadline: deadline)
-                Task { await self.dispatchSubscribe(id: id, app: app, path: path.wire, ship: target) }
+                Task { await self.dispatchSubscribe(id: id, app: app.value, path: path.wire, ship: target) }
             }
         } onCancel: {
             Task { await self.abandonWatch(id, CancellationError()) }
         }
-        return Subscription(events: stream, watchAck: watchAck, token: token)
+        return Subscription(events: stream, token: token)
     }
 
     public func unsubscribe(_ subscription: Subscription) async throws {
@@ -533,7 +524,7 @@ public actor AeroSession {
         let continuation = lanes.watches.removeValue(forKey: id)
         switch result {
         case .ok:
-            continuation?.resume(returning: .watchAck(id: id, result: .ok))
+            continuation?.resume()
         case let .err(message):
             let sub = lanes.open.removeValue(forKey: id)
             if let token = sub?.token { lanes.tokens[token] = nil }
@@ -837,7 +828,7 @@ private struct OpenSub {
 
 private final class LaneBook {
     var pokes: [Int: CheckedContinuation<Void, Error>] = [:]
-    var watches: [Int: CheckedContinuation<ChannelEvent, Error>] = [:]
+    var watches: [Int: CheckedContinuation<Void, Error>] = [:]
     var timeouts: [Int: Task<Void, Never>] = [:]
     var open: [Int: OpenSub] = [:]
     var tokens: [UUID: Int] = [:]

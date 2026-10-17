@@ -37,7 +37,14 @@ public struct ShipPath: Hashable, Sendable {
     }
 }
 
-enum Term {
+public struct Term: Hashable, Sendable {
+    public let value: String
+
+    public init(_ raw: String) throws {
+        try Self.check(raw)
+        value = raw
+    }
+
     static func check(_ raw: String) throws {
         guard let first = raw.unicodeScalars.first, ("a"..."z").contains(first) else {
             throw AeroError.invalidTerm(raw)

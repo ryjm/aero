@@ -7,7 +7,7 @@ import Testing
     defer { fake.stop() }
     let session = AeroSession(shipURL: fake.url)
     await #expect(throws: AeroError.notAuthenticated) {
-        try await session.scry(app: "docket", path: try ShipPath("/charges"))
+        try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
     }
     #expect(fake.requests().isEmpty)
 }
@@ -27,8 +27,8 @@ import Testing
 
     fake.extraSetCookie = "urbauth-~sampel-palnet=0vguest; Path=/; Max-Age=604800"
     let path = try ShipPath("/charges")
-    let first = try await session.scry(app: "docket", path: path)
-    let second = try await session.scry(app: "docket", path: path)
+    let first = try await session.scry(app: try Term("docket"), path: path)
+    let second = try await session.scry(app: try Term("docket"), path: path)
     #expect(first == .object(["initial": .object([:])]))
     #expect(second == first)
     let scries = fake.requests().filter { $0.path.hasPrefix("/~/scry/") }
@@ -53,7 +53,7 @@ import Testing
     let session = AeroSession(shipURL: fake.url)
     try await session.login(code: "lidlut-tabwed-pillex-ridrup")
     fake.scryForbiddenRemaining = 1
-    let value = try await session.scry(app: "docket", path: try ShipPath("/charges"))
+    let value = try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
     #expect(value == .object(["initial": .object([:])]))
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
     let scries = fake.requests().filter { $0.path.hasPrefix("/~/scry/") }
@@ -69,7 +69,7 @@ import Testing
     try await session.login(code: "lidlut-tabwed-pillex-ridrup")
     fake.scryForbiddenRemaining = 5
     await #expect(throws: AeroError.forbidden) {
-        try await session.scry(app: "docket", path: try ShipPath("/charges"))
+        try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
     }
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
 }
@@ -83,7 +83,7 @@ import Testing
     await #expect(throws: AeroError.loginRejected(status: 400)) {
         try await session.login(code: "lidlut-tabwed-pillex-ridrup")
     }
-    let value = try await session.scry(app: "docket", path: try ShipPath("/charges"))
+    let value = try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
     #expect(value == .object(["initial": .object([:])]))
     let scry = fake.requests().last
     #expect(scry?.headers["cookie"] == "urbauth-~sampel-palnet=0vsession.1")
@@ -95,10 +95,10 @@ import Testing
     let session = AeroSession(shipURL: fake.url)
     try await session.login(code: "lidlut-tabwed-pillex-ridrup")
     let result = try await session.thread(
-        desk: "landscape",
-        inputMark: "json",
-        name: "hi",
-        outputMark: "json",
+        desk: try Term("landscape"),
+        inputMark: try Term("json"),
+        name: try Term("hi"),
+        outputMark: try Term("json"),
         body: .object(["n": .int(1)])
     )
     #expect(result == .object(["ran": .bool(true)]))
@@ -115,7 +115,8 @@ import Testing
     let session = AeroSession(shipURL: fake.url)
     try await session.login(code: "lidlut-tabwed-pillex-ridrup")
     await #expect(throws: AeroError.invalidTerm("Docket")) {
-        try await session.scry(app: "Docket", path: try ShipPath("/charges"))
+        let app = try Term("Docket")
+        try await session.scry(app: app, path: try ShipPath("/charges"))
     }
     #expect(fake.requests().filter { $0.path.hasPrefix("/~/scry/") }.isEmpty)
 }
