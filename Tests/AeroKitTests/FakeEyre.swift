@@ -238,6 +238,17 @@ final class FakeEyre: @unchecked Sendable {
         }
         lock.lock()
         recorded.append(request)
+        if holdLogin, request.method == "POST", request.path == "/~/login" {
+            heldLogin = HeldExchange(fd: fd, request: request)
+            lock.unlock()
+            return
+        }
+        if putsToHold > 0, request.method == "PUT", channelUID(request.path) != nil {
+            putsToHold -= 1
+            heldPuts.append(HeldExchange(fd: fd, request: request))
+            lock.unlock()
+            return
+        }
         let routed = route(request)
         lock.unlock()
         switch routed {
@@ -291,12 +302,16 @@ final class FakeEyre: @unchecked Sendable {
             guard authed else {
                 return .http(FakeResponse(status: 403, headers: [], body: "no"))
             }
+            if !channelPutFailures.isEmpty {
+                let status = channelPutFailures.removeFirst()
+                return .http(FakeResponse(status: status, headers: [], body: "no"))
+            }
             if let existing = channels[uid], existing.cookie != cookie {
                 return .http(FakeResponse(status: 403, headers: [], body: "no"))
             }
-            if channels[uid] == nil {
+            if channels[uid] == nil || channels[uid]?.deleted == true {
                 channels[uid] = Channel(cookie: cookie)
-                uidOrder.append(uid)
+                if !uidOrder.contains(uid) { uidOrder.append(uid) }
             }
             applyActions(request.body, uid: uid)
             lock.broadcast()
@@ -307,11 +322,11 @@ final class FakeEyre: @unchecked Sendable {
                 let status = channelGetFailures.removeFirst()
                 return .http(FakeResponse(status: status, headers: [], body: "no"))
             }
-            guard authed, channels[uid] != nil else {
+            guard authed, let channel = channels[uid], !channel.deleted else {
                 let status = authed ? 404 : 403
                 return .http(FakeResponse(status: status, headers: [], body: "no"))
             }
-            if channels[uid]?.cookie != cookie {
+            if channel.cookie != cookie {
                 return .http(FakeResponse(status: 403, headers: [], body: "no"))
             }
             let cursor = Int(request.headers["last-event-id"] ?? "") ?? -1
@@ -341,13 +356,28 @@ final class FakeEyre: @unchecked Sendable {
                 }
             case "subscribe":
                 latestSubscription = id
+                channels[uid]?.subscriptions.insert(id)
+                if subscribeErrors > 0 {
+                    subscribeErrors -= 1
+                    enqueue(uid, "{\"err\":\"no\",\"id\":\(id),\"response\":\"subscribe\"}")
+                    continue
+                }
                 if holdWatchAck {
                     heldWatches.append((uid, id))
                     continue
                 }
                 enqueue(uid, "{\"id\":\(id),\"ok\":\"ok\",\"response\":\"subscribe\"}")
+            case "unsubscribe":
+                channels[uid]?.subscriptions.remove(intValue(action["subscription"]))
+            case "ack":
+                let event = intValue(action["event-id"])
+                if var channel = channels[uid], event > channel.acked {
+                    channel.acked = event
+                    channels[uid] = channel
+                }
             case "delete":
                 channels[uid]?.deleted = true
+                channels[uid]?.subscriptions.removeAll()
             default:
                 break
             }
