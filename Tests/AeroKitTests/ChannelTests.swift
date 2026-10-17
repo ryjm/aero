@@ -15,6 +15,19 @@ import Testing
     #expect(got.path == "/~/scry/groups/~/negotiate/status/json.json")
 }
 
+@Test func proxyAndAuthErrorsRestartTheEventStream() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    _ = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    for status in [503, 401] {
+        fake.failNextChannelGets([status])
+        fake.dropStreams()
+        try await session.poke(app: "hood", mark: "helm-hi", json: .string("hi"))
+    }
+    let gets = fake.requests().filter { $0.method == "GET" && $0.path.hasPrefix("/~/channel/") }
+    #expect(gets.count >= 3)
+}
+
 @Test func pokeBeforeLoginSendsNothing() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }
