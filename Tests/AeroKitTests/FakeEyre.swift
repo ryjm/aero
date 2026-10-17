@@ -46,6 +46,8 @@ final class FakeEyre: @unchecked Sendable {
     private var acceptPutsBeforeHold = 0
     private var heldPuts: [HeldExchange] = []
     private var heldLogin: HeldExchange?
+    private var responsesToHold = 0
+    private var heldResponses: [HeldExchange] = []
     private var executedPokes: [String] = []
 
     init(code: String = "lidlut-tabwed-pillex-ridrup", shipName: String = "~sampel-palnet") {
@@ -218,6 +220,50 @@ final class FakeEyre: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return channels[uid]?.deleted == false
+    }
+
+    func holdNextResponses(_ count: Int) {
+        lock.lock()
+        responsesToHold += count
+        lock.unlock()
+    }
+
+    func heldResponseCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return heldResponses.count
+    }
+
+    func heldResponsePaths() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return heldResponses.map(\.request.path)
+    }
+
+    func releaseHeldResponses() {
+        lock.lock()
+        let held = heldResponses
+        heldResponses.removeAll()
+        var http: [(Int32, FakeResponse)] = []
+        var streams: [(Int32, StreamPlan)] = []
+        for item in held {
+            switch route(item.request) {
+            case let .http(response):
+                http.append((item.fd, response))
+            case let .stream(plan):
+                streams.append((item.fd, plan))
+            }
+        }
+        lock.unlock()
+        for (fd, response) in http {
+            writeResponse(fd, response)
+            close(fd)
+        }
+        for (fd, plan) in streams {
+            Thread.detachNewThread { [self] in
+                self.streamChannel(fd, plan)
+            }
+        }
     }
 
     func releaseHeldPutsAsAccepted() {
@@ -427,6 +473,12 @@ final class FakeEyre: @unchecked Sendable {
                 Thread.sleep(forTimeInterval: 0.2)
                 self.releaseHeldPuts()
             }
+            return
+        }
+        if responsesToHold > 0 {
+            responsesToHold -= 1
+            heldResponses.append(HeldExchange(fd: fd, request: request))
+            lock.unlock()
             return
         }
         let routed = route(request)

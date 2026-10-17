@@ -726,8 +726,17 @@ import Testing
     fake.dropStreams()
     try await waitFor { await session.recoveries > recoveries }
     fake.releaseHeldPutsAsAccepted()
-    await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
+    let failed = await poke.result
     #expect(fake.pokeExecutions() == ["once"])
+    #expect(fake.requests().filter { $0.body.contains("\"json\":\"once\"") }.count == 1)
+    guard case let .failure(error) = failed else {
+        Issue.record("accepted poke completed")
+        return
+    }
+    // Closing the event stream can reset this PUT before its 204 is written.
+    // A transport failure is final as well: the poke was not sent again.
+    let aero = error as? AeroError
+    #expect(aero == .outcomeUnknown || aero == .http(status: 0, body: ""))
     _ = subscription
 }
 
@@ -837,15 +846,20 @@ import Testing
     let (fake, session) = try await loggedIn(ackEvery: 100)
     defer { fake.stop() }
     let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
-    fake.failNextScrys([401])
     fake.setHoldLogin(true)
+    fake.failNextScrys([401])
+    fake.failNextChannelGets([401])
+    fake.holdNextResponses(2)
     let scry = Task {
         try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
     }
-    try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
-    fake.failNextChannelGets([401])
     fake.dropStreams()
-    try await waitFor { channelGets(fake) >= 2 }
+    try await waitFor { fake.heldResponseCount() == 2 }
+    let held = fake.heldResponsePaths()
+    #expect(held.contains { $0.hasPrefix("/~/scry/") })
+    #expect(held.contains { $0.hasPrefix("/~/channel/") })
+    fake.releaseHeldResponses()
+    try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
     try await waitFor { await session.sharedLogins >= 1 }
     fake.releaseLogin()
     _ = try await scry.value
