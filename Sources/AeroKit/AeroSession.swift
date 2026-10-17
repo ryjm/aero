@@ -267,7 +267,8 @@ public actor AeroSession {
                 abandonPoke(id, AeroError.forbidden)
                 return
             }
-            guard let pokeID = await recover(forbidden: true, keepPoke: id) else { return }
+            let outcome = await recover(forbidden: true, keepPoke: id)
+            guard let pokeID = outcome.pokeID else { return }
             await dispatchPoke(id: pokeID, app: app, mark: mark, json: json, ship: ship, retried: true)
         } catch {
             guard self.generation == generation, channel?.uid == uid else { return }
@@ -599,19 +600,26 @@ public actor AeroSession {
         }
     }
 
-    private func recover(forbidden: Bool, keepPoke: Int? = nil) async -> Int? {
-        if recovering { return nil }
-        recovering = true
-        let pokeID = await replaceChannel(forbidden: forbidden, keepPoke: keepPoke)
-        recovering = false
-        recoveryCount += 1
-        if channel != nil, case .ready = phase {
-            startStreamIfNeeded()
-        }
-        return pokeID
+    private struct ChannelReplacement {
+        var pokeID: Int?
+        var planted: Bool
     }
 
-    private func replaceChannel(forbidden: Bool, keepPoke: Int?) async -> Int? {
+    private func recover(forbidden: Bool, keepPoke: Int? = nil) async -> ChannelReplacement {
+        if recovering { return ChannelReplacement(pokeID: nil, planted: false) }
+        recovering = true
+        let outcome = await replaceChannel(forbidden: forbidden, keepPoke: keepPoke)
+        recovering = false
+        recoveryCount += 1
+        // A channel GET before the first successful PUT is a 404, and that 404
+        // would tear down the replacement the PUT is about to join.
+        if outcome.planted, channel != nil, case .ready = phase {
+            startStreamIfNeeded()
+        }
+        return outcome
+    }
+
+    private func replaceChannel(forbidden: Bool, keepPoke: Int?) async -> ChannelReplacement {
         let kept = keepPoke.flatMap { lanes.pokes.removeValue(forKey: $0) }
         if let keepPoke {
             lanes.timeouts[keepPoke]?.cancel()
@@ -622,26 +630,26 @@ public actor AeroSession {
                 kept?.resume(throwing: AeroError.forbidden)
                 failLanes(AeroError.forbidden)
                 clearChannel()
-                return nil
+                return ChannelReplacement(pokeID: nil, planted: false)
             }
             authStrikes = 1
             guard case let .ready(auth) = phase else {
                 kept?.resume(throwing: AeroError.notAuthenticated)
                 failLanes(AeroError.notAuthenticated)
-                return nil
+                return ChannelReplacement(pokeID: nil, planted: false)
             }
             do {
                 try await performLogin(code: auth.code)
             } catch {
                 kept?.resume(throwing: error)
                 failLanes(error)
-                return nil
+                return ChannelReplacement(pokeID: nil, planted: false)
             }
         }
         guard case .ready = phase else {
             kept?.resume(throwing: AeroError.closed)
             failLanes(AeroError.closed)
-            return nil
+            return ChannelReplacement(pokeID: nil, planted: false)
         }
         let previous = lanes.open
         let pending = lanes.watches
@@ -689,9 +697,12 @@ public actor AeroSession {
             pokeID = id
         }
         let generation = self.generation
+        var planted = false
         for item in plan {
             guard lanes.tokens[item.sub.token] == item.id else { continue }
-            guard self.generation == generation, channel?.uid == uid else { return pokeID }
+            guard self.generation == generation, channel?.uid == uid else {
+                return ChannelReplacement(pokeID: pokeID, planted: planted)
+            }
             let action: JSONValue = .object([
                 "id": .int(Int64(item.id)),
                 "action": .string("subscribe"),
@@ -701,6 +712,7 @@ public actor AeroSession {
             ])
             do {
                 try await put(uid, [action])
+                planted = true
                 if lanes.tokens[item.sub.token] != item.id, channel?.uid == uid {
                     try? await sendUnsubscribe(uid: uid, subscription: item.id)
                 }
@@ -717,7 +729,7 @@ public actor AeroSession {
                 item.sub.stream.finish(throwing: error)
             }
         }
-        return pokeID
+        return ChannelReplacement(pokeID: pokeID, planted: planted)
     }
 
     private func sendUnsubscribe(uid: String, subscription: Int) async throws {
