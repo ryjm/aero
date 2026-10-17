@@ -19,6 +19,8 @@ public actor AeroSession {
     private var lanes = LaneBook()
     private var generation = 0
     private var epoch = 0
+    private var putsInFlight = 0
+    private var putWaiters: [CheckedContinuation<Void, Never>] = []
     private var authStrikes = 0
     private var recovering = false
     private var sseTask: Task<Void, Never>?
@@ -77,12 +79,20 @@ public actor AeroSession {
         try Term.check(mark)
         let id = try beginChannelAction()
         let target = try targetShip(ship)
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            self.lanes.pokes[id] = continuation
-            self.armPoke(id)
-            Task {
-                await self.dispatchPoke(id: id, app: app, mark: mark, json: json, ship: target)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                self.lanes.pokes[id] = continuation
+                self.armPoke(id)
+                Task {
+                    await self.dispatchPoke(id: id, app: app, mark: mark, json: json, ship: target)
+                }
             }
+        } onCancel: {
+            Task { await self.abandonPoke(id, CancellationError()) }
         }
     }
 
@@ -104,19 +114,28 @@ public actor AeroSession {
         }
         lanes.open[id] = OpenSub(token: token, app: app, path: path.wire, ship: target, stream: continuation)
         lanes.tokens[token] = id
-        let watchAck = try await withCheckedThrowingContinuation { (wait: CheckedContinuation<ChannelEvent, Error>) in
-            self.lanes.watches[id] = wait
-            self.lanes.awaitingAck.insert(id)
-            let deadline = ContinuousClock.now + self.ackTimeout
-            self.lanes.deadlines[id] = deadline
-            self.armWatch(id, deadline: deadline)
-            Task { await self.dispatchSubscribe(id: id, app: app, path: path.wire, ship: target) }
+        let watchAck = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (wait: CheckedContinuation<ChannelEvent, Error>) in
+                if Task.isCancelled {
+                    wait.resume(throwing: CancellationError())
+                    continuation.finish(throwing: CancellationError())
+                    return
+                }
+                self.lanes.watches[id] = wait
+                self.lanes.awaitingAck.insert(id)
+                let deadline = ContinuousClock.now + self.ackTimeout
+                self.lanes.deadlines[id] = deadline
+                self.armWatch(id, deadline: deadline)
+                Task { await self.dispatchSubscribe(id: id, app: app, path: path.wire, ship: target) }
+            }
+        } onCancel: {
+            Task { await self.abandonWatch(id, CancellationError()) }
         }
         return Subscription(events: stream, watchAck: watchAck, token: token)
     }
 
     public func unsubscribe(_ subscription: Subscription) async throws {
-        await removeSubscription(subscription.token, tellShip: true)
+        try await removeSubscription(subscription.token, tellShip: true, strict: true)
     }
 
     public func close() async {
@@ -132,6 +151,11 @@ public actor AeroSession {
         failLanes(AeroError.closed)
         channel = nil
         phase = .closed
+        while putsInFlight > 0 {
+            await withCheckedContinuation { (wait: CheckedContinuation<Void, Never>) in
+                self.putWaiters.append(wait)
+            }
+        }
         guard let uid, let cookie else { return }
         _ = try? await transport.send(
             path: "/~/channel/\(uid)",
@@ -261,6 +285,7 @@ public actor AeroSession {
     private func dispatchSubscribe(id: Int, app: String, path: String, ship: String) async {
         let generation = self.generation
         let uid = channel?.uid ?? ""
+        guard lanes.watches[id] != nil || lanes.open[id] != nil else { return }
         do {
             let action: JSONValue = .object([
                 "id": .int(Int64(id)),
@@ -322,12 +347,25 @@ public actor AeroSession {
 
     private func put(_ uid: String, _ actions: [JSONValue]) async throws {
         guard !uid.isEmpty else { throw AeroError.channelReset }
+        guard case .ready = phase else { throw AeroError.closed }
+        putsInFlight += 1
+        defer { finishPut() }
         _ = try await authed(
             path: "/~/channel/\(uid)",
             method: "PUT",
             body: JSONValue.array(actions).utf8(),
             contentType: "application/json"
         )
+    }
+
+    private func finishPut() {
+        putsInFlight -= 1
+        guard putsInFlight == 0 else { return }
+        let waiters = putWaiters
+        putWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
     }
 
     private func startStreamIfNeeded() {
@@ -435,12 +473,30 @@ public actor AeroSession {
             channel.lastAcked = eventID
         }
         self.channel = channel
-        guard let json = try? JSONValue.parse(frame.data), let event = try? ChannelEvent(json) else {
-            if let pendingAck {
-                Task { await self.putAck(uid: uid, eventID: pendingAck.eventID, previous: pendingAck.previous) }
+        do {
+            let json = try JSONValue.parse(frame.data)
+            let event = try ChannelEvent(json)
+            deliver(event)
+        } catch {
+            for id in Array(lanes.open.keys) {
+                lanes.awaitingAck.remove(id)
+                let sub = lanes.open.removeValue(forKey: id)
+                if let token = sub?.token { lanes.tokens[token] = nil }
+                sub?.stream.finish(throwing: error)
             }
-            return
+            for (id, wait) in lanes.watches {
+                lanes.timeouts[id]?.cancel()
+                lanes.timeouts[id] = nil
+                wait.resume(throwing: error)
+            }
+            lanes.watches.removeAll()
         }
+        if let pendingAck {
+            Task { await self.putAck(uid: uid, eventID: pendingAck.eventID, previous: pendingAck.previous) }
+        }
+    }
+
+    private func deliver(_ event: ChannelEvent) {
         switch event {
         case let .pokeAck(id, result):
             finishPoke(id, result: result)
@@ -454,9 +510,6 @@ public actor AeroSession {
             lanes.watches[id] = nil
             sub?.stream.yield(.kick(id: id))
             sub?.stream.finish()
-        }
-        if let pendingAck {
-            Task { await self.putAck(uid: uid, eventID: pendingAck.eventID, previous: pendingAck.previous) }
         }
     }
 
@@ -713,24 +766,27 @@ public actor AeroSession {
         lanes.tokens.removeAll()
     }
 
-    private func removeSubscription(_ token: UUID, tellShip: Bool) async {
-        guard let id = lanes.tokens.removeValue(forKey: token) else { return }
+    private func removeSubscription(_ token: UUID, tellShip: Bool, strict: Bool) async throws {
+        guard let id = lanes.tokens[token] else { return }
+        if strict {
+            guard let uid = channel?.uid else { throw AeroError.closed }
+            try await sendUnsubscribe(uid: uid, subscription: id)
+            guard lanes.tokens[token] == id else { return }
+        }
+        lanes.tokens[token] = nil
+        lanes.awaitingAck.remove(id)
         let sub = lanes.open.removeValue(forKey: id)
+        lanes.timeouts[id]?.cancel()
+        lanes.timeouts[id] = nil
         lanes.watches[id]?.resume(throwing: CancellationError())
         lanes.watches[id] = nil
         sub?.stream.finish()
-        guard tellShip, let uid = channel?.uid else { return }
-        channel?.nextID += 1
-        let actionID = channel?.nextID ?? id
-        try? await put(uid, [.object([
-            "id": .int(Int64(actionID)),
-            "action": .string("unsubscribe"),
-            "subscription": .int(Int64(id)),
-        ])])
+        guard !strict, tellShip, let uid = channel?.uid else { return }
+        try? await sendUnsubscribe(uid: uid, subscription: id)
     }
 
     private func subscriberEnded(_ token: UUID) async {
-        await removeSubscription(token, tellShip: true)
+        try? await removeSubscription(token, tellShip: true, strict: false)
     }
 
     private func backoff(_ attempt: Int) -> Duration {
