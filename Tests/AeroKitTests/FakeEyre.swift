@@ -36,6 +36,12 @@ final class FakeEyre: @unchecked Sendable {
     var nextPokeError: String?
     var resendPrevious = false
     var channelGetFailures: [Int] = []
+    var channelPutFailures: [Int] = []
+    var subscribeErrors = 0
+    var holdLogin = false
+    private var putsToHold = 0
+    private var heldPuts: [HeldExchange] = []
+    private var heldLogin: HeldExchange?
 
     init(code: String = "lidlut-tabwed-pillex-ridrup", shipName: String = "~sampel-palnet") {
         self.code = code
@@ -97,6 +103,78 @@ final class FakeEyre: @unchecked Sendable {
     func failNextChannelGets(_ statuses: [Int]) {
         lock.lock()
         channelGetFailures.append(contentsOf: statuses)
+        lock.unlock()
+    }
+
+    func failNextChannelPuts(_ statuses: [Int]) {
+        lock.lock()
+        channelPutFailures.append(contentsOf: statuses)
+        lock.unlock()
+    }
+
+    func holdNextPuts(_ count: Int) {
+        lock.lock()
+        putsToHold += count
+        lock.unlock()
+    }
+
+    func releaseHeldPuts(status: Int? = nil) {
+        lock.lock()
+        let held = heldPuts
+        heldPuts.removeAll()
+        var responses: [(Int32, FakeResponse)] = []
+        for item in held {
+            if let status {
+                responses.append((item.fd, FakeResponse(status: status, headers: [], body: "no")))
+            } else if case let .http(response) = route(item.request) {
+                responses.append((item.fd, response))
+            }
+        }
+        lock.unlock()
+        for (fd, response) in responses {
+            writeResponse(fd, response)
+            close(fd)
+        }
+    }
+
+    func releaseLogin() {
+        lock.lock()
+        let held = heldLogin
+        heldLogin = nil
+        lock.unlock()
+        guard let held else { return }
+        if case let .http(response) = route(held.request) {
+            writeResponse(held.fd, response)
+        }
+        close(held.fd)
+    }
+
+    func subscriptionIDs() -> [Int] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let uid = liveUID(), let channel = channels[uid] else { return [] }
+        return channel.subscriptions.sorted()
+    }
+
+    func ackedEvent() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let uid = liveUID(), let channel = channels[uid] else { return -1 }
+        return channel.acked
+    }
+
+    func liveChannelCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return channels.values.filter { !$0.deleted }.count
+    }
+
+    func reap() {
+        lock.lock()
+        for uid in channels.keys {
+            channels[uid]?.deleted = true
+        }
+        lock.broadcast()
         lock.unlock()
     }
 
@@ -423,6 +501,13 @@ private struct Channel {
     var events: [ChanEvent] = []
     var next = 0
     var deleted = false
+    var subscriptions: Set<Int> = []
+    var acked = -1
+}
+
+private struct HeldExchange {
+    var fd: Int32
+    var request: RecordedRequest
 }
 
 private struct ChanEvent {

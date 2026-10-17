@@ -15,19 +15,42 @@ import Testing
     #expect(got.path == "/~/scry/groups/~/negotiate/status/json.json")
 }
 
+@Test func shipRemembersAcksUnsubscribesAndReaps() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 20)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    try await waitFor { fake.subscriptionIDs() == [1] }
+    for number in 1...20 {
+        fake.pushFact(.int(Int64(number)))
+    }
+    try await waitFor { fake.ackedEvent() == 20 }
+    try await session.unsubscribe(subscription)
+    try await waitFor { fake.subscriptionIDs().isEmpty }
+    fake.reap()
+    #expect(fake.liveChannelCount() == 0)
+    fake.failNextChannelPuts([403])
+    await #expect(throws: AeroError.self) {
+        try await session.poke(app: "hood", mark: "helm-hi", json: .string("hi"))
+    }
+    #expect(fake.liveChannelCount() == 0)
+}
+
 @Test func eventStreamReleasesItsSessionAfterTheShipDropsIt() async throws {
     let (fake, session) = try await loggedIn(ackEvery: 100)
     defer { fake.stop() }
-    let before = SSESessions.shared.open
     _ = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
-    #expect(SSESessions.shared.open == before + 1)
+    #expect(await session.openEventSessions == 1)
     for _ in 0..<3 {
         let gets = channelGets(fake)
         fake.dropStreams()
         try await waitFor { channelGets(fake) > gets }
     }
-    try await waitFor(timeout: .milliseconds(500)) { SSESessions.shared.open <= before + 1 }
-    #expect(SSESessions.shared.open == before + 1)
+    let clock = ContinuousClock()
+    let start = clock.now
+    while await session.openEventSessions > 1, clock.now - start < .milliseconds(500) {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(await session.openEventSessions == 1)
 }
 
 @Test func reapedWatchDoesNotTimeOutTheReplacement() async throws {
