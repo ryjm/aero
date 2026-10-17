@@ -275,11 +275,17 @@ public actor AeroSession {
     }
 
     private func readManifest(path: String) async throws -> NativeManifest? {
-        let response = try await sendAuthed(path: path, method: "GET", body: nil, contentType: nil)
+        let response = try await sendAuthed(
+            path: path,
+            method: "GET",
+            body: nil,
+            contentType: nil,
+            redirects: false
+        )
         switch response.status {
         case 200..<300:
             return NativeManifest.interpret(contentType: response.header("content-type"), body: response.body)
-        case 404:
+        case 300..<400, 404:
             return nil
         case 401:
             throw AeroError.unauthorized
@@ -313,7 +319,8 @@ public actor AeroSession {
         path: String,
         method: String,
         body: Data?,
-        contentType: String?
+        contentType: String?,
+        redirects: Bool = true
     ) async throws -> HTTPResult {
         guard case let .ready(auth) = phase else {
             throw AeroError.notAuthenticated
@@ -323,7 +330,8 @@ public actor AeroSession {
             method: method,
             cookie: auth.cookie,
             body: body,
-            contentType: contentType
+            contentType: contentType,
+            redirects: redirects
         )
     }
 

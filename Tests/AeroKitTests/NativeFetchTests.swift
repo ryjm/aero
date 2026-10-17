@@ -120,6 +120,83 @@ import Testing
     #expect(!fake.requests().contains { $0.path.hasSuffix("/aero.json") })
 }
 
+@Test func manifestRedirectIsWeb() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = try await loggedIn(fake)
+    fake.setScryBody(chargesBody(desk: "groups", href: globHref("groups"), chad: #"{"glob":null}"#))
+    fake.setFile(
+        "/apps/groups/aero.json",
+        status: 307,
+        location: "/apps/groups/followed.json",
+        body: ""
+    )
+    fake.setFile(
+        "/apps/groups/followed.json",
+        contentType: "application/json",
+        body: #"{"module":"groups","minVersion":"1.0.0"}"#
+    )
+    let charge = try await onlyCharge(session)
+    let manifest = try await session.nativeManifest(for: charge)
+    #expect(manifest == nil)
+    #expect(!fake.requests().contains { $0.path == "/apps/groups/followed.json" })
+}
+
+@Test func manifestHTMLServerErrorThrows() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = try await loggedIn(fake)
+    fake.setScryBody(chargesBody(desk: "groups", href: globHref("groups"), chad: #"{"glob":null}"#))
+    fake.setFile(
+        "/apps/groups/aero.json",
+        status: 500,
+        contentType: "text/html",
+        body: "<html>no</html>"
+    )
+    let charge = try await onlyCharge(session)
+    await #expect(throws: AeroError.http(status: 500, body: "<html>no</html>")) {
+        try await session.nativeManifest(for: charge)
+    }
+}
+
+@Test func manifestStaysUnauthorizedAfterOneRetry() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = try await loggedIn(fake)
+    fake.setScryBody(chargesBody(desk: "groups", href: globHref("groups"), chad: #"{"glob":null}"#))
+    fake.setFile(
+        "/apps/groups/aero.json",
+        contentType: "application/json",
+        body: #"{"module":"groups","minVersion":"1.0.0"}"#
+    )
+    fake.failNextFiles(2)
+    let charge = try await onlyCharge(session)
+    await #expect(throws: AeroError.unauthorized) {
+        try await session.nativeManifest(for: charge)
+    }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    #expect(fake.requests().filter { $0.path == "/apps/groups/aero.json" }.count == 2)
+}
+
+@Test func manifestStaysForbiddenAfterOneRetry() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = try await loggedIn(fake)
+    fake.setScryBody(chargesBody(desk: "groups", href: globHref("groups"), chad: #"{"glob":null}"#))
+    fake.setFile(
+        "/apps/groups/aero.json",
+        contentType: "application/json",
+        body: #"{"module":"groups","minVersion":"1.0.0"}"#
+    )
+    fake.failNextFiles(2, status: 403)
+    let charge = try await onlyCharge(session)
+    await #expect(throws: AeroError.forbidden) {
+        try await session.nativeManifest(for: charge)
+    }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    #expect(fake.requests().filter { $0.path == "/apps/groups/aero.json" }.count == 2)
+}
+
 @Test func expiredManifestCookieLogsInOnce() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }

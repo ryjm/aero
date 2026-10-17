@@ -3,6 +3,33 @@ import FoundationNetworking
 #endif
 import Foundation
 
+private func cookieFreeConfiguration(timeout: TimeInterval? = nil) -> URLSessionConfiguration {
+    let config = URLSessionConfiguration.ephemeral
+    // Eyre names the guest cookie urbauth-~ship, the same name as the session cookie.
+    // A cookie jar would keep that guest value and replace the login.
+    config.httpCookieStorage = nil
+    config.httpShouldSetCookies = false
+    config.httpCookieAcceptPolicy = .never
+    config.requestCachePolicy = .reloadIgnoringLocalCacheData
+    if let timeout {
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout
+    }
+    return config
+}
+
+private final class RefuseRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
 struct HTTPResult: Sendable {
     var status: Int
     var headers: [String: String]
@@ -16,26 +43,20 @@ struct HTTPResult: Sendable {
 final class EyreTransport: Sendable {
     let session: URLSession
     let cleanup: URLSession
+    let manifestSession: URLSession
     let shipURL: URL
     let sessions = SSESessions()
+    private let redirectDelegate = RefuseRedirects()
 
     init(shipURL: URL) {
-        let config = URLSessionConfiguration.ephemeral
-        // Eyre names the guest cookie urbauth-~ship, the same name as the session cookie.
-        // A cookie jar would keep that guest value and replace the login.
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        session = URLSession(configuration: config)
-        let cleanupConfig = URLSessionConfiguration.ephemeral
-        cleanupConfig.httpCookieStorage = nil
-        cleanupConfig.httpShouldSetCookies = false
-        cleanupConfig.httpCookieAcceptPolicy = .never
-        cleanupConfig.requestCachePolicy = .reloadIgnoringLocalCacheData
-        cleanupConfig.timeoutIntervalForRequest = 30
-        cleanupConfig.timeoutIntervalForResource = 30
-        cleanup = URLSession(configuration: cleanupConfig)
+        session = URLSession(configuration: cookieFreeConfiguration())
+        cleanup = URLSession(configuration: cookieFreeConfiguration(timeout: 30))
+        // A cookieless glob probe is a 307 to login. Following it would hide that status.
+        manifestSession = URLSession(
+            configuration: cookieFreeConfiguration(),
+            delegate: redirectDelegate,
+            delegateQueue: nil
+        )
         self.shipURL = shipURL
     }
 
@@ -46,7 +67,8 @@ final class EyreTransport: Sendable {
         body: Data?,
         contentType: String?,
         extra: [String: String] = [:],
-        session override: URLSession? = nil
+        session override: URLSession? = nil,
+        redirects: Bool = true
     ) async throws -> HTTPResult {
         let request = try makeRequest(
             path: path,
@@ -56,10 +78,11 @@ final class EyreTransport: Sendable {
             contentType: contentType,
             extra: extra
         )
+        let client = redirects ? (override ?? session) : manifestSession
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await (override ?? session).data(for: request)
+            (data, response) = try await client.data(for: request)
         } catch {
             throw AeroError.http(status: 0, body: "")
         }

@@ -33,7 +33,7 @@ final class FakeEyre: @unchecked Sendable {
     private var scryForbiddenRemaining = 0
     private var scryStatuses: [Int] = []
     private var files: [String: FakeResponse] = [:]
-    private var fileUnauthorizedRemaining = 0
+    private var fileFailureStatuses: [Int] = []
     private var extraSetCookie: String?
     private var holdPokeAck = false
     private var holdWatchAck = false
@@ -131,19 +131,28 @@ final class FakeEyre: @unchecked Sendable {
         lock.unlock()
     }
 
-    func setFile(_ path: String, status: Int = 200, contentType: String? = nil, body: String) {
+    func setFile(
+        _ path: String,
+        status: Int = 200,
+        contentType: String? = nil,
+        location: String? = nil,
+        body: String
+    ) {
         lock.lock()
         var headers: [(String, String)] = []
         if let contentType {
             headers.append(("Content-Type", contentType))
         }
+        if let location {
+            headers.append(("Location", location))
+        }
         files[path] = FakeResponse(status: status, headers: headers, body: body)
         lock.unlock()
     }
 
-    func failNextFiles(_ count: Int) {
+    func failNextFiles(_ count: Int, status: Int = 401) {
         lock.lock()
-        fileUnauthorizedRemaining = count
+        fileFailureStatuses.append(contentsOf: Array(repeating: status, count: count))
         lock.unlock()
     }
 
@@ -496,9 +505,9 @@ final class FakeEyre: @unchecked Sendable {
             return .http(FakeResponse(status: 200, headers: [], body: #"{"ran":true}"#))
         }
         if request.method == "GET", let file = files[request.path] {
-            if fileUnauthorizedRemaining > 0 {
-                fileUnauthorizedRemaining -= 1
-                return .http(FakeResponse(status: 401, headers: [], body: "no"))
+            if !fileFailureStatuses.isEmpty {
+                let status = fileFailureStatuses.removeFirst()
+                return .http(FakeResponse(status: status, headers: [], body: "no"))
             }
             return .http(file)
         }
