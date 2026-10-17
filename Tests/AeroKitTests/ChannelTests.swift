@@ -117,6 +117,77 @@ import Testing
     _ = first
 }
 
+@Test func cancellingAPokeAndASubscribeStopsTheWait() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(
+        shipURL: fake.url,
+        ackTimeout: .seconds(2),
+        reconnectBaseMS: 30,
+        ackEvery: 100
+    )
+    try await session.login(code: "lidlut-tabwed-pillex-ridrup")
+    fake.holdPokeAck = true
+    let poke = Task { try await session.poke(app: "hood", mark: "helm-hi", json: .string("hi")) }
+    try await waitFor { fake.requests().contains { $0.body.contains("\"action\":\"poke\"") } }
+    poke.cancel()
+    await #expect(throws: CancellationError.self) { try await poke.value }
+
+    fake.holdWatchAck = true
+    let watch = Task { try await session.subscribe(app: "docket", path: try ShipPath("/charges")) }
+    try await waitFor { subscribeCount(fake) >= 1 }
+    watch.cancel()
+    await #expect(throws: CancellationError.self) { try await watch.value }
+}
+
+@Test func unsubscribeFailureStaysRetryable() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    fake.failNextChannelPuts([500])
+    await #expect(throws: AeroError.http(status: 500, body: "no")) {
+        try await session.unsubscribe(subscription)
+    }
+    #expect(fake.subscriptionIDs() == [1])
+    try await session.unsubscribe(subscription)
+    try await waitFor { fake.subscriptionIDs().isEmpty }
+}
+
+@Test func malformedEventFailsTheStreamAndIsStillAcked() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 0)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    fake.pushRaw(#"{"id":1}"#)
+    let watching = Task { () -> Error? in
+        do {
+            for try await _ in subscription.events {}
+            return nil
+        } catch {
+            return error
+        }
+    }
+    try await Task.sleep(for: .milliseconds(400))
+    watching.cancel()
+    let error = await watching.value
+    #expect(error as? AeroError == .malformedEvent("response"))
+    #expect(ackBodies(fake).contains { $0.contains("\"event-id\":") })
+}
+
+@Test func closeWaitsForThePokeThatWouldRecreateTheChannel() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    fake.holdNextPuts(1)
+    let poke = Task { try await session.poke(app: "hood", mark: "helm-hi", json: .string("late")) }
+    try await waitFor { fake.requests().contains { $0.body.contains("\"action\":\"poke\"") } }
+    let closed = Task { await session.close() }
+    try await Task.sleep(for: .milliseconds(100))
+    fake.releaseHeldPuts()
+    await closed.value
+    _ = await poke.result
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(fake.liveChannelCount() == 0)
+}
+
 @Test func shipRemembersAcksUnsubscribesAndReaps() async throws {
     let (fake, session) = try await loggedIn(ackEvery: 20)
     defer { fake.stop() }

@@ -206,6 +206,14 @@ final class FakeEyre: @unchecked Sendable {
         lock.broadcast()
     }
 
+    func pushRaw(_ body: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let uid = liveUID() else { return }
+        enqueue(uid, body)
+        lock.broadcast()
+    }
+
     func pushKick() {
         lock.lock()
         defer { lock.unlock() }

@@ -64,6 +64,10 @@ import Testing
 @Test func jsonStringEscapes() throws {
     let value = try JSONValue.parse(Data(#""a\"b\n\u0041""#.utf8))
     #expect(value == .string("a\"b\nA"))
+    let grin = try JSONValue.parse(Data(#""\uD83D\uDE00""#.utf8))
+    #expect(grin == .string("\u{1F600}"))
+    #expect(throws: AeroError.self) { try JSONValue.parse(Data(#""\uD83D""#.utf8)) }
+    #expect(throws: AeroError.self) { try JSONValue.parse(Data("9223372036854775808".utf8)) }
 }
 
 @Test func channelEventsFromWireJSON() throws {
