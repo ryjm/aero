@@ -20,7 +20,10 @@ struct DocketCharges: Equatable, Sendable {
     var desks: [Desk]
 
     init(_ json: JSONValue) throws {
-        guard case let .object(fields) = json, !fields.isEmpty else {
+        guard case let .object(outer) = json, let inner = outer["initial"] else {
+            throw ChargesParseError("initial")
+        }
+        guard case let .object(fields) = inner, !fields.isEmpty else {
             throw ChargesParseError("charges")
         }
         var desks: [Desk] = []
@@ -86,7 +89,7 @@ private let liveShipConfigured: Bool = {
 
 @Test func chargesDecodeToDesks() throws {
     let json = try JSONValue.parse(Data(#"""
-    {"garden":{"chad":{"glob":"0v1"},"glob":null},"base":{"chad":{"install":null},"glob":null}}
+    {"initial":{"garden":{"chad":{"glob":"0v1"},"glob":null},"base":{"chad":{"install":null},"glob":null}}}
     """#.utf8))
     let charges = try DocketCharges(json)
     #expect(charges.desks == [
@@ -97,7 +100,15 @@ private let liveShipConfigured: Bool = {
 
 @Test func chargesRejectAnEmptyMap() {
     #expect(throws: ChargesParseError("charges")) {
-        try DocketCharges(.object([:]))
+        try DocketCharges(.object(["initial": .object([:])]))
+    }
+}
+
+@Test func chargesRejectAnUnwrappedMap() {
+    #expect(throws: ChargesParseError("initial")) {
+        try DocketCharges(.object([
+            "base": .object(["chad": .object(["install": .null])]),
+        ]))
     }
 }
 
