@@ -32,6 +32,8 @@ final class FakeEyre: @unchecked Sendable {
     private var scryBody = #"{"initial":{}}"#
     private var scryForbiddenRemaining = 0
     private var scryStatuses: [Int] = []
+    private var files: [String: FakeResponse] = [:]
+    private var fileFailureStatuses: [Int] = []
     private var extraSetCookie: String?
     private var holdPokeAck = false
     private var holdWatchAck = false
@@ -126,6 +128,31 @@ final class FakeEyre: @unchecked Sendable {
     func setScryForbiddenRemaining(_ value: Int) {
         lock.lock()
         scryForbiddenRemaining = value
+        lock.unlock()
+    }
+
+    func setFile(
+        _ path: String,
+        status: Int = 200,
+        contentType: String? = nil,
+        location: String? = nil,
+        body: String
+    ) {
+        lock.lock()
+        var headers: [(String, String)] = []
+        if let contentType {
+            headers.append(("Content-Type", contentType))
+        }
+        if let location {
+            headers.append(("Location", location))
+        }
+        files[path] = FakeResponse(status: status, headers: headers, body: body)
+        lock.unlock()
+    }
+
+    func failNextFiles(_ count: Int, status: Int = 401) {
+        lock.lock()
+        fileFailureStatuses.append(contentsOf: Array(repeating: status, count: count))
         lock.unlock()
     }
 
@@ -476,6 +503,13 @@ final class FakeEyre: @unchecked Sendable {
         }
         if request.method == "POST", request.path.hasPrefix("/spider/") {
             return .http(FakeResponse(status: 200, headers: [], body: #"{"ran":true}"#))
+        }
+        if request.method == "GET", let file = files[request.path] {
+            if !fileFailureStatuses.isEmpty {
+                let status = fileFailureStatuses.removeFirst()
+                return .http(FakeResponse(status: status, headers: [], body: "no"))
+            }
+            return .http(file)
         }
         return .http(FakeResponse(status: 404, headers: [], body: "missing"))
     }
