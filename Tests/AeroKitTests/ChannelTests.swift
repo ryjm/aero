@@ -36,7 +36,7 @@ import Testing
     defer { fake.stop() }
     let session = AeroSession(
         shipURL: fake.url,
-        pokeAckTimeout: .milliseconds(200),
+        ackTimeout: .milliseconds(200),
         reconnectBaseMS: 30,
         ackEvery: 20
     )
@@ -44,6 +44,22 @@ import Testing
     fake.holdPokeAck = true
     await #expect(throws: AeroError.pokeTimedOut) {
         try await session.poke(app: "hood", mark: "helm-hi", json: .string("hi"))
+    }
+}
+
+@Test func subscribeAckTimeoutFailsTheWatch() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(
+        shipURL: fake.url,
+        ackTimeout: .milliseconds(200),
+        reconnectBaseMS: 30,
+        ackEvery: 20
+    )
+    try await session.login(code: "lidlut-tabwed-pillex-ridrup")
+    fake.holdWatchAck = true
+    await #expect(throws: AeroError.subscribeTimedOut) {
+        try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
     }
 }
 
@@ -165,7 +181,7 @@ private func loggedIn(ackEvery: Int = 20) async throws -> (FakeEyre, AeroSession
     let fake = FakeEyre()
     let session = AeroSession(
         shipURL: fake.url,
-        pokeAckTimeout: .seconds(2),
+        ackTimeout: .seconds(2),
         reconnectBaseMS: 30,
         ackEvery: ackEvery
     )

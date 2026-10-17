@@ -10,7 +10,7 @@ public struct Subscription: Sendable {
 
 public actor AeroSession {
     private let transport: EyreTransport
-    private let pokeAckTimeout: Duration
+    private let ackTimeout: Duration
     private let reconnectBaseMS: Int
     private let ackEvery: Int
     private var phase: Phase = .signedOut
@@ -23,12 +23,12 @@ public actor AeroSession {
     private var activeStream: SSEConnection?
 
     public init(shipURL: URL) {
-        self.init(shipURL: shipURL, pokeAckTimeout: .seconds(30), reconnectBaseMS: 750, ackEvery: 20)
+        self.init(shipURL: shipURL, ackTimeout: .seconds(30), reconnectBaseMS: 750, ackEvery: 20)
     }
 
-    init(shipURL: URL, pokeAckTimeout: Duration, reconnectBaseMS: Int, ackEvery: Int) {
+    init(shipURL: URL, ackTimeout: Duration, reconnectBaseMS: Int, ackEvery: Int) {
         transport = EyreTransport(shipURL: shipURL)
-        self.pokeAckTimeout = pokeAckTimeout
+        self.ackTimeout = ackTimeout
         self.reconnectBaseMS = reconnectBaseMS
         self.ackEvery = ackEvery
     }
@@ -76,7 +76,7 @@ public actor AeroSession {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             self.lanes.pokes[id] = continuation
             let timeout = Task {
-                try? await Task.sleep(for: self.pokeAckTimeout)
+                try? await Task.sleep(for: self.ackTimeout)
                 self.timeoutPoke(id)
             }
             self.lanes.timeouts[id] = timeout
@@ -106,6 +106,11 @@ public actor AeroSession {
         lanes.tokens[token] = id
         try await withCheckedThrowingContinuation { (wait: CheckedContinuation<Void, Error>) in
             self.lanes.watches[id] = wait
+            let timeout = Task {
+                try? await Task.sleep(for: self.ackTimeout)
+                self.timeoutWatch(id)
+            }
+            self.lanes.timeouts[id] = timeout
             Task { await self.dispatchSubscribe(id: id, app: app, path: path.wire, ship: target) }
         }
         return Subscription(events: stream, token: token)
@@ -260,6 +265,8 @@ public actor AeroSession {
     }
 
     private func abandonWatch(_ id: Int, _ error: Error) {
+        lanes.timeouts[id]?.cancel()
+        lanes.timeouts[id] = nil
         let sub = lanes.open.removeValue(forKey: id)
         if let token = sub?.token { lanes.tokens[token] = nil }
         sub?.stream.finish(throwing: error)
@@ -427,6 +434,8 @@ public actor AeroSession {
 
     private func finishWatch(_ id: Int, result: ChannelEvent.Ack) {
         guard let continuation = lanes.watches.removeValue(forKey: id) else { return }
+        lanes.timeouts[id]?.cancel()
+        lanes.timeouts[id] = nil
         switch result {
         case .ok:
             continuation.resume()
@@ -442,6 +451,13 @@ public actor AeroSession {
         guard let continuation = lanes.pokes.removeValue(forKey: id) else { return }
         lanes.timeouts[id] = nil
         continuation.resume(throwing: AeroError.pokeTimedOut)
+    }
+
+    private func timeoutWatch(_ id: Int) {
+        guard let wait = lanes.watches.removeValue(forKey: id) else { return }
+        lanes.timeouts[id] = nil
+        wait.resume(throwing: AeroError.subscribeTimedOut)
+        lanes.open[id]?.stream.finish(throwing: AeroError.subscribeTimedOut)
     }
 
     private func putAck(uid: String, eventID: Int, previous: Int) async {
@@ -496,6 +512,9 @@ public actor AeroSession {
             lanes.timeouts[id]?.cancel()
             continuation.resume(throwing: AeroError.channelReset)
         }
+        for (_, timeout) in lanes.timeouts {
+            timeout.cancel()
+        }
         lanes.pokes.removeAll()
         lanes.timeouts.removeAll()
         lanes.watches.removeAll()
@@ -514,6 +533,11 @@ public actor AeroSession {
             lanes.tokens[sub.token] = id
             if let wait = pending[oldID] {
                 lanes.watches[id] = wait
+                let timeout = Task {
+                    try? await Task.sleep(for: self.ackTimeout)
+                    self.timeoutWatch(id)
+                }
+                lanes.timeouts[id] = timeout
             }
             let action: JSONValue = .object([
                 "id": .int(Int64(id)),
