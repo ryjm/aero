@@ -670,9 +670,10 @@ import Testing
 @Test func deleteRetriesAServerFailure() async throws {
     let (fake, session) = try await loggedIn(ackEvery: 100)
     defer { fake.stop() }
-    _ = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     fake.failNextChannelPuts([500])
     try await session.close()
+    _ = subscription
     let deletes = fake.requests().filter { $0.body.contains("\"delete\"") }
     #expect(deletes.count == 2)
     #expect(fake.liveChannelCount() == 0)
