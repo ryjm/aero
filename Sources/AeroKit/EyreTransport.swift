@@ -110,11 +110,37 @@ enum SSESignal: Sendable {
     case done
 }
 
+final class SSESessions: @unchecked Sendable {
+    static let shared = SSESessions()
+    private let lock = NSLock()
+    private var count = 0
+
+    var open: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+
+    func opened() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+
+    func closed() {
+        lock.lock()
+        count -= 1
+        lock.unlock()
+    }
+}
+
 final class SSEConnection: @unchecked Sendable {
     let signals: AsyncStream<SSESignal>
     private let task: URLSessionDataTask
     private let owned: URLSession
     private let delegate: SSEDelegate
+    private let retireLock = NSLock()
+    private var retired = false
 
     init(session: URLSession, request: URLRequest) {
         let (stream, continuation) = AsyncStream<SSESignal>.makeStream()
@@ -126,12 +152,24 @@ final class SSEConnection: @unchecked Sendable {
         self.owned = owned
         let task = owned.dataTask(with: request)
         self.task = task
+        SSESessions.shared.opened()
         task.resume()
     }
 
     func cancel() {
         task.cancel()
+        retire()
         owned.invalidateAndCancel()
+    }
+
+    func retire() {
+        retireLock.lock()
+        let already = retired
+        retired = true
+        retireLock.unlock()
+        guard !already else { return }
+        SSESessions.shared.closed()
+        owned.finishTasksAndInvalidate()
     }
 }
 

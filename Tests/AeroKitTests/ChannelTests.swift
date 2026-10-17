@@ -15,6 +15,21 @@ import Testing
     #expect(got.path == "/~/scry/groups/~/negotiate/status/json.json")
 }
 
+@Test func eventStreamReleasesItsSessionAfterTheShipDropsIt() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let before = SSESessions.shared.open
+    _ = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    #expect(SSESessions.shared.open == before + 1)
+    for _ in 0..<3 {
+        let gets = channelGets(fake)
+        fake.dropStreams()
+        try await waitFor { channelGets(fake) > gets }
+    }
+    try await waitFor(timeout: .milliseconds(500)) { SSESessions.shared.open <= before + 1 }
+    #expect(SSESessions.shared.open == before + 1)
+}
+
 @Test func reapedWatchDoesNotTimeOutTheReplacement() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }
@@ -246,6 +261,10 @@ private func ackBodies(_ fake: FakeEyre) -> [String] {
 
 private func subscribeCount(_ fake: FakeEyre) -> Int {
     fake.requests().filter { $0.body.contains("\"subscribe\"") }.count
+}
+
+private func channelGets(_ fake: FakeEyre) -> Int {
+    fake.requests().filter { $0.method == "GET" && $0.path.hasPrefix("/~/channel/") }.count
 }
 
 private func channelUID<S: Sequence>(_ requests: S) -> String? where S.Element == RecordedRequest {
