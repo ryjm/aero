@@ -52,7 +52,7 @@ public struct NativeManifest: Equatable, Sendable {
 
     private static func isHTML(_ contentType: String?) -> Bool {
         guard let contentType else { return false }
-        let media = contentType.split(separator: ";", maxSplits: 1)[0]
+        let media = contentType.split(separator: ";", maxSplits: 1).first ?? ""
         return media.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "text/html"
     }
 }

@@ -19,6 +19,13 @@ private struct StubModule: NativeModule {
     #expect(NativeManifest.interpret(contentType: "application/json", body: Data(#"{"module":"seer","minVersion":"1.0"}"#.utf8)) == nil)
 }
 
+@Test func manifestAcceptsAnEmptyContentType() throws {
+    let body = Data(#"{"module":"seer","minVersion":"1.0.0"}"#.utf8)
+    let seer = try ModuleID("seer")
+    #expect(NativeManifest.interpret(contentType: "", body: body)?.module == seer)
+    #expect(NativeManifest.interpret(contentType: ";", body: body)?.module == seer)
+}
+
 @Test func manifestReadsModuleAndMinimumVersion() throws {
     let body = Data(#"{"module":"seer","minVersion":"1.0.0","note":"later"}"#.utf8)
     let manifest = NativeManifest.interpret(contentType: "application/json; charset=utf-8", body: body)
@@ -46,6 +53,45 @@ private struct StubModule: NativeModule {
     #expect(moduleID(registry.resolve(charge: site, manifest: try manifest("seer", "1.1.9"))) == "seer")
     let installing = try servedGlob(desk: "groups", base: "groups", chad: #"{"install":null}"#)
     #expect(isWeb(registry.resolve(charge: installing, manifest: hint)))
+}
+
+@Test func registryComparesEachVersionComponent() throws {
+    let site = try servedSite(desk: "seer", path: "/apps/seer")
+    let newerMajor = try NativeRegistry([
+        StubModule(id: try ModuleID("seer"), version: try ModuleVersion("2.0.0")),
+    ])
+    #expect(moduleID(newerMajor.resolve(charge: site, manifest: try manifest("seer", "1.99.99"))) == "seer")
+    let patchBehind = try NativeRegistry([
+        StubModule(id: try ModuleID("seer"), version: try ModuleVersion("1.2.0")),
+    ])
+    #expect(isWeb(patchBehind.resolve(charge: site, manifest: try manifest("seer", "1.2.1"))))
+    let higherMinor = try NativeRegistry([
+        StubModule(id: try ModuleID("seer"), version: try ModuleVersion("1.10.0")),
+    ])
+    #expect(moduleID(higherMinor.resolve(charge: site, manifest: try manifest("seer", "1.9.0"))) == "seer")
+}
+
+@Test func moduleVersionRejectsUnsafeText() {
+    #expect(throws: NativeModuleError.invalidVersion("01.0.0")) {
+        try ModuleVersion("01.0.0")
+    }
+    #expect(throws: NativeModuleError.invalidVersion("1.-1.0")) {
+        try ModuleVersion("1.-1.0")
+    }
+    #expect(throws: NativeModuleError.invalidVersion("9223372036854775808.0.0")) {
+        try ModuleVersion("9223372036854775808.0.0")
+    }
+    #expect(throws: NativeModuleError.invalidVersion("1.0.0-beta")) {
+        try ModuleVersion("1.0.0-beta")
+    }
+    let overflow = Data(#"{"module":"seer","minVersion":"9223372036854775808.0.0"}"#.utf8)
+    #expect(NativeManifest.interpret(contentType: "application/json", body: overflow) == nil)
+    let zeros = Data(#"{"module":"seer","minVersion":"01.0.0"}"#.utf8)
+    #expect(NativeManifest.interpret(contentType: "application/json", body: zeros) == nil)
+    let negative = Data(#"{"module":"seer","minVersion":"1.-1.0"}"#.utf8)
+    #expect(NativeManifest.interpret(contentType: "application/json", body: negative) == nil)
+    let beta = Data(#"{"module":"seer","minVersion":"1.0.0-beta"}"#.utf8)
+    #expect(NativeManifest.interpret(contentType: "application/json", body: beta) == nil)
 }
 
 @Test func registryRejectsADuplicateModule() throws {
