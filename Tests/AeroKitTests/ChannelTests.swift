@@ -1,0 +1,204 @@
+import Foundation
+import Testing
+@testable import AeroKit
+
+@Test func pokeBeforeLoginSendsNothing() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(shipURL: fake.url)
+    await #expect(throws: AeroError.notAuthenticated) {
+        try await session.poke(app: "hood", mark: "helm-hi", json: .string("hi"))
+    }
+    #expect(fake.requests().isEmpty)
+}
+
+@Test func pokeAckResolvesAndNamesTheShip() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    try await session.poke(app: "hood", mark: "helm-hi", json: .string("hi"))
+    let put = try #require(fake.requests().last { $0.method == "PUT" })
+    #expect(put.body.contains("\"ship\":\"sampel-palnet\""))
+    #expect(put.body.contains("\"action\":\"poke\""))
+    #expect(put.headers["cookie"] == "urbauth-~sampel-palnet=0vsession.1")
+}
+
+@Test func pokeErrorRejects() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.nextPokeError = "nope"
+    await #expect(throws: AeroError.pokeRejected("nope")) {
+        try await session.poke(app: "hood", mark: "helm-hi", json: .string("hi"))
+    }
+}
+
+@Test func pokeAckTimeoutFailsThePoke() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(
+        shipURL: fake.url,
+        pokeAckTimeout: .milliseconds(200),
+        reconnectBaseMS: 30,
+        ackEvery: 20
+    )
+    try await session.login(code: "lidlut-tabwed-pillex-ridrup")
+    fake.holdPokeAck = true
+    await #expect(throws: AeroError.pokeTimedOut) {
+        try await session.poke(app: "hood", mark: "helm-hi", json: .string("hi"))
+    }
+}
+
+@Test func subscribeYieldsFactThenKickEndsTheStream() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 20)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    fake.pushFact(.object(["n": .int(1)]))
+    var iterator = subscription.events.makeAsyncIterator()
+    let fact = try await iterator.next()
+    #expect(fact == .fact(id: 1, json: .object(["n": .int(1)]), mark: nil))
+    fake.pushKick()
+    let kick = try await iterator.next()
+    #expect(kick == .kick(id: 1))
+    let done = try await iterator.next()
+    #expect(done == nil)
+}
+
+@Test func ackFiresOnceWhenTheGapPassesTwenty() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 20)
+    defer { fake.stop() }
+    _ = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    for number in 1...19 {
+        fake.pushFact(.int(Int64(number)))
+    }
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(ackBodies(fake).isEmpty)
+    fake.pushFact(.int(20))
+    try await waitFor { !ackBodies(fake).isEmpty }
+    #expect(ackBodies(fake) == [#"[{"action":"ack","event-id":20}]"#])
+}
+
+@Test func reconnectDropsAnEventItAlreadyApplied() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    fake.pushFact(.string("a"))
+    var iterator = subscription.events.makeAsyncIterator()
+    let first = try await iterator.next()
+    #expect(first == .fact(id: 1, json: .string("a"), mark: nil))
+    fake.resendPrevious = true
+    fake.dropStreams()
+    try await waitFor {
+        fake.requests().contains { $0.headers["last-event-id"] == "1" }
+    }
+    fake.pushFact(.string("b"))
+    let second = try await iterator.next()
+    #expect(second == .fact(id: 1, json: .string("b"), mark: nil))
+}
+
+@Test func reapedChannelOpensANewOneWithoutLoggingIn() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    let firstUID = try #require(channelUID(fake.requests()))
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { subscribeCount(fake) >= 2 }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
+    let secondUID = try #require(channelUID(fake.requests().filter { $0.method == "PUT" }.suffix(1)))
+    #expect(secondUID != firstUID)
+    fake.pushFact(.string("later"))
+    var iterator = subscription.events.makeAsyncIterator()
+    let fact = try await iterator.next()
+    #expect(fact == .fact(id: 1, json: .string("later"), mark: nil))
+}
+
+@Test func forbiddenChannelLogsInOnceAndResubscribes() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    fake.failNextChannelGets([403])
+    fake.dropStreams()
+    try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
+    try await waitFor { subscribeCount(fake) >= 2 }
+    fake.pushFact(.string("again"))
+    var iterator = subscription.events.makeAsyncIterator()
+    let fact = try await iterator.next()
+    #expect(fact == .fact(id: 1, json: .string("again"), mark: nil))
+    let puts = fake.requests().filter { $0.method == "PUT" && $0.body.contains("subscribe") }
+    #expect(puts.count >= 2)
+    #expect(puts.last?.headers["cookie"] == "urbauth-~sampel-palnet=0vsession.2")
+}
+
+@Test func secondForbiddenChannelStops() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    fake.failNextChannelGets([403, 403])
+    fake.dropStreams()
+    await #expect(throws: AeroError.forbidden) {
+        for try await _ in subscription.events {}
+    }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+}
+
+@Test func unsubscribeTellsTheShip() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    try await session.unsubscribe(subscription)
+    try await waitFor { fake.requests().contains { $0.body.contains("unsubscribe") } }
+    let body = try #require(fake.requests().last { $0.body.contains("unsubscribe") }?.body)
+    #expect(body.contains("\"subscription\":1"))
+}
+
+@Test func closeDeletesTheChannelOnce() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    _ = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    await session.close()
+    await session.close()
+    let deletes = fake.requests().filter { $0.body.contains("\"delete\"") }
+    #expect(deletes.count == 1)
+    #expect(deletes[0].method == "PUT")
+}
+
+private func loggedIn(ackEvery: Int = 20) async throws -> (FakeEyre, AeroSession) {
+    let fake = FakeEyre()
+    let session = AeroSession(
+        shipURL: fake.url,
+        pokeAckTimeout: .seconds(2),
+        reconnectBaseMS: 30,
+        ackEvery: ackEvery
+    )
+    try await session.login(code: "lidlut-tabwed-pillex-ridrup")
+    return (fake, session)
+}
+
+private func ackBodies(_ fake: FakeEyre) -> [String] {
+    fake.requests().filter { $0.body.contains("\"ack\"") }.map(\.body)
+}
+
+private func subscribeCount(_ fake: FakeEyre) -> Int {
+    fake.requests().filter { $0.body.contains("\"subscribe\"") }.count
+}
+
+private func channelUID<S: Sequence>(_ requests: S) -> String? where S.Element == RecordedRequest {
+    requests.compactMap { request -> String? in
+        guard request.method == "PUT", request.path.hasPrefix("/~/channel/") else { return nil }
+        return String(request.path.dropFirst("/~/channel/".count))
+    }.last
+}
+
+private func waitFor(
+    timeout: Duration = .seconds(2),
+    _ predicate: () -> Bool
+) async throws {
+    let clock = ContinuousClock()
+    let start = clock.now
+    while !predicate() {
+        if clock.now - start > timeout {
+            Issue.record("timed out")
+            return
+        }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+}
