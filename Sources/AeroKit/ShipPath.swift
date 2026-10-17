@@ -27,7 +27,12 @@ public struct ShipPath: Hashable, Sendable {
     private static func isKnot(_ knot: String) -> Bool {
         guard !knot.isEmpty else { return false }
         return knot.unicodeScalars.allSatisfy { scalar in
-            ("a"..."z").contains(scalar) || ("0"..."9").contains(scalar) || scalar == "-"
+            ("a"..."z").contains(scalar)
+                || ("0"..."9").contains(scalar)
+                || scalar == "-"
+                || scalar == "."
+                || scalar == "_"
+                || scalar == "~"
         }
     }
 }
