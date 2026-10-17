@@ -76,11 +76,7 @@ public actor AeroSession {
         let target = try targetShip(ship)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             self.lanes.pokes[id] = continuation
-            let timeout = Task {
-                try? await Task.sleep(for: self.ackTimeout)
-                self.timeoutPoke(id)
-            }
-            self.lanes.timeouts[id] = timeout
+            self.armPoke(id)
             Task {
                 await self.dispatchPoke(id: id, app: app, mark: mark, json: json, ship: target)
             }
@@ -107,11 +103,9 @@ public actor AeroSession {
         lanes.tokens[token] = id
         let watchAck = try await withCheckedThrowingContinuation { (wait: CheckedContinuation<ChannelEvent, Error>) in
             self.lanes.watches[id] = wait
-            let timeout = Task {
-                try? await Task.sleep(for: self.ackTimeout)
-                self.timeoutWatch(id)
-            }
-            self.lanes.timeouts[id] = timeout
+            let deadline = ContinuousClock.now + self.ackTimeout
+            self.lanes.deadlines[id] = deadline
+            self.armWatch(id, deadline: deadline)
             Task { await self.dispatchSubscribe(id: id, app: app, path: path.wire, ship: target) }
         }
         return Subscription(events: stream, watchAck: watchAck, token: token)
@@ -311,20 +305,31 @@ public actor AeroSession {
 
     private func streamLoop(uid: String, generation: Int) async {
         var attempt = 0
+        defer {
+            if self.generation == generation {
+                sseTask = nil
+            }
+        }
         while self.generation == generation {
             let end = await readOnce(uid: uid, generation: generation)
             if self.generation != generation { return }
             switch end {
             case let .dropped(received):
                 attempt = received ? 1 : attempt + 1
-                try? await Task.sleep(for: backoff(attempt))
             case let .status(code) where code == 404 || code == 500:
                 _ = await recover(forbidden: false)
                 return
             case let .status(code) where code == 403:
                 _ = await recover(forbidden: true)
                 return
-            default:
+            case .cancelled:
+                return
+            case .status:
+                attempt += 1
+            }
+            do {
+                try await Task.sleep(for: backoff(attempt))
+            } catch {
                 return
             }
         }
@@ -448,15 +453,47 @@ public actor AeroSession {
         }
     }
 
-    private func timeoutPoke(_ id: Int) {
+    private func armPoke(_ id: Int) {
+        let generation = self.generation
+        let limit = ackTimeout
+        lanes.timeouts[id] = Task {
+            do {
+                try await Task.sleep(for: limit)
+            } catch {
+                return
+            }
+            await self.timeoutPoke(generation: generation, id: id)
+        }
+    }
+
+    private func armWatch(_ id: Int, deadline: ContinuousClock.Instant) {
+        let generation = self.generation
+        let remaining = deadline - ContinuousClock.now
+        lanes.timeouts[id] = Task {
+            if remaining > .zero {
+                do {
+                    try await Task.sleep(for: remaining)
+                } catch {
+                    return
+                }
+            }
+            await self.timeoutWatch(generation: generation, id: id)
+        }
+    }
+
+    private func timeoutPoke(generation: Int, id: Int) {
+        guard self.generation == generation else { return }
         guard let continuation = lanes.pokes.removeValue(forKey: id) else { return }
         lanes.timeouts[id] = nil
+        lanes.deadlines[id] = nil
         continuation.resume(throwing: AeroError.pokeTimedOut)
     }
 
-    private func timeoutWatch(_ id: Int) {
+    private func timeoutWatch(generation: Int, id: Int) {
+        guard self.generation == generation else { return }
         guard let wait = lanes.watches.removeValue(forKey: id) else { return }
         lanes.timeouts[id] = nil
+        lanes.deadlines[id] = nil
         wait.resume(throwing: AeroError.subscribeTimedOut)
         lanes.open[id]?.stream.finish(throwing: AeroError.subscribeTimedOut)
     }
@@ -509,6 +546,7 @@ public actor AeroSession {
         }
         let previous = lanes.open
         let pending = lanes.watches
+        let deadlines = lanes.deadlines
         for (id, continuation) in lanes.pokes {
             lanes.timeouts[id]?.cancel()
             continuation.resume(throwing: AeroError.channelReset)
@@ -518,6 +556,7 @@ public actor AeroSession {
         }
         lanes.pokes.removeAll()
         lanes.timeouts.removeAll()
+        lanes.deadlines.removeAll()
         lanes.watches.removeAll()
         lanes.open.removeAll()
         lanes.tokens.removeAll()
@@ -534,11 +573,9 @@ public actor AeroSession {
             lanes.tokens[sub.token] = id
             if let wait = pending[oldID] {
                 lanes.watches[id] = wait
-                let timeout = Task {
-                    try? await Task.sleep(for: self.ackTimeout)
-                    self.timeoutWatch(id)
-                }
-                lanes.timeouts[id] = timeout
+                let deadline = deadlines[oldID] ?? (ContinuousClock.now + ackTimeout)
+                lanes.deadlines[id] = deadline
+                armWatch(id, deadline: deadline)
             }
             let action: JSONValue = .object([
                 "id": .int(Int64(id)),
@@ -570,12 +607,15 @@ public actor AeroSession {
     }
 
     private func failLanes(_ error: Error) {
-        for (id, continuation) in lanes.pokes {
-            lanes.timeouts[id]?.cancel()
+        for timeout in lanes.timeouts.values {
+            timeout.cancel()
+        }
+        lanes.timeouts.removeAll()
+        lanes.deadlines.removeAll()
+        for (_, continuation) in lanes.pokes {
             continuation.resume(throwing: error)
         }
         lanes.pokes.removeAll()
-        lanes.timeouts.removeAll()
         for (_, continuation) in lanes.watches {
             continuation.resume(throwing: error)
         }
@@ -659,6 +699,7 @@ private final class LaneBook {
     var timeouts: [Int: Task<Void, Never>] = [:]
     var open: [Int: OpenSub] = [:]
     var tokens: [UUID: Int] = [:]
+    var deadlines: [Int: ContinuousClock.Instant] = [:]
 }
 
 private enum StreamEnd {
