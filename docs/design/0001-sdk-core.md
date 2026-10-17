@@ -77,6 +77,6 @@ A `URLSession` cookie jar was rejected. It would store the guest cookie under th
 - A later version may also ack after a quiet stretch. This version does not.
 - The live ship test is skipped unless `AERO_SHIP_URL` and `AERO_SHIP_CODE` are set. This change does not run it against a ship.
 
-## Next implementation step
+## Status
 
-Add `Ship`, `ShipPath`, `JSONValue`, `ChannelEvent`, and `AeroError`, and test which strings they accept.
+The package follows this shape. `swift test` covers login, scry, threads, and the channel against a fake ship. The live test runs only when `AERO_SHIP_URL` and `AERO_SHIP_CODE` are set.
