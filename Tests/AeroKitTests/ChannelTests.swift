@@ -2,6 +2,19 @@ import Foundation
 import Testing
 @testable import AeroKit
 
+@Test func subscribeSendsAShipKnotAndADottedKnot() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    let path = try ShipPath("/groups/~zod/1.2.3")
+    _ = try await session.subscribe(app: "groups", path: path)
+    let put = try #require(fake.requests().last { $0.body.contains("subscribe") })
+    #expect(put.body.contains("\"path\":\"/groups/~zod/1.2.3\""))
+    let scry = try ShipPath("/~/negotiate/status/json")
+    _ = try await session.scry(app: "groups", path: scry)
+    let got = try #require(fake.requests().last { $0.method == "GET" })
+    #expect(got.path == "/~/scry/groups/~/negotiate/status/json.json")
+}
+
 @Test func pokeBeforeLoginSendsNothing() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }

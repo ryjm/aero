@@ -34,6 +34,9 @@ import Testing
     let nested = try ShipPath("/foo/bar-2")
     #expect(nested.wire == "/foo/bar-2")
     #expect(try ShipPath("/").knots.isEmpty)
+    #expect(try ShipPath("/groups/~zod/1.2.3").wire == "/groups/~zod/1.2.3")
+    #expect(try ShipPath("/~/negotiate/status/json").wire == "/~/negotiate/status/json")
+    #expect(try ShipPath("/desk/_v2").wire == "/desk/_v2")
     #expect(throws: AeroError.invalidPath("charges")) { try ShipPath("charges") }
     #expect(throws: AeroError.invalidPath("/Foo")) { try ShipPath("/Foo") }
     #expect(throws: AeroError.invalidPath("/a//b")) { try ShipPath("/a//b") }
