@@ -2,6 +2,8 @@
 
 AeroKit is a Swift client for one Urbit ship. It logs in, scries, runs threads, and uses the Eyre channel.
 
+The session keeps the login cookie and ignores per-response cookie refreshes. Eyre sends a `Set-Cookie` on every response. Ignoring those refreshes is deliberate. A request with no cookie gets a guest cookie of the same name, and storing that value would replace the login.
+
 ## Tests
 
 Run the tests with Swift 6.
