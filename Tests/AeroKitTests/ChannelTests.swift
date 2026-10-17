@@ -276,12 +276,21 @@ import Testing
 @Test func proxyAndAuthErrorsRestartTheEventStream() async throws {
     let (fake, session) = try await loggedIn()
     defer { fake.stop() }
-    _ = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     for status in [503, 401] {
         fake.failNextChannelGets([status])
+        let before = channelGets(fake)
         fake.dropStreams()
+        try await waitFor { channelGets(fake) > before }
+        if status == 401 {
+            try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count >= 2 }
+            try await waitFor { subscribeCount(fake) >= 2 }
+        } else {
+            try await waitFor { channelGets(fake) > before + 1 }
+        }
         try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("hi"))
     }
+    _ = subscription
     let gets = fake.requests().filter { $0.method == "GET" && $0.path.hasPrefix("/~/channel/") }
     #expect(gets.count >= 3)
 }
@@ -706,18 +715,20 @@ import Testing
 @Test func inFlightPokeAckIsNotReplayedAfterExpiry() async throws {
     let (fake, session) = try await loggedIn()
     defer { fake.stop() }
-    _ = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     fake.holdNextPuts(1)
     let poke = Task {
         try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("once"))
     }
     try await waitFor { fake.heldPutCount() == 1 }
+    let recoveries = await session.recoveries
     fake.expireSessions()
     fake.dropStreams()
-    try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
-    fake.releaseHeldPuts()
+    try await waitFor { await session.recoveries > recoveries }
+    fake.releaseHeldPutsAsAccepted()
     await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
     #expect(fake.pokeExecutions() == ["once"])
+    _ = subscription
 }
 
 @Test func expiredChannelDeleteLetsCloseFinish() async throws {
@@ -826,12 +837,13 @@ import Testing
     let (fake, session) = try await loggedIn(ackEvery: 100)
     defer { fake.stop() }
     let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
-    fake.expireSessions()
+    fake.failNextScrys([401])
     fake.setHoldLogin(true)
     let scry = Task {
         try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
     }
     try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
+    fake.failNextChannelGets([401])
     fake.dropStreams()
     try await waitFor { channelGets(fake) >= 2 }
     try await waitFor { await session.sharedLogins >= 1 }

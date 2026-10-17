@@ -59,13 +59,17 @@ The phase is an enum.
 
 The public methods are `login`, `scry`, `thread`, `poke`, `subscribe`, `unsubscribe`, and `close`. The caller does not open the event stream, pick a channel uid, or send acks. The type owns the cookie, reconnect, dedupe, and the ack cadence.
 
-A 401 or a 403 on any request, including the event stream, logs in once and opens a new incarnation. A second failure fails every open subscription with `unauthorized` or `forbidden`. A 404 or a 500 opens a new incarnation without logging in. A 502 or a 503 retries that incarnation's stream with backoff. Any other status fails the open subscriptions. Nothing retries forever.
+A 401 or a 403 on any request, including the event stream, logs in once and opens a new incarnation. A scry and the event stream that both see the same expired cookie share that login. A second failure of the cookie from that login fails every open subscription with `unauthorized` or `forbidden`. A 404 or a 500 opens a new incarnation without logging in. A 408, 429, 502, 503, or 504 retries that incarnation's stream with backoff. Any other status fails the open subscriptions and still deletes the channel. Nothing retries forever.
+
+A poke whose PUT was rejected with 401 or 403 is sent once more after that login. A poke whose PUT already succeeded is not sent again. The ack was on the channel being retired, so `poke` throws `outcomeUnknown`. The ship may already have run the poke.
 
 The new incarnation sends one PUT so the ship creates the channel, then opens the event stream, then sends the remaining resubscribes. An ack for the first subscription is not stuck behind a later slow PUT. A GET before that first PUT would be a 404, and that 404 would look like a reap.
 
 An event the client cannot decode is still acked, so Eyre can move on. The error is delivered to the subscription or poke named by that event, and to no other.
 
-Cancel and a watch timeout both unsubscribe on the ship. `close` fails every token immediately, drains the incarnation's PUTs, and deletes the uid. The delete treats only a 2xx or a 404 as success, and it retries a 5xx once. Every caller of `close` waits for that same cleanup.
+Cancel and a watch timeout both unsubscribe on the ship. If the subscribe PUT has not returned yet, the unsubscribe is sent after that PUT, so it cannot arrive first and leave the watch installed.
+
+`close` finishes each open subscription stream without an error. The caller asked to shut down, and a thrown `closed` on that stream would look like a failed subscription. A poke, or a subscribe that has not returned yet, still throws `closed`, because that call has no result. `close` then drains the incarnation's PUTs and deletes the uid. The delete treats a 2xx, a 401, a 403, or a 404 as done. A 401 or a 403 means this cookie can no longer see the channel, and Eyre reaps it. A 5xx is retried once. When every retired channel is done, `close` reaches `closed`. A later `close` retries only while a 5xx is still outstanding. Every caller of one `close` waits for that same cleanup.
 
 An event id at or below the last applied id is dropped. An ack for an older id is not sent. `close` on a closed session does nothing. A failed `login` leaves the previous cookie in place. A login that finishes after `close` sees `closed` and does not become the session.
 

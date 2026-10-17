@@ -31,6 +31,7 @@ final class FakeEyre: @unchecked Sendable {
     private var code: String
     private var scryBody = #"{"initial":{}}"#
     private var scryForbiddenRemaining = 0
+    private var scryStatuses: [Int] = []
     private var extraSetCookie: String?
     private var holdPokeAck = false
     private var holdWatchAck = false
@@ -113,6 +114,12 @@ final class FakeEyre: @unchecked Sendable {
     func setScryBody(_ value: String) {
         lock.lock()
         scryBody = value
+        lock.unlock()
+    }
+
+    func failNextScrys(_ statuses: [Int]) {
+        lock.lock()
+        scryStatuses.append(contentsOf: statuses)
         lock.unlock()
     }
 
@@ -211,6 +218,29 @@ final class FakeEyre: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return channels[uid]?.deleted == false
+    }
+
+    func releaseHeldPutsAsAccepted() {
+        lock.lock()
+        let held = heldPuts
+        heldPuts.removeAll()
+        var responses: [(Int32, FakeResponse)] = []
+        for item in held {
+            if let uid = channelUID(item.request.path) {
+                if channels[uid] == nil || channels[uid]?.deleted == true {
+                    channels[uid] = Channel(identity: shipName)
+                    if !uidOrder.contains(uid) { uidOrder.append(uid) }
+                }
+                applyActions(item.request.body, uid: uid)
+            }
+            responses.append((item.fd, FakeResponse(status: 204, headers: [], body: "")))
+        }
+        lock.broadcast()
+        lock.unlock()
+        for (fd, response) in responses {
+            writeResponse(fd, response)
+            close(fd)
+        }
     }
 
     func releaseNewestHeldPut() {
@@ -430,6 +460,10 @@ final class FakeEyre: @unchecked Sendable {
             return .http(FakeResponse(status: 200, headers: [("Set-Cookie", guest)], body: #"{"guest":true}"#))
         }
         if request.method == "GET", request.path.hasPrefix("/~/scry/") {
+            if !scryStatuses.isEmpty {
+                let status = scryStatuses.removeFirst()
+                return .http(FakeResponse(status: status, headers: [], body: "no"))
+            }
             if scryForbiddenRemaining > 0 {
                 scryForbiddenRemaining -= 1
                 return .http(FakeResponse(status: 403, headers: [], body: "no"))

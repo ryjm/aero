@@ -24,6 +24,7 @@ public actor AeroSession {
     private var queuedFailure: (auth: Bool, failure: AeroError)?
     private var authStrikes = 0
     private var loginJoins = 0
+    private var refreshTask: Task<Void, Error>?
     private var loginsInFlight = 0
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var recoveryCount = 0
@@ -141,7 +142,7 @@ public actor AeroSession {
                     return
                 }
                 watch.wait = continuation
-                Task { await self.sendSubscribe(token) }
+                Task.detached { await self.sendSubscribe(token) }
             }
         } onCancel: {
             Task { await self.cancelWatch(token) }
@@ -291,19 +292,48 @@ public actor AeroSession {
     }
 
     private func withReauth<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
+        guard case let .ready(auth) = phase else { throw AeroError.notAuthenticated }
+        let sent = auth.cookie
         do {
             let value = try await body()
             authStrikes = 0
             return value
         } catch let error as AeroError where error == .unauthorized || error == .forbidden {
-            if authStrikes >= 1 { throw error }
-            authStrikes = 1
-            guard case let .ready(auth) = phase else { throw AeroError.notAuthenticated }
-            try await performLogin(code: auth.code)
+            try await refreshSession(failedCookie: sent, failure: error)
             let value = try await body()
             authStrikes = 0
             return value
         }
+    }
+
+    private func refreshSession(failedCookie: String, failure: AeroError) async throws {
+        if let refreshTask {
+            loginJoins += 1
+            try await refreshTask.value
+            return
+        }
+        if case let .ready(auth) = phase, auth.cookie != failedCookie {
+            return
+        }
+        if authStrikes >= 1 {
+            throw failure
+        }
+        guard case .ready = phase else { throw AeroError.notAuthenticated }
+        authStrikes = 1
+        let task = Task { try await self.loginAgain() }
+        refreshTask = task
+        do {
+            try await task.value
+            refreshTask = nil
+        } catch {
+            refreshTask = nil
+            throw error
+        }
+    }
+
+    private func loginAgain() async throws {
+        guard case let .ready(auth) = phase else { throw AeroError.notAuthenticated }
+        try await performLogin(code: auth.code)
     }
 
     private func sendPoke(_ token: UUID) async {
@@ -332,7 +362,11 @@ public actor AeroSession {
             do {
                 try await put(channel, [action])
                 guard let poke = pokes[token], !poke.finished else { return }
-                if poke.needsRetry || channel.retired || poke.bound?.0 !== channel { continue }
+                if channel.retired || poke.bound?.0 !== channel {
+                    // The ship accepted this attempt. Sending it again would run it twice.
+                    failPoke(poke, AeroError.outcomeUnknown)
+                    return
+                }
                 poke.parked = true
                 channel.planted = true
                 startStream(channel)
@@ -383,22 +417,41 @@ public actor AeroSession {
         let id = allocate(channel)
         channel.wires[id] = token
         watch.bound = (channel, id)
+        watch.subscribeSettled = false
         do {
             try await put(channel, [subscribeAction(watch, id: id)])
-            guard let current = watches[token], current.bound?.0 === channel else { return }
-            channel.planted = true
-            if !channel.retired { startStream(channel) }
-            if current.finished || current.dropping {
-                try? await sendUnsubscribe(channel, subscription: id)
-            }
+            await finishSubscribeAttempt(watch, channel: channel, id: id)
         } catch let error as AeroError where error == .unauthorized || error == .forbidden {
-            guard let current = watches[token], current.bound?.0 === channel else { return }
+            guard let current = watches[token], current.bound?.0 === channel, !current.finished else { return }
             if channel.retired { return }
             await recover(auth: true, failure: error)
         } catch {
-            guard let current = watches[token], current.bound?.0 === channel, !current.finished else { return }
+            guard let current = watches[token], current.bound?.0 === channel, !current.finished else {
+                if !channel.retired, !channel.deleteStarted {
+                    try? await sendUnsubscribe(channel, subscription: id)
+                }
+                return
+            }
             if channel.retired { return }
             failWatch(current, error)
+        }
+    }
+
+    private func finishSubscribeAttempt(_ watch: Watch, channel: Incarnation, id: Int) async {
+        channel.planted = true
+        let owns = watches[watch.token] === watch
+            && watch.bound?.0 === channel
+            && watch.bound?.1 == id
+            && !watch.finished
+            && !watch.dropping
+        if owns {
+            watch.subscribeSettled = true
+            // The first successful PUT creates the channel. Later acks must not wait behind the rest.
+            if !channel.retired { startStream(channel) }
+            return
+        }
+        if !channel.retired, !channel.deleteStarted {
+            try? await sendUnsubscribe(channel, subscription: id)
         }
     }
 
@@ -422,8 +475,9 @@ public actor AeroSession {
     private func cancelWatch(_ token: UUID) async {
         guard let watch = watches[token], !watch.finished else { return }
         let bound = watch.bound
+        let settled = watch.subscribeSettled
         failWatch(watch, CancellationError())
-        if let (channel, id) = bound {
+        if settled, let (channel, id) = bound {
             try? await sendUnsubscribe(channel, subscription: id)
         }
     }
@@ -453,7 +507,11 @@ public actor AeroSession {
         }
         watch.wait?.resume(throwing: error)
         watch.wait = nil
-        watch.events.finish(throwing: error)
+        if let aero = error as? AeroError, aero == .closed {
+            watch.events.finish()
+        } else {
+            watch.events.finish(throwing: error)
+        }
     }
 
     private func finishWatch(_ watch: Watch) {
@@ -485,9 +543,10 @@ public actor AeroSession {
     private func subscriberEnded(_ token: UUID) async {
         guard let watch = watches[token], !watch.finished else { return }
         let bound = watch.bound
+        let settled = watch.subscribeSettled
         watch.dropping = true
         finishWatch(watch)
-        if let (channel, id) = bound {
+        if settled, let (channel, id) = bound {
             try? await sendUnsubscribe(channel, subscription: id)
         }
     }
@@ -577,11 +636,11 @@ public actor AeroSession {
                 return
             case .cancelled:
                 return
-            case let .status(code) where code == 502 || code == 503:
+            case let .status(code) where Self.retriesOn(code):
                 attempt += 1
             case let .status(code):
                 failEveryone(AeroError.http(status: code, body: ""))
-                channel.retired = true
+                retire(channel, cancelTask: false)
                 return
             }
             if channel.retired { return }
@@ -751,10 +810,23 @@ public actor AeroSession {
                 "action": .string("ack"),
                 "event-id": .int(Int64(eventID)),
             ])])
+        } catch let error as AeroError where error == .unauthorized || error == .forbidden {
+            if !channel.retired {
+                await recover(auth: true, failure: error)
+            }
         } catch {
             if !channel.retired, channel.lastAcked == eventID {
                 channel.lastAcked = previous
             }
+        }
+    }
+
+    private static func retriesOn(_ code: Int) -> Bool {
+        switch code {
+        case 408, 429, 502, 503, 504:
+            return true
+        default:
+            return false
         }
     }
 
@@ -781,8 +853,9 @@ public actor AeroSession {
         }
         guard let watch = watches[token], !watch.finished, watch.awaiting else { return }
         let bound = watch.bound
+        let settled = watch.subscribeSettled
         failWatch(watch, AeroError.subscribeTimedOut)
-        if let (channel, id) = bound {
+        if settled, let (channel, id) = bound {
             try? await sendUnsubscribe(channel, subscription: id)
         }
     }
@@ -834,14 +907,8 @@ public actor AeroSession {
             old.streamTask = nil
             live = nil
             if auth {
-                for poke in Array(pokes.values) where !poke.finished && poke.bound?.0 === old {
-                    poke.needsRetry = true
-                    if poke.parked {
-                        poke.parked = false
-                        poke.bound = nil
-                        let token = poke.token
-                        Task { await self.sendPoke(token) }
-                    }
+                for poke in Array(pokes.values) where !poke.finished && poke.parked && poke.bound?.0 === old {
+                    failPoke(poke, AeroError.outcomeUnknown)
                 }
             } else {
                 for poke in Array(pokes.values) where !poke.finished && !poke.needsRetry && poke.bound?.0 === old {
@@ -855,17 +922,17 @@ public actor AeroSession {
             return
         }
         if auth {
-            if authStrikes >= 1 {
-                failEveryone(failure)
-                return
-            }
-            authStrikes = 1
-            guard case let .ready(authState) = phase else {
+            let failedCookie: String
+            if let old {
+                failedCookie = old.cookie
+            } else if case let .ready(authState) = phase {
+                failedCookie = authState.cookie
+            } else {
                 failEveryone(AeroError.notAuthenticated)
                 return
             }
             do {
-                try await performLogin(code: authState.code)
+                try await refreshSession(failedCookie: failedCookie, failure: failure)
             } catch {
                 failEveryone(error)
                 return
@@ -894,6 +961,7 @@ public actor AeroSession {
             if watch.finished || watch.dropping { continue }
             let id = allocate(channel)
             channel.wires[id] = watch.token
+            watch.subscribeSettled = false
             watch.bound = (channel, id)
             watch.awaiting = true
             if timers[watch.token] == nil {
@@ -902,13 +970,10 @@ public actor AeroSession {
             }
             do {
                 try await put(channel, [subscribeAction(watch, id: id)])
-                guard watch.bound?.0 === channel else { continue }
-                channel.planted = true
-                // Open the stream before the remaining resubscribes so the first ack is not stuck.
-                startStream(channel)
-                if watch.finished || watch.dropping {
-                    try? await sendUnsubscribe(channel, subscription: id)
-                }
+                await finishSubscribeAttempt(watch, channel: channel, id: id)
+            } catch let error as AeroError where error == .unauthorized || error == .forbidden {
+                queuedFailure = (true, error)
+                return
             } catch {
                 guard watch.bound?.0 === channel, !watch.finished else { continue }
                 failWatch(watch, error)
@@ -918,11 +983,17 @@ public actor AeroSession {
 
     private func retireLive() {
         guard let channel = live else { return }
-        live = nil
+        retire(channel, cancelTask: true)
+    }
+
+    private func retire(_ channel: Incarnation, cancelTask: Bool) {
+        if live === channel { live = nil }
         channel.retired = true
         channel.stream?.cancel()
         channel.stream = nil
-        channel.streamTask?.cancel()
+        if cancelTask {
+            channel.streamTask?.cancel()
+        }
         channel.streamTask = nil
         scheduleDelete(channel)
     }
@@ -986,7 +1057,7 @@ public actor AeroSession {
                     session: transport.cleanup
                 )
                 switch response.status {
-                case 200..<300, 404:
+                case 200..<300, 401, 403, 404:
                     return
                 case 500..<600:
                     last = AeroError.http(status: response.status, body: Self.snippet(response.body))
@@ -1078,6 +1149,7 @@ private final class Watch: @unchecked Sendable {
     var awaiting = true
     var dropping = false
     var finished = false
+    var subscribeSettled = false
     var bound: (Incarnation, Int)?
 
     init(
