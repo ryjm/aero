@@ -14,5 +14,6 @@ let package = Package(
     targets: [
         .target(name: "AeroKit"),
         .testTarget(name: "AeroKitTests", dependencies: ["AeroKit"]),
+        .testTarget(name: "AeroKitLiveTests", dependencies: ["AeroKit"]),
     ]
 )
