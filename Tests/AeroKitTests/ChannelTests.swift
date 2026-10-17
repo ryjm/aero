@@ -15,6 +15,30 @@ import Testing
     #expect(got.path == "/~/scry/groups/~/negotiate/status/json.json")
 }
 
+@Test func reapedWatchDoesNotTimeOutTheReplacement() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(
+        shipURL: fake.url,
+        ackTimeout: .seconds(2),
+        reconnectBaseMS: 30,
+        ackEvery: 100
+    )
+    try await session.login(code: "lidlut-tabwed-pillex-ridrup")
+    fake.holdWatchAck = true
+    let task = Task {
+        try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    }
+    try await waitFor { subscribeCount(fake) >= 1 }
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { subscribeCount(fake) >= 2 }
+    try await Task.sleep(for: .milliseconds(200))
+    fake.releaseWatchAcks()
+    let subscription = try await task.value
+    #expect(subscription.watchAck == .watchAck(id: 1, result: .ok))
+}
+
 @Test func proxyAndAuthErrorsRestartTheEventStream() async throws {
     let (fake, session) = try await loggedIn()
     defer { fake.stop() }

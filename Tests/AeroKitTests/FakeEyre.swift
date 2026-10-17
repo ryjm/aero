@@ -26,6 +26,7 @@ final class FakeEyre: @unchecked Sendable {
     private var uidOrder: [String] = []
     private var latestSubscription = 0
     private var streamFDs: [Int32] = []
+    private var heldWatches: [(uid: String, id: Int)] = []
     var code: String
     var scryBody = #"{"initial":{}}"#
     var scryForbiddenRemaining = 0
@@ -96,6 +97,18 @@ final class FakeEyre: @unchecked Sendable {
     func failNextChannelGets(_ statuses: [Int]) {
         lock.lock()
         channelGetFailures.append(contentsOf: statuses)
+        lock.unlock()
+    }
+
+    func releaseWatchAcks() {
+        lock.lock()
+        holdWatchAck = false
+        let held = heldWatches
+        heldWatches.removeAll()
+        for item in held {
+            enqueue(item.uid, "{\"id\":\(item.id),\"ok\":\"ok\",\"response\":\"subscribe\"}")
+        }
+        lock.broadcast()
         lock.unlock()
     }
 
@@ -250,7 +263,10 @@ final class FakeEyre: @unchecked Sendable {
                 }
             case "subscribe":
                 latestSubscription = id
-                guard !holdWatchAck else { continue }
+                if holdWatchAck {
+                    heldWatches.append((uid, id))
+                    continue
+                }
                 enqueue(uid, "{\"id\":\(id),\"ok\":\"ok\",\"response\":\"subscribe\"}")
             case "delete":
                 channels[uid]?.deleted = true
