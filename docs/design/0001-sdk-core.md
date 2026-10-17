@@ -6,7 +6,7 @@ AeroKit is the Swift client for one Urbit ship. A later iPhone app is the caller
 
 Eyre is the ship HTTP vane. Login is `POST /~/login` with the form body `password` set to the code. A successful response sets a cookie named `urbauth-~ship`. Eyre gives that same cookie name to any request that arrives with no cookie. The guest value replaces a real session when the HTTP stack stores cookies. The client keeps the cookie and attaches it on every later request.
 
-A channel has a uid. The first `PUT /~/channel/<uid>` carries a JSON list of actions and creates the channel. The actions are poke, subscribe, unsubscribe, ack, and delete. The ship then sends Server-Sent Events. Each frame has an id and a JSON body. The body is a poke ack, a watch ack, a fact, or a kick. On reconnect the client sends `Last-Event-ID`. Eyre may resend events at or below that id, so the client drops ids it has already applied. Eyre reaps a channel 12 hours after the stream closes, and a later GET returns 404. The channel belongs to the identity that opened it. A different cookie gets 403.
+A channel has a uid. The first `PUT /~/channel/<uid>` carries a JSON list of actions and creates the channel. The actions are poke, subscribe, unsubscribe, ack, and delete. The ship then sends Server-Sent Events. Each frame has an id and a JSON body. The body is a poke ack, a watch ack, a fact, or a kick. On reconnect the client sends `Last-Event-ID`. Eyre may resend events at or below that id, so the client drops ids it has already applied. Eyre reaps a channel 12 hours after the stream closes, and a later GET returns 404. The channel belongs to the identity that opened it. A different identity gets 403. An unknown or expired session cookie gets 401.
 
 Scry is `GET /~/scry/<app><path>.json`. A thread is `POST /spider/<desk>/<inputMark>/<name>/<outputMark>`.
 
@@ -24,30 +24,52 @@ let subscription = try await session.subscribe(app: try Term("docket"), path: pa
 for try await event in subscription.events {
     print(event)
 }
-await session.close()
+try await session.unsubscribe(subscription)
+try await session.close()
 ```
 
-`login` reads the ship name from the cookie. `scry` and `thread` return `JSONValue`. `poke` returns when the poke ack is ok, and throws when it is not. `subscribe` returns when the watch ack is ok. If the ack does not arrive within 30 seconds, `subscribe` throws `subscribeTimedOut`. A poke uses the same bound. The stream then yields facts and kicks. App, desk, and mark names are a `Term`.
+`login` reads the ship name from the cookie. `scry` and `thread` return `JSONValue`. `poke` returns when the poke ack is ok, and throws when it is not. `subscribe` returns when the watch ack is ok. If the ack does not arrive within 30 seconds, `subscribe` throws `subscribeTimedOut` and the session unsubscribes on the ship. A poke uses the same bound. The stream then yields facts and kicks. App, desk, and mark names are a `Term`.
+
+`ShipPath` rejects an empty knot, including `/a//b`. Eyre's `stap` parser accepts an empty knot in the middle of a path. This client does not. Callers that need that path are out of scope until a real caller shows up.
+
+`JSONValue` encodes a non-finite double as `null`. JSON has no non-finite token, and `jsonText()` does not throw. Callers should not put NaN or infinity in a poke or a thread body.
+
+## Why the lane table failed
+
+Two rounds of fixes kept one actor-owned table of pokes and subscriptions, keyed by the numeric id of the current channel. Recovery allocated a new channel and wrote those same slots with new numbers. A task, a timer, a cancel handler, or a PUT completion that had already captured the old number then ran against whatever the table held for that number.
+
+Generation and epoch checks were added at each resume point. They do not cover a task that reads the id when it starts rather than when it was queued, a cancel handler that closed over the old number, or an unsubscribe response that compared only that number. Each new check protected one resume site and left the next one open. The premise is what failed. Mutable lanes keyed by a renumbered request id cannot be made safe by remembering to check a counter.
 
 ## Shape
 
-`AeroSession` is an actor. It is the only owner of the cookie and the channel phase.
+`AeroSession` is an actor. It owns the cookie, the phase, and the stable operations. It does not own Eyre's request ids.
+
+A poke and a subscription each have a token that never changes. Cancel, timeout, unsubscribe, and close name that token. The numeric id Eyre sees is an attempt on one channel, and it dies with that channel.
+
+A channel incarnation is its own object. It holds the uid, the action-id counter, the map from that id to a token, the in-flight PUTs, the timers, and the event stream. Recovery builds a new incarnation and retires the old one before the first await that can admit new work. Retire cancels the old timers and the old stream, waits until the old PUTs finish, then deletes that uid on the ship. A completion closes over the incarnation it was sent on. It writes only there. It has no path to the live incarnation, so there is no generation counter to check.
 
 The phase is an enum.
 
 - `signedOut` has no cookie.
-- `ready` holds the ship, the cookie, the in-memory code used for one re-login, and an optional channel.
+- `ready` holds the ship, the cookie, the in-memory code used for one re-login, and the live incarnation.
+- `closing` is the single cleanup shared by every `close` caller.
 - `closed` refuses new work.
-
-A channel value holds the uid, the last applied event id, the last acked event id, the next action id, poke waiters, and subscriptions. Those fields exist only while a channel exists.
 
 `Ship` is a parsed `@p`. `ShipPath` is a parsed path. `JSONValue` is JSON decoded at the edge. `ChannelEvent` is a poke ack, a watch ack, a fact, or a kick. `AeroError` is the failure. Initializers reject bad names and bad JSON. After that the actor trusts the values.
 
-The public methods are `login`, `scry`, `thread`, `poke`, `subscribe`, `unsubscribe`, and `close`. The caller does not open the event stream, pick a channel uid, or send acks. The caller learns those methods. The type owns the cookie, reconnect, dedupe, and the ack cadence.
+The public methods are `login`, `scry`, `thread`, `poke`, `subscribe`, `unsubscribe`, and `close`. The caller does not open the event stream, pick a channel uid, or send acks. The type owns the cookie, reconnect, dedupe, and the ack cadence.
 
-An event id at or below the last applied id is dropped. An ack for an older id is not sent. `close` on a closed session does nothing. A failed `login` leaves the previous cookie in place.
+A 401 or a 403 on any request, including the event stream, logs in once and opens a new incarnation. A second failure fails every open subscription with `unauthorized` or `forbidden`. A 404 or a 500 opens a new incarnation without logging in. A 502 or a 503 retries that incarnation's stream with backoff. Any other status fails the open subscriptions. Nothing retries forever.
 
-The HTTP stack is created with no cookie storage. Only `login` reads `Set-Cookie`. Every other request copies the stored cookie into the `Cookie` header, and a missing cookie throws before the request is sent.
+The new incarnation sends one PUT so the ship creates the channel, then opens the event stream, then sends the remaining resubscribes. An ack for the first subscription is not stuck behind a later slow PUT. A GET before that first PUT would be a 404, and that 404 would look like a reap.
+
+An event the client cannot decode is still acked, so Eyre can move on. The error is delivered to the subscription or poke named by that event, and to no other.
+
+Cancel and a watch timeout both unsubscribe on the ship. `close` fails every token immediately, drains the incarnation's PUTs, and deletes the uid. The delete treats only a 2xx or a 404 as success, and it retries a 5xx once. Every caller of `close` waits for that same cleanup.
+
+An event id at or below the last applied id is dropped. An ack for an older id is not sent. `close` on a closed session does nothing. A failed `login` leaves the previous cookie in place. A login that finishes after `close` sees `closed` and does not become the session.
+
+The HTTP stack is created with no cookie storage. Only `login` reads `Set-Cookie`. Every other request copies the stored cookie into the `Cookie` header, and a missing cookie throws before the request is sent. Cleanup requests use a short resource timeout so a slow body cannot hold `close` open for days.
 
 ## Synthesis decision
 
@@ -57,16 +79,22 @@ The actor is the base because the public API stays the seven methods above.
 
 The reducer sketch contributes the phase enum. Transitions are methods on the actor. A free function that returns a list of effects was not added. It would sit under the same API as a second model, and the tests drive the actor through a fake ship.
 
+The incarnation object is the later correction. It is not a second model. It is the channel, and the session holds at most one live one.
+
 ## Tradeoffs accepted
 
 - We accept as many as 20 unacked events and no quiet timer, in exchange for the tlon-apps cadence. Eyre clogs one subscription at 50 unacked facts when the last ack is older than 30 seconds. A gap of 20 does not cross that line by itself.
-- We accept that a kick ends that subscription, in exchange for the caller seeing the kick. A reaped channel is not a kick. The session allocates a new uid and subscribes again.
+- We accept that a kick ends that subscription, in exchange for the caller seeing the kick. A reaped channel is not a kick. The session allocates a new incarnation and subscribes again.
 - We accept a JSON channel only, in exchange for leaving the noun codec out.
 - We accept the code in process memory for a 403 re-login, in exchange for leaving Keychain to the app.
+- We accept rejecting `/a//b`, in exchange for a path type that only contains non-empty knots.
+- We accept `null` for a non-finite double, in exchange for a `jsonText()` that does not throw.
 
 ## Alternatives considered
 
 **Actor-owned state machine.** The session holds the phase enum and each method is a transition. Hidden from the caller are the cookie, the event stream, acks, dedupe, and channel replacement. Visible to the caller are the ship, the path, JSON, and channel events. This is the chosen shape.
+
+**One lane table plus a generation counter.** Recovery rewrites the table and every resume site checks the generation. This is the shape the first two rounds shipped. It lost because a new resume site keeps appearing. The incarnation replaced it.
 
 **Pure reducer and effect runner.** `ChannelState` plus an action produces a new state and a list of effects. A runner performs the HTTP. A public reducer makes the caller learn actions and effects, which is a wider API and hides less. A private reducer is another layer under the same methods. The tests do not need that layer, because they talk to a fake ship. This shape lost on the size of the public API.
 
