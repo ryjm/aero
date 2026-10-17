@@ -37,6 +37,7 @@ final class FakeEyre: @unchecked Sendable {
     var resendPrevious = false
     var channelGetFailures: [Int] = []
     var channelPutFailures: [Int] = []
+    var delayNextAcceptedChannelPut = false
     var subscribeErrors = 0
     var holdLogin = false
     private var putsToHold = 0
@@ -255,6 +256,18 @@ final class FakeEyre: @unchecked Sendable {
             putsToHold -= 1
             heldPuts.append(HeldExchange(fd: fd, request: request))
             lock.unlock()
+            return
+        }
+        if delayNextAcceptedChannelPut, request.method == "PUT", channelUID(request.path) != nil,
+           channelPutFailures.isEmpty
+        {
+            delayNextAcceptedChannelPut = false
+            heldPuts.append(HeldExchange(fd: fd, request: request))
+            lock.unlock()
+            Thread.detachNewThread { [self] in
+                Thread.sleep(forTimeInterval: 0.2)
+                self.releaseHeldPuts()
+            }
             return
         }
         let routed = route(request)

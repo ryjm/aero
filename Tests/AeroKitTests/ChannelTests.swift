@@ -40,11 +40,15 @@ import Testing
     let (fake, session) = try await loggedIn()
     defer { fake.stop() }
     fake.failNextChannelPuts([403])
+    fake.delayNextAcceptedChannelPut = true
     try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("again"))
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
     let pokes = fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }
     #expect(pokes.count == 2)
     #expect(pokes.last?.headers["cookie"] == "urbauth-~sampel-palnet=0vsession.2")
+    let retry = try #require(pokes.last)
+    let first = try #require(fake.requests().first { $0.path == retry.path })
+    #expect(first.method == "PUT")
 }
 
 @Test func loginAfterCloseStaysClosed() async throws {
@@ -201,6 +205,8 @@ import Testing
     try await waitFor { fake.subscriptionIDs().isEmpty }
     fake.reap()
     #expect(fake.liveChannelCount() == 0)
+    let recoveries = await session.recoveries
+    try await waitFor { await session.recoveries > recoveries }
     fake.failNextChannelPuts([403])
     try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("hi"))
     #expect(fake.liveChannelCount() == 1)
@@ -464,6 +470,21 @@ private func channelUID<S: Sequence>(_ requests: S) -> String? where S.Element =
         guard request.method == "PUT", request.path.hasPrefix("/~/channel/") else { return nil }
         return String(request.path.dropFirst("/~/channel/".count))
     }.last
+}
+
+private func waitFor(
+    timeout: Duration = .seconds(2),
+    _ predicate: () async -> Bool
+) async throws {
+    let clock = ContinuousClock()
+    let start = clock.now
+    while await !predicate() {
+        if clock.now - start > timeout {
+            Issue.record("timed out")
+            return
+        }
+        try await Task.sleep(for: .milliseconds(20))
+    }
 }
 
 private func waitFor(

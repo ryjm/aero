@@ -22,6 +22,7 @@ public actor AeroSession {
     private var putWaiters: [CheckedContinuation<Void, Never>] = []
     private var authStrikes = 0
     private var recovering = false
+    private var recoveryCount = 0
     private var sseTask: Task<Void, Never>?
     private var activeStream: SSEConnection?
 
@@ -37,6 +38,7 @@ public actor AeroSession {
     }
 
     var openEventSessions: Int { transport.sessions.open }
+    var recoveries: Int { recoveryCount }
 
     public var ship: Ship? {
         if case let .ready(auth) = phase { return auth.ship }
@@ -602,6 +604,7 @@ public actor AeroSession {
         recovering = true
         let pokeID = await replaceChannel(forbidden: forbidden, keepPoke: keepPoke)
         recovering = false
+        recoveryCount += 1
         if channel != nil, case .ready = phase {
             startStreamIfNeeded()
         }
