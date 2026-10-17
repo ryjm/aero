@@ -34,6 +34,8 @@ public actor AeroSession {
         self.ackEvery = ackEvery
     }
 
+    var openEventSessions: Int { transport.sessions.open }
+
     public var ship: Ship? {
         if case let .ready(auth) = phase { return auth.ship }
         return nil

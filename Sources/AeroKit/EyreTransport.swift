@@ -16,6 +16,7 @@ struct HTTPResult: Sendable {
 final class EyreTransport: Sendable {
     let session: URLSession
     let shipURL: URL
+    let sessions = SSESessions()
 
     init(shipURL: URL) {
         let config = URLSessionConfiguration.ephemeral
@@ -63,7 +64,7 @@ final class EyreTransport: Sendable {
     }
 
     func stream(_ request: URLRequest) -> SSEConnection {
-        SSEConnection(session: session, request: request)
+        SSEConnection(session: session, request: request, tracker: sessions)
     }
 
     func makeRequest(
@@ -111,7 +112,6 @@ enum SSESignal: Sendable {
 }
 
 final class SSESessions: @unchecked Sendable {
-    static let shared = SSESessions()
     private let lock = NSLock()
     private var count = 0
 
@@ -141,8 +141,9 @@ final class SSEConnection: @unchecked Sendable {
     private let delegate: SSEDelegate
     private let retireLock = NSLock()
     private var retired = false
+    private let tracker: SSESessions
 
-    init(session: URLSession, request: URLRequest) {
+    init(session: URLSession, request: URLRequest, tracker: SSESessions) {
         let (stream, continuation) = AsyncStream<SSESignal>.makeStream()
         signals = stream
         let delegate = SSEDelegate(continuation: continuation)
@@ -152,7 +153,11 @@ final class SSEConnection: @unchecked Sendable {
         self.owned = owned
         let task = owned.dataTask(with: request)
         self.task = task
-        SSESessions.shared.opened()
+        self.tracker = tracker
+        delegate.onFinish = { [self] in
+            self.retire()
+        }
+        tracker.opened()
         task.resume()
     }
 
@@ -168,13 +173,15 @@ final class SSEConnection: @unchecked Sendable {
         retired = true
         retireLock.unlock()
         guard !already else { return }
-        SSESessions.shared.closed()
+        delegate.onFinish = nil
+        tracker.closed()
         owned.finishTasksAndInvalidate()
     }
 }
 
 private final class SSEDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     let continuation: AsyncStream<SSESignal>.Continuation
+    var onFinish: (@Sendable () -> Void)?
     private var sentStatus = false
 
     init(continuation: AsyncStream<SSESignal>.Continuation) {
@@ -203,6 +210,7 @@ private final class SSEDelegate: NSObject, URLSessionDataDelegate, @unchecked Se
         }
         continuation.yield(.done)
         continuation.finish()
+        onFinish?()
     }
 }
 
