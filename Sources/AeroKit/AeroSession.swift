@@ -80,6 +80,13 @@ public actor AeroSession {
         try Charges(try await scry(app: try Term("docket"), path: try ShipPath("/charges")))
     }
 
+    public func nativeManifest(for charge: Charge) async throws -> NativeManifest? {
+        guard let path = charge.manifestPath else { return nil }
+        return try await withReauth {
+            try await self.readManifest(path: path)
+        }
+    }
+
     public func thread(
         desk: Term,
         inputMark: Term,
@@ -267,22 +274,29 @@ public actor AeroSession {
         return try JSONValue.parse(response.body)
     }
 
+    private func readManifest(path: String) async throws -> NativeManifest? {
+        let response = try await sendAuthed(path: path, method: "GET", body: nil, contentType: nil)
+        switch response.status {
+        case 200..<300:
+            return NativeManifest.interpret(contentType: response.header("content-type"), body: response.body)
+        case 404:
+            return nil
+        case 401:
+            throw AeroError.unauthorized
+        case 403:
+            throw AeroError.forbidden
+        default:
+            throw AeroError.http(status: response.status, body: Self.snippet(response.body))
+        }
+    }
+
     private func authed(
         path: String,
         method: String,
         body: Data?,
         contentType: String?
     ) async throws -> HTTPResult {
-        guard case let .ready(auth) = phase else {
-            throw AeroError.notAuthenticated
-        }
-        let response = try await transport.send(
-            path: path,
-            method: method,
-            cookie: auth.cookie,
-            body: body,
-            contentType: contentType
-        )
+        let response = try await sendAuthed(path: path, method: method, body: body, contentType: contentType)
         switch response.status {
         case 200..<300:
             return response
@@ -293,6 +307,24 @@ public actor AeroSession {
         default:
             throw AeroError.http(status: response.status, body: Self.snippet(response.body))
         }
+    }
+
+    private func sendAuthed(
+        path: String,
+        method: String,
+        body: Data?,
+        contentType: String?
+    ) async throws -> HTTPResult {
+        guard case let .ready(auth) = phase else {
+            throw AeroError.notAuthenticated
+        }
+        return try await transport.send(
+            path: path,
+            method: method,
+            cookie: auth.cookie,
+            body: body,
+            contentType: contentType
+        )
     }
 
     private func withReauth<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {

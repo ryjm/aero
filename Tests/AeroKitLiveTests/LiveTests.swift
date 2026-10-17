@@ -23,6 +23,15 @@ func liveShipRoundTrip() async throws {
     try await session.login(code: code)
     let charges = try await session.charges()
     #expect(!charges.apps.isEmpty)
+    let registry = try NativeRegistry([])
+    for charge in charges.apps {
+        let manifest = try await session.nativeManifest(for: charge)
+        #expect(manifest == nil)
+        guard case .web = registry.resolve(charge: charge, manifest: manifest) else {
+            Issue.record("\(charge.desk.value) resolves to web")
+            continue
+        }
+    }
     let path = try ShipPath("/charges")
     let subscription = try await session.subscribe(app: try Term("docket"), path: path)
     try await Task.sleep(for: .seconds(1))
