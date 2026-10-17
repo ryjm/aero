@@ -18,6 +18,7 @@ public actor AeroSession {
     private var channel: ChannelState?
     private var lanes = LaneBook()
     private var generation = 0
+    private var epoch = 0
     private var authStrikes = 0
     private var recovering = false
     private var sseTask: Task<Void, Never>?
@@ -105,6 +106,7 @@ public actor AeroSession {
         lanes.tokens[token] = id
         let watchAck = try await withCheckedThrowingContinuation { (wait: CheckedContinuation<ChannelEvent, Error>) in
             self.lanes.watches[id] = wait
+            self.lanes.awaitingAck.insert(id)
             let deadline = ContinuousClock.now + self.ackTimeout
             self.lanes.deadlines[id] = deadline
             self.armWatch(id, deadline: deadline)
@@ -121,6 +123,7 @@ public actor AeroSession {
         if case .closed = phase { return }
         let uid = channel?.uid
         let cookie = readyCookie
+        epoch += 1
         generation += 1
         activeStream?.cancel()
         activeStream = nil
@@ -145,6 +148,8 @@ public actor AeroSession {
     }
 
     private func performLogin(code: String) async throws {
+        if case .closed = phase { throw AeroError.closed }
+        let epoch = self.epoch
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-")
         let encoded = code.addingPercentEncoding(withAllowedCharacters: allowed) ?? code
@@ -161,6 +166,7 @@ public actor AeroSession {
         guard let header = response.header("set-cookie"), let cookie = SessionCookie(setCookie: header) else {
             throw AeroError.invalidShip(response.header("set-cookie") ?? "")
         }
+        guard self.epoch == epoch else { throw AeroError.closed }
         phase = .ready(Auth(ship: cookie.ship, cookie: cookie.headerValue, code: code))
     }
 
@@ -215,7 +221,17 @@ public actor AeroSession {
         }
     }
 
-    private func dispatchPoke(id: Int, app: String, mark: String, json: JSONValue, ship: String) async {
+    private func dispatchPoke(
+        id: Int,
+        app: String,
+        mark: String,
+        json: JSONValue,
+        ship: String,
+        retried: Bool = false
+    ) async {
+        let generation = self.generation
+        let uid = channel?.uid ?? ""
+        guard lanes.pokes[id] != nil else { return }
         do {
             let action: JSONValue = .object([
                 "id": .int(Int64(id)),
@@ -225,17 +241,26 @@ public actor AeroSession {
                 "mark": .string(mark),
                 "json": json,
             ])
-            try await put(channel?.uid ?? "", [action])
+            try await put(uid, [action])
+            guard self.generation == generation, channel?.uid == uid else { return }
             startStreamIfNeeded()
         } catch AeroError.forbidden {
-            let handled = await recover(forbidden: true)
-            if !handled { abandonPoke(id, AeroError.forbidden) }
+            guard self.generation == generation, channel?.uid == uid else { return }
+            if retried {
+                abandonPoke(id, AeroError.forbidden)
+                return
+            }
+            guard let pokeID = await recover(forbidden: true, keepPoke: id) else { return }
+            await dispatchPoke(id: pokeID, app: app, mark: mark, json: json, ship: ship, retried: true)
         } catch {
+            guard self.generation == generation, channel?.uid == uid else { return }
             abandonPoke(id, error)
         }
     }
 
     private func dispatchSubscribe(id: Int, app: String, path: String, ship: String) async {
+        let generation = self.generation
+        let uid = channel?.uid ?? ""
         do {
             let action: JSONValue = .object([
                 "id": .int(Int64(id)),
@@ -244,12 +269,18 @@ public actor AeroSession {
                 "app": .string(app),
                 "path": .string(path),
             ])
-            try await put(channel?.uid ?? "", [action])
+            try await put(uid, [action])
+            guard self.generation == generation, channel?.uid == uid else { return }
             startStreamIfNeeded()
         } catch AeroError.forbidden {
-            let handled = await recover(forbidden: true)
-            if !handled { abandonWatch(id, AeroError.forbidden) }
+            guard self.generation == generation, channel?.uid == uid else { return }
+            if recovering {
+                abandonWatch(id, AeroError.forbidden)
+                return
+            }
+            _ = await recover(forbidden: true)
         } catch {
+            guard self.generation == generation, channel?.uid == uid else { return }
             abandonWatch(id, error)
         }
     }
@@ -264,6 +295,7 @@ public actor AeroSession {
     private func abandonWatch(_ id: Int, _ error: Error) {
         lanes.timeouts[id]?.cancel()
         lanes.timeouts[id] = nil
+        lanes.awaitingAck.remove(id)
         let sub = lanes.open.removeValue(forKey: id)
         if let token = sub?.token { lanes.tokens[token] = nil }
         sub?.stream.finish(throwing: error)
@@ -441,17 +473,20 @@ public actor AeroSession {
     }
 
     private func finishWatch(_ id: Int, result: ChannelEvent.Ack) {
-        guard let continuation = lanes.watches.removeValue(forKey: id) else { return }
         lanes.timeouts[id]?.cancel()
         lanes.timeouts[id] = nil
+        lanes.deadlines[id] = nil
+        lanes.awaitingAck.remove(id)
+        let continuation = lanes.watches.removeValue(forKey: id)
         switch result {
         case .ok:
-            continuation.resume(returning: .watchAck(id: id, result: .ok))
+            continuation?.resume(returning: .watchAck(id: id, result: .ok))
         case let .err(message):
             let sub = lanes.open.removeValue(forKey: id)
             if let token = sub?.token { lanes.tokens[token] = nil }
-            continuation.resume(throwing: AeroError.subscribeRejected(message))
-            sub?.stream.finish(throwing: AeroError.subscribeRejected(message))
+            let error = AeroError.subscribeRejected(message)
+            continuation?.resume(throwing: error)
+            sub?.stream.finish(throwing: error)
         }
     }
 
@@ -493,11 +528,15 @@ public actor AeroSession {
 
     private func timeoutWatch(generation: Int, id: Int) {
         guard self.generation == generation else { return }
-        guard let wait = lanes.watches.removeValue(forKey: id) else { return }
+        let wait = lanes.watches.removeValue(forKey: id)
+        let waiting = lanes.awaitingAck.remove(id) != nil
+        guard wait != nil || waiting else { return }
         lanes.timeouts[id] = nil
         lanes.deadlines[id] = nil
-        wait.resume(throwing: AeroError.subscribeTimedOut)
-        lanes.open[id]?.stream.finish(throwing: AeroError.subscribeTimedOut)
+        let sub = lanes.open.removeValue(forKey: id)
+        if let token = sub?.token { lanes.tokens[token] = nil }
+        wait?.resume(throwing: AeroError.subscribeTimedOut)
+        sub?.stream.finish(throwing: AeroError.subscribeTimedOut)
     }
 
     private func putAck(uid: String, eventID: Int, previous: Int) async {
@@ -514,43 +553,53 @@ public actor AeroSession {
         }
     }
 
-    private func recover(forbidden: Bool) async -> Bool {
-        if recovering { return false }
+    private func recover(forbidden: Bool, keepPoke: Int? = nil) async -> Int? {
+        if recovering { return nil }
         recovering = true
-        let resume = await replaceChannel(forbidden: forbidden)
+        let pokeID = await replaceChannel(forbidden: forbidden, keepPoke: keepPoke)
         recovering = false
-        if resume { startStreamIfNeeded() }
-        return true
+        if channel != nil, case .ready = phase {
+            startStreamIfNeeded()
+        }
+        return pokeID
     }
 
-    private func replaceChannel(forbidden: Bool) async -> Bool {
+    private func replaceChannel(forbidden: Bool, keepPoke: Int?) async -> Int? {
+        let kept = keepPoke.flatMap { lanes.pokes.removeValue(forKey: $0) }
+        if let keepPoke {
+            lanes.timeouts[keepPoke]?.cancel()
+            lanes.timeouts[keepPoke] = nil
+        }
         if forbidden {
             if authStrikes >= 1 {
+                kept?.resume(throwing: AeroError.forbidden)
                 failLanes(AeroError.forbidden)
                 clearChannel()
-                return false
+                return nil
             }
             authStrikes = 1
             guard case let .ready(auth) = phase else {
+                kept?.resume(throwing: AeroError.notAuthenticated)
                 failLanes(AeroError.notAuthenticated)
-                return false
+                return nil
             }
             do {
                 try await performLogin(code: auth.code)
             } catch {
+                kept?.resume(throwing: error)
                 failLanes(error)
-                return false
+                return nil
             }
         }
         guard case .ready = phase else {
+            kept?.resume(throwing: AeroError.closed)
             failLanes(AeroError.closed)
-            return false
+            return nil
         }
         let previous = lanes.open
         let pending = lanes.watches
         let deadlines = lanes.deadlines
-        for (id, continuation) in lanes.pokes {
-            lanes.timeouts[id]?.cancel()
+        for (_, continuation) in lanes.pokes {
             continuation.resume(throwing: AeroError.channelReset)
         }
         for (_, timeout) in lanes.timeouts {
@@ -562,42 +611,76 @@ public actor AeroSession {
         lanes.watches.removeAll()
         lanes.open.removeAll()
         lanes.tokens.removeAll()
+        lanes.awaitingAck.removeAll()
         generation += 1
         activeStream?.cancel()
         activeStream = nil
         sseTask = nil
         let uid = makeUID()
         channel = ChannelState(uid: uid, lastHeard: -1, lastAcked: -1, nextID: 0)
+        var plan: [(id: Int, sub: OpenSub)] = []
         for (oldID, sub) in previous.sorted(by: { $0.key < $1.key }) {
             channel?.nextID += 1
             let id = channel?.nextID ?? 1
             lanes.open[id] = sub
             lanes.tokens[sub.token] = id
+            lanes.awaitingAck.insert(id)
+            let deadline = deadlines[oldID] ?? (ContinuousClock.now + ackTimeout)
+            lanes.deadlines[id] = deadline
             if let wait = pending[oldID] {
                 lanes.watches[id] = wait
-                let deadline = deadlines[oldID] ?? (ContinuousClock.now + ackTimeout)
-                lanes.deadlines[id] = deadline
-                armWatch(id, deadline: deadline)
             }
+            armWatch(id, deadline: deadline)
+            plan.append((id, sub))
+        }
+        var pokeID: Int?
+        if let kept {
+            channel?.nextID += 1
+            let id = channel?.nextID ?? 1
+            lanes.pokes[id] = kept
+            armPoke(id)
+            pokeID = id
+        }
+        let generation = self.generation
+        for item in plan {
+            guard lanes.tokens[item.sub.token] == item.id else { continue }
+            guard self.generation == generation, channel?.uid == uid else { return pokeID }
             let action: JSONValue = .object([
-                "id": .int(Int64(id)),
+                "id": .int(Int64(item.id)),
                 "action": .string("subscribe"),
-                "ship": .string(sub.ship),
-                "app": .string(sub.app),
-                "path": .string(sub.path),
+                "ship": .string(item.sub.ship),
+                "app": .string(item.sub.app),
+                "path": .string(item.sub.path),
             ])
             do {
                 try await put(uid, [action])
+                if lanes.tokens[item.sub.token] != item.id, channel?.uid == uid {
+                    try? await sendUnsubscribe(uid: uid, subscription: item.id)
+                }
             } catch {
-                if let wait = lanes.watches.removeValue(forKey: id) {
+                guard lanes.tokens[item.sub.token] == item.id else { continue }
+                lanes.awaitingAck.remove(item.id)
+                lanes.timeouts[item.id]?.cancel()
+                lanes.timeouts[item.id] = nil
+                if let wait = lanes.watches.removeValue(forKey: item.id) {
                     wait.resume(throwing: error)
                 }
-                lanes.open[id] = nil
-                lanes.tokens[sub.token] = nil
-                sub.stream.finish(throwing: error)
+                lanes.open[item.id] = nil
+                lanes.tokens[item.sub.token] = nil
+                item.sub.stream.finish(throwing: error)
             }
         }
-        return !lanes.open.isEmpty || !lanes.watches.isEmpty
+        return pokeID
+    }
+
+    private func sendUnsubscribe(uid: String, subscription: Int) async throws {
+        channel?.nextID += 1
+        let actionID = channel?.nextID ?? subscription
+        try await put(uid, [.object([
+            "id": .int(Int64(actionID)),
+            "action": .string("unsubscribe"),
+            "subscription": .int(Int64(subscription)),
+        ])])
     }
 
     private func clearChannel() {
@@ -614,6 +697,7 @@ public actor AeroSession {
         }
         lanes.timeouts.removeAll()
         lanes.deadlines.removeAll()
+        lanes.awaitingAck.removeAll()
         for (_, continuation) in lanes.pokes {
             continuation.resume(throwing: error)
         }
@@ -702,6 +786,7 @@ private final class LaneBook {
     var open: [Int: OpenSub] = [:]
     var tokens: [UUID: Int] = [:]
     var deadlines: [Int: ContinuousClock.Instant] = [:]
+    var awaitingAck: Set<Int> = []
 }
 
 private enum StreamEnd {

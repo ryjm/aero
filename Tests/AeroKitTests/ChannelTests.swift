@@ -111,8 +111,9 @@ import Testing
     try await waitFor { subscribeCount(fake) >= 3 }
     try await session.unsubscribe(second)
     fake.releaseHeldPuts()
-    try await waitFor { subscribeCount(fake) >= 4 }
+    try await waitFor { !fake.subscriptionIDs().isEmpty }
     #expect(fake.subscriptionIDs() == [1])
+    #expect(subscribeCount(fake) == 3)
     _ = first
 }
 
@@ -130,10 +131,8 @@ import Testing
     fake.reap()
     #expect(fake.liveChannelCount() == 0)
     fake.failNextChannelPuts([403])
-    await #expect(throws: AeroError.self) {
-        try await session.poke(app: "hood", mark: "helm-hi", json: .string("hi"))
-    }
-    #expect(fake.liveChannelCount() == 0)
+    try await session.poke(app: "hood", mark: "helm-hi", json: .string("hi"))
+    #expect(fake.liveChannelCount() == 1)
 }
 
 @Test func eventStreamReleasesItsSessionAfterTheShipDropsIt() async throws {
