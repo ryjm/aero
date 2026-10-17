@@ -5,6 +5,7 @@ import Foundation
 
 public struct Subscription: Sendable {
     public let events: AsyncThrowingStream<ChannelEvent, Error>
+    let watchAck: ChannelEvent
     fileprivate let token: UUID
 }
 
@@ -104,7 +105,7 @@ public actor AeroSession {
         }
         lanes.open[id] = OpenSub(token: token, app: app, path: path.wire, ship: target, stream: continuation)
         lanes.tokens[token] = id
-        try await withCheckedThrowingContinuation { (wait: CheckedContinuation<Void, Error>) in
+        let watchAck = try await withCheckedThrowingContinuation { (wait: CheckedContinuation<ChannelEvent, Error>) in
             self.lanes.watches[id] = wait
             let timeout = Task {
                 try? await Task.sleep(for: self.ackTimeout)
@@ -113,7 +114,7 @@ public actor AeroSession {
             self.lanes.timeouts[id] = timeout
             Task { await self.dispatchSubscribe(id: id, app: app, path: path.wire, ship: target) }
         }
-        return Subscription(events: stream, token: token)
+        return Subscription(events: stream, watchAck: watchAck, token: token)
     }
 
     public func unsubscribe(_ subscription: Subscription) async throws {
@@ -438,7 +439,7 @@ public actor AeroSession {
         lanes.timeouts[id] = nil
         switch result {
         case .ok:
-            continuation.resume()
+            continuation.resume(returning: .watchAck(id: id, result: .ok))
         case let .err(message):
             let sub = lanes.open.removeValue(forKey: id)
             if let token = sub?.token { lanes.tokens[token] = nil }
@@ -654,7 +655,7 @@ private struct OpenSub {
 
 private final class LaneBook {
     var pokes: [Int: CheckedContinuation<Void, Error>] = [:]
-    var watches: [Int: CheckedContinuation<Void, Error>] = [:]
+    var watches: [Int: CheckedContinuation<ChannelEvent, Error>] = [:]
     var timeouts: [Int: Task<Void, Never>] = [:]
     var open: [Int: OpenSub] = [:]
     var tokens: [UUID: Int] = [:]

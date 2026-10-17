@@ -67,6 +67,7 @@ import Testing
     let (fake, session) = try await loggedIn(ackEvery: 20)
     defer { fake.stop() }
     let subscription = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    #expect(subscription.watchAck == .watchAck(id: 1, result: .ok))
     fake.pushFact(.object(["n": .int(1)]))
     var iterator = subscription.events.makeAsyncIterator()
     let fact = try await iterator.next()
