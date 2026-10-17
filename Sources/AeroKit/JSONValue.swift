@@ -200,10 +200,27 @@ private struct JSONParser {
 
     mutating func parseHexScalar() throws -> Unicode.Scalar {
         let unit = try parseHex4()
-        if let scalar = Unicode.Scalar(unit) {
+        if (0xD800...0xDBFF).contains(unit) {
+            guard popRaw() == "\\", popRaw() == "u" else {
+                throw AeroError.invalidJSON("bad unicode")
+            }
+            let trail = try parseHex4()
+            guard (0xDC00...0xDFFF).contains(trail) else {
+                throw AeroError.invalidJSON("bad unicode")
+            }
+            let value = 0x10000 + ((unit - 0xD800) << 10) + (trail - 0xDC00)
+            guard let scalar = Unicode.Scalar(value) else {
+                throw AeroError.invalidJSON("bad unicode")
+            }
             return scalar
         }
-        throw AeroError.invalidJSON("bad unicode")
+        if (0xDC00...0xDFFF).contains(unit) {
+            throw AeroError.invalidJSON("bad unicode")
+        }
+        guard let scalar = Unicode.Scalar(unit) else {
+            throw AeroError.invalidJSON("bad unicode")
+        }
+        return scalar
     }
 
     mutating func parseHex4() throws -> UInt32 {
@@ -256,10 +273,13 @@ private struct JSONParser {
             guard digits > 0 else { throw AeroError.invalidJSON("bad number") }
         }
         let token = String(String.UnicodeScalarView(scalars[start..<index]))
-        if !isFloat, let int = Int64(token) {
+        if !isFloat {
+            guard let int = Int64(token) else {
+                throw AeroError.invalidJSON("bad number")
+            }
             return .int(int)
         }
-        guard let double = Double(token) else {
+        guard let double = Double(token), double.isFinite else {
             throw AeroError.invalidJSON("bad number")
         }
         return .double(double)
