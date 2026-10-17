@@ -23,6 +23,7 @@ public actor AeroSession {
     private var inRecover = false
     private var queuedFailure: (auth: Bool, failure: AeroError)?
     private var authStrikes = 0
+    private var loginJoins = 0
     private var loginsInFlight = 0
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var recoveryCount = 0
@@ -42,6 +43,7 @@ public actor AeroSession {
     var openEventSessions: Int { transport.sessions.open }
     var invalidatedEventSessions: Int { transport.sessions.invalidated }
     var recoveries: Int { recoveryCount }
+    var sharedLogins: Int { loginJoins }
 
     public var ship: Ship? {
         if case let .ready(auth) = phase { return auth.ship }

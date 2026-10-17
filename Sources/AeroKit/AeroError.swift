@@ -15,5 +15,6 @@ public enum AeroError: Error, Equatable, Sendable {
     case subscribeTimedOut
     case malformedEvent(String)
     case channelReset
+    case outcomeUnknown
     case closed
 }

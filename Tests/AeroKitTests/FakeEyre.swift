@@ -45,6 +45,7 @@ final class FakeEyre: @unchecked Sendable {
     private var acceptPutsBeforeHold = 0
     private var heldPuts: [HeldExchange] = []
     private var heldLogin: HeldExchange?
+    private var executedPokes: [String] = []
 
     init(code: String = "lidlut-tabwed-pillex-ridrup", shipName: String = "~sampel-palnet") {
         self.code = code
@@ -212,6 +213,25 @@ final class FakeEyre: @unchecked Sendable {
         return channels[uid]?.deleted == false
     }
 
+    func releaseNewestHeldPut() {
+        lock.lock()
+        guard !heldPuts.isEmpty else {
+            lock.unlock()
+            return
+        }
+        let item = heldPuts.removeLast()
+        let response: FakeResponse?
+        if case let .http(routed) = route(item.request) {
+            response = routed
+        } else {
+            response = nil
+        }
+        lock.unlock()
+        guard let response else { return }
+        writeResponse(item.fd, response)
+        close(item.fd)
+    }
+
     func releaseHeldPuts(status: Int? = nil) {
         lock.lock()
         let held = heldPuts
@@ -259,6 +279,12 @@ final class FakeEyre: @unchecked Sendable {
         defer { lock.unlock() }
         guard let uid = liveUID(), let channel = channels[uid] else { return -1 }
         return channel.acked
+    }
+
+    func pokeExecutions() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return executedPokes
     }
 
     func liveChannelCount() -> Int {
@@ -471,6 +497,7 @@ final class FakeEyre: @unchecked Sendable {
             let id = intValue(action["id"])
             switch name {
             case "poke":
+                executedPokes.append(pokeMarker(action["json"]))
                 guard !holdPokeAck else { continue }
                 if let err = nextPokeError {
                     nextPokeError = nil
@@ -586,6 +613,16 @@ final class FakeEyre: @unchecked Sendable {
         let uid = String(path.dropFirst(prefix.count))
         guard !uid.isEmpty, !uid.contains("/") else { return nil }
         return uid
+    }
+
+    private func pokeMarker(_ value: Any?) -> String {
+        if let text = value as? String { return text }
+        if let number = value as? NSNumber { return number.stringValue }
+        guard let value, JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value),
+              let text = String(data: data, encoding: .utf8)
+        else { return "" }
+        return text
     }
 
     private func intValue(_ value: Any?) -> Int {
