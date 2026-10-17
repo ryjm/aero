@@ -31,6 +31,7 @@ final class FakeEyre: @unchecked Sendable {
     var scryForbiddenRemaining = 0
     var extraSetCookie: String?
     var holdPokeAck = false
+    var holdWatchAck = false
     var nextPokeError: String?
     var resendPrevious = false
     var channelGetFailures: [Int] = []
@@ -249,6 +250,7 @@ final class FakeEyre: @unchecked Sendable {
                 }
             case "subscribe":
                 latestSubscription = id
+                guard !holdWatchAck else { continue }
                 enqueue(uid, "{\"id\":\(id),\"ok\":\"ok\",\"response\":\"subscribe\"}")
             case "delete":
                 channels[uid]?.deleted = true

@@ -27,7 +27,7 @@ for try await event in subscription.events {
 await session.close()
 ```
 
-`login` reads the ship name from the cookie. `scry` and `thread` return `JSONValue`. `poke` returns when the poke ack is ok, and throws when it is not. `subscribe` returns when the watch ack is ok. The stream then yields facts and kicks.
+`login` reads the ship name from the cookie. `scry` and `thread` return `JSONValue`. `poke` returns when the poke ack is ok, and throws when it is not. `subscribe` returns when the watch ack is ok. If that ack does not arrive within 30 seconds, `subscribe` throws `subscribeTimedOut`. A poke uses the same bound. The stream then yields facts and kicks.
 
 ## Shape
 

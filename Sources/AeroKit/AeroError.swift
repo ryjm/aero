@@ -12,6 +12,7 @@ public enum AeroError: Error, Equatable, Sendable {
     case pokeRejected(String)
     case subscribeRejected(String)
     case pokeTimedOut
+    case subscribeTimedOut
     case malformedEvent(String)
     case channelReset
     case closed

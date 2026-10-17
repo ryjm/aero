@@ -21,7 +21,7 @@ func liveShipRoundTrip() async throws {
     let code = try #require(env["AERO_SHIP_CODE"])
     let session = AeroSession(
         shipURL: shipURL,
-        pokeAckTimeout: .seconds(30),
+        ackTimeout: .seconds(30),
         reconnectBaseMS: 750,
         ackEvery: 0
     )
