@@ -22,24 +22,25 @@ final class FakeEyre: @unchecked Sendable {
     private var recorded: [RecordedRequest] = []
     private var serial = 0
     private var token = ""
+    private var validSessions: Set<String> = []
     private var channels: [String: Channel] = [:]
     private var uidOrder: [String] = []
     private var latestSubscription = 0
     private var streamFDs: [Int32] = []
     private var heldWatches: [(uid: String, id: Int)] = []
-    var code: String
-    var scryBody = #"{"initial":{}}"#
-    var scryForbiddenRemaining = 0
-    var extraSetCookie: String?
-    var holdPokeAck = false
-    var holdWatchAck = false
-    var nextPokeError: String?
-    var resendPrevious = false
-    var channelGetFailures: [Int] = []
-    var channelPutFailures: [Int] = []
-    var delayNextAcceptedChannelPut = false
-    var subscribeErrors = 0
-    var holdLogin = false
+    private var code: String
+    private var scryBody = #"{"initial":{}}"#
+    private var scryForbiddenRemaining = 0
+    private var extraSetCookie: String?
+    private var holdPokeAck = false
+    private var holdWatchAck = false
+    private var nextPokeError: String?
+    private var resendPrevious = false
+    private var channelGetFailures: [Int] = []
+    private var channelPutFailures: [Int] = []
+    private var delayNextAcceptedChannelPut = false
+    private var subscribeErrors = 0
+    private var holdLogin = false
     private var putsToHold = 0
     private var acceptPutsBeforeHold = 0
     private var heldPuts: [HeldExchange] = []
@@ -102,6 +103,78 @@ final class FakeEyre: @unchecked Sendable {
         return recorded
     }
 
+    func setCode(_ value: String) {
+        lock.lock()
+        code = value
+        lock.unlock()
+    }
+
+    func setScryBody(_ value: String) {
+        lock.lock()
+        scryBody = value
+        lock.unlock()
+    }
+
+    func setScryForbiddenRemaining(_ value: Int) {
+        lock.lock()
+        scryForbiddenRemaining = value
+        lock.unlock()
+    }
+
+    func setExtraSetCookie(_ value: String?) {
+        lock.lock()
+        extraSetCookie = value
+        lock.unlock()
+    }
+
+    func setHoldPokeAck(_ value: Bool) {
+        lock.lock()
+        holdPokeAck = value
+        lock.unlock()
+    }
+
+    func setHoldWatchAck(_ value: Bool) {
+        lock.lock()
+        holdWatchAck = value
+        lock.unlock()
+    }
+
+    func setNextPokeError(_ value: String?) {
+        lock.lock()
+        nextPokeError = value
+        lock.unlock()
+    }
+
+    func setResendPrevious(_ value: Bool) {
+        lock.lock()
+        resendPrevious = value
+        lock.unlock()
+    }
+
+    func setDelayNextAcceptedChannelPut(_ value: Bool) {
+        lock.lock()
+        delayNextAcceptedChannelPut = value
+        lock.unlock()
+    }
+
+    func setSubscribeErrors(_ value: Int) {
+        lock.lock()
+        subscribeErrors = value
+        lock.unlock()
+    }
+
+    func setHoldLogin(_ value: Bool) {
+        lock.lock()
+        holdLogin = value
+        lock.unlock()
+    }
+
+    func expireSessions() {
+        lock.lock()
+        validSessions.removeAll()
+        lock.unlock()
+    }
+
     func failNextChannelGets(_ statuses: [Int]) {
         lock.lock()
         channelGetFailures.append(contentsOf: statuses)
@@ -162,11 +235,15 @@ final class FakeEyre: @unchecked Sendable {
         lock.lock()
         let held = heldLogin
         heldLogin = nil
-        lock.unlock()
-        guard let held else { return }
-        if case let .http(response) = route(held.request) {
-            writeResponse(held.fd, response)
+        let response: FakeResponse?
+        if let held, case let .http(routed) = route(held.request) {
+            response = routed
+        } else {
+            response = nil
         }
+        lock.unlock()
+        guard let held, let response else { return }
+        writeResponse(held.fd, response)
         close(held.fd)
     }
 
@@ -314,13 +391,14 @@ final class FakeEyre: @unchecked Sendable {
                 return .http(FakeResponse(status: 400, headers: [], body: "no"))
             }
             token = "0vsession.\(serial)"
+            validSessions.insert(token)
             let cookie = "urbauth-\(shipName)=\(token); Path=/; Max-Age=2592000"
             return .http(FakeResponse(status: 200, headers: [("Set-Cookie", cookie)], body: token))
         }
         if let uid = channelUID(request.path) {
             return routeChannel(request, uid: uid)
         }
-        let authed = request.headers["cookie"] == "urbauth-\(shipName)=\(token)" && !token.isEmpty
+        let authed = sessionToken(request.headers["cookie"]) != nil
         if !authed {
             let guest = "urbauth-\(shipName)=0vguest; Path=/; Max-Age=604800"
             return .http(FakeResponse(status: 200, headers: [("Set-Cookie", guest)], body: #"{"guest":true}"#))
@@ -343,21 +421,19 @@ final class FakeEyre: @unchecked Sendable {
     }
 
     private func routeChannel(_ request: RecordedRequest, uid: String) -> Route {
-        let cookie = "urbauth-\(shipName)=\(token)"
-        let authed = request.headers["cookie"] == cookie && !token.isEmpty
         if request.method == "PUT" {
-            guard authed else {
-                return .http(FakeResponse(status: 403, headers: [], body: "no"))
-            }
             if !channelPutFailures.isEmpty {
                 let status = channelPutFailures.removeFirst()
                 return .http(FakeResponse(status: status, headers: [], body: "no"))
             }
-            if let existing = channels[uid], existing.cookie != cookie {
+            guard sessionToken(request.headers["cookie"]) != nil else {
+                return .http(FakeResponse(status: 401, headers: [], body: "no"))
+            }
+            if let existing = channels[uid], !existing.deleted, existing.identity != shipName {
                 return .http(FakeResponse(status: 403, headers: [], body: "no"))
             }
             if channels[uid] == nil || channels[uid]?.deleted == true {
-                channels[uid] = Channel(cookie: cookie)
+                channels[uid] = Channel(identity: shipName)
                 if !uidOrder.contains(uid) { uidOrder.append(uid) }
             }
             applyActions(request.body, uid: uid)
@@ -369,11 +445,13 @@ final class FakeEyre: @unchecked Sendable {
                 let status = channelGetFailures.removeFirst()
                 return .http(FakeResponse(status: status, headers: [], body: "no"))
             }
-            guard authed, let channel = channels[uid], !channel.deleted else {
-                let status = authed ? 404 : 403
-                return .http(FakeResponse(status: status, headers: [], body: "no"))
+            guard sessionToken(request.headers["cookie"]) != nil else {
+                return .http(FakeResponse(status: 401, headers: [], body: "no"))
             }
-            if channel.cookie != cookie {
+            guard let channel = channels[uid], !channel.deleted else {
+                return .http(FakeResponse(status: 404, headers: [], body: "no"))
+            }
+            if channel.identity != shipName {
                 return .http(FakeResponse(status: 403, headers: [], body: "no"))
             }
             let cursor = Int(request.headers["last-event-id"] ?? "") ?? -1
@@ -493,6 +571,15 @@ final class FakeEyre: @unchecked Sendable {
         "id: \(event.id)\ndata: \(event.body)\n\n"
     }
 
+    private func sessionToken(_ cookie: String?) -> String? {
+        guard let cookie else { return nil }
+        let prefix = "urbauth-\(shipName)="
+        guard cookie.hasPrefix(prefix) else { return nil }
+        let value = String(cookie.dropFirst(prefix.count))
+        guard validSessions.contains(value) else { return nil }
+        return value
+    }
+
     private func channelUID(_ path: String) -> String? {
         let prefix = "/~/channel/"
         guard path.hasPrefix(prefix) else { return nil }
@@ -574,7 +661,7 @@ final class FakeEyre: @unchecked Sendable {
 }
 
 private struct Channel {
-    var cookie: String
+    var identity: String
     var events: [ChanEvent] = []
     var next = 0
     var deleted = false

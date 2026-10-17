@@ -15,6 +15,7 @@ struct HTTPResult: Sendable {
 
 final class EyreTransport: Sendable {
     let session: URLSession
+    let cleanup: URLSession
     let shipURL: URL
     let sessions = SSESessions()
 
@@ -27,6 +28,14 @@ final class EyreTransport: Sendable {
         config.httpCookieAcceptPolicy = .never
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         session = URLSession(configuration: config)
+        let cleanupConfig = URLSessionConfiguration.ephemeral
+        cleanupConfig.httpCookieStorage = nil
+        cleanupConfig.httpShouldSetCookies = false
+        cleanupConfig.httpCookieAcceptPolicy = .never
+        cleanupConfig.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cleanupConfig.timeoutIntervalForRequest = 30
+        cleanupConfig.timeoutIntervalForResource = 30
+        cleanup = URLSession(configuration: cleanupConfig)
         self.shipURL = shipURL
     }
 
@@ -36,7 +45,8 @@ final class EyreTransport: Sendable {
         cookie: String?,
         body: Data?,
         contentType: String?,
-        extra: [String: String] = [:]
+        extra: [String: String] = [:],
+        session override: URLSession? = nil
     ) async throws -> HTTPResult {
         let request = try makeRequest(
             path: path,
@@ -49,7 +59,7 @@ final class EyreTransport: Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await (override ?? session).data(for: request)
         } catch {
             throw AeroError.http(status: 0, body: "")
         }
@@ -114,11 +124,18 @@ enum SSESignal: Sendable {
 final class SSESessions: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
+    private var invalidatedCount = 0
 
     var open: Int {
         lock.lock()
         defer { lock.unlock() }
         return count
+    }
+
+    var invalidated: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return invalidatedCount
     }
 
     func opened() {
@@ -132,30 +149,33 @@ final class SSESessions: @unchecked Sendable {
         count -= 1
         lock.unlock()
     }
+
+    func didInvalidate() {
+        lock.lock()
+        invalidatedCount += 1
+        lock.unlock()
+    }
 }
 
 final class SSEConnection: @unchecked Sendable {
     let signals: AsyncStream<SSESignal>
     private let task: URLSessionDataTask
-    private let owned: URLSession
-    private let delegate: SSEDelegate
-    private let retireLock = NSLock()
-    private var retired = false
-    private let tracker: SSESessions
+    private let finish: FinishBox
 
     init(session: URLSession, request: URLRequest, tracker: SSESessions) {
         let (stream, continuation) = AsyncStream<SSESignal>.makeStream()
         signals = stream
-        let delegate = SSEDelegate(continuation: continuation)
-        self.delegate = delegate
+        let finish = FinishBox()
+        let delegate = SSEDelegate(continuation: continuation, finish: finish)
         let config = session.configuration
         let owned = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        self.owned = owned
         let task = owned.dataTask(with: request)
         self.task = task
-        self.tracker = tracker
-        delegate.onFinish = { [self] in
-            self.retire()
+        self.finish = finish
+        finish.set { [owned, tracker] in
+            tracker.closed()
+            owned.finishTasksAndInvalidate()
+            tracker.didInvalidate()
         }
         tracker.opened()
         task.resume()
@@ -163,29 +183,37 @@ final class SSEConnection: @unchecked Sendable {
 
     func cancel() {
         task.cancel()
-        retire()
-        owned.invalidateAndCancel()
+        finish.takeAndRun()
+    }
+}
+
+private final class FinishBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var body: (@Sendable () -> Void)?
+
+    func set(_ body: @escaping @Sendable () -> Void) {
+        lock.lock()
+        self.body = body
+        lock.unlock()
     }
 
-    func retire() {
-        retireLock.lock()
-        let already = retired
-        retired = true
-        retireLock.unlock()
-        guard !already else { return }
-        delegate.onFinish = nil
-        tracker.closed()
-        owned.finishTasksAndInvalidate()
+    func takeAndRun() {
+        lock.lock()
+        let body = self.body
+        self.body = nil
+        lock.unlock()
+        body?()
     }
 }
 
 private final class SSEDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     let continuation: AsyncStream<SSESignal>.Continuation
-    var onFinish: (@Sendable () -> Void)?
+    let finish: FinishBox
     private var sentStatus = false
 
-    init(continuation: AsyncStream<SSESignal>.Continuation) {
+    init(continuation: AsyncStream<SSESignal>.Continuation, finish: FinishBox) {
         self.continuation = continuation
+        self.finish = finish
     }
 
     func urlSession(
@@ -210,7 +238,7 @@ private final class SSEDelegate: NSObject, URLSessionDataDelegate, @unchecked Se
         }
         continuation.yield(.done)
         continuation.finish()
-        onFinish?()
+        finish.takeAndRun()
     }
 }
 

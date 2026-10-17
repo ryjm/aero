@@ -46,7 +46,7 @@ Generation and epoch checks were added at each resume point. They do not cover a
 
 A poke and a subscription each have a token that never changes. Cancel, timeout, unsubscribe, and close name that token. The numeric id Eyre sees is an attempt on one channel, and it dies with that channel.
 
-A channel incarnation is its own object. It holds the uid, the action-id counter, the map from that id to a token, the in-flight PUTs, the timers, and the event stream. Recovery builds a new incarnation and retires the old one before the first await that can admit new work. Retire cancels the old timers and the old stream, waits until the old PUTs finish, then deletes that uid on the ship. A completion closes over the incarnation it was sent on. It writes only there. It has no path to the live incarnation, so there is no generation counter to check.
+A channel incarnation is its own object. It holds the uid, the action-id counter, the map from that id to a token, the in-flight PUTs, and the event stream. The ack timer stays with the token, so replacing the channel does not rebuild it and does not give it a new wire id to cancel. Recovery builds a new incarnation and retires the old one before the first await that can admit new work. Retire cancels the old stream, waits until the old PUTs finish, then deletes that uid on the ship. A completion closes over the incarnation it was sent on. It writes only there. It has no path to the live incarnation, so there is no generation counter to check.
 
 The phase is an enum.
 

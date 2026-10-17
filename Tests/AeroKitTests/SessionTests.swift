@@ -25,7 +25,7 @@ import Testing
     #expect(login.headers["content-type"] == "application/x-www-form-urlencoded")
     #expect(login.headers["cookie"] == nil)
 
-    fake.extraSetCookie = "urbauth-~sampel-palnet=0vguest; Path=/; Max-Age=604800"
+    fake.setExtraSetCookie("urbauth-~sampel-palnet=0vguest; Path=/; Max-Age=604800")
     let path = try ShipPath("/charges")
     let first = try await session.scry(app: try Term("docket"), path: path)
     let second = try await session.scry(app: try Term("docket"), path: path)
@@ -52,7 +52,7 @@ import Testing
     defer { fake.stop() }
     let session = AeroSession(shipURL: fake.url)
     try await session.login(code: "lidlut-tabwed-pillex-ridrup")
-    fake.scryForbiddenRemaining = 1
+    fake.setScryForbiddenRemaining(1)
     let value = try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
     #expect(value == .object(["initial": .object([:])]))
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
@@ -67,7 +67,7 @@ import Testing
     defer { fake.stop() }
     let session = AeroSession(shipURL: fake.url)
     try await session.login(code: "lidlut-tabwed-pillex-ridrup")
-    fake.scryForbiddenRemaining = 5
+    fake.setScryForbiddenRemaining(5)
     await #expect(throws: AeroError.forbidden) {
         try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
     }
@@ -79,7 +79,7 @@ import Testing
     defer { fake.stop() }
     let session = AeroSession(shipURL: fake.url)
     try await session.login(code: "lidlut-tabwed-pillex-ridrup")
-    fake.code = "other-code"
+    fake.setCode("other-code")
     await #expect(throws: AeroError.loginRejected(status: 400)) {
         try await session.login(code: "lidlut-tabwed-pillex-ridrup")
     }

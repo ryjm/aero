@@ -129,6 +129,6 @@ func liveShipRoundTrip() async throws {
     let path = try ShipPath("/charges")
     let subscription = try await session.subscribe(app: try Term("docket"), path: path)
     try await Task.sleep(for: .seconds(1))
-    await session.close()
+    try await session.close()
     _ = subscription
 }
