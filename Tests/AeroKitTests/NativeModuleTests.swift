@@ -1,0 +1,89 @@
+import Foundation
+import Testing
+@testable import AeroKit
+
+private struct StubModule: NativeModule {
+    var id: ModuleID
+    var version: ModuleVersion
+}
+
+@Test func manifestTreatsHtmlAndBadJSONAsWeb() throws {
+    let html = Data("<!doctype html><html><body>index</body></html>".utf8)
+    #expect(NativeManifest.interpret(contentType: "text/html", body: html) == nil)
+    #expect(NativeManifest.interpret(contentType: "text/html; charset=utf-8", body: html) == nil)
+    let hinted = Data(#"{"module":"seer","minVersion":"1.0.0"}"#.utf8)
+    #expect(NativeManifest.interpret(contentType: "text/html", body: hinted) == nil)
+    #expect(NativeManifest.interpret(contentType: "application/json", body: Data("{".utf8)) == nil)
+    #expect(NativeManifest.interpret(contentType: "application/json", body: Data(#"{"module":"seer"}"#.utf8)) == nil)
+    #expect(NativeManifest.interpret(contentType: "application/json", body: Data(#"{"module":"Seer","minVersion":"1.0.0"}"#.utf8)) == nil)
+    #expect(NativeManifest.interpret(contentType: "application/json", body: Data(#"{"module":"seer","minVersion":"1.0"}"#.utf8)) == nil)
+}
+
+@Test func manifestReadsModuleAndMinimumVersion() throws {
+    let body = Data(#"{"module":"seer","minVersion":"1.0.0","note":"later"}"#.utf8)
+    let manifest = NativeManifest.interpret(contentType: "application/json; charset=utf-8", body: body)
+    let seer = try ModuleID("seer")
+    let minimum = try ModuleVersion("1.0.0")
+    #expect(manifest?.module == seer)
+    #expect(manifest?.minVersion == minimum)
+    let untyped = NativeManifest.interpret(contentType: nil, body: body)
+    #expect(untyped == manifest)
+}
+
+@Test func registryFallsBackWhenTheModuleIsMissingOrOld() throws {
+    let registry = try NativeRegistry([
+        StubModule(id: try ModuleID("seer"), version: try ModuleVersion("1.2.0")),
+    ])
+    let glob = try servedGlob(desk: "groups", base: "groups")
+    let site = try servedSite(desk: "seer", path: "/apps/seer")
+    let hint = try manifest("seer", "1.2.0")
+    #expect(moduleID(registry.resolve(charge: glob, manifest: hint)) == "seer")
+    #expect(moduleID(registry.resolve(charge: site, manifest: hint)) == "seer")
+    #expect(isWeb(registry.resolve(charge: glob, manifest: nil)))
+    #expect(isWeb(registry.resolve(charge: site, manifest: try manifest("missing", "1.0.0"))))
+    #expect(isWeb(registry.resolve(charge: site, manifest: try manifest("seer", "1.3.0"))))
+    #expect(moduleID(registry.resolve(charge: site, manifest: try manifest("seer", "1.2.0"))) == "seer")
+    #expect(moduleID(registry.resolve(charge: site, manifest: try manifest("seer", "1.1.9"))) == "seer")
+    let installing = try servedGlob(desk: "groups", base: "groups", chad: #"{"install":null}"#)
+    #expect(isWeb(registry.resolve(charge: installing, manifest: hint)))
+}
+
+@Test func registryRejectsADuplicateModule() throws {
+    let module = StubModule(id: try ModuleID("seer"), version: try ModuleVersion("1.0.0"))
+    #expect(throws: NativeModuleError.duplicate(try ModuleID("seer"))) {
+        try NativeRegistry([module, module])
+    }
+}
+
+private func manifest(_ id: String, _ version: String) throws -> NativeManifest {
+    let body = Data(#"{"module":"\#(id)","minVersion":"\#(version)"}"#.utf8)
+    let parsed = NativeManifest.interpret(contentType: "application/json", body: body)
+    return try #require(parsed)
+}
+
+private func moduleID(_ resolution: NativeResolution) -> String? {
+    guard case let .native(module) = resolution else { return nil }
+    return module.id.value
+}
+
+private func isWeb(_ resolution: NativeResolution) -> Bool {
+    if case .web = resolution { return true }
+    return false
+}
+
+private func servedGlob(desk: String, base: String, chad: String = #"{"glob":null}"#) throws -> Charge {
+    let href = #"{"glob":{"base":"\#(base)","glob-reference":{"hash":"0v1","location":{"http":"https://example.com"}}}}"#
+    return try oneCharge(desk: desk, href: href, chad: chad)
+}
+
+private func servedSite(desk: String, path: String) throws -> Charge {
+    try oneCharge(desk: desk, href: #"{"site":"\#(path)"}"#, chad: #"{"site":null}"#)
+}
+
+private func oneCharge(desk: String, href: String, chad: String) throws -> Charge {
+    let raw = """
+    {"initial":{"\(desk)":{"title":"Title","info":"info","color":"0x0","href":\(href),"image":null,"version":"1.0.0","license":"MIT","website":"https://example.com","chad":\(chad)}}}
+    """
+    let charges = try Charges(try JSONValue.parse(Data(raw.utf8)))
+    return try #require(charges.apps.first)
+}
