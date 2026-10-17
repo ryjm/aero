@@ -64,10 +64,7 @@ import Testing
     let registry = try NativeRegistry([
         StubFetchModule(id: try ModuleID("groups"), version: try ModuleVersion("9.0.0")),
     ])
-    guard case .web = registry.resolve(charge: charge, manifest: manifest) else {
-        Issue.record("index.html resolves to web")
-        return
-    }
+    #expect(registry.resolve(charge: charge, manifest: manifest) == nil)
 }
 
 @Test func missingSiteFileIsNotAnError() async throws {
@@ -113,8 +110,8 @@ import Testing
       "odd":{"title":"Odd","info":"i","color":"0x0","href":{"site":"/apps/odd"},"image":null,"version":"1.0.0","license":"MIT","website":"https://example.com","chad":{"glob":null}}
     }}
     """#)
-    let charges = try await session.charges()
-    for charge in charges.apps {
+    let parsed = try await session.charges()
+    for charge in parsed {
         #expect(try await session.nativeManifest(for: charge) == nil)
     }
     #expect(!fake.requests().contains { $0.path.hasSuffix("/aero.json") })
@@ -229,8 +226,7 @@ private func loggedIn(_ fake: FakeEyre) async throws -> AeroSession {
 }
 
 private func onlyCharge(_ session: AeroSession) async throws -> Charge {
-    let charges = try await session.charges()
-    return try #require(charges.apps.first)
+    try #require(try await session.charges().first)
 }
 
 private func globHref(_ base: String) -> String {

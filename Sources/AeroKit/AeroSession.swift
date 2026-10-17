@@ -76,8 +76,8 @@ public actor AeroSession {
         }
     }
 
-    public func charges() async throws -> Charges {
-        try Charges(try await scry(app: try Term("docket"), path: try ShipPath("/charges")))
+    public func charges() async throws -> [Charge] {
+        try AeroKit.charges(in: try await scry(app: try Term("docket"), path: try ShipPath("/charges")))
     }
 
     public func nativeManifest(for charge: Charge) async throws -> NativeManifest? {

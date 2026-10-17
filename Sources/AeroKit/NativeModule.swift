@@ -13,10 +13,10 @@ public struct ModuleID: Hashable, Sendable {
     }
 }
 
-public struct ModuleVersion: Hashable, Sendable, Comparable {
-    public let major: Int
-    public let minor: Int
-    public let patch: Int
+public struct ModuleVersion: Equatable, Sendable {
+    let major: Int
+    let minor: Int
+    let patch: Int
 
     public init(_ raw: String) throws {
         guard let triple = VersionTriple.parse(raw) else {
@@ -27,10 +27,10 @@ public struct ModuleVersion: Hashable, Sendable, Comparable {
         patch = triple.patch
     }
 
-    public static func < (lhs: ModuleVersion, rhs: ModuleVersion) -> Bool {
-        if lhs.major != rhs.major { return lhs.major < rhs.major }
-        if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
-        return lhs.patch < rhs.patch
+    func isAtLeast(_ minimum: ModuleVersion) -> Bool {
+        if major != minimum.major { return major > minimum.major }
+        if minor != minimum.minor { return minor > minimum.minor }
+        return patch >= minimum.patch
     }
 }
 
@@ -38,7 +38,7 @@ public struct NativeManifest: Equatable, Sendable {
     public let module: ModuleID
     public let minVersion: ModuleVersion
 
-    public static func interpret(contentType: String?, body: Data) -> NativeManifest? {
+    static func interpret(contentType: String?, body: Data) -> NativeManifest? {
         if Self.isHTML(contentType) { return nil }
         guard let json = try? JSONValue.parse(body),
               case let .object(fields) = json,
@@ -76,18 +76,13 @@ public struct NativeRegistry: Sendable {
         self.modules = indexed
     }
 
-    public func resolve(charge: Charge, manifest: NativeManifest?) -> NativeResolution {
+    public func resolve(charge: Charge, manifest: NativeManifest?) -> (any NativeModule)? {
         guard charge.manifestPath != nil, let manifest, let module = modules[manifest.module] else {
-            return .web
+            return nil
         }
-        guard module.version >= manifest.minVersion else { return .web }
-        return .native(module)
+        guard module.version.isAtLeast(manifest.minVersion) else { return nil }
+        return module
     }
-}
-
-public enum NativeResolution: Sendable {
-    case native(any NativeModule)
-    case web
 }
 
 public enum NativeModuleError: Error, Equatable, Sendable {
