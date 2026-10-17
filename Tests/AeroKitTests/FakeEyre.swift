@@ -41,6 +41,7 @@ final class FakeEyre: @unchecked Sendable {
     var subscribeErrors = 0
     var holdLogin = false
     private var putsToHold = 0
+    private var acceptPutsBeforeHold = 0
     private var heldPuts: [HeldExchange] = []
     private var heldLogin: HeldExchange?
 
@@ -117,6 +118,25 @@ final class FakeEyre: @unchecked Sendable {
         lock.lock()
         putsToHold += count
         lock.unlock()
+    }
+
+    func holdThePutAfterNextAccepted() {
+        lock.lock()
+        acceptPutsBeforeHold += 1
+        putsToHold += 1
+        lock.unlock()
+    }
+
+    func heldPutCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return heldPuts.count
+    }
+
+    func channelLive(_ uid: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return channels[uid]?.deleted == false
     }
 
     func releaseHeldPuts(status: Int? = nil) {
@@ -252,7 +272,11 @@ final class FakeEyre: @unchecked Sendable {
             lock.unlock()
             return
         }
-        if putsToHold > 0, request.method == "PUT", channelUID(request.path) != nil,
+        if acceptPutsBeforeHold > 0, request.method == "PUT", channelUID(request.path) != nil,
+           channelPutFailures.isEmpty, !request.body.contains("\"delete\"")
+        {
+            acceptPutsBeforeHold -= 1
+        } else if putsToHold > 0, request.method == "PUT", channelUID(request.path) != nil,
            !request.body.contains("\"delete\"")
         {
             putsToHold -= 1
