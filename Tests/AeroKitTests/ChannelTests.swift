@@ -77,9 +77,7 @@ import Testing
     try await waitFor { ship.requests().filter { $0.path == "/~/login" }.count >= 2 }
     await open.close()
     ship.releaseLogin()
-    try await Task.sleep(for: .milliseconds(150))
-    #expect(await open.ship == nil)
-    #expect(ship.liveChannelCount() == 0)
+    try await waitFor { await open.ship == nil && ship.liveChannelCount() == 0 }
 }
 
 @Test func stalePutFailureDoesNotResetTheNewChannel() async throws {

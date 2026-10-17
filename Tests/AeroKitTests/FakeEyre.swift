@@ -252,14 +252,16 @@ final class FakeEyre: @unchecked Sendable {
             lock.unlock()
             return
         }
-        if putsToHold > 0, request.method == "PUT", channelUID(request.path) != nil {
+        if putsToHold > 0, request.method == "PUT", channelUID(request.path) != nil,
+           !request.body.contains("\"delete\"")
+        {
             putsToHold -= 1
             heldPuts.append(HeldExchange(fd: fd, request: request))
             lock.unlock()
             return
         }
         if delayNextAcceptedChannelPut, request.method == "PUT", channelUID(request.path) != nil,
-           channelPutFailures.isEmpty
+           channelPutFailures.isEmpty, request.body.contains("\"poke\"")
         {
             delayNextAcceptedChannelPut = false
             heldPuts.append(HeldExchange(fd: fd, request: request))

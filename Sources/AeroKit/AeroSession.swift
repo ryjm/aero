@@ -150,13 +150,25 @@ public actor AeroSession {
             }
         }
         guard let uid, let cookie else { return }
-        _ = try? await transport.send(
-            path: "/~/channel/\(uid)",
-            method: "PUT",
-            cookie: cookie,
-            body: JSONValue.array([.object(["action": .string("delete")])]).utf8(),
-            contentType: "application/json"
-        )
+        await deleteChannel(uid: uid, cookie: cookie)
+    }
+
+    private func deleteChannel(uid: String, cookie: String) async {
+        let body = JSONValue.array([.object(["action": .string("delete")])]).utf8()
+        for _ in 0..<2 {
+            do {
+                _ = try await transport.send(
+                    path: "/~/channel/\(uid)",
+                    method: "PUT",
+                    cookie: cookie,
+                    body: body,
+                    contentType: "application/json"
+                )
+                return
+            } catch {
+                continue
+            }
+        }
     }
 
     private var readyCookie: String? {
@@ -624,6 +636,11 @@ public actor AeroSession {
         if let keepPoke {
             lanes.timeouts[keepPoke]?.cancel()
             lanes.timeouts[keepPoke] = nil
+        }
+        let retiring = channel?.uid
+        let retiringCookie = readyCookie
+        if let retiring, let retiringCookie {
+            await deleteChannel(uid: retiring, cookie: retiringCookie)
         }
         if forbidden {
             if authStrikes >= 1 {
