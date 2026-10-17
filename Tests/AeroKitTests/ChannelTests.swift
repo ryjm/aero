@@ -15,6 +15,107 @@ import Testing
     #expect(got.path == "/~/scry/groups/~/negotiate/status/json.json")
 }
 
+@Test func rejectedResubscribeFailsTheOpenStream() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    fake.subscribeErrors = 1
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    let watching = Task { () -> Error? in
+        do {
+            for try await _ in subscription.events {}
+            return nil
+        } catch {
+            return error
+        }
+    }
+    try await Task.sleep(for: .milliseconds(800))
+    watching.cancel()
+    let error = await watching.value
+    #expect(error as? AeroError == .subscribeRejected("no"))
+}
+
+@Test func pokeForbiddenOnceIsRetriedAfterLogin() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.failNextChannelPuts([403])
+    try await session.poke(app: "hood", mark: "helm-hi", json: .string("again"))
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    let pokes = fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }
+    #expect(pokes.count == 2)
+    #expect(pokes.last?.headers["cookie"] == "urbauth-~sampel-palnet=0vsession.2")
+}
+
+@Test func loginAfterCloseStaysClosed() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(
+        shipURL: fake.url,
+        ackTimeout: .seconds(2),
+        reconnectBaseMS: 30,
+        ackEvery: 20
+    )
+    fake.holdLogin = true
+    let login = Task { try await session.login(code: "lidlut-tabwed-pillex-ridrup") }
+    try await waitFor { fake.requests().contains { $0.path == "/~/login" } }
+    await session.close()
+    fake.releaseLogin()
+    await #expect(throws: AeroError.closed) { try await login.value }
+    #expect(await session.ship == nil)
+
+    let (ship, open) = try await loggedIn(ackEvery: 100)
+    defer { ship.stop() }
+    _ = try await open.subscribe(app: "docket", path: try ShipPath("/charges"))
+    ship.holdLogin = true
+    ship.failNextChannelGets([403])
+    ship.dropStreams()
+    try await waitFor { ship.requests().filter { $0.path == "/~/login" }.count >= 2 }
+    await open.close()
+    ship.releaseLogin()
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(await open.ship == nil)
+    #expect(ship.liveChannelCount() == 0)
+}
+
+@Test func stalePutFailureDoesNotResetTheNewChannel() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    fake.holdNextPuts(1)
+    let poke = Task {
+        try await session.poke(app: "hood", mark: "helm-hi", json: .string("late"))
+    }
+    try await waitFor { fake.requests().contains { $0.body.contains("\"action\":\"poke\"") } }
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { subscribeCount(fake) >= 2 }
+    fake.releaseHeldPuts(status: 403)
+    try await Task.sleep(for: .milliseconds(250))
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
+    fake.pushFact(.string("still"))
+    var iterator = subscription.events.makeAsyncIterator()
+    let fact = try await iterator.next()
+    #expect(fact == .fact(id: 1, json: .string("still"), mark: nil))
+    poke.cancel()
+}
+
+@Test func unsubscribeDuringRecoveryIsNotRestored() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let first = try await session.subscribe(app: "docket", path: try ShipPath("/charges"))
+    let second = try await session.subscribe(app: "groups", path: try ShipPath("/groups"))
+    fake.holdNextPuts(1)
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { subscribeCount(fake) >= 3 }
+    try await session.unsubscribe(second)
+    fake.releaseHeldPuts()
+    try await waitFor { subscribeCount(fake) >= 4 }
+    #expect(fake.subscriptionIDs() == [1])
+    _ = first
+}
+
 @Test func shipRemembersAcksUnsubscribesAndReaps() async throws {
     let (fake, session) = try await loggedIn(ackEvery: 20)
     defer { fake.stop() }
