@@ -13,5 +13,6 @@ let package = Package(
     ],
     targets: [
         .target(name: "AeroKit"),
+        .testTarget(name: "AeroKitTests", dependencies: ["AeroKit"]),
     ]
 )
