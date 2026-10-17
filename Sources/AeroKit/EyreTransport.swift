@@ -34,14 +34,16 @@ final class EyreTransport: Sendable {
         method: String,
         cookie: String?,
         body: Data?,
-        contentType: String?
+        contentType: String?,
+        extra: [String: String] = [:]
     ) async throws -> HTTPResult {
         let request = try makeRequest(
             path: path,
             method: method,
             cookie: cookie,
             body: body,
-            contentType: contentType
+            contentType: contentType,
+            extra: extra
         )
         let data: Data
         let response: URLResponse
@@ -60,12 +62,17 @@ final class EyreTransport: Sendable {
         return HTTPResult(status: http.statusCode, headers: headers, body: data)
     }
 
+    func stream(_ request: URLRequest) -> SSEConnection {
+        SSEConnection(session: session, request: request)
+    }
+
     func makeRequest(
         path: String,
         method: String,
         cookie: String?,
         body: Data?,
-        contentType: String?
+        contentType: String?,
+        extra: [String: String] = [:]
     ) throws -> URLRequest {
         guard var components = URLComponents(url: shipURL, resolvingAgainstBaseURL: false),
               components.scheme == "http" || components.scheme == "https",
@@ -83,14 +90,81 @@ final class EyreTransport: Sendable {
         request.httpMethod = method
         request.httpBody = body
         request.httpShouldHandleCookies = false
-        request.timeoutInterval = 30
+        request.timeoutInterval = path.hasPrefix("/~/channel/") && method == "GET" ? 120 : 30
         if let contentType {
             request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
         if let cookie {
             request.setValue(cookie, forHTTPHeaderField: "Cookie")
         }
+        for (name, value) in extra {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
         return request
+    }
+}
+
+enum SSESignal: Sendable {
+    case status(Int)
+    case data(Data)
+    case done
+}
+
+final class SSEConnection: @unchecked Sendable {
+    let signals: AsyncStream<SSESignal>
+    private let task: URLSessionDataTask
+    private let owned: URLSession
+    private let delegate: SSEDelegate
+
+    init(session: URLSession, request: URLRequest) {
+        let (stream, continuation) = AsyncStream<SSESignal>.makeStream()
+        signals = stream
+        let delegate = SSEDelegate(continuation: continuation)
+        self.delegate = delegate
+        let config = session.configuration
+        let owned = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        self.owned = owned
+        let task = owned.dataTask(with: request)
+        self.task = task
+        task.resume()
+    }
+
+    func cancel() {
+        task.cancel()
+        owned.invalidateAndCancel()
+    }
+}
+
+private final class SSEDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    let continuation: AsyncStream<SSESignal>.Continuation
+    private var sentStatus = false
+
+    init(continuation: AsyncStream<SSESignal>.Continuation) {
+        self.continuation = continuation
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        sentStatus = true
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        continuation.yield(.status(status))
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        continuation.yield(.data(data))
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        if !sentStatus, let status = (task.response as? HTTPURLResponse)?.statusCode {
+            continuation.yield(.status(status))
+        }
+        continuation.yield(.done)
+        continuation.finish()
     }
 }
 

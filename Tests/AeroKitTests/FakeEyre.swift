@@ -4,6 +4,7 @@ import Glibc
 import Darwin
 #endif
 import Foundation
+@testable import AeroKit
 
 struct RecordedRequest: Equatable, Sendable {
     var method: String
@@ -15,16 +16,24 @@ struct RecordedRequest: Equatable, Sendable {
 final class FakeEyre: @unchecked Sendable {
     let url: URL
     let shipName: String
-    private let lock = NSLock()
+    private let lock = NSCondition()
     private var listenFD: Int32 = -1
     private var stopped = false
     private var recorded: [RecordedRequest] = []
     private var serial = 0
     private var token = ""
+    private var channels: [String: Channel] = [:]
+    private var uidOrder: [String] = []
+    private var latestSubscription = 0
+    private var streamFDs: [Int32] = []
     var code: String
     var scryBody = #"{"initial":{}}"#
     var scryForbiddenRemaining = 0
     var extraSetCookie: String?
+    var holdPokeAck = false
+    var nextPokeError: String?
+    var resendPrevious = false
+    var channelGetFailures: [Int] = []
 
     init(code: String = "lidlut-tabwed-pillex-ridrup", shipName: String = "~sampel-palnet") {
         self.code = code
@@ -70,14 +79,47 @@ final class FakeEyre: @unchecked Sendable {
         stopped = true
         let fd = listenFD
         listenFD = -1
+        let streams = streamFDs
+        lock.broadcast()
         lock.unlock()
         if fd >= 0 { close(fd) }
+        for stream in streams { shutdownBoth(stream) }
     }
 
     func requests() -> [RecordedRequest] {
         lock.lock()
         defer { lock.unlock() }
         return recorded
+    }
+
+    func failNextChannelGets(_ statuses: [Int]) {
+        lock.lock()
+        channelGetFailures.append(contentsOf: statuses)
+        lock.unlock()
+    }
+
+    func dropStreams() {
+        lock.lock()
+        let streams = streamFDs
+        lock.unlock()
+        for stream in streams { shutdownBoth(stream) }
+    }
+
+    func pushFact(_ json: JSONValue) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let uid = liveUID() else { return }
+        let payload = "{\"id\":\(latestSubscription),\"json\":\(json.jsonText()),\"response\":\"diff\"}"
+        enqueue(uid, payload)
+        lock.broadcast()
+    }
+
+    func pushKick() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let uid = liveUID() else { return }
+        enqueue(uid, "{\"id\":\(latestSubscription),\"response\":\"quit\"}")
+        lock.broadcast()
     }
 
     private func acceptLoop() {
@@ -96,47 +138,200 @@ final class FakeEyre: @unchecked Sendable {
     }
 
     private func handle(_ fd: Int32) {
-        defer { close(fd) }
         var timeout = timeval(tv_sec: 2, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        guard let request = readRequest(fd) else { return }
+        guard let request = readRequest(fd) else {
+            close(fd)
+            return
+        }
         lock.lock()
         recorded.append(request)
-        let response = route(request)
+        let routed = route(request)
         lock.unlock()
-        writeResponse(fd, response)
+        switch routed {
+        case let .http(response):
+            writeResponse(fd, response)
+            close(fd)
+        case let .stream(plan):
+            streamChannel(fd, plan)
+        }
     }
 
-    private func route(_ request: RecordedRequest) -> FakeResponse {
+    private func route(_ request: RecordedRequest) -> Route {
         if request.method == "POST", request.path == "/~/login" {
             serial += 1
             guard request.body == "password=\(code)" else {
-                return FakeResponse(status: 400, headers: [], body: "no")
+                return .http(FakeResponse(status: 400, headers: [], body: "no"))
             }
             token = "0vsession.\(serial)"
             let cookie = "urbauth-\(shipName)=\(token); Path=/; Max-Age=2592000"
-            return FakeResponse(status: 200, headers: [("Set-Cookie", cookie)], body: token)
+            return .http(FakeResponse(status: 200, headers: [("Set-Cookie", cookie)], body: token))
+        }
+        if let uid = channelUID(request.path) {
+            return routeChannel(request, uid: uid)
         }
         let authed = request.headers["cookie"] == "urbauth-\(shipName)=\(token)" && !token.isEmpty
         if !authed {
             let guest = "urbauth-\(shipName)=0vguest; Path=/; Max-Age=604800"
-            return FakeResponse(status: 200, headers: [("Set-Cookie", guest)], body: #"{"guest":true}"#)
+            return .http(FakeResponse(status: 200, headers: [("Set-Cookie", guest)], body: #"{"guest":true}"#))
         }
         if request.method == "GET", request.path.hasPrefix("/~/scry/") {
             if scryForbiddenRemaining > 0 {
                 scryForbiddenRemaining -= 1
-                return FakeResponse(status: 403, headers: [], body: "no")
+                return .http(FakeResponse(status: 403, headers: [], body: "no"))
             }
             var headers: [(String, String)] = []
             if let extraSetCookie {
                 headers.append(("Set-Cookie", extraSetCookie))
             }
-            return FakeResponse(status: 200, headers: headers, body: scryBody)
+            return .http(FakeResponse(status: 200, headers: headers, body: scryBody))
         }
         if request.method == "POST", request.path.hasPrefix("/spider/") {
-            return FakeResponse(status: 200, headers: [], body: #"{"ran":true}"#)
+            return .http(FakeResponse(status: 200, headers: [], body: #"{"ran":true}"#))
         }
-        return FakeResponse(status: 404, headers: [], body: "missing")
+        return .http(FakeResponse(status: 404, headers: [], body: "missing"))
+    }
+
+    private func routeChannel(_ request: RecordedRequest, uid: String) -> Route {
+        let cookie = "urbauth-\(shipName)=\(token)"
+        let authed = request.headers["cookie"] == cookie && !token.isEmpty
+        if request.method == "PUT" {
+            guard authed else {
+                return .http(FakeResponse(status: 403, headers: [], body: "no"))
+            }
+            if let existing = channels[uid], existing.cookie != cookie {
+                return .http(FakeResponse(status: 403, headers: [], body: "no"))
+            }
+            if channels[uid] == nil {
+                channels[uid] = Channel(cookie: cookie)
+                uidOrder.append(uid)
+            }
+            applyActions(request.body, uid: uid)
+            lock.broadcast()
+            return .http(FakeResponse(status: 204, headers: [], body: ""))
+        }
+        if request.method == "GET" {
+            if !channelGetFailures.isEmpty {
+                let status = channelGetFailures.removeFirst()
+                return .http(FakeResponse(status: status, headers: [], body: "no"))
+            }
+            guard authed, channels[uid] != nil else {
+                let status = authed ? 404 : 403
+                return .http(FakeResponse(status: status, headers: [], body: "no"))
+            }
+            if channels[uid]?.cookie != cookie {
+                return .http(FakeResponse(status: 403, headers: [], body: "no"))
+            }
+            let cursor = Int(request.headers["last-event-id"] ?? "") ?? -1
+            let resend = resendPrevious
+            resendPrevious = false
+            return .stream(StreamPlan(uid: uid, cursor: cursor, resend: resend))
+        }
+        return .http(FakeResponse(status: 404, headers: [], body: "missing"))
+    }
+
+    private func applyActions(_ body: String, uid: String) {
+        guard let data = body.data(using: .utf8),
+              let actions = try? JSONSerialization.jsonObject(with: data) as? [Any]
+        else { return }
+        for item in actions {
+            guard let action = item as? [String: Any], let name = action["action"] as? String else { continue }
+            let id = intValue(action["id"])
+            switch name {
+            case "poke":
+                guard !holdPokeAck else { continue }
+                if let err = nextPokeError {
+                    nextPokeError = nil
+                    let escaped = err.replacingOccurrences(of: "\"", with: "\\\"")
+                    enqueue(uid, "{\"err\":\"\(escaped)\",\"id\":\(id),\"response\":\"poke\"}")
+                } else {
+                    enqueue(uid, "{\"id\":\(id),\"ok\":\"ok\",\"response\":\"poke\"}")
+                }
+            case "subscribe":
+                latestSubscription = id
+                enqueue(uid, "{\"id\":\(id),\"ok\":\"ok\",\"response\":\"subscribe\"}")
+            case "delete":
+                channels[uid]?.deleted = true
+            default:
+                break
+            }
+        }
+    }
+
+    private func enqueue(_ uid: String, _ body: String) {
+        guard var channel = channels[uid] else { return }
+        channel.events.append(ChanEvent(id: channel.next, body: body))
+        channel.next += 1
+        channels[uid] = channel
+    }
+
+    private func liveUID() -> String? {
+        uidOrder.last { uid in
+            channels[uid]?.deleted == false
+        }
+    }
+
+    private func streamChannel(_ fd: Int32, _ plan: StreamPlan) {
+        lock.lock()
+        streamFDs.append(fd)
+        lock.unlock()
+        defer {
+            lock.lock()
+            streamFDs.removeAll { $0 == fd }
+            lock.unlock()
+            close(fd)
+        }
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n:\n"
+        if !writeAll(fd, Data(header.utf8)) { return }
+        var cursor = plan.cursor
+        var needResend = plan.resend && plan.cursor >= 0
+        while true {
+            lock.lock()
+            if stopped {
+                lock.unlock()
+                return
+            }
+            guard let channel = channels[plan.uid], !channel.deleted else {
+                lock.unlock()
+                return
+            }
+            var outgoing: [String] = []
+            if needResend, let event = channel.events.first(where: { $0.id == cursor }) {
+                outgoing.append(frame(event))
+            }
+            needResend = false
+            for event in channel.events where event.id > cursor {
+                outgoing.append(frame(event))
+                cursor = event.id
+            }
+            if outgoing.isEmpty {
+                _ = lock.wait(until: Date().addingTimeInterval(0.2))
+                lock.unlock()
+                continue
+            }
+            lock.unlock()
+            for text in outgoing {
+                if !writeAll(fd, Data(text.utf8)) { return }
+            }
+        }
+    }
+
+    private func frame(_ event: ChanEvent) -> String {
+        "id: \(event.id)\ndata: \(event.body)\n\n"
+    }
+
+    private func channelUID(_ path: String) -> String? {
+        let prefix = "/~/channel/"
+        guard path.hasPrefix(prefix) else { return nil }
+        let uid = String(path.dropFirst(prefix.count))
+        guard !uid.isEmpty, !uid.contains("/") else { return nil }
+        return uid
+    }
+
+    private func intValue(_ value: Any?) -> Int {
+        if let number = value as? Int { return number }
+        if let number = value as? NSNumber { return number.intValue }
+        return 0
     }
 
     private func readRequest(_ fd: Int32) -> RecordedRequest? {
@@ -182,21 +377,50 @@ final class FakeEyre: @unchecked Sendable {
     }
 
     private func writeResponse(_ fd: Int32, _ response: FakeResponse) {
-        var text = "HTTP/1.1 \(response.status) OK\r\nContent-Length: \(response.body.utf8.count)\r\nConnection: close\r\n"
+        let reason = response.status == 204 ? "No Content" : "OK"
+        var text = "HTTP/1.1 \(response.status) \(reason)\r\nContent-Length: \(response.body.utf8.count)\r\nConnection: close\r\n"
         for (name, value) in response.headers {
             text += "\(name): \(value)\r\n"
         }
         text += "\r\n\(response.body)"
-        let bytes = Array(text.utf8)
+        _ = writeAll(fd, Data(text.utf8))
+    }
+
+    private func writeAll(_ fd: Int32, _ data: Data) -> Bool {
         var offset = 0
+        let bytes = [UInt8](data)
         while offset < bytes.count {
             let wrote = bytes.withUnsafeBytes { raw in
                 write(fd, raw.baseAddress! + offset, bytes.count - offset)
             }
-            if wrote <= 0 { return }
+            if wrote <= 0 { return false }
             offset += wrote
         }
+        return true
     }
+}
+
+private struct Channel {
+    var cookie: String
+    var events: [ChanEvent] = []
+    var next = 0
+    var deleted = false
+}
+
+private struct ChanEvent {
+    var id: Int
+    var body: String
+}
+
+private struct StreamPlan {
+    var uid: String
+    var cursor: Int
+    var resend: Bool
+}
+
+private enum Route {
+    case http(FakeResponse)
+    case stream(StreamPlan)
 }
 
 private struct FakeResponse {
@@ -212,3 +436,11 @@ private let streamType: Int32 = {
     SOCK_STREAM
     #endif
 }()
+
+private func shutdownBoth(_ fd: Int32) {
+    #if os(Linux)
+    _ = shutdown(fd, Int32(SHUT_RDWR))
+    #else
+    _ = shutdown(fd, SHUT_RDWR)
+    #endif
+}
