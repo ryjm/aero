@@ -659,13 +659,14 @@ public actor AeroSession {
         }
     }
 
-    private func failPokeOnChannelReset(_ poke: PokeOp) {
+    private func failPokeOnChannelReset(_ poke: PokeOp, preservingAuthRetry: Bool = false) {
         switch poke.attempt {
         case .unsent:
             return
         case .inFlight, .accepted:
             failPoke(poke, AeroError.outcomeUnknown)
         case .rejectedAuth:
+            if preservingAuthRetry { return }
             failPoke(poke, AeroError.channelReset)
         }
     }
@@ -1143,7 +1144,7 @@ public actor AeroSession {
                 }
             } else {
                 for poke in Array(pokes.values) where !poke.finished && poke.bound?.0 === old {
-                    failPokeOnChannelReset(poke)
+                    failPokeOnChannelReset(poke, preservingAuthRetry: true)
                 }
             }
             scheduleDelete(old)
