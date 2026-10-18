@@ -40,6 +40,7 @@ final class FakeEyre: @unchecked Sendable {
     private var nextPokeError: String?
     private var resendPrevious = false
     private var channelGetFailures: [Int] = []
+    private var channelGetResponses: [FakeResponse] = []
     private var channelPutFailures: [Int] = []
     private var channelDeleteFailures: [Int] = []
     private var delayNextAcceptedChannelPut = false
@@ -253,6 +254,14 @@ final class FakeEyre: @unchecked Sendable {
     func failNextChannelGets(_ statuses: [Int]) {
         lock.lock()
         channelGetFailures.append(contentsOf: statuses)
+        lock.unlock()
+    }
+
+    func respondToNextChannelGets(_ responses: [(status: Int, body: String)]) {
+        lock.lock()
+        channelGetResponses.append(contentsOf: responses.map {
+            FakeResponse(status: $0.status, headers: [("Content-Type", "text/event-stream")], body: $0.body)
+        })
         lock.unlock()
     }
 
@@ -623,6 +632,9 @@ final class FakeEyre: @unchecked Sendable {
             return .http(FakeResponse(status: 204, headers: [], body: ""))
         }
         if request.method == "GET" {
+            if !channelGetResponses.isEmpty {
+                return .http(channelGetResponses.removeFirst())
+            }
             if !channelGetFailures.isEmpty {
                 let status = channelGetFailures.removeFirst()
                 return .http(FakeResponse(status: status, headers: [], body: "no"))
