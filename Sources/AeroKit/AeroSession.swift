@@ -456,8 +456,8 @@ public actor AeroSession {
                 return
             }
             guard let poke = pokes[token], !poke.finished else { return }
-            if poke.bound?.0 === channel, !poke.needsRetry { return }
-            poke.needsRetry = false
+            if poke.bound?.0 === channel, poke.attempt != .rejectedAuth { return }
+            poke.attempt = .inFlight
             let id = allocate(channel)
             channel.wires[id] = token
             poke.bound = (channel, id)
@@ -477,19 +477,19 @@ public actor AeroSession {
                     failPoke(poke, AeroError.outcomeUnknown)
                     return
                 }
-                poke.parked = true
+                poke.attempt = .accepted
                 channel.creation = .confirmed
                 startStream(channel)
                 return
             } catch let error as AeroError where error == .unauthorized || error == .forbidden {
                 guard let poke = pokes[token], !poke.finished else { return }
+                poke.attempt = .rejectedAuth
                 if channel.retired {
                     if poke.triedAuth {
                         failPoke(poke, AeroError.channelReset)
                         return
                     }
                     poke.triedAuth = true
-                    poke.needsRetry = true
                     continue
                 }
                 if poke.triedAuth {
@@ -498,7 +498,6 @@ public actor AeroSession {
                     return
                 }
                 poke.triedAuth = true
-                poke.needsRetry = true
                 await recover(auth: true, failure: error)
                 guard pokes[token]?.finished == false else { return }
             } catch {
@@ -640,9 +639,13 @@ public actor AeroSession {
         watch.events.finish()
     }
 
-    private func failEveryone(_ error: Error) {
+    private func failEveryone(_ error: Error, ambiguousPokes: Bool = false) {
         for poke in Array(pokes.values) where !poke.finished {
-            failPoke(poke, error)
+            if ambiguousPokes, poke.attempt == .inFlight || poke.attempt == .accepted {
+                failPoke(poke, AeroError.outcomeUnknown)
+            } else {
+                failPoke(poke, error)
+            }
         }
         for watch in Array(watches.values) where !watch.finished {
             failWatch(watch, error)
@@ -1046,14 +1049,14 @@ public actor AeroSession {
             old.streamTask = nil
             live = nil
             if auth {
-                for poke in Array(pokes.values) where !poke.finished && poke.parked && poke.bound?.0 === old {
+                for poke in Array(pokes.values) where !poke.finished && poke.attempt == .accepted && poke.bound?.0 === old {
                     failPoke(poke, AeroError.outcomeUnknown)
                 }
             } else {
                 for poke in Array(pokes.values) where !poke.finished && poke.bound?.0 === old {
-                    if poke.parked {
+                    if poke.attempt == .accepted {
                         failPoke(poke, AeroError.outcomeUnknown)
-                    } else if !poke.needsRetry {
+                    } else if poke.attempt != .rejectedAuth {
                         failPoke(poke, AeroError.channelReset)
                     }
                 }
@@ -1077,7 +1080,7 @@ public actor AeroSession {
             do {
                 try await refreshSession(failedCookie: failedCookie, failure: failure)
             } catch {
-                failEveryone(error)
+                failEveryone(error, ambiguousPokes: !isClosed)
                 return
             }
             guard !isClosed, case .ready = phase else {
@@ -1322,6 +1325,13 @@ private final class Watch: @unchecked Sendable {
     }
 }
 
+private enum PokeAttempt: Sendable {
+    case unsent
+    case inFlight
+    case rejectedAuth
+    case accepted
+}
+
 private final class PokeOp: @unchecked Sendable {
     let token: UUID
     let app: String
@@ -1331,9 +1341,8 @@ private final class PokeOp: @unchecked Sendable {
     var wait: CheckedContinuation<Void, Error>?
     var deadline: ContinuousClock.Instant
     var finished = false
-    var needsRetry = false
+    var attempt = PokeAttempt.unsent
     var triedAuth = false
-    var parked = false
     var bound: (Incarnation, Int)?
 
     init(token: UUID, app: String, mark: String, ship: String, json: JSONValue, deadline: ContinuousClock.Instant) {

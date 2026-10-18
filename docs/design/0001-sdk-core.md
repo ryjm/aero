@@ -63,6 +63,8 @@ A 401 or a 403 on any request, including the event stream, logs in once and open
 
 A poke whose PUT was rejected with 401 or 403 is sent once more after that login. A poke whose PUT already succeeded is not sent again. The ack was on the channel being retired, so `poke` throws `outcomeUnknown`. The ship may already have run the poke.
 
+If re-login fails while a poke PUT is still in flight, the poke reports `outcomeUnknown`: the later PUT response cannot establish a safe replay. A PUT already rejected with 401 or 403 instead reports the recovery failure, because that attempt did not execute. Close still reports `closed`.
+
 The new incarnation sends one PUT so the ship creates the channel, then opens the event stream, then sends the remaining resubscribes. An ack for the first subscription is not stuck behind a later slow PUT. A GET before that first PUT would be a 404, and that 404 would look like a reap.
 
 One recovery task owns its queued failures and clears its ownership before completing. A failure arriving after completion starts another recovery instead of joining already-finished work.
