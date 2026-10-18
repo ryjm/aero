@@ -580,30 +580,36 @@ import Testing
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
 }
 
-@Test func malformedEventFailsOnlyThatSubscription() async throws {
-    let (fake, session) = try await loggedIn(ackEvery: 0)
+@Test(arguments: [false, true])
+func malformedFactUnsubscribesOnlyItsWatch(_ rejectUnsubscribe: Bool) async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
     defer { fake.stop() }
     let broken = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     let healthy = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
-    fake.pushRaw(#"{"id":1}"#)
-    let watching = Task { () -> Error? in
-        do {
-            for try await _ in broken.events {}
-            return nil
-        } catch {
-            return error
+    let uid = try #require(channelUID(fake.requests()))
+    if rejectUnsubscribe { fake.failNextChannelPuts([503]) }
+    fake.pushRaw(#"{"id":1,"response":"diff"}"#)
+    await #expect(throws: AeroError.malformedEvent("json")) {
+        try await firstEvent(broken)
+    }
+    try await waitFor {
+        fake.requests().contains {
+            $0.path == "/~/channel/\(uid)"
+                && $0.body.contains("\"action\":\"unsubscribe\"")
+                && $0.body.contains("\"subscription\":1")
         }
     }
-    let error = await watching.value
-    #expect(error as? AeroError == .malformedEvent("response"))
-    try await waitFor { ackBodies(fake).contains { $0.contains("\"event-id\":2") } }
-    fake.pushFact(.string("other"))
-    let fact = try await firstEvent(healthy)
-    guard case let .fact(_, json, _) = fact else {
-        Issue.record("healthy subscription ended")
-        return
+    if rejectUnsubscribe {
+        #expect(fake.subscriptionIDs() == [1, 2])
+    } else {
+        try await waitFor { fake.subscriptionIDs() == [2] }
     }
-    #expect(json == .string("other"))
+    fake.pushFact(.string("other"))
+    #expect(try await firstEvent(healthy) == .fact(id: 2, json: .string("other"), mark: nil))
+    #expect(channelUID(fake.requests()) == uid)
+    try await session.close()
+    #expect(fake.liveChannelCount() == 0)
+    #expect(fake.requests().contains { $0.path == "/~/channel/\(uid)" && $0.body.contains("\"delete\"") })
 }
 
 @Test func cancelSubscribeUnsubscribesOnTheShip() async throws {
