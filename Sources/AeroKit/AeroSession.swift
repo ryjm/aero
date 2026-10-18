@@ -121,6 +121,12 @@ public actor AeroSession {
         }
     }
 
+    public func fetchJSON(path: ShipPath) async throws -> JSONValue {
+        return try await withReauth { auth in
+            try await self.requestJSON(path: path.wire, method: "GET", body: nil, auth: auth)
+        }
+    }
+
     public func charges() async throws -> [Charge] {
         try AeroKit.charges(in: try await scry(app: try Term("docket"), path: try ShipPath("/charges")))
     }
