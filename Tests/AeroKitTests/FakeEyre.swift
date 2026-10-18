@@ -141,13 +141,13 @@ final class FakeEyre: @unchecked Sendable {
         return heldScrys.count
     }
 
-    func releaseHeldScrys(status: Int) {
+    func releaseHeldScrys(status: Int, body: String = "no") {
         lock.lock()
         let held = heldScrys
         heldScrys.removeAll()
         lock.unlock()
         for item in held {
-            writeResponse(item.fd, FakeResponse(status: status, headers: [], body: "no"))
+            writeResponse(item.fd, FakeResponse(status: status, headers: [], body: body))
             close(item.fd)
         }
     }
@@ -278,6 +278,12 @@ final class FakeEyre: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return heldPuts.count
+    }
+
+    func hasStream(_ uid: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return openStreams.contains { $0.uid == uid && !$0.silent }
     }
 
     func channelLive(_ uid: String) -> Bool {

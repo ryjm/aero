@@ -1222,6 +1222,50 @@ func closeReleasesRefreshCallersBeforeLoginReturns(_ joinedBeforeClose: Bool) as
     try await session.close()
 }
 
+@Test(arguments: [401, 403])
+func oldCookieSuccessDoesNotForgiveReplacementFailure(_ status: Int) async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer {
+        fake.releaseHeldScrys(status: 200, body: "{}")
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.holdNextScrys(1)
+    let oldScry = Task {
+        try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    try await waitFor { fake.heldScryCount() == 1 }
+    fake.setHoldWatchAck(true)
+    fake.failNextChannelGets([status])
+    fake.dropStreams()
+    try await waitFor { subscribeCount(fake) == 2 }
+    let replacement = try #require(channelUID(fake.requests()))
+    try await waitFor { fake.hasStream(replacement) }
+    fake.releaseHeldScrys(status: 200, body: "{}")
+    #expect(try await oldScry.value == .object([:]))
+    fake.failNextChannelGets([status])
+    fake.dropStreams()
+    let expected: AeroError = status == 401 ? .unauthorized : .forbidden
+    await #expect(throws: expected) { try await firstEvent(subscription) }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    try await session.close()
+}
+
+@Test func successfulReplacementCookieAllowsLaterRefresh() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    for count in 2...3 {
+        fake.failNextChannelGets([401])
+        fake.dropStreams()
+        try await waitFor { subscribeCount(fake) == count }
+        fake.pushFact(.int(Int64(count)))
+        #expect(try await firstEvent(subscription) == .fact(id: 1, json: .int(Int64(count)), mark: nil))
+    }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 3)
+    try await session.close()
+}
+
 private actor RecoveryCompletionGate {
     private(set) var reached = false
     private var released = false
