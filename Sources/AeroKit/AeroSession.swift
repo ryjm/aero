@@ -849,10 +849,11 @@ public actor AeroSession {
             authStrikes = 0
             deliver(event, on: channel)
         } catch {
-            if let token = token(in: frame.data, on: channel) {
-                if let watch = watches[token], watch.bound?.0 === channel {
+            if let id = operationID(in: frame.data) {
+                let token = channel.wires[id]
+                if let token, let watch = watches[token], watch.bound?.0 === channel {
                     failWatch(watch, error)
-                } else if let poke = pokes[token], poke.bound?.0 === channel {
+                } else if let token, let poke = pokes[token], poke.bound?.0 === channel {
                     failPoke(poke, error)
                 }
             } else {
@@ -869,13 +870,13 @@ public actor AeroSession {
         }
     }
 
-    private func token(in data: Data, on channel: Incarnation) -> UUID? {
+    private func operationID(in data: Data) -> Int? {
         guard let json = try? JSONValue.parse(data),
               case let .object(fields) = json,
               case let .int(number) = fields["id"],
-              let id = Int(exactly: number)
+              let id = Int(exactly: number), id >= 0
         else { return nil }
-        return channel.wires[id]
+        return id
     }
 
     private func deliver(_ event: ChannelEvent, on channel: Incarnation) {

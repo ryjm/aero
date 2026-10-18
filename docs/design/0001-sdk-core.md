@@ -67,7 +67,7 @@ The new incarnation sends one PUT so the ship creates the channel, then opens th
 
 Channel creation is unattempted, attempted, or confirmed. Sending a PUT makes cleanup necessary even if its response is lost or replaced by a proxy error. Only a confirmed successful PUT permits opening SSE.
 
-An event the client cannot decode is still acked, so Eyre can move on. If it names a live subscription or poke, only that operation receives the error. If it cannot be attributed, every operation bound to that incarnation receives the decoding error. The channel remains available for new operations.
+An event the client cannot decode is still acked, so Eyre can move on. If it names a live subscription or poke, only that operation receives the error. A valid operation id with no live wire is ignored, just like a late valid event. Only a missing or unparseable operation id sends the decoding error to every operation bound to that incarnation. The channel remains available for new operations.
 
 Cancel and a watch timeout both unsubscribe on the ship. If the subscribe PUT has not returned yet, the unsubscribe is sent after that PUT, so it cannot arrive first and leave the watch installed.
 

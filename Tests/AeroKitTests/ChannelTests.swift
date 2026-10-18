@@ -1031,7 +1031,7 @@ import Testing
     #expect(fake.liveChannelCount() == 0)
 }
 
-@Test(arguments: ["{}", #"{"id":999}"#])
+@Test(arguments: ["{}", #"{"id":"bad"}"#, #"{"id":-1}"#])
 func unattributableMalformedEventFailsChannelConsumers(_ payload: String) async throws {
     let (fake, session) = try await loggedIn(ackEvery: 0)
     defer { fake.stop() }
@@ -1043,12 +1043,40 @@ func unattributableMalformedEventFailsChannelConsumers(_ payload: String) async 
         try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("pending"))
     }
     try await waitFor { fake.pokeExecutions() == ["pending"] }
-    let expected = AeroError.malformedEvent(payload == "{}" ? "id" : "response")
+    let expected = AeroError.malformedEvent("id")
     fake.pushRaw(payload)
     await #expect(throws: expected) { try await firstEvent(first) }
     await #expect(throws: expected) { try await firstEvent(second) }
     await #expect(throws: expected) { try await poke.value }
     try await waitFor { fake.ackedEvent() == 2 }
+    try await session.close()
+}
+
+@Test func malformedEventsForUnknownWiresLeaveChannelHealthy() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 0)
+    defer { fake.stop() }
+    let leaving = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    try await session.unsubscribe(leaving)
+    try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .null)
+    let pokeRequest = try #require(fake.requests().last { $0.body.contains("\"poke\"") })
+    let actions = try JSONValue.parse(Data(pokeRequest.body.utf8))
+    guard case let .array(items) = actions, case let .object(fields) = items.first,
+          case let .int(pokeID) = fields["id"] else {
+        Issue.record("missing poke wire id")
+        return
+    }
+    let kept = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
+    let uid = try #require(channelUID(fake.requests()))
+    for id in [Int64(999), 1, pokeID] {
+        fake.pushRaw("{\"id\":\(id)}")
+    }
+    fake.pushFact(.string("healthy"))
+    guard case let .fact(_, json, _) = try await firstEvent(kept) else {
+        Issue.record("healthy subscription ended")
+        return
+    }
+    #expect(json == .string("healthy"))
+    #expect(channelUID(fake.requests()) == uid)
     try await session.close()
 }
 
