@@ -39,7 +39,7 @@ final class FakeEyre: @unchecked Sendable {
     private var scryForbiddenRemaining = 0
     private var scryStatuses: [Int] = []
     private var files: [String: FakeResponse] = [:]
-    private var fileFailureStatuses: [Int] = []
+    private var fileFailures: [FakeResponse] = []
     private var extraSetCookie: String?
     private var holdPokeAck = false
     private var holdWatchAck = false
@@ -272,9 +272,11 @@ final class FakeEyre: @unchecked Sendable {
         lock.unlock()
     }
 
-    func failNextFiles(_ count: Int, status: Int = 401) {
+    func failNextFiles(_ count: Int, status: Int = 401, location: String? = nil) {
         lock.lock()
-        fileFailureStatuses.append(contentsOf: Array(repeating: status, count: count))
+        let headers = location.map { [("Location", $0)] } ?? []
+        let response = FakeResponse(status: status, headers: headers, body: "no")
+        fileFailures.append(contentsOf: Array(repeating: response, count: count))
         lock.unlock()
     }
 
@@ -763,9 +765,8 @@ final class FakeEyre: @unchecked Sendable {
             return .http(FakeResponse(status: 200, headers: [], body: #"{"ran":true}"#))
         }
         if request.method == "GET", let file = files[request.path] {
-            if !fileFailureStatuses.isEmpty {
-                let status = fileFailureStatuses.removeFirst()
-                return .http(FakeResponse(status: status, headers: [], body: "no"))
+            if !fileFailures.isEmpty {
+                return .http(fileFailures.removeFirst())
             }
             return .http(file)
         }

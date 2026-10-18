@@ -123,7 +123,7 @@ public actor AeroSession {
 
     public func fetchJSON(path: ShipPath) async throws -> JSONValue {
         return try await withReauth { auth in
-            try await self.requestJSON(path: path.wire, method: "GET", body: nil, auth: auth)
+            try await self.requestJSON(path: path.wire, method: "GET", body: nil, redirects: false, auth: auth)
         }
     }
 
@@ -368,12 +368,13 @@ public actor AeroSession {
         }
     }
 
-    private func requestJSON(path: String, method: String, body: JSONValue?, auth: Auth) async throws -> JSONValue {
+    private func requestJSON(path: String, method: String, body: JSONValue?, redirects: Bool = true, auth: Auth) async throws -> JSONValue {
         let response = try await authed(
             path: path,
             method: method,
             body: body?.utf8(),
             contentType: body == nil ? nil : "application/json",
+            redirects: redirects,
             auth: auth
         )
         if response.body.isEmpty { return .null }
@@ -408,9 +409,14 @@ public actor AeroSession {
         method: String,
         body: Data?,
         contentType: String?,
+        redirects: Bool = true,
         auth: Auth
     ) async throws -> HTTPResult {
-        let response = try await sendAuthed(path: path, method: method, body: body, contentType: contentType, auth: auth)
+        let response = try await sendAuthed(path: path, method: method, body: body, contentType: contentType, redirects: redirects, auth: auth)
+        if !redirects, (300..<400).contains(response.status),
+           let location = response.header("location"), isLoginRedirect(location, from: path) {
+            throw AeroError.unauthorized
+        }
         switch response.status {
         case 200..<300:
             return response
@@ -421,6 +427,19 @@ public actor AeroSession {
         default:
             throw AeroError.http(status: response.status, body: Self.snippet(response.body))
         }
+    }
+
+    private func isLoginRedirect(_ location: String, from path: String) -> Bool {
+        guard let origin = shipRequestURL(transport.shipURL, path: path),
+              let destination = URL(string: location, relativeTo: origin)?.absoluteURL
+        else { return false }
+        let originPort = origin.port ?? (origin.scheme == "https" ? 443 : 80)
+        let destinationPort = destination.port ?? (destination.scheme == "https" ? 443 : 80)
+        return destination.scheme?.lowercased() == origin.scheme?.lowercased()
+            && destination.host?.lowercased() == origin.host?.lowercased()
+            && destinationPort == originPort
+            && destination.user == nil && destination.password == nil
+            && destination.path == "/~/login"
     }
 
     private func sendAuthed(

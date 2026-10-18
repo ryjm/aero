@@ -109,3 +109,52 @@ func fetchJSONPreservesHTTPFailures(_ status: Int) async throws {
     }
     #expect(fake.requests().isEmpty)
 }
+
+@Test(arguments: [false, true])
+func fetchJSONLoginRedirectRefreshesOnce(_ absolute: Bool) async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(shipURL: fake.url)
+    try await fake.login(session)
+    fake.setFile("/seer/stacks.json", body: #"{"due":165}"#)
+    let location = absolute ? fake.url.absoluteString + "/~/login?redirect=/seer/stacks.json" : "/~/login"
+    fake.failNextFiles(1, status: 307, location: location)
+    #expect(try await session.fetchJSON(path: try ShipPath("/seer/stacks.json")) == .object(["due": .int(165)]))
+    let logins = fake.requests().filter { $0.path == "/~/login" }
+    #expect(logins.map(\.method) == ["POST", "POST"])
+    let gets = fake.requests().filter { $0.path == "/seer/stacks.json" }
+    #expect(gets.map { $0.headers["cookie"] } == [
+        "urbauth-~sampel-palnet=0vsession.1", "urbauth-~sampel-palnet=0vsession.2",
+    ])
+    try await session.close()
+}
+
+@Test func fetchJSONRepeatedLoginRedirectThrowsUnauthorized() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(shipURL: fake.url)
+    try await fake.login(session)
+    fake.setFile("/seer/stacks.json", body: "{}")
+    fake.failNextFiles(2, status: 302, location: "/~/login")
+    await #expect(throws: AeroError.unauthorized) {
+        try await session.fetchJSON(path: try ShipPath("/seer/stacks.json"))
+    }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.map(\.method) == ["POST", "POST"])
+    #expect(fake.requests().filter { $0.path == "/seer/stacks.json" }.count == 2)
+    try await session.close()
+}
+
+@Test(arguments: ["/seer/other.json", "http://example.invalid/~/login", "http://127.0.0.1:1/~/login"])
+func fetchJSONRejectsOtherRedirectsWithoutFollowing(_ location: String) async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(shipURL: fake.url)
+    try await fake.login(session)
+    fake.setFile("/seer/stacks.json", status: 307, location: location, body: "moved")
+    fake.setFile("/seer/other.json", body: "{}")
+    await #expect(throws: AeroError.http(status: 307, body: "moved")) {
+        try await session.fetchJSON(path: try ShipPath("/seer/stacks.json"))
+    }
+    #expect(fake.requests().map(\.path) == ["/~/login", "/seer/stacks.json"])
+    try await session.close()
+}
