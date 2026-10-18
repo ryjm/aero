@@ -5,7 +5,7 @@ import Foundation
 
 public struct Subscription: Sendable {
     public let events: AsyncThrowingStream<ChannelEvent, Error>
-    fileprivate let token: UUID
+    let token: UUID
 }
 
 public struct Urbauth: Equatable, Sendable, CustomStringConvertible, CustomReflectable {
