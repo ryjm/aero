@@ -22,10 +22,16 @@ final class FakeEyre: @unchecked Sendable {
     private var recorded: [RecordedRequest] = []
     private var serial = 0
     private var token = ""
-    private var validSessions: Set<String> = []
+    private var validSessions: [String: String] = [:]
+    private var identityCodes: [String: String] = [:]
+    // Only an exchange's owner closes it; shutdown and close share this lock.
+    private var clients: Set<Int32> = []
+    private var streamHeadersToHold = 0
+    private var heldStreamHeaders: Set<Int32> = []
+    private var registrationsToHold = 0
+    private var heldRegistrations: Set<Int32> = []
     private var channels: [String: Channel] = [:]
     private var uidOrder: [String] = []
-    private var latestSubscription = 0
     private var openStreams: [OpenStream] = []
     private var heldWatches: [(uid: String, id: Int)] = []
     private var code: String
@@ -52,7 +58,7 @@ final class FakeEyre: @unchecked Sendable {
     private var deletesToHold = 0
     private var acceptPutsBeforeHold = 0
     private var heldPuts: [HeldExchange] = []
-    private var heldLogin: HeldExchange?
+    private var heldLogins: [HeldExchange] = []
     private var scrysToHold = 0
     private var heldScrys: [HeldExchange] = []
     private var executedPokes: [String] = []
@@ -76,6 +82,7 @@ final class FakeEyre: @unchecked Sendable {
         }
         precondition(bound == 0)
         precondition(listen(fd, 16) == 0)
+        precondition(fcntl(fd, F_SETFL, O_NONBLOCK) == 0)
         var boundAddr = sockaddr_in()
         var length = socklen_t(MemoryLayout<sockaddr_in>.size)
         let named = withUnsafeMutablePointer(to: &boundAddr) {
@@ -98,14 +105,92 @@ final class FakeEyre: @unchecked Sendable {
 
     func stop() {
         lock.lock()
+        defer { lock.unlock() }
+        guard !stopped else { return }
         stopped = true
-        let fd = listenFD
-        listenFD = -1
-        let streams = openStreams.map(\.fd)
+        if listenFD >= 0 {
+            close(listenFD)
+            listenFD = -1
+        }
+        for fd in clients { shutdownBoth(fd) }
+        let held = heldPuts + heldScrys + heldLogins
+        heldPuts.removeAll()
+        heldScrys.removeAll()
+        heldLogins.removeAll()
+        for exchange in held {
+            clients.remove(exchange.fd)
+            close(exchange.fd)
+        }
+        heldStreamHeaders.removeAll()
+        heldRegistrations.removeAll()
+        lock.broadcast()
+    }
+
+    func login(_ session: AeroSession, as identity: String? = nil) async throws {
+        let credential = loginCode(for: identity)
+        try await session.login(code: credential)
+    }
+
+    private func loginCode(for identity: String?) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let identity, identity != shipName else { return code }
+        if let existing = identityCodes[identity] { return existing }
+        let generated = UUID().uuidString
+        identityCodes[identity] = generated
+        return generated
+    }
+
+    func holdNextStreamHeaders(_ count: Int) {
+        lock.lock()
+        streamHeadersToHold += count
+        lock.unlock()
+    }
+
+    func heldStreamHeaderCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return heldStreamHeaders.count
+    }
+
+    func releaseStreamHeaders() {
+        lock.lock()
+        heldStreamHeaders.removeAll()
         lock.broadcast()
         lock.unlock()
-        if fd >= 0 { close(fd) }
-        for stream in streams { shutdownBoth(stream) }
+    }
+
+    func holdNextStreamRegistrations(_ count: Int) {
+        lock.lock()
+        registrationsToHold += count
+        lock.unlock()
+    }
+
+    func heldStreamRegistrationCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return heldRegistrations.count
+    }
+
+    func releaseStreamRegistrations() {
+        lock.lock()
+        heldRegistrations.removeAll()
+        lock.broadcast()
+        lock.unlock()
+    }
+
+    func openConnectionCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return clients.count
+    }
+
+    private func finish(_ fd: Int32) {
+        lock.lock()
+        defer { lock.unlock() }
+        precondition(clients.remove(fd) != nil)
+        close(fd)
+        lock.broadcast()
     }
 
     func requests() -> [RecordedRequest] {
@@ -151,7 +236,7 @@ final class FakeEyre: @unchecked Sendable {
         lock.unlock()
         for item in held {
             writeResponse(item.fd, FakeResponse(status: status, headers: [], body: body))
-            close(item.fd)
+            finish(item.fd)
         }
     }
 
@@ -321,9 +406,17 @@ final class FakeEyre: @unchecked Sendable {
         heldPuts.removeAll()
         var responses: [(Int32, FakeResponse)] = []
         for item in held {
+            guard let identity = item.identity else {
+                responses.append((item.fd, FakeResponse(status: 401, headers: [], body: "no")))
+                continue
+            }
             if let uid = channelUID(item.request.path) {
+                if let channel = channels[uid], !channel.deleted, channel.identity != identity {
+                    responses.append((item.fd, FakeResponse(status: 403, headers: [], body: "no")))
+                    continue
+                }
                 if channels[uid] == nil || channels[uid]?.deleted == true {
-                    channels[uid] = Channel(identity: shipName)
+                    channels[uid] = Channel(identity: identity)
                     if !uidOrder.contains(uid) { uidOrder.append(uid) }
                 }
                 applyActions(item.request.body, uid: uid)
@@ -334,7 +427,7 @@ final class FakeEyre: @unchecked Sendable {
         lock.unlock()
         for (fd, response) in responses {
             writeResponse(fd, response)
-            close(fd)
+            finish(fd)
         }
     }
 
@@ -352,9 +445,8 @@ final class FakeEyre: @unchecked Sendable {
             response = nil
         }
         lock.unlock()
-        guard let response else { return }
-        writeResponse(item.fd, response)
-        close(item.fd)
+        if let response { writeResponse(item.fd, response) }
+        finish(item.fd)
     }
 
     func releaseHeldPuts(status: Int? = nil) {
@@ -372,24 +464,25 @@ final class FakeEyre: @unchecked Sendable {
         lock.unlock()
         for (fd, response) in responses {
             writeResponse(fd, response)
-            close(fd)
+            finish(fd)
         }
     }
 
     func releaseLogin() {
         lock.lock()
-        let held = heldLogin
-        heldLogin = nil
-        let response: FakeResponse?
-        if let held, case let .http(routed) = route(held.request) {
-            response = routed
-        } else {
-            response = nil
+        let held = heldLogins
+        heldLogins.removeAll()
+        let responses = held.map { item -> FakeResponse in
+            guard case let .http(response) = route(item.request) else {
+                preconditionFailure("Login must return HTTP")
+            }
+            return response
         }
         lock.unlock()
-        guard let held, let response else { return }
-        writeResponse(held.fd, response)
-        close(held.fd)
+        for (item, response) in zip(held, responses) {
+            writeResponse(item.fd, response)
+            finish(item.fd)
+        }
     }
 
     func subscriptionIDs() -> [Int] {
@@ -451,19 +544,27 @@ final class FakeEyre: @unchecked Sendable {
 
     func dropStreams() {
         lock.lock()
-        let streams = openStreams.map(\.fd)
+        for stream in openStreams { shutdownBoth(stream.fd) }
         openStreams.removeAll()
         lock.broadcast()
         lock.unlock()
-        for stream in streams { shutdownBoth(stream) }
     }
 
     func pushFact(_ json: JSONValue) {
         lock.lock()
         defer { lock.unlock() }
-        guard let uid = liveUID() else { return }
-        let payload = "{\"id\":\(latestSubscription),\"json\":\(json.jsonText()),\"response\":\"diff\"}"
+        guard let uid = liveUID(), let subscription = channels[uid]?.latestSubscription else { return }
+        let payload = "{\"id\":\(subscription),\"json\":\(json.jsonText()),\"response\":\"diff\"}"
         enqueue(uid, payload)
+        lock.broadcast()
+    }
+
+    func pushFact(_ json: JSONValue, uid: String, subscription: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let channel = channels[uid], !channel.deleted,
+              channel.subscriptions.contains(subscription) else { return }
+        enqueue(uid, "{\"id\":\(subscription),\"json\":\(json.jsonText()),\"response\":\"diff\"}")
         lock.broadcast()
     }
 
@@ -478,20 +579,38 @@ final class FakeEyre: @unchecked Sendable {
     func pushKick() {
         lock.lock()
         defer { lock.unlock() }
-        guard let uid = liveUID() else { return }
-        enqueue(uid, "{\"id\":\(latestSubscription),\"response\":\"quit\"}")
+        guard let uid = liveUID(), let subscription = channels[uid]?.latestSubscription else { return }
+        enqueue(uid, "{\"id\":\(subscription),\"response\":\"quit\"}")
         lock.broadcast()
     }
 
     private func acceptLoop() {
         while true {
             lock.lock()
-            let stop = stopped
+            guard !stopped else {
+                lock.unlock()
+                return
+            }
             let fd = listenFD
             lock.unlock()
-            if stop || fd < 0 { return }
-            let client = accept(fd, nil, nil)
-            if client < 0 { return }
+
+            var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&descriptor, 1, 20)
+
+            lock.lock()
+            guard !stopped else {
+                lock.unlock()
+                return
+            }
+            guard ready > 0, descriptor.revents & Int16(POLLIN) != 0 else {
+                lock.unlock()
+                continue
+            }
+            let client = accept(listenFD, nil, nil)
+            if client >= 0 { clients.insert(client) }
+            lock.unlock()
+            guard client >= 0 else { continue }
+            precondition(fcntl(client, F_SETFL, 0) == 0)
             Thread.detachNewThread { [self] in
                 self.handle(client)
             }
@@ -501,17 +620,23 @@ final class FakeEyre: @unchecked Sendable {
     private func handle(_ fd: Int32) {
         var timeout = timeval(tv_sec: 2, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         guard let request = readRequest(fd) else {
-            close(fd)
+            finish(fd)
             return
         }
         lock.lock()
+        if stopped {
+            lock.unlock()
+            finish(fd)
+            return
+        }
         recorded.append(request)
         if deletesToHold > 0, request.method == "PUT", channelUID(request.path) != nil,
            request.body.contains("\"delete\"")
         {
             deletesToHold -= 1
-            heldPuts.append(HeldExchange(fd: fd, request: request))
+            heldPuts.append(HeldExchange(fd: fd, request: request, identity: sessionIdentity(request.headers["cookie"])))
             lock.unlock()
             return
         }
@@ -522,7 +647,7 @@ final class FakeEyre: @unchecked Sendable {
             return
         }
         if holdLogin, request.method == "POST", request.path == "/~/login" {
-            heldLogin = HeldExchange(fd: fd, request: request)
+            heldLogins.append(HeldExchange(fd: fd, request: request))
             lock.unlock()
             return
         }
@@ -534,7 +659,7 @@ final class FakeEyre: @unchecked Sendable {
            !request.body.contains("\"delete\"")
         {
             putsToHold -= 1
-            heldPuts.append(HeldExchange(fd: fd, request: request))
+            heldPuts.append(HeldExchange(fd: fd, request: request, identity: sessionIdentity(request.headers["cookie"])))
             lock.unlock()
             return
         }
@@ -542,7 +667,7 @@ final class FakeEyre: @unchecked Sendable {
            channelPutFailures.isEmpty, request.body.contains("\"poke\"")
         {
             delayNextAcceptedChannelPut = false
-            heldPuts.append(HeldExchange(fd: fd, request: request))
+            heldPuts.append(HeldExchange(fd: fd, request: request, identity: sessionIdentity(request.headers["cookie"])))
             lock.unlock()
             Thread.detachNewThread { [self] in
                 Thread.sleep(forTimeInterval: 0.2)
@@ -558,14 +683,14 @@ final class FakeEyre: @unchecked Sendable {
             failAcceptedChannelPutResponse = false
             lock.unlock()
             writeResponse(fd, FakeResponse(status: 502, headers: [], body: "upstream response lost"))
-            close(fd)
+            finish(fd)
             return
         }
         lock.unlock()
         switch routed {
         case let .http(response):
             writeResponse(fd, response)
-            close(fd)
+            finish(fd)
         case let .stream(plan):
             streamChannel(fd, plan)
         }
@@ -574,7 +699,13 @@ final class FakeEyre: @unchecked Sendable {
     private func route(_ request: RecordedRequest) -> Route {
         if request.method == "POST", request.path == "/~/login" {
             serial += 1
-            guard request.body == "password=\(code)" else {
+            let identity: String?
+            if request.body == "password=\(code)" {
+                identity = shipName
+            } else {
+                identity = identityCodes.first { request.body == "password=\($0.value)" }?.key
+            }
+            guard let identity else {
                 return .http(FakeResponse(status: 400, headers: [], body: "no"))
             }
             if !loginFailures.isEmpty {
@@ -582,7 +713,7 @@ final class FakeEyre: @unchecked Sendable {
                 return .http(FakeResponse(status: status, headers: [], body: "no"))
             }
             token = "0vsession.\(serial)"
-            validSessions.insert(token)
+            validSessions[token] = identity
             let cookie = "urbauth-\(shipName)=\(token); Path=/; Max-Age=2592000"
             return .http(FakeResponse(status: 200, headers: [("Set-Cookie", cookie)], body: token))
         }
@@ -632,14 +763,14 @@ final class FakeEyre: @unchecked Sendable {
                 let status = channelPutFailures.removeFirst()
                 return .http(FakeResponse(status: status, headers: [], body: "no"))
             }
-            guard sessionToken(request.headers["cookie"]) != nil else {
+            guard let identity = sessionIdentity(request.headers["cookie"]) else {
                 return .http(FakeResponse(status: 401, headers: [], body: "no"))
             }
-            if let existing = channels[uid], !existing.deleted, existing.identity != shipName {
+            if let existing = channels[uid], !existing.deleted, existing.identity != identity {
                 return .http(FakeResponse(status: 403, headers: [], body: "no"))
             }
             if channels[uid] == nil || channels[uid]?.deleted == true {
-                channels[uid] = Channel(identity: shipName)
+                channels[uid] = Channel(identity: identity)
                 if !uidOrder.contains(uid) { uidOrder.append(uid) }
             }
             applyActions(request.body, uid: uid)
@@ -654,13 +785,13 @@ final class FakeEyre: @unchecked Sendable {
                 let status = channelGetFailures.removeFirst()
                 return .http(FakeResponse(status: status, headers: [], body: "no"))
             }
-            guard sessionToken(request.headers["cookie"]) != nil else {
+            guard let identity = sessionIdentity(request.headers["cookie"]) else {
                 return .http(FakeResponse(status: 401, headers: [], body: "no"))
             }
             guard let channel = channels[uid], !channel.deleted else {
                 return .http(FakeResponse(status: 404, headers: [], body: "no"))
             }
-            if channel.identity != shipName {
+            if channel.identity != identity {
                 return .http(FakeResponse(status: 403, headers: [], body: "no"))
             }
             let cursor = Int(request.headers["last-event-id"] ?? "") ?? -1
@@ -690,7 +821,7 @@ final class FakeEyre: @unchecked Sendable {
                     enqueue(uid, "{\"id\":\(id),\"ok\":\"ok\",\"response\":\"poke\"}")
                 }
             case "subscribe":
-                latestSubscription = id
+                channels[uid]?.latestSubscription = id
                 channels[uid]?.subscriptions.insert(id)
                 if subscribeErrors > 0 {
                     subscribeErrors -= 1
@@ -708,6 +839,7 @@ final class FakeEyre: @unchecked Sendable {
                 let event = intValue(action["event-id"])
                 if var channel = channels[uid], event > channel.acked {
                     channel.acked = event
+                    channel.events.removeAll { $0.id <= event }
                     channels[uid] = channel
                 }
             case "delete":
@@ -741,14 +873,36 @@ final class FakeEyre: @unchecked Sendable {
 
     private func streamChannel(_ fd: Int32, _ plan: StreamPlan) {
         lock.lock()
-        openStreams.append(OpenStream(fd: fd, uid: plan.uid, silent: false, heartbeat: false))
+        if registrationsToHold > 0 {
+            registrationsToHold -= 1
+            heldRegistrations.insert(fd)
+            while !stopped && heldRegistrations.contains(fd) { lock.wait() }
+        }
+        if stopped {
+            lock.unlock()
+            finish(fd)
+            return
+        }
+        openStreams.append(OpenStream(
+            fd: fd, uid: plan.uid,
+            silent: channels[plan.uid]?.deleted != false, heartbeat: false
+        ))
+        if streamHeadersToHold > 0 {
+            streamHeadersToHold -= 1
+            heldStreamHeaders.insert(fd)
+            while !stopped && heldStreamHeaders.contains(fd),
+                  openStreams.contains(where: { $0.fd == fd }) { lock.wait() }
+            heldStreamHeaders.remove(fd)
+        }
+        let canWrite = !stopped && openStreams.contains { $0.fd == fd }
         lock.unlock()
         defer {
             lock.lock()
             openStreams.removeAll { $0.fd == fd }
             lock.unlock()
-            close(fd)
+            finish(fd)
         }
+        guard canWrite else { return }
         let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n:\n"
         if !writeAll(fd, Data(header.utf8)) { return }
         var cursor = plan.cursor
@@ -807,8 +961,13 @@ final class FakeEyre: @unchecked Sendable {
         let prefix = "urbauth-\(shipName)="
         guard cookie.hasPrefix(prefix) else { return nil }
         let value = String(cookie.dropFirst(prefix.count))
-        guard validSessions.contains(value) else { return nil }
+        guard validSessions[value] != nil else { return nil }
         return value
+    }
+
+    private func sessionIdentity(_ cookie: String?) -> String? {
+        guard let token = sessionToken(cookie) else { return nil }
+        return validSessions[token]
     }
 
     private func channelUID(_ path: String) -> String? {
@@ -914,12 +1073,14 @@ private struct Channel {
     var next = 0
     var deleted = false
     var subscriptions: Set<Int> = []
+    var latestSubscription: Int?
     var acked = -1
 }
 
 private struct HeldExchange {
     var fd: Int32
     var request: RecordedRequest
+    var identity: String? = nil
 }
 
 private struct ChanEvent {

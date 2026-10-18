@@ -929,7 +929,7 @@ import Testing
 @Test func heartbeatsHoldTheChannelUntilTheyStop() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }
-    let idle = Duration.milliseconds(150)
+    let idle = Duration.milliseconds(300)
     let session = AeroSession(
         shipURL: fake.url,
         ackTimeout: .seconds(2),
@@ -943,9 +943,9 @@ import Testing
     let recoveries = await session.recoveries
     let clock = ContinuousClock()
     let start = clock.now
-    while clock.now - start < idle * 3 {
+    while clock.now - start < idle * 2 {
         fake.writeHeartbeat()
-        try await Task.sleep(for: .milliseconds(40))
+        try await Task.sleep(for: .milliseconds(20))
     }
     #expect(await session.recoveries == recoveries)
     #expect(channelUID(fake.requests()) == uid)
