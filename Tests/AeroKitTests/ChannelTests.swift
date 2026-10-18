@@ -1010,7 +1010,7 @@ import Testing
         fake.failNextChannelGets([404])
         fake.dropStreams()
         try await waitFor { subscribeCount(fake) > count && !fake.channelLive(uid) }
-        try await waitFor { await session.pendingCleanupCount() == 0 }
+        try await waitFor { await session.pendingCleanups == 0 }
     }
     fake.pushFact(.string("survived"))
     #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("survived"), mark: nil))
@@ -1025,9 +1025,9 @@ import Testing
     await #expect(throws: AeroError.http(status: 500, body: "no")) {
         try await session.close()
     }
-    #expect(await session.pendingCleanupCount() == 1)
+    #expect(await session.pendingCleanups == 1)
     try await session.close()
-    #expect(await session.pendingCleanupCount() == 0)
+    #expect(await session.pendingCleanups == 0)
     #expect(fake.liveChannelCount() == 0)
 }
 
@@ -1135,12 +1135,6 @@ func closeReleasesRefreshCallersBeforeLoginReturns(_ joinedBeforeClose: Bool) as
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
 }
 
-private extension AeroSession {
-    func pendingCleanupCount() -> Int? {
-        let pending = Mirror(reflecting: self).children.first { $0.label == "pendingDeletes" }
-        return (pending?.value as? [AnyObject])?.count
-    }
-}
 
 private final class CloseFlag: @unchecked Sendable {
     private let lock = NSLock()

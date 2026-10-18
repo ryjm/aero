@@ -72,6 +72,7 @@ public actor AeroSession {
     var invalidatedEventSessions: Int { transport.sessions.invalidated }
     var recoveries: Int { recoveryCount }
     var sharedLogins: Int { loginJoins }
+    var pendingCleanups: Int { pendingDeletes.count }
 
     public var ship: Ship? {
         if case let .ready(auth) = phase { return auth.ship }
