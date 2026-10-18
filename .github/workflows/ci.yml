@@ -37,41 +37,61 @@ jobs:
       - name: Test
         run: |
           set -euo pipefail
+          xcodebuild -version
+          xcrun simctl list runtimes
+          # -showdestinations on this image lists only the simulator placeholder.
+          # The iOS 26.5 runtime and its iPhone 17 are installed. simctl has the id.
           destination="$(python3 - << 'PY'
-          import re
+          import json
           import subprocess
           import sys
 
-          show = subprocess.run(
-              ["xcodebuild", "-project", "App/Aero.xcodeproj", "-scheme", "Aero", "-showdestinations"],
+          listed = subprocess.run(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"],
               text=True,
               capture_output=True,
           )
-          text = show.stdout + "\n" + show.stderr
-          rows = []
-          for line in text.splitlines():
-              if "platform:iOS Simulator" not in line:
+          if listed.returncode != 0:
+              sys.stderr.write(listed.stderr)
+              sys.exit(listed.returncode)
+
+          def ios_version(runtime):
+              marker = "iOS-"
+              if marker not in runtime:
+                  return ()
+              parts = []
+              for piece in runtime.split(marker, 1)[1].split("-"):
+                  if not piece.isdigit():
+                      break
+                  parts.append(int(piece))
+              return tuple(parts)
+
+          devices = json.loads(listed.stdout).get("devices", {})
+          candidates = []
+          for runtime, rows in devices.items():
+              if "SimRuntime.iOS-" not in runtime:
                   continue
-              name_match = re.search(r"name:([^,}]+)", line)
-              if not name_match:
-                  continue
-              name = name_match.group(1).strip()
-              if not name.startswith("iPhone"):
-                  continue
-              id_match = re.search(r"id:([^,}]+)", line)
-              ident = id_match.group(1).strip() if id_match else ""
-              rows.append((name, ident))
-          chosen = next((row for row in rows if row[0] == "iPhone 17"), None)
-          if chosen is None and rows:
-              chosen = rows[0]
-          if chosen is None:
-              print(text, file=sys.stderr)
-              sys.exit("No iPhone simulator destination")
-          name, ident = chosen
-          if ident:
-              print(f"platform=iOS Simulator,id={ident}")
-          else:
-              print(f"platform=iOS Simulator,name={name}")
+              version = ios_version(runtime)
+              for device in rows:
+                  if not device.get("isAvailable", True):
+                      continue
+                  name = device.get("name", "")
+                  if not name.startswith("iPhone"):
+                      continue
+                  candidates.append((name == "iPhone 17", version, name, device["udid"], runtime))
+          if not candidates:
+              runtimes = subprocess.run(
+                  ["xcrun", "simctl", "list", "runtimes"],
+                  text=True,
+                  capture_output=True,
+              )
+              sys.stderr.write(runtimes.stdout)
+              sys.stderr.write(listed.stdout)
+              sys.exit("No available iPhone simulator")
+          candidates.sort(key=lambda row: (row[0], row[1]), reverse=True)
+          exact, version, name, udid, runtime = candidates[0]
+          sys.stderr.write(f"simctl chose {name} {udid} on {runtime}\n")
+          print(f"platform=iOS Simulator,id={udid}")
           PY
           )"
           echo "Using destination $destination"

@@ -116,7 +116,7 @@ The bundle id is `ryjm.aero`. The deployment target is iOS 17.0. The language mo
 
 The Keychain service is `ryjm.aero.code`. The account is the canonical ship URL. The item is available after first unlock, this device only. `write` updates an existing item or adds one. It does not delete first.
 
-The `ios` job sits beside the existing `linux` and `macos` jobs. Those two jobs stay `swift build` and `swift test` on Swift 6.2.1. The new job runs on `macos-26`, selects `/Applications/Xcode_26.6.app`, and runs `xcodebuild test` for the `Aero` scheme on an iPhone simulator from that Xcode. The UI test launches the app and checks that the ship URL field and the code field exist. It does not type a code.
+The `ios` job sits beside the existing `linux` and `macos` jobs. Those two jobs stay `swift build` and `swift test` on Swift 6.2.1. The new job runs on `macos-26`, selects `/Applications/Xcode_26.6.app`, and runs `xcodebuild test` for the `Aero` scheme. `xcodebuild -showdestinations` on that image lists only the simulator placeholder. The image ships the iOS 26.5 runtime, including iPhone 17, and the job takes that device id from `xcrun simctl list devices available`. The UI test launches the app and checks that the ship URL field and the code field exist. It does not type a code.
 
 ### Project setup
 
