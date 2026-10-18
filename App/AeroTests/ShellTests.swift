@@ -278,17 +278,12 @@ private final class ScriptedShip: ShipSession, @unchecked Sendable {
 
     func nativeManifest(for charge: Charge) async throws -> NativeManifest? {
         let key = charge.desk.value
-        lock.lock()
-        started.insert(key)
-        let waiters = enteredWaiters.removeValue(forKey: key) ?? []
-        lock.unlock()
+        let waiters = takeEnteredWaiters(key)
         for waiter in waiters {
             waiter.resume()
         }
         return try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
-            pending[key, default: []].append(continuation)
-            lock.unlock()
+            self.enqueue(key, continuation)
         }
     }
 
@@ -298,23 +293,45 @@ private final class ScriptedShip: ShipSession, @unchecked Sendable {
 
     func waitUntilEntered(_ desk: String) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            lock.lock()
-            if started.contains(desk) {
-                lock.unlock()
+            if !self.parkUntilEntered(desk, continuation) {
                 continuation.resume()
-            } else {
-                enteredWaiters[desk, default: []].append(continuation)
-                lock.unlock()
             }
         }
     }
 
     func finish(_ desk: String, manifest: NativeManifest?) {
-        lock.lock()
-        let continuations = pending.removeValue(forKey: desk) ?? []
-        lock.unlock()
+        let continuations = takePending(desk)
         for continuation in continuations {
             continuation.resume(returning: manifest)
         }
+    }
+
+    private func takeEnteredWaiters(_ key: String) -> [CheckedContinuation<Void, Never>] {
+        lock.lock()
+        defer { lock.unlock() }
+        started.insert(key)
+        return enteredWaiters.removeValue(forKey: key) ?? []
+    }
+
+    private func enqueue(_ key: String, _ continuation: CheckedContinuation<NativeManifest?, Error>) {
+        lock.lock()
+        defer { lock.unlock() }
+        pending[key, default: []].append(continuation)
+    }
+
+    private func parkUntilEntered(_ desk: String, _ continuation: CheckedContinuation<Void, Never>) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if started.contains(desk) {
+            return false
+        }
+        enteredWaiters[desk, default: []].append(continuation)
+        return true
+    }
+
+    private func takePending(_ desk: String) -> [CheckedContinuation<NativeManifest?, Error>] {
+        lock.lock()
+        defer { lock.unlock() }
+        return pending.removeValue(forKey: desk) ?? []
     }
 }
