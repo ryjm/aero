@@ -1097,11 +1097,38 @@ func unattributableMalformedEventRecoversChannelConsumers(_ payload: String) asy
     try await session.close()
 }
 
+@Test(arguments: [408, 500, 502, 503, 504])
+func executedPokeWithFailedResponseHasUnknownOutcome(_ status: Int) async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.failNextAcceptedChannelPutResponse(status: status)
+    await #expect(throws: AeroError.outcomeUnknown) {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("once"))
+    }
+    #expect(fake.pokeExecutions() == ["once"])
+    #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 1)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
+    try await session.close()
+}
+
+@Test(arguments: [400, 404, 409, 422, 429])
+func definitivelyRejectedPokeKeepsItsHTTPError(_ status: Int) async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.failNextChannelPuts([status])
+    await #expect(throws: AeroError.http(status: status, body: "no")) {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .null)
+    }
+    #expect(fake.pokeExecutions().isEmpty)
+    #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 1)
+    try await session.close()
+}
+
 @Test func closeDeletesChannelWhoseFirstPutResponseFailed() async throws {
     let (fake, session) = try await loggedIn()
     defer { fake.stop() }
     fake.failNextAcceptedChannelPutResponse()
-    await #expect(throws: AeroError.http(status: 502, body: "upstream response lost")) {
+    await #expect(throws: AeroError.outcomeUnknown) {
         try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("executed"))
     }
     let uid = try #require(channelUID(fake.requests()))
