@@ -79,6 +79,9 @@ public actor AeroSession {
     var recoveries: Int { recoveryCount }
     var sharedLogins: Int { loginJoins }
     var pendingCleanups: Int { pendingDeletes.count }
+    var acceptedPokeCount: Int {
+        pokes.values.lazy.filter { !$0.finished && $0.attempt == .accepted }.count
+    }
 
     public var ship: Ship? {
         if case let .ready(auth) = phase { return auth.ship }

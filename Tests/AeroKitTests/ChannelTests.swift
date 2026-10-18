@@ -1035,24 +1035,37 @@ import Testing
     #expect(try await firstEvent(subscription) == nil)
 }
 
-@Test(arguments: ["{}", #"{"id":"bad"}"#, #"{"id":-1}"#])
-func unattributableMalformedEventFailsChannelConsumers(_ payload: String) async throws {
-    let (fake, session) = try await loggedIn(ackEvery: 0)
+@Test(arguments: ["{}", #"{"id":"bad"}"#, #"{"id":-1}"#, "{"])
+func unattributableMalformedEventRecoversChannelConsumers(_ payload: String) async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
     defer { fake.stop() }
     let first = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     let second = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
-    try await waitFor { fake.ackedEvent() == 1 }
+    let oldUID = try #require(channelUID(fake.requests()))
     fake.setHoldPokeAck(true)
     let poke = Task {
         try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("pending"))
     }
-    try await waitFor { fake.pokeExecutions() == ["pending"] }
-    let expected = AeroError.malformedEvent("id")
+    try await waitFor { await session.acceptedPokeCount == 1 }
     fake.pushRaw(payload)
-    await #expect(throws: expected) { try await firstEvent(first) }
-    await #expect(throws: expected) { try await firstEvent(second) }
-    await #expect(throws: expected) { try await poke.value }
-    try await waitFor { fake.ackedEvent() == 2 }
+    await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
+    try await waitFor { subscribeCount(fake) == 4 }
+    let replacement = try #require(fake.requests().last { $0.body.contains("\"subscribe\"") })
+    let newUID = String(replacement.path.dropFirst("/~/channel/".count))
+    #expect(newUID != oldUID)
+    try await waitFor {
+        !fake.channelLive(oldUID)
+            && fake.requests().contains { $0.path == "/~/channel/\(oldUID)" && $0.body.contains("\"delete\"") }
+    }
+    #expect(fake.liveChannelCount() == 1)
+    #expect(fake.subscriptionIDs() == [1, 2])
+    fake.pushRaw(#"{"id":1,"response":"diff","json":"first recovered"}"#)
+    fake.pushRaw(#"{"id":2,"response":"diff","json":"second recovered"}"#)
+    #expect(try await firstEvent(first) == .fact(id: 1, json: .string("first recovered"), mark: nil))
+    #expect(try await firstEvent(second) == .fact(id: 2, json: .string("second recovered"), mark: nil))
+    #expect(fake.pokeExecutions() == ["pending"])
+    #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 1)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
     try await session.close()
 }
 
