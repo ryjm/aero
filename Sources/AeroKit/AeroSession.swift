@@ -832,6 +832,13 @@ public actor AeroSession {
                 } else if let poke = pokes[token], poke.bound?.0 === channel {
                     failPoke(poke, error)
                 }
+            } else {
+                for watch in Array(watches.values) where watch.bound?.0 === channel {
+                    failWatch(watch, error)
+                }
+                for poke in Array(pokes.values) where poke.bound?.0 === channel {
+                    failPoke(poke, error)
+                }
             }
         }
         if let pendingAck {
