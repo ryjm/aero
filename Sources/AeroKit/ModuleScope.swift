@@ -2,8 +2,11 @@ import Foundation
 
 public actor ModuleScope: ShipAccess {
     private let access: any ShipAccess
-    private var subscriptions: [UUID: Subscription] = [:]
+    private var subscriptions: [UUID: Task<Void, Never>] = [:]
+    private var unsubscribing: [UUID: Bool] = [:]
     private var ended = false
+
+    var subscriptionCount: Int { subscriptions.count }
 
     public init(_ access: any ShipAccess) {
         self.access = access
@@ -26,21 +29,41 @@ public actor ModuleScope: ShipAccess {
             try? await access.unsubscribe(subscription)
             throw AeroError.closed
         }
-        subscriptions[subscription.token] = subscription
-        return subscription
+        let token = subscription.token
+        let (events, continuation) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
+        let reader = Task {
+            do {
+                for try await event in subscription.events {
+                    continuation.yield(event)
+                }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        subscriptions[token] = reader
+        continuation.onTermination = { _ in
+            Task { await self.subscriberEnded(token) }
+        }
+        return Subscription(events: events, token: token)
     }
 
     public func unsubscribe(_ subscription: Subscription) async throws {
         try admit()
-        let owned = subscriptions.removeValue(forKey: subscription.token)
+        let token = subscription.token
+        let owned = subscriptions.removeValue(forKey: token)
+        unsubscribing[token] = false
+        defer { unsubscribing[token] = nil }
         do {
-            try await access.unsubscribe(subscription)
+            try await access.unsubscribe(Self.handle(token))
+            owned?.cancel()
         } catch {
             if let owned {
-                if ended {
-                    try? await access.unsubscribe(owned)
+                if ended || unsubscribing[token] == true {
+                    try? await access.unsubscribe(Self.handle(token))
+                    owned.cancel()
                 } else {
-                    subscriptions[owned.token] = owned
+                    subscriptions[token] = owned
                 }
             }
             throw error
@@ -52,9 +75,26 @@ public actor ModuleScope: ShipAccess {
         ended = true
         let pending = subscriptions
         subscriptions.removeAll()
-        for subscription in pending.values {
-            try? await access.unsubscribe(subscription)
+        for (token, reader) in pending {
+            do {
+                try await access.unsubscribe(Self.handle(token))
+                reader.cancel()
+            } catch {}
         }
+    }
+
+    private func subscriberEnded(_ token: UUID) async {
+        if unsubscribing[token] != nil {
+            unsubscribing[token] = true
+            return
+        }
+        guard let reader = subscriptions.removeValue(forKey: token) else { return }
+        try? await access.unsubscribe(Self.handle(token))
+        reader.cancel()
+    }
+
+    private static func handle(_ token: UUID) -> Subscription {
+        Subscription(events: AsyncThrowingStream { $0.finish() }, token: token)
     }
 
     private func admit() throws {

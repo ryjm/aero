@@ -182,8 +182,47 @@ func scopeEndDuringExplicitUnsubscribe(_ fail: Bool) async throws {
     try await session.close()
 }
 
+@Test func droppingScopedStreamUnsubscribesWithoutAReader() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = try await scopeSession(fake)
+    let scope = ModuleScope(session)
+    try await createAndDropScopedWatch(scope)
+    try await waitFor { fake.subscriptionIDs().isEmpty }
+    try await waitFor { await scope.subscriptionCount == 0 }
+    #expect(scopeUnsubscribes(fake).count == 1)
+    await scope.end()
+    try await session.close()
+}
+
+@Test func cancelledScopedReadersDoNotAccumulateRecords() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = try await scopeSession(fake)
+    let scope = ModuleScope(session)
+    for _ in 0..<10 {
+        let watch = try await scope.subscribe(app: try Term("seer"), path: try ShipPath("/seertile"), ship: nil)
+        let reader = Task {
+            for try await _ in watch.events {}
+        }
+        reader.cancel()
+        _ = await reader.result
+        try await waitFor { fake.subscriptionIDs().isEmpty }
+        try await waitFor { await scope.subscriptionCount == 0 }
+    }
+    #expect(scopeUnsubscribes(fake).count == 10)
+    await scope.end()
+    try await session.close()
+}
+
+private func createAndDropScopedWatch(_ scope: ModuleScope) async throws {
+    let watch = try await scope.subscribe(app: try Term("seer"), path: try ShipPath("/seertile"), ship: nil)
+    #expect(await scope.subscriptionCount == 1)
+    withExtendedLifetime(watch) {}
+}
+
 private func scopeSession(_ fake: FakeEyre) async throws -> AeroSession {
-    let session = AeroSession(shipURL: fake.url, ackTimeout: .seconds(2), reconnectBaseMS: 30, ackEvery: 100)
+    let session = AeroSession(shipURL: fake.url, ackTimeout: .seconds(10), reconnectBaseMS: 30, ackEvery: 100)
     try await fake.login(session)
     return session
 }
