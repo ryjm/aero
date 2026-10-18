@@ -49,6 +49,7 @@ final class FakeEyre: @unchecked Sendable {
     private var holdLogin = false
     private var loginFailures: [Int] = []
     private var putsToHold = 0
+    private var deletesToHold = 0
     private var acceptPutsBeforeHold = 0
     private var heldPuts: [HeldExchange] = []
     private var heldLogin: HeldExchange?
@@ -283,6 +284,12 @@ final class FakeEyre: @unchecked Sendable {
         lock.unlock()
     }
 
+    func holdNextDeletes(_ count: Int) {
+        lock.lock()
+        deletesToHold += count
+        lock.unlock()
+    }
+
     func holdThePutAfterNextAccepted() {
         lock.lock()
         acceptPutsBeforeHold += 1
@@ -500,6 +507,14 @@ final class FakeEyre: @unchecked Sendable {
         }
         lock.lock()
         recorded.append(request)
+        if deletesToHold > 0, request.method == "PUT", channelUID(request.path) != nil,
+           request.body.contains("\"delete\"")
+        {
+            deletesToHold -= 1
+            heldPuts.append(HeldExchange(fd: fd, request: request))
+            lock.unlock()
+            return
+        }
         if scrysToHold > 0, request.method == "GET", request.path.hasPrefix("/~/scry/") {
             scrysToHold -= 1
             heldScrys.append(HeldExchange(fd: fd, request: request))

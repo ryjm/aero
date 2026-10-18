@@ -1334,6 +1334,78 @@ func persistentTransientStreamStatusExhaustsRetries(_ status: Int) async throws 
     try await session.close()
 }
 
+@Test func closeDeadlineReleasesCallersButPreservesPutDrain() async throws {
+    let limit = Duration.milliseconds(80)
+    let (fake, session) = try await loggedIn(ackEvery: 100, closeTimeout: limit)
+    defer {
+        fake.releaseHeldPutsAsAccepted()
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let uid = try #require(channelUID(fake.requests()))
+    fake.holdNextPuts(1)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("late"))
+    }
+    try await waitFor { fake.heldPutCount() == 1 }
+    let firstDone = CloseFlag()
+    let secondDone = CloseFlag()
+    let start = ContinuousClock.now
+    let first = Task {
+        defer { firstDone.done = true }
+        try await session.close()
+    }
+    let second = Task {
+        defer { secondDone.done = true }
+        try await session.close()
+    }
+    try await waitFor(timeout: .seconds(1)) { firstDone.done && secondDone.done }
+    #expect(ContinuousClock.now - start >= limit)
+    await #expect(throws: AeroError.self) { try await first.value }
+    await #expect(throws: AeroError.self) { try await second.value }
+    #expect(await session.pendingCleanups == 1)
+    #expect(!fake.requests().contains { $0.body.contains("\"delete\"") })
+    await #expect(throws: AeroError.closed) { try await poke.value }
+    #expect(try await firstEvent(subscription) == nil)
+    await #expect(throws: AeroError.closed) {
+        try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    fake.releaseHeldPutsAsAccepted()
+    try await waitFor { await session.pendingCleanups == 0 }
+    #expect(fake.pokeExecutions() == ["late"])
+    #expect(!fake.channelLive(uid))
+    try await session.close()
+    #expect(fake.requests().filter { $0.body.contains("\"delete\"") }.count == 1)
+}
+
+@Test func closeDeadlineIncludesDeleteAndLaterCloseSharesCleanup() async throws {
+    let limit = Duration.milliseconds(80)
+    let (fake, session) = try await loggedIn(ackEvery: 100, closeTimeout: limit)
+    defer {
+        fake.releaseHeldPuts()
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.holdNextDeletes(1)
+    let done = CloseFlag()
+    let closing = Task {
+        defer { done.done = true }
+        try await session.close()
+    }
+    try await waitFor { fake.heldPutCount() == 1 }
+    try await waitFor(timeout: .seconds(1)) { done.done }
+    await #expect(throws: AeroError.self) { try await closing.value }
+    #expect(await session.pendingCleanups == 1)
+    #expect(fake.liveChannelCount() == 1)
+    let later = Task { try await session.close() }
+    fake.releaseHeldPuts()
+    try await later.value
+    #expect(try await firstEvent(subscription) == nil)
+    #expect(await session.pendingCleanups == 0)
+    #expect(fake.liveChannelCount() == 0)
+    #expect(fake.requests().filter { $0.body.contains("\"delete\"") }.count == 1)
+}
+
 private actor RecoveryCompletionGate {
     private(set) var reached = false
     private var released = false
@@ -1374,7 +1446,8 @@ private final class CloseFlag: @unchecked Sendable {
 private func loggedIn(
     ackEvery: Int = 20,
     reconnectBaseMS: Int = 30,
-    recoveryCompletion: (@Sendable () async -> Void)? = nil
+    recoveryCompletion: (@Sendable () async -> Void)? = nil,
+    closeTimeout: Duration = .seconds(30)
 ) async throws -> (FakeEyre, AeroSession) {
     let fake = FakeEyre()
     let session = AeroSession(
@@ -1382,7 +1455,8 @@ private func loggedIn(
         ackTimeout: .seconds(2),
         reconnectBaseMS: reconnectBaseMS,
         ackEvery: ackEvery,
-        recoveryCompletion: recoveryCompletion
+        recoveryCompletion: recoveryCompletion,
+        closeTimeout: closeTimeout
     )
     try await session.login(code: "lidlut-tabwed-pillex-ridrup")
     return (fake, session)

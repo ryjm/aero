@@ -32,6 +32,7 @@ public actor AeroSession {
     private let reconnectBaseMS: Int
     private let ackEvery: Int
     private let idleLimit: Duration
+    private let closeTimeout: Duration
     private let recoveryCompletion: (@Sendable () async -> Void)?
     private var phase: Phase = .signedOut
     private var live: Incarnation?
@@ -58,14 +59,17 @@ public actor AeroSession {
         reconnectBaseMS: Int,
         ackEvery: Int,
         idleLimit: Duration = .seconds(45),
-        recoveryCompletion: (@Sendable () async -> Void)? = nil
+        recoveryCompletion: (@Sendable () async -> Void)? = nil,
+        closeTimeout: Duration = .seconds(30)
     ) {
         precondition(idleLimit > .zero)
+        precondition(closeTimeout > .zero)
         transport = EyreTransport(shipURL: shipURL)
         self.ackTimeout = ackTimeout
         self.reconnectBaseMS = reconnectBaseMS
         self.ackEvery = ackEvery
         self.idleLimit = idleLimit
+        self.closeTimeout = closeTimeout
         self.recoveryCompletion = recoveryCompletion
     }
 
