@@ -85,7 +85,7 @@ A module author writes a screen against `NativeContext`. The screen reads throug
         }
     }
 
-The screen does not call `unsubscribe`. When the user leaves, the shell calls `end()` on the scope behind `context.access`. That ends the `/seertile` watch on the ship. The `catch` also runs after the user leaves, because the cancelled task and the ended scope both throw. `openWeb` does nothing once its scope has ended, so that late call cannot open a web view the user did not ask for.
+The screen does not call `unsubscribe`. When the user leaves, the shell calls `end()` on the scope behind `context.access`. This attempts to unsubscribe the `/seertile` watch and rejects new calls. Teardown is best effort: pending operations may still finish, and a failed unsubscribe can leave a watch until session cleanup. The `catch` may run after the user leaves, but stream termination can also finish iteration normally. `openWeb` does nothing once its scope has ended, so a late call cannot open a web view the user did not ask for.
 
 ## Picking the module
 
@@ -199,8 +199,7 @@ The app passes the scope inside a context.
 Ruled out:
 
 - A native screen with no ship access.
-- Ship access that outlives its screen.
-- Calls to the ship after the user left.
+- New calls through the scope after the shell ends it.
 - A module calling `login`, `close`, or `urbauth`.
 - A native `Opened` without a ready session. The scope is only built inside `.ready`.
 
@@ -212,8 +211,8 @@ This costs one small actor and one new public method. My estimate is a diff abou
 | --- | --- | --- | --- |
 | Module can read the ship | Yes | Through declared feeds | Yes |
 | Module can call `login`, `close`, `urbauth` | No | No | No |
-| Watch can outlive the screen | Yes | No | No |
-| Calls after the user left | Possible | No | Throw `AeroError.closed` |
+| Watch can outlive the screen | Yes | No | Yes, while operations are pending or cleanup fails |
+| Calls after the user left | Possible | No | New calls after end throw `AeroError.closed`; admitted work and cleanup may finish |
 | Teardown owner | Each module | Shell | Shell |
 | Depends on the untested stream drop | Yes | No | No |
 | Writes | Direct calls | Intent enum | Direct calls, added later |
@@ -240,21 +239,21 @@ We pick C. The boundary is the contract every later module copies. C puts teardo
 
     public func fetchJSON(path: ShipPath) async throws -> JSONValue
 
-- It is built on the existing internal `requestJSON(path:method:body:auth:)`.
-- It sends the `urbauth-~ship` cookie.
-- On a 401 or 403 it re-logs in once and retries, the same as `scry`.
+- It is built on the existing internal JSON request and authentication helpers.
+- It sends the `urbauth-~ship` cookie and never follows redirects.
+- On a 401, 403, or a 3xx Location resolving to the same ship's `/~/login`, it re-logs in once and retries. A second login redirect throws `unauthorized`. Other 3xx responses throw `http(status:body:)`.
 - It returns the decoded body as `JSONValue`. An empty successful body returns `.null`, matching `requestJSON`. A non-empty body that is not JSON throws `AeroError.invalidJSON`.
 
 ### `ModuleScope`
 
-`ModuleScope` wraps any `ShipAccess` and forwards each call.
+`ModuleScope` wraps any `ShipAccess` and admits calls only while open.
 
-- It records every `Subscription` it returned.
-- `end()` unsubscribes each recorded subscription. Successful unsubscribes finish their original streams. Failure is best effort and does not stop cleanup of other watches; session close-time DELETE is the backstop.
+- It records a forwarding task by each subscription's token, without retaining the returned consumer stream. Dropping that stream, cancelling its reader, or underlying termination prunes the record and attempts unsubscribe before cancelling the forwarding task.
+- `end()` attempts to unsubscribe each recorded watch. Successful unsubscribes finish their consumer streams. Failure does not stop cleanup of other watches; session close-time DELETE is the backstop. A failed end unsubscribe may leave the watch and its forwarding task alive until session cleanup.
 - `end()` is idempotent. A second call sends nothing and does not join cleanup already in progress.
 - After `end()`, every new call throws `AeroError.closed` without sending a request. Reads admitted before end may finish.
-- A subscribe that was in flight when `end()` ran is unsubscribed best effort when it returns. The caller gets `AeroError.closed`. `end()` does not wait for pending watch acknowledgements.
-- An explicit `unsubscribe` removes that subscription from the record before awaiting the request. Failure restores ownership while open; if end ran meanwhile, one best-effort cleanup attempt runs before the original error is rethrown.
+- A subscribe that was in flight when `end()` ran is unsubscribed best effort if it succeeds later, and its caller gets `AeroError.closed`. An underlying subscribe error passes through unchanged. `end()` does not wait for pending watch acknowledgements.
+- Explicit `unsubscribe` of an unowned subscription is a no-op while open. An owned subscription is removed before awaiting the request. Failure restores ownership only while the scope and consumer remain open; otherwise one best-effort cleanup attempt runs before the original error is rethrown.
 - Ending a scope does not close the underlying session or end watches owned by another scope.
 
 ### `NativeContext`
@@ -289,7 +288,7 @@ There are two fallbacks. The static one is unchanged from 0002.
 The runtime fallback is new.
 
 - `NativeContext.openWeb` runs the same `WebSeed` path as a nil module for the same charge.
-- `openWeb` ends the scope first, so the native screen's watches end before the web view loads.
+- `openWeb` calls `end()` before loading the web view. This rejects new native calls and attempts watch cleanup, not a strict teardown barrier. Pending operations or failed unsubscribes may outlive the native screen; session cleanup remains the backstop.
 - `openWeb` does nothing after its scope has ended, or after the open token has moved on. A late call from a cancelled task cannot replace what the user opened next.
 - A module that cannot decode the ship's JSON calls `openWeb`. The user sees the web view instead of an error screen.
 
