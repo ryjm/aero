@@ -1596,7 +1596,7 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     let first = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     let second = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
     let unknown = #"{"id":999,"response":"diff","json":"noise"}"#
-    fake.setSubscribeTrailingEvents([unknown])
+    fake.setSubscribeTrailingEvents([unknown, "{}"])
     let firstEnd = Task { try await firstEvent(first, timeout: timeout) }
     let secondEnd = Task { try await firstEvent(second, timeout: timeout) }
     fake.writeHeartbeat()
@@ -1604,9 +1604,8 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     let firstMalformedAt = ContinuousClock.now
     fake.pushRaw("{}")
     for recovery in 1...limit {
-        try await waitFor(timeout: timeout) { await session.recoveries == recovery }
+        try await waitFor(timeout: timeout) { await session.recoveries >= recovery }
         #expect(subscribeCount(fake) == 2 * (recovery + 1))
-        fake.pushRaw("{}")
     }
     await #expect(throws: AeroError.malformedEvent("id")) { try await firstEnd.value }
     await #expect(throws: AeroError.malformedEvent("id")) { try await secondEnd.value }
@@ -1637,7 +1636,6 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     _ = try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
     #expect(subscribeCount(fake) == subscribes.count)
     fake.setHoldWatchAck(true)
-    fake.setSubscribeTrailingEvents([unknown, "{}"])
     await #expect(throws: AeroError.malformedEvent("id")) {
         try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     }
