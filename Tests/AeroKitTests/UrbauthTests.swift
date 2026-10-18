@@ -1,0 +1,27 @@
+import Foundation
+import Testing
+@testable import AeroKit
+
+@Test func urbauthIsNilBeforeLogin() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(shipURL: fake.url)
+    #expect(await session.urbauth() == nil)
+    await #expect(throws: AeroError.loginRejected(status: 400)) {
+        try await session.login(code: "nope")
+    }
+    #expect(await session.urbauth() == nil)
+}
+
+@Test func urbauthReadsTheReadyCookie() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(shipURL: fake.url)
+    try await session.login(code: "lidlut-tabwed-pillex-ridrup")
+    let auth = try #require(await session.urbauth())
+    #expect(auth.name == "urbauth-~sampel-palnet")
+    #expect(auth.value == "0vsession.1")
+    let rendered = String(describing: auth)
+    #expect(rendered == "Urbauth(urbauth-~sampel-palnet)")
+    #expect(!rendered.contains("0vsession.1"))
+}

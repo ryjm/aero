@@ -108,16 +108,7 @@ final class EyreTransport: Sendable {
         contentType: String?,
         extra: [String: String] = [:]
     ) throws -> URLRequest {
-        guard var components = URLComponents(url: shipURL, resolvingAgainstBaseURL: false),
-              components.scheme == "http" || components.scheme == "https",
-              components.host != nil
-        else {
-            throw AeroError.invalidURL(shipURL.absoluteString)
-        }
-        components.path = path
-        components.query = nil
-        components.fragment = nil
-        guard let url = components.url else {
+        guard let url = shipRequestURL(shipURL, path: path) else {
             throw AeroError.invalidURL(shipURL.absoluteString)
         }
         var request = URLRequest(url: url)
@@ -136,6 +127,19 @@ final class EyreTransport: Sendable {
         }
         return request
     }
+}
+
+func shipRequestURL(_ shipURL: URL, path: String) -> URL? {
+    guard var components = URLComponents(url: shipURL, resolvingAgainstBaseURL: false),
+          components.scheme == "http" || components.scheme == "https",
+          components.host?.isEmpty == false
+    else {
+        return nil
+    }
+    components.path = path
+    components.query = nil
+    components.fragment = nil
+    return components.url
 }
 
 enum SSESignal: Sendable {

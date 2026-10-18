@@ -8,6 +8,20 @@ public struct Subscription: Sendable {
     fileprivate let token: UUID
 }
 
+public struct Urbauth: Equatable, Sendable, CustomStringConvertible {
+    public let name: String
+    public let value: String
+
+    public init(name: String, value: String) {
+        self.name = name
+        self.value = value
+    }
+
+    public var description: String {
+        "Urbauth(\(name))"
+    }
+}
+
 public actor AeroSession {
     private let transport: EyreTransport
     private let ackTimeout: Duration
@@ -49,6 +63,14 @@ public actor AeroSession {
     public var ship: Ship? {
         if case let .ready(auth) = phase { return auth.ship }
         return nil
+    }
+
+    public func urbauth() -> Urbauth? {
+        guard case let .ready(auth) = phase else { return nil }
+        guard let split = auth.cookie.firstIndex(of: "=") else { return nil }
+        let name = String(auth.cookie[..<split])
+        let value = String(auth.cookie[auth.cookie.index(after: split)...])
+        return Urbauth(name: name, value: value)
     }
 
     func settled() async {
