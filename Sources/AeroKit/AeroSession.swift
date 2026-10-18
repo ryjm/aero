@@ -40,8 +40,7 @@ public actor AeroSession {
     private var timers: [UUID: Task<Void, Never>] = [:]
     private var recoveryTask: Task<Void, Never>?
     private var closeTask: Task<Void, Error>?
-    private var queuedFailure: (auth: Bool, failure: AeroError)?
-    private var authStrikes = 0
+    private var queuedFailure: (auth: Auth?, failure: AeroError)?
     private var loginJoins = 0
     private var refreshFlight: RefreshFlight?
     private var loginsInFlight = 0
@@ -109,8 +108,8 @@ public actor AeroSession {
 
     public func scry(app: Term, path: ShipPath) async throws -> JSONValue {
         let wire = "/~/scry/\(app.value)\(path.wire).json"
-        return try await withReauth {
-            try await self.requestJSON(path: wire, method: "GET", body: nil)
+        return try await withReauth { auth in
+            try await self.requestJSON(path: wire, method: "GET", body: nil, auth: auth)
         }
     }
 
@@ -120,8 +119,8 @@ public actor AeroSession {
 
     public func nativeManifest(for charge: Charge) async throws -> NativeManifest? {
         guard let path = charge.manifestPath else { return nil }
-        return try await withReauth {
-            try await self.readManifest(path: path)
+        return try await withReauth { auth in
+            try await self.readManifest(path: path, auth: auth)
         }
     }
 
@@ -133,8 +132,8 @@ public actor AeroSession {
         body: JSONValue
     ) async throws -> JSONValue {
         let wire = "/spider/\(desk.value)/\(inputMark.value)/\(name.value)/\(outputMark.value)"
-        return try await withReauth {
-            try await self.requestJSON(path: wire, method: "POST", body: body)
+        return try await withReauth { auth in
+            try await self.requestJSON(path: wire, method: "POST", body: body, auth: auth)
         }
     }
 
@@ -284,7 +283,7 @@ public actor AeroSession {
         }
     }
 
-    private func performLogin(code: String) async throws {
+    private func performLogin(code: String, refreshing previous: Auth? = nil) async throws {
         if case .closed = phase { throw AeroError.closed }
         if case .closing = phase { throw AeroError.closed }
         loginsInFlight += 1
@@ -314,27 +313,38 @@ public actor AeroSession {
         }
         if case .closed = phase { throw AeroError.closed }
         if case .closing = phase { throw AeroError.closed }
-        phase = .ready(Auth(ship: cookie.ship, cookie: cookie.headerValue, code: code))
+        if let previous {
+            guard case let .ready(current) = phase, current === previous else { return }
+        }
+        phase = .ready(Auth(
+            ship: cookie.ship, cookie: cookie.headerValue, code: code,
+            allowance: previous == nil ? .available : .spent
+        ))
+        if let refreshFlight {
+            finishRefresh(refreshFlight, result: .success(()))
+        }
     }
 
-    private func requestJSON(path: String, method: String, body: JSONValue?) async throws -> JSONValue {
+    private func requestJSON(path: String, method: String, body: JSONValue?, auth: Auth) async throws -> JSONValue {
         let response = try await authed(
             path: path,
             method: method,
             body: body?.utf8(),
-            contentType: body == nil ? nil : "application/json"
+            contentType: body == nil ? nil : "application/json",
+            auth: auth
         )
         if response.body.isEmpty { return .null }
         return try JSONValue.parse(response.body)
     }
 
-    private func readManifest(path: String) async throws -> NativeManifest? {
+    private func readManifest(path: String, auth: Auth) async throws -> NativeManifest? {
         let response = try await sendAuthed(
             path: path,
             method: "GET",
             body: nil,
             contentType: nil,
-            redirects: false
+            redirects: false,
+            auth: auth
         )
         switch response.status {
         case 200..<300:
@@ -354,9 +364,10 @@ public actor AeroSession {
         path: String,
         method: String,
         body: Data?,
-        contentType: String?
+        contentType: String?,
+        auth: Auth
     ) async throws -> HTTPResult {
-        let response = try await sendAuthed(path: path, method: method, body: body, contentType: contentType)
+        let response = try await sendAuthed(path: path, method: method, body: body, contentType: contentType, auth: auth)
         switch response.status {
         case 200..<300:
             return response
@@ -374,9 +385,10 @@ public actor AeroSession {
         method: String,
         body: Data?,
         contentType: String?,
-        redirects: Bool = true
+        redirects: Bool = true,
+        auth: Auth
     ) async throws -> HTTPResult {
-        let auth = try admit()
+        try admit()
         return try await transport.send(
             path: path,
             method: method,
@@ -387,23 +399,35 @@ public actor AeroSession {
         )
     }
 
-    private func withReauth<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
+    private func withReauth<T: Sendable>(_ body: @Sendable (Auth) async throws -> T) async throws -> T {
         let auth = try admit()
-        let sent = auth.cookie
         do {
-            let value = try await body()
-            authStrikes = 0
+            let value = try await body(auth)
+            auth.allowance = .available
             return value
         } catch let error as AeroError where error == .unauthorized || error == .forbidden {
-            try await refreshSession(failedCookie: sent, failure: error)
-            let value = try await body()
-            authStrikes = 0
-            return value
+            try await refreshSession(failedAuth: auth, failure: error)
+            let retried = try admit()
+            do {
+                let value = try await body(retried)
+                retried.allowance = .available
+                return value
+            } catch let error as AeroError where error == .unauthorized || error == .forbidden {
+                rejectUnprovenAuth(retried, failure: error)
+                throw error
+            }
         }
     }
 
-    private func refreshSession(failedCookie: String, failure: AeroError) async throws {
+    private func rejectUnprovenAuth(_ auth: Auth, failure: AeroError) {
+        guard case let .ready(current) = phase, current === auth, auth.allowance == .spent else { return }
+        failEveryone(failure, ambiguousPokes: true)
+        retireLive()
+    }
+
+    private func refreshSession(failedAuth: Auth, failure: AeroError) async throws {
         let auth = try admit()
+        if auth !== failedAuth { return }
         let flight: RefreshFlight
         let startsLogin: Bool
         if let refreshFlight {
@@ -411,10 +435,12 @@ public actor AeroSession {
             flight = refreshFlight
             startsLogin = false
         } else {
-            if auth.cookie != failedCookie { return }
-            if authStrikes >= 1 { throw failure }
-            authStrikes = 1
-            flight = RefreshFlight()
+            if auth.allowance == .spent {
+                rejectUnprovenAuth(auth, failure: failure)
+                throw failure
+            }
+            auth.allowance = .spent
+            flight = RefreshFlight(auth: auth)
             refreshFlight = flight
             startsLogin = true
         }
@@ -429,9 +455,8 @@ public actor AeroSession {
 
     private func runRefresh(_ flight: RefreshFlight) async {
         do {
-            let auth = try admit()
-            try await performLogin(code: auth.code)
-            finishRefresh(flight, result: .success(()))
+            try admit()
+            try await performLogin(code: flight.auth.code, refreshing: flight.auth)
         } catch {
             finishRefresh(flight, result: .failure(error))
         }
@@ -494,11 +519,11 @@ public actor AeroSession {
                 }
                 if poke.triedAuth {
                     failPoke(poke, error)
-                    await recover(auth: true, failure: error)
+                    await recover(auth: channel.auth, failure: error)
                     return
                 }
                 poke.triedAuth = true
-                await recover(auth: true, failure: error)
+                await recover(auth: channel.auth, failure: error)
                 guard pokes[token]?.finished == false else { return }
             } catch {
                 guard let poke = pokes[token], !poke.finished else { return }
@@ -533,7 +558,7 @@ public actor AeroSession {
         } catch let error as AeroError where error == .unauthorized || error == .forbidden {
             guard let current = watches[token], current.bound?.0 === channel, !current.finished else { return }
             if channel.retired { return }
-            await recover(auth: true, failure: error)
+            await recover(auth: channel.auth, failure: error)
         } catch {
             guard let current = watches[token], current.bound?.0 === channel, !current.finished else {
                 if !channel.retired, !channel.deleteStarted {
@@ -570,7 +595,7 @@ public actor AeroSession {
         }
         let auth = try admit()
         if let live, !live.retired { return live }
-        let channel = Incarnation(uid: makeUID(), cookie: auth.cookie)
+        let channel = Incarnation(uid: makeUID(), auth: auth)
         live = channel
         return channel
     }
@@ -671,7 +696,7 @@ public actor AeroSession {
         let response = try await transport.send(
             path: "/~/channel/\(channel.uid)",
             method: "PUT",
-            cookie: channel.cookie,
+            cookie: channel.auth.cookie,
             body: JSONValue.array(actions).utf8(),
             contentType: "application/json"
         )
@@ -739,16 +764,16 @@ public actor AeroSession {
             case let .dropped(received):
                 attempt = received ? 1 : attempt + 1
             case .idle:
-                await recover(auth: false, failure: .channelReset)
+                await recover(auth: nil, failure: .channelReset)
                 return
             case let .status(code) where code == 404 || code == 500:
-                await recover(auth: false, failure: .channelReset)
+                await recover(auth: nil, failure: .channelReset)
                 return
             case let .status(code) where code == 401:
-                await recover(auth: true, failure: .unauthorized)
+                await recover(auth: channel.auth, failure: .unauthorized)
                 return
             case let .status(code) where code == 403:
-                await recover(auth: true, failure: .forbidden)
+                await recover(auth: channel.auth, failure: .forbidden)
                 return
             case .cancelled:
                 return
@@ -779,7 +804,7 @@ public actor AeroSession {
             request = try transport.makeRequest(
                 path: "/~/channel/\(channel.uid)",
                 method: "GET",
-                cookie: channel.cookie,
+                cookie: channel.auth.cookie,
                 body: nil,
                 contentType: nil,
                 extra: extra
@@ -851,7 +876,7 @@ public actor AeroSession {
         do {
             let json = try JSONValue.parse(frame.data)
             let event = try ChannelEvent(json)
-            authStrikes = 0
+            channel.auth.allowance = .available
             deliver(event, on: channel)
         } catch {
             if let id = operationID(in: frame.data) {
@@ -956,7 +981,7 @@ public actor AeroSession {
             ])])
         } catch let error as AeroError where error == .unauthorized || error == .forbidden {
             if !channel.retired {
-                await recover(auth: true, failure: error)
+                await recover(auth: channel.auth, failure: error)
             }
         } catch {
             if !channel.retired, channel.lastAcked == eventID {
@@ -1004,9 +1029,9 @@ public actor AeroSession {
         }
     }
 
-    private func recover(auth: Bool, failure: AeroError) async {
+    private func recover(auth: Auth?, failure: AeroError) async {
         if recoveryTask != nil {
-            if queuedFailure == nil || auth {
+            if queuedFailure == nil || auth != nil {
                 queuedFailure = (auth, failure)
             }
             return
@@ -1017,7 +1042,7 @@ public actor AeroSession {
         await recoveryCompletion?()
     }
 
-    private func recoverLoop(auth: Bool, failure: AeroError) async {
+    private func recoverLoop(auth: Auth?, failure: AeroError) async {
         defer {
             queuedFailure = nil
             recoveryTask = nil
@@ -1039,7 +1064,8 @@ public actor AeroSession {
         return false
     }
 
-    private func runRecover(auth: Bool, failure: AeroError) async {
+    private func runRecover(auth: Auth?, failure: AeroError) async {
+        if let auth, let live, live.auth !== auth { return }
         let old = live
         if let old {
             old.retired = true
@@ -1048,7 +1074,7 @@ public actor AeroSession {
             old.streamTask?.cancel()
             old.streamTask = nil
             live = nil
-            if auth {
+            if auth != nil {
                 for poke in Array(pokes.values) where !poke.finished && poke.attempt == .accepted && poke.bound?.0 === old {
                     failPoke(poke, AeroError.outcomeUnknown)
                 }
@@ -1067,18 +1093,9 @@ public actor AeroSession {
             failEveryone(AeroError.closed)
             return
         }
-        if auth {
-            let failedCookie: String
-            if let old {
-                failedCookie = old.cookie
-            } else if case let .ready(authState) = phase {
-                failedCookie = authState.cookie
-            } else {
-                failEveryone(AeroError.notAuthenticated)
-                return
-            }
+        if let auth {
             do {
-                try await refreshSession(failedCookie: failedCookie, failure: failure)
+                try await refreshSession(failedAuth: auth, failure: failure)
             } catch {
                 failEveryone(error, ambiguousPokes: !isClosed)
                 return
@@ -1092,7 +1109,7 @@ public actor AeroSession {
             failEveryone(AeroError.closed)
             return
         }
-        let channel = Incarnation(uid: makeUID(), cookie: authState.cookie)
+        let channel = Incarnation(uid: makeUID(), auth: authState)
         live = channel
         let plan = watches.values
             .filter { !$0.finished && !$0.dropping }
@@ -1198,7 +1215,7 @@ public actor AeroSession {
                 let response = try await transport.send(
                     path: "/~/channel/\(channel.uid)",
                     method: "PUT",
-                    cookie: channel.cookie,
+                    cookie: channel.auth.cookie,
                     body: body,
                     contentType: "application/json",
                     session: transport.cleanup
@@ -1256,14 +1273,32 @@ private enum Phase: Sendable {
     case closed
 }
 
-private struct Auth: Sendable {
-    var ship: Ship
-    var cookie: String
-    var code: String
+private enum RefreshAllowance: Sendable {
+    case available
+    case spent
+}
+
+private final class Auth: @unchecked Sendable {
+    let ship: Ship
+    let cookie: String
+    let code: String
+    var allowance: RefreshAllowance
+
+    init(ship: Ship, cookie: String, code: String, allowance: RefreshAllowance) {
+        self.ship = ship
+        self.cookie = cookie
+        self.code = code
+        self.allowance = allowance
+    }
 }
 
 private final class RefreshFlight: @unchecked Sendable {
+    let auth: Auth
     var waiters: [CheckedContinuation<Void, Error>] = []
+
+    init(auth: Auth) {
+        self.auth = auth
+    }
 }
 
 private enum ChannelCreation: Sendable {
@@ -1274,7 +1309,7 @@ private enum ChannelCreation: Sendable {
 
 private final class Incarnation: @unchecked Sendable {
     let uid: String
-    let cookie: String
+    let auth: Auth
     var nextID = 0
     var lastHeard = -1
     var lastAcked = -1
@@ -1288,9 +1323,9 @@ private final class Incarnation: @unchecked Sendable {
     var deleteStarted = false
     var cleanup: Task<Void, Error>?
 
-    init(uid: String, cookie: String) {
+    init(uid: String, auth: Auth) {
         self.uid = uid
-        self.cookie = cookie
+        self.auth = auth
     }
 }
 
