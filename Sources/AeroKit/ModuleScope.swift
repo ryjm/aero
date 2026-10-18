@@ -7,6 +7,7 @@ public actor ModuleScope: ShipAccess {
     private var ended = false
 
     var subscriptionCount: Int { subscriptions.count }
+    var terminatedUnsubscribeCount: Int { unsubscribing.values.reduce(0) { $0 + ($1 ? 1 : 0) } }
 
     public init(_ access: any ShipAccess) {
         self.access = access

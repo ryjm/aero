@@ -88,22 +88,63 @@ func overlappingScopeEndsDoNotDuplicateCleanup(_ cancelFirst: Bool) async throws
     #expect(await access.unsubscribeTokens == [watch.token])
 }
 
+@Test(arguments: [0, 1, 2])
+func cancelledReaderDuringExplicitUnsubscribeDoesNotRestoreOwnership(_ failures: Int) async throws {
+    let rejection = AeroError.http(status: 500, body: "no")
+    let access = CountingShipAccess(
+        holdUnsubscribe: true,
+        unsubscribeFailures: Array(repeating: rejection, count: failures)
+    )
+    let scope = ModuleScope(access)
+    let watch = try await scope.subscribe(app: try Term("seer"), path: try ShipPath("/seertile"), ship: nil)
+    let reader = Task {
+        for try await _ in watch.events {}
+    }
+    let pending = Task { try await scope.unsubscribe(watch) }
+    try await waitFor { await access.unsubscribeWaiterCount == 1 }
+    reader.cancel()
+    _ = await reader.result
+    try await waitFor { await scope.terminatedUnsubscribeCount == 1 }
+    #expect(await scope.subscriptionCount == 0)
+    await access.releaseUnsubscribes()
+    if failures == 0 {
+        try await pending.value
+    } else {
+        await #expect(throws: rejection) { try await pending.value }
+    }
+    try await waitFor { await access.terminatedTokens == [watch.token] }
+    #expect(await scope.subscriptionCount == 0)
+    #expect(await scope.terminatedUnsubscribeCount == 0)
+    let expected = Array(repeating: watch.token, count: failures == 0 ? 1 : 2)
+    #expect(await access.unsubscribeTokens == expected)
+    await scope.end()
+    #expect(await access.unsubscribeTokens == expected)
+}
+
 private actor CountingShipAccess: ShipAccess {
     private var holdSubscribe: Bool
     private var holdUnsubscribe: Bool
     private let subscribeError: AeroError?
+    private var unsubscribeFailures: [AeroError]
     private var subscribeWaiters: [CheckedContinuation<Void, Never>] = []
     private var unsubscribeWaiters: [CheckedContinuation<Void, Never>] = []
     private var streams: [UUID: AsyncThrowingStream<ChannelEvent, Error>.Continuation] = [:]
     private(set) var unsubscribeTokens: [UUID] = []
+    private(set) var terminatedTokens: [UUID] = []
 
     var subscribeWaiterCount: Int { subscribeWaiters.count }
     var unsubscribeWaiterCount: Int { unsubscribeWaiters.count }
 
-    init(holdSubscribe: Bool = false, holdUnsubscribe: Bool = false, subscribeError: AeroError? = nil) {
+    init(
+        holdSubscribe: Bool = false,
+        holdUnsubscribe: Bool = false,
+        subscribeError: AeroError? = nil,
+        unsubscribeFailures: [AeroError] = []
+    ) {
         self.holdSubscribe = holdSubscribe
         self.holdUnsubscribe = holdUnsubscribe
         self.subscribeError = subscribeError
+        self.unsubscribeFailures = unsubscribeFailures
     }
 
     func scry(app: Term, path: ShipPath) async throws -> JSONValue { .null }
@@ -116,6 +157,9 @@ private actor CountingShipAccess: ShipAccess {
         if let subscribeError { throw subscribeError }
         let token = UUID()
         let (events, continuation) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
+        continuation.onTermination = { _ in
+            Task { await self.streamTerminated(token) }
+        }
         streams[token] = continuation
         return Subscription(events: events, token: token)
     }
@@ -126,6 +170,7 @@ private actor CountingShipAccess: ShipAccess {
             await withCheckedContinuation { unsubscribeWaiters.append($0) }
         }
         try Task.checkCancellation()
+        if !unsubscribeFailures.isEmpty { throw unsubscribeFailures.removeFirst() }
         streams.removeValue(forKey: subscription.token)?.finish()
     }
 
@@ -141,6 +186,11 @@ private actor CountingShipAccess: ShipAccess {
         let waiters = unsubscribeWaiters
         unsubscribeWaiters.removeAll()
         for waiter in waiters { waiter.resume() }
+    }
+
+    private func streamTerminated(_ token: UUID) {
+        terminatedTokens.append(token)
+        streams[token] = nil
     }
 
     func finishStreams() {
