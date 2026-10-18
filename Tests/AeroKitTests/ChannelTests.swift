@@ -616,6 +616,25 @@ func malformedFactUnsubscribesOnlyItsWatch(_ rejectUnsubscribe: Bool) async thro
     #expect(fake.subscriptionIDs().isEmpty)
 }
 
+@Test func cancelReturnedSubscriptionStreamUnsubscribesOnTheShip() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    #expect(fake.subscriptionIDs() == [1])
+    let reader = Task {
+        for try await _ in subscription.events {}
+    }
+    reader.cancel()
+    _ = await reader.result
+    try await waitFor { fake.subscriptionIDs().isEmpty }
+    #expect(fake.requests().contains {
+        $0.method == "PUT"
+            && $0.body.contains("\"action\":\"unsubscribe\"")
+            && $0.body.contains("\"subscription\":1")
+    })
+    try await session.close()
+}
+
 @Test func firstResubscribeAckIsNotStuckBehindTheNextPut() async throws {
     let (fake, session) = try await loggedIn(ackEvery: 100)
     defer { fake.stop() }
