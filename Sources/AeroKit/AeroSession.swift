@@ -82,6 +82,7 @@ public actor AeroSession {
     var recoveries: Int { recoveryCount }
     var sharedLogins: Int { loginJoins }
     var pendingCleanups: Int { pendingDeletes.count }
+    var isSettled: Bool { recoveryTask == nil && loginsInFlight == 0 }
     var queuedAuthRecovery: Bool { queuedFailure?.auth != nil }
     var acceptedPokeCount: Int {
         pokes.values.lazy.filter { !$0.finished && $0.attempt == .accepted }.count

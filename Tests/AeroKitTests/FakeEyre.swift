@@ -37,6 +37,7 @@ final class FakeEyre: @unchecked Sendable {
     private var extraSetCookie: String?
     private var holdPokeAck = false
     private var holdWatchAck = false
+    private var subscribeTrailingEvents: [String] = []
     private var nextPokeError: String?
     private var resendPrevious = false
     private var channelGetFailures: [Int] = []
@@ -201,6 +202,12 @@ final class FakeEyre: @unchecked Sendable {
     func setHoldWatchAck(_ value: Bool) {
         lock.lock()
         holdWatchAck = value
+        lock.unlock()
+    }
+
+    func setSubscribeTrailingEvents(_ events: [String]) {
+        lock.lock()
+        subscribeTrailingEvents = events
         lock.unlock()
     }
 
@@ -699,9 +706,10 @@ final class FakeEyre: @unchecked Sendable {
                 }
                 if holdWatchAck {
                     heldWatches.append((uid, id))
-                    continue
+                } else {
+                    enqueue(uid, "{\"id\":\(id),\"ok\":\"ok\",\"response\":\"subscribe\"}")
                 }
-                enqueue(uid, "{\"id\":\(id),\"ok\":\"ok\",\"response\":\"subscribe\"}")
+                for event in subscribeTrailingEvents { enqueue(uid, event) }
             case "unsubscribe":
                 channels[uid]?.subscriptions.remove(intValue(action["subscription"]))
             case "ack":
