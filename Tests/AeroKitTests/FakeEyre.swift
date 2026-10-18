@@ -41,6 +41,7 @@ final class FakeEyre: @unchecked Sendable {
     private var resendPrevious = false
     private var channelGetFailures: [Int] = []
     private var channelPutFailures: [Int] = []
+    private var channelDeleteFailures: [Int] = []
     private var delayNextAcceptedChannelPut = false
     private var failAcceptedChannelPutResponse = false
     private var subscribeErrors = 0
@@ -258,6 +259,12 @@ final class FakeEyre: @unchecked Sendable {
     func failNextChannelPuts(_ statuses: [Int]) {
         lock.lock()
         channelPutFailures.append(contentsOf: statuses)
+        lock.unlock()
+    }
+
+    func failNextChannelDeletes(_ statuses: [Int]) {
+        lock.lock()
+        channelDeleteFailures.append(contentsOf: statuses)
         lock.unlock()
     }
 
@@ -593,6 +600,10 @@ final class FakeEyre: @unchecked Sendable {
 
     private func routeChannel(_ request: RecordedRequest, uid: String) -> Route {
         if request.method == "PUT" {
+            if request.body.contains("\"delete\""), !channelDeleteFailures.isEmpty {
+                let status = channelDeleteFailures.removeFirst()
+                return .http(FakeResponse(status: status, headers: [], body: "no"))
+            }
             if !channelPutFailures.isEmpty {
                 let status = channelPutFailures.removeFirst()
                 return .http(FakeResponse(status: status, headers: [], body: "no"))

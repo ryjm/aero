@@ -1020,15 +1020,19 @@ import Testing
 @Test func failedCleanupRemainsAvailableForCloseRetry() async throws {
     let (fake, session) = try await loggedIn()
     defer { fake.stop() }
-    _ = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
-    fake.failNextChannelPuts([500, 500])
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.failNextChannelDeletes([500, 500])
+    try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .null)
     await #expect(throws: AeroError.http(status: 500, body: "no")) {
         try await session.close()
     }
     #expect(await session.pendingCleanups == 1)
+    #expect(fake.requests().filter { $0.body.contains("\"delete\"") }.count == 2)
     try await session.close()
     #expect(await session.pendingCleanups == 0)
     #expect(fake.liveChannelCount() == 0)
+    #expect(fake.requests().filter { $0.body.contains("\"delete\"") }.count == 3)
+    #expect(try await firstEvent(subscription) == nil)
 }
 
 @Test(arguments: ["{}", #"{"id":"bad"}"#, #"{"id":-1}"#])
