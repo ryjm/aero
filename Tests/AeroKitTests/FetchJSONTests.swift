@@ -144,12 +144,28 @@ func fetchJSONLoginRedirectRefreshesOnce(_ absolute: Bool) async throws {
     try await session.close()
 }
 
-@Test(arguments: ["/seer/other.json", "http://example.invalid/~/login", "http://127.0.0.1:1/~/login"])
-func fetchJSONRejectsOtherRedirectsWithoutFollowing(_ location: String) async throws {
+private enum RejectedFetchRedirect: CaseIterable, Sendable {
+    case otherPath, foreignOrigin, foreignPort, foreignHost
+}
+
+@Test(arguments: RejectedFetchRedirect.allCases)
+private func fetchJSONRejectsOtherRedirectsWithoutFollowing(_ redirect: RejectedFetchRedirect) async throws {
     let fake = FakeEyre()
     defer { fake.stop() }
     let session = AeroSession(shipURL: fake.url)
     try await fake.login(session)
+    let location: String
+    switch redirect {
+    case .otherPath:
+        location = "/seer/other.json"
+    case .foreignOrigin:
+        location = "http://example.invalid/~/login"
+    case .foreignPort:
+        location = "http://127.0.0.1:1/~/login"
+    case .foreignHost:
+        let port = try #require(fake.url.port)
+        location = "http://localhost:\(port)/~/login"
+    }
     fake.setFile("/seer/stacks.json", status: 307, location: location, body: "moved")
     fake.setFile("/seer/other.json", body: "{}")
     do {
