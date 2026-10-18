@@ -1584,31 +1584,51 @@ private func assertInFlightPokeReset(status: Int?) async throws {
 
 @Test func malformedFloodExhaustsSessionBudgetWithoutRefillingOnReacks() async throws {
     let limit = 5
-    let (fake, session) = try await loggedIn(ackEvery: 100, reconnectBaseMS: 1)
+    let timeout = Duration.seconds(25)
+    let schedule: [Duration] = [.milliseconds(750), .milliseconds(1500), .seconds(3), .seconds(5), .seconds(5)]
+    let tolerance = Duration.milliseconds(50)
+    let recorder = MalformedRecoveryStartRecorder()
+    let (fake, session) = try await loggedIn(
+        ackEvery: 100, reconnectBaseMS: 750, ackTimeout: timeout,
+        recoveryStarting: { await recorder.record() }
+    )
     defer { fake.stop() }
     let first = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     let second = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
     let unknown = #"{"id":999,"response":"diff","json":"noise"}"#
-    fake.setSubscribeTrailingEvents([unknown, "{}"])
-    let firstEnd = Task { try await firstEvent(first, timeout: .milliseconds(500)) }
-    let secondEnd = Task { try await firstEvent(second, timeout: .milliseconds(500)) }
+    fake.setSubscribeTrailingEvents([unknown])
+    let firstEnd = Task { try await firstEvent(first, timeout: timeout) }
+    let secondEnd = Task { try await firstEvent(second, timeout: timeout) }
     fake.writeHeartbeat()
     fake.pushRaw(unknown)
+    let firstMalformedAt = ContinuousClock.now
     fake.pushRaw("{}")
+    for recovery in 1...limit {
+        try await waitFor(timeout: timeout) { await session.recoveries == recovery }
+        #expect(subscribeCount(fake) == 2 * (recovery + 1))
+        fake.pushRaw("{}")
+    }
     await #expect(throws: AeroError.malformedEvent("id")) { try await firstEnd.value }
     await #expect(throws: AeroError.malformedEvent("id")) { try await secondEnd.value }
-    try await waitFor(timeout: .milliseconds(500)) {
+    try await waitFor(timeout: timeout) {
         let pending = await session.pendingCleanups
         let settled = await session.isSettled
         return pending == 0 && settled
     }
     let subscribes = fake.requests().filter { $0.body.contains("\"action\":\"subscribe\"") }
     let paths = Set(subscribes.map(\.path))
-    try #require(paths.count <= limit + 1)
-    #expect(paths.count > 1)
-    #expect(subscribes.count <= 2 * (limit + 1))
+    try #require(paths.count == limit + 1)
+    #expect(subscribes.count == 2 * (limit + 1))
     let recoveries = await session.recoveries
-    #expect(recoveries <= limit)
+    #expect(recoveries == limit)
+    let starts = await recorder.instants
+    try #require(starts.count == limit)
+    var previous = firstMalformedAt
+    for (index, started) in starts.enumerated() {
+        #expect(started - previous >= schedule[index] - tolerance)
+        previous = started
+    }
+    #expect(previous - firstMalformedAt >= Duration.milliseconds(15_250) - tolerance)
     let lastPath = try #require(subscribes.last).path
     #expect(fake.requests().contains { $0.path == lastPath && $0.body.contains("\"delete\"") })
     #expect(fake.liveChannelCount() == 0)
@@ -1617,6 +1637,7 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     _ = try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
     #expect(subscribeCount(fake) == subscribes.count)
     fake.setHoldWatchAck(true)
+    fake.setSubscribeTrailingEvents([unknown, "{}"])
     await #expect(throws: AeroError.malformedEvent("id")) {
         try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     }
@@ -1626,12 +1647,20 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     fake.releaseWatchAcks()
     let next = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     fake.pushRaw("{}")
-    try await waitFor { await session.recoveries == recoveries + 1 }
+    try await waitFor(timeout: timeout) { await session.recoveries == recoveries + 1 }
     #expect(subscribeCount(fake) == subscribes.count + 3)
     fake.pushFact(.string("usable"))
-    #expect(try await firstEvent(next) == .fact(id: 1, json: .string("usable"), mark: nil))
+    #expect(try await firstEvent(next, timeout: timeout) == .fact(id: 1, json: .string("usable"), mark: nil))
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
     try await session.close()
+}
+
+private actor MalformedRecoveryStartRecorder {
+    private(set) var instants: [ContinuousClock.Instant] = []
+
+    func record() {
+        instants.append(ContinuousClock.now)
+    }
 }
 
 @Test func attributedFactsRefillMalformedRecoveryBudget() async throws {
