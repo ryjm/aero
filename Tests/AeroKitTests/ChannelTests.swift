@@ -1378,7 +1378,7 @@ func persistentTransientStreamStatusExhaustsRetries(_ status: Int) async throws 
 }
 
 @Test func closeDeadlineReleasesCallersButPreservesPutDrain() async throws {
-    let limit = Duration.milliseconds(80)
+    let limit = Duration.seconds(1)
     let (fake, session) = try await loggedIn(ackEvery: 100, closeTimeout: limit)
     defer {
         fake.releaseHeldPutsAsAccepted()
@@ -1398,11 +1398,13 @@ func persistentTransientStreamStatusExhaustsRetries(_ status: Int) async throws 
         defer { firstDone.done = true }
         try await session.close()
     }
+    try await waitFor { await session.closeWaiterCount == 1 }
     let second = Task {
         defer { secondDone.done = true }
         try await session.close()
     }
-    try await waitFor(timeout: .seconds(1)) { firstDone.done && secondDone.done }
+    try await waitFor { await session.closeWaiterCount == 2 }
+    try await waitFor(timeout: .seconds(3)) { firstDone.done && secondDone.done }
     #expect(ContinuousClock.now - start >= limit)
     await #expect(throws: AeroError.closeTimedOut) { try await first.value }
     await #expect(throws: AeroError.closeTimedOut) { try await second.value }
@@ -1422,7 +1424,7 @@ func persistentTransientStreamStatusExhaustsRetries(_ status: Int) async throws 
 }
 
 @Test func closeDeadlineIncludesDeleteAndLaterCloseSharesCleanup() async throws {
-    let limit = Duration.milliseconds(80)
+    let limit = Duration.seconds(1)
     let (fake, session) = try await loggedIn(ackEvery: 100, closeTimeout: limit)
     defer {
         fake.releaseHeldPuts()
@@ -1436,11 +1438,12 @@ func persistentTransientStreamStatusExhaustsRetries(_ status: Int) async throws 
         try await session.close()
     }
     try await waitFor { fake.heldPutCount() == 1 }
-    try await waitFor(timeout: .seconds(1)) { done.done }
+    try await waitFor(timeout: .seconds(3)) { done.done }
     await #expect(throws: AeroError.closeTimedOut) { try await closing.value }
     #expect(await session.pendingCleanups == 1)
     #expect(fake.liveChannelCount() == 1)
     let later = Task { try await session.close() }
+    try await waitFor { await session.closeWaiterCount == 1 }
     fake.releaseHeldPuts()
     try await later.value
     #expect(try await firstEvent(subscription) == nil)
