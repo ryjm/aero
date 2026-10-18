@@ -262,14 +262,15 @@ public actor AeroSession {
         if let failure { throw failure }
     }
 
-    private func admit() throws {
+    @discardableResult
+    private func admit() throws -> Auth {
         switch phase {
         case .closed, .closing:
             throw AeroError.closed
         case .signedOut:
             throw AeroError.notAuthenticated
-        case .ready:
-            return
+        case let .ready(auth):
+            return auth
         }
     }
 
@@ -365,10 +366,7 @@ public actor AeroSession {
         contentType: String?,
         redirects: Bool = true
     ) async throws -> HTTPResult {
-        try admit()
-        guard case let .ready(auth) = phase else {
-            throw AeroError.notAuthenticated
-        }
+        let auth = try admit()
         return try await transport.send(
             path: path,
             method: method,
@@ -380,8 +378,7 @@ public actor AeroSession {
     }
 
     private func withReauth<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
-        try admit()
-        guard case let .ready(auth) = phase else { throw AeroError.notAuthenticated }
+        let auth = try admit()
         let sent = auth.cookie
         do {
             let value = try await body()
@@ -396,7 +393,7 @@ public actor AeroSession {
     }
 
     private func refreshSession(failedCookie: String, failure: AeroError) async throws {
-        try admit()
+        let auth = try admit()
         let flight: RefreshFlight
         let startsLogin: Bool
         if let refreshFlight {
@@ -404,7 +401,6 @@ public actor AeroSession {
             flight = refreshFlight
             startsLogin = false
         } else {
-            guard case let .ready(auth) = phase else { throw AeroError.notAuthenticated }
             if auth.cookie != failedCookie { return }
             if authStrikes >= 1 { throw failure }
             authStrikes = 1
@@ -423,8 +419,8 @@ public actor AeroSession {
 
     private func runRefresh(_ flight: RefreshFlight) async {
         do {
-            try admit()
-            try await loginAgain()
+            let auth = try admit()
+            try await performLogin(code: auth.code)
             finishRefresh(flight, result: .success(()))
         } catch {
             finishRefresh(flight, result: .failure(error))
@@ -439,10 +435,6 @@ public actor AeroSession {
         for waiter in waiters { waiter.resume(with: result) }
     }
 
-    private func loginAgain() async throws {
-        guard case let .ready(auth) = phase else { throw AeroError.notAuthenticated }
-        try await performLogin(code: auth.code)
-    }
 
     private func sendPoke(_ token: UUID) async {
         while let poke = pokes[token], !poke.finished {
@@ -567,9 +559,8 @@ public actor AeroSession {
         if let recoveryTask {
             await recoveryTask.value
         }
-        try admit()
+        let auth = try admit()
         if let live, !live.retired { return live }
-        guard case let .ready(auth) = phase else { throw AeroError.notAuthenticated }
         let channel = Incarnation(uid: makeUID(), cookie: auth.cookie)
         live = channel
         return channel
@@ -1221,8 +1212,7 @@ public actor AeroSession {
 
     private func targetShip(_ ship: Ship?) throws -> String {
         if let ship { return ship.bare }
-        guard case let .ready(auth) = phase else { throw AeroError.notAuthenticated }
-        return auth.ship.bare
+        return try admit().ship.bare
     }
 
     private func wakeIdle() {
