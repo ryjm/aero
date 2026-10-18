@@ -708,6 +708,9 @@ public actor AeroSession {
             switch end {
             case let .dropped(received):
                 attempt = received ? 1 : attempt + 1
+            case .idle:
+                await recover(auth: false, failure: .channelReset)
+                return
             case let .status(code) where code == 404 || code == 500:
                 await recover(auth: false, failure: .channelReset)
                 return
@@ -756,32 +759,52 @@ public actor AeroSession {
         }
         let connection = transport.stream(request)
         channel.stream = connection
+        let gate = IdleGate(limit: idleLimit, now: ContinuousClock.now)
+        return await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for await signal in connection.signals {
+                    gate.deliver(signal, now: ContinuousClock.now)
+                }
+                gate.finish()
+            }
+            let end = await self.collect(gate, connection: connection, channel: channel)
+            connection.cancel()
+            group.cancelAll()
+            return end
+        }
+    }
+
+    private func collect(_ gate: IdleGate, connection: SSEConnection, channel: Incarnation) async -> StreamEnd {
         var parser = SSEParser()
         var status = 0
         var received = false
-        for await signal in connection.signals {
-            if channel.retired {
-                connection.cancel()
+        while true {
+            let event = await gate.next()
+            if channel.retired || Task.isCancelled {
                 return .cancelled
             }
-            switch signal {
-            case let .status(code):
+            switch event {
+            case .quiet:
+                if channel.stream === connection { channel.stream = nil }
+                return .idle
+            case .ended:
+                if channel.stream === connection { channel.stream = nil }
+                return status == 200 || status == 0 ? .dropped(received: received) : .status(status)
+            case let .signal(.status(code)):
                 status = code
                 if code != 200 {
-                    connection.cancel()
                     return .status(code)
                 }
-            case let .data(chunk):
+            case let .signal(.data(chunk)):
                 for frame in parser.append(chunk) {
                     received = true
                     apply(frame, on: channel)
                 }
-            case .done:
+            case .signal(.done):
                 if channel.stream === connection { channel.stream = nil }
                 return status == 200 || status == 0 ? .dropped(received: received) : .status(status)
             }
         }
-        return .dropped(received: received)
     }
 
     private func apply(_ frame: (id: String, data: Data), on channel: Incarnation) {
@@ -994,8 +1017,12 @@ public actor AeroSession {
                     failPoke(poke, AeroError.outcomeUnknown)
                 }
             } else {
-                for poke in Array(pokes.values) where !poke.finished && !poke.needsRetry && poke.bound?.0 === old {
-                    failPoke(poke, AeroError.channelReset)
+                for poke in Array(pokes.values) where !poke.finished && poke.bound?.0 === old {
+                    if poke.parked {
+                        failPoke(poke, AeroError.outcomeUnknown)
+                    } else if !poke.needsRetry {
+                        failPoke(poke, AeroError.channelReset)
+                    }
                 }
             }
             scheduleDelete(old)
@@ -1280,6 +1307,155 @@ private enum StreamEnd {
     case dropped(received: Bool)
     case status(Int)
     case cancelled
+    case idle
+}
+
+private struct IdleWindow: Sendable {
+    let limit: Duration
+    private(set) var deadline: ContinuousClock.Instant
+
+    init(limit: Duration, now: ContinuousClock.Instant) {
+        self.limit = limit
+        deadline = now.advanced(by: limit)
+    }
+
+    mutating func sawBytes(at now: ContinuousClock.Instant) {
+        deadline = now.advanced(by: limit)
+    }
+}
+
+private enum GateEvent: Sendable {
+    case signal(SSESignal)
+    case quiet
+    case ended
+}
+
+private final class IdleGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var window: IdleWindow
+    private var buffer: [SSESignal] = []
+    private var finished = false
+    private var wake: CheckedContinuation<Void, Never>?
+    private var held: GateEvent?
+    // onCancel can run before install stores the waiter.
+    private var abandoned = false
+
+    init(limit: Duration, now: ContinuousClock.Instant) {
+        window = IdleWindow(limit: limit, now: now)
+    }
+
+    func deliver(_ signal: SSESignal, now: ContinuousClock.Instant) {
+        lock.lock()
+        if case let .data(chunk) = signal, !chunk.isEmpty {
+            window.sawBytes(at: now)
+        }
+        buffer.append(signal)
+        let waiter = wake
+        wake = nil
+        lock.unlock()
+        waiter?.resume()
+    }
+
+    func finish() {
+        lock.lock()
+        finished = true
+        let waiter = wake
+        wake = nil
+        lock.unlock()
+        waiter?.resume()
+    }
+
+    func next() async -> GateEvent {
+        while !Task.isCancelled {
+            if let event = take() { return event }
+            let deadline = snapshotDeadline()
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    do {
+                        try await Task.sleep(until: deadline, clock: ContinuousClock())
+                    } catch {
+                        return
+                    }
+                    self.resumeWaiter()
+                }
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                        self.install(cont)
+                    }
+                } onCancel: {
+                    self.abandon()
+                }
+                group.cancelAll()
+            }
+        }
+        return .ended
+    }
+
+    private func take() -> GateEvent? {
+        lock.lock()
+        if let event = held {
+            held = nil
+            lock.unlock()
+            return event
+        }
+        let event = decide(now: ContinuousClock.now)
+        lock.unlock()
+        return event
+    }
+
+    private func snapshotDeadline() -> ContinuousClock.Instant {
+        lock.lock()
+        let deadline = window.deadline
+        lock.unlock()
+        return deadline
+    }
+
+    private func install(_ cont: CheckedContinuation<Void, Never>) {
+        lock.lock()
+        if held == nil, let event = decide(now: ContinuousClock.now) {
+            held = event
+            lock.unlock()
+            cont.resume()
+            return
+        }
+        if held != nil || abandoned {
+            lock.unlock()
+            cont.resume()
+            return
+        }
+        wake = cont
+        lock.unlock()
+    }
+
+    private func resumeWaiter() {
+        lock.lock()
+        let waiter = wake
+        wake = nil
+        lock.unlock()
+        waiter?.resume()
+    }
+
+    private func abandon() {
+        lock.lock()
+        abandoned = true
+        let waiter = wake
+        wake = nil
+        lock.unlock()
+        waiter?.resume()
+    }
+
+    private func decide(now: ContinuousClock.Instant) -> GateEvent? {
+        if !buffer.isEmpty {
+            return .signal(buffer.removeFirst())
+        }
+        if finished {
+            return .ended
+        }
+        if now >= window.deadline {
+            return .quiet
+        }
+        return nil
+    }
 }
 
 struct SSEParser {

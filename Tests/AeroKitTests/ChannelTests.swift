@@ -953,6 +953,7 @@ import Testing
     let revived = try #require(fake.requests().last { $0.body.contains("\"action\":\"subscribe\"") })
     #expect(revived.path != "/~/channel/\(uid)")
     #expect(await session.recoveries > recoveries)
+    // Releasing the subscription unsubscribes, so recovery would not open a channel.
     _ = subscription
 }
 
