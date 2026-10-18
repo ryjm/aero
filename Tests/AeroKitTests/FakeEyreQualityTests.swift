@@ -7,7 +7,7 @@ import Foundation
 import Testing
 @testable import AeroKit
 
-@Test func fakeAckPrunesOnlyAcknowledgedReplay() async throws {
+@Test func fakeAckPrunesReplayWithoutRegressingOnOlderAcknowledgements() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }
     let cookie = try await fakeCookie(fake)
@@ -16,10 +16,9 @@ import Testing
     fake.pushFact(.string("acknowledged"), uid: uid, subscription: 7)
     fake.pushFact(.string("retained"), uid: uid, subscription: 7)
     try fakePut(fake, cookie, uid, #"[{"action":"ack","event-id":1}]"#)
-    // An older acknowledgement must not move the replay boundary backwards.
     try fakePut(fake, cookie, uid, #"[{"action":"ack","event-id":0}]"#)
 
-    let replay = try FakeWireSocket(fake.url)
+    let replay = try IndependentEyreWireClient(fake.url)
     defer { replay.disconnect() }
     try replay.request("GET", path: "/~/channel/\(uid)", cookie: cookie)
     #expect(try replay.status() == 200)
@@ -28,14 +27,14 @@ import Testing
 
     try fakePut(fake, cookie, uid, #"[{"action":"ack","event-id":2}]"#)
     fake.pushFact(.string("next"), uid: uid, subscription: 7)
-    let next = try FakeWireSocket(fake.url)
+    let next = try IndependentEyreWireClient(fake.url)
     defer { next.disconnect() }
     try next.request("GET", path: "/~/channel/\(uid)", cookie: cookie)
     #expect(try next.status() == 200)
     #expect(try next.event() == FakeWireEvent(id: 3, subscription: 7, response: "diff", json: "next"))
 }
 
-@Test func fakeFactsTargetChannelAndSubscription() async throws {
+@Test func fakeFactsPreserveExplicitTargetsAndNewestChannelDefault() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }
     let cookie = try await fakeCookie(fake)
@@ -50,27 +49,26 @@ import Testing
     fake.pushFact(.string("first-eight"), uid: firstUID, subscription: 8)
     fake.pushFact(.string("not-subscribed"), uid: secondUID, subscription: 8)
 
-    let first = try FakeWireSocket(fake.url)
+    let first = try IndependentEyreWireClient(fake.url)
     defer { first.disconnect() }
     try first.request("GET", path: "/~/channel/\(firstUID)", cookie: cookie)
     #expect(try first.status() == 200)
     #expect(try first.event() == FakeWireEvent(id: 2, subscription: 7, response: "diff", json: "first-seven"))
     #expect(try first.event() == FakeWireEvent(id: 3, subscription: 8, response: "diff", json: "first-eight"))
     #expect(try first.isQuiet())
-    let second = try FakeWireSocket(fake.url)
+    let second = try IndependentEyreWireClient(fake.url)
     defer { second.disconnect() }
     try second.request("GET", path: "/~/channel/\(secondUID)", cookie: cookie)
     #expect(try second.status() == 200)
     #expect(try second.event() == FakeWireEvent(id: 1, subscription: 7, response: "diff", json: "second-seven"))
     #expect(try second.isQuiet())
-    // A later subscribe on an older uid must not change the newest uid's convenience target.
     try fakePut(fake, cookie, firstUID, #"[{"action":"subscribe","id":9}]"#)
     #expect(try first.event().subscription == 9)
     fake.pushFact(.string("convenience"))
     #expect(try second.event() == FakeWireEvent(id: 2, subscription: 7, response: "diff", json: "convenience"))
 }
 
-@Test func fakeLiveChannelRejectsAnotherAuthenticatedIdentity() async throws {
+@Test func fakeLiveChannelEnforcesOwnershipBetweenAuthenticatedIdentities() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }
     let owner = try await fakeCookie(fake)
@@ -82,11 +80,10 @@ import Testing
     #expect(getStatus == 403)
     #expect(deleteStatus == 403)
     #expect(fake.channelLive(uid))
-    let owned = try FakeWireSocket(fake.url)
+    let owned = try IndependentEyreWireClient(fake.url)
     defer { owned.disconnect() }
     try owned.request("GET", path: "/~/channel/\(uid)", cookie: owner)
     #expect(try owned.status() == 200)
-    // Both credentials are valid; ownership, not failed authentication, rejects the requests.
     let otherUID = UUID().uuidString
     try fakePut(fake, other, otherUID, "[]")
     let reverseStatus = try fakeStatus(fake, owner, "GET", otherUID)
@@ -94,13 +91,13 @@ import Testing
 }
 
 @Test(arguments: [false, true])
-func fakeDeleteKeepsRegisteredAndRacingStreamsOpenButSilent(deleteBeforeRegistration: Bool) async throws {
+func fakeDeleteKeepsStreamsOpenAndSilencesAcksAcrossRegistration(deleteBeforeRegistration: Bool) async throws {
     let fake = FakeEyre()
     defer { fake.stop() }
     let cookie = try await fakeCookie(fake)
     let uid = UUID().uuidString
     try fakePut(fake, cookie, uid, #"[{"action":"subscribe","id":7}]"#)
-    let stream = try FakeWireSocket(fake.url)
+    let stream = try IndependentEyreWireClient(fake.url)
     defer { stream.disconnect() }
     if deleteBeforeRegistration { fake.holdNextStreamRegistrations(1) }
     try stream.request("GET", path: "/~/channel/\(uid)", cookie: cookie)
@@ -118,7 +115,6 @@ func fakeDeleteKeepsRegisteredAndRacingStreamsOpenButSilent(deleteBeforeRegistra
     }
     fake.writeHeartbeat()
     fake.pushFact(.string("deleted"), uid: uid, subscription: 7)
-    // A queued pre-delete subscribe ack also must not escape the registration race.
     #expect(try stream.isQuiet())
     #expect(!fake.hasStream(uid))
     fake.dropStreams()
@@ -132,7 +128,7 @@ func fakeDeleteKeepsRegisteredAndRacingStreamsOpenButSilent(deleteBeforeRegistra
     let uid = UUID().uuidString
     try fakePut(fake, cookie, uid, "[]")
     fake.holdNextStreamHeaders(1)
-    let stream = try FakeWireSocket(fake.url)
+    let stream = try IndependentEyreWireClient(fake.url)
     defer { stream.disconnect() }
     try stream.request("GET", path: "/~/channel/\(uid)", cookie: cookie)
     try await fakeEventually { fake.heldStreamHeaderCount() == 1 }
@@ -145,29 +141,29 @@ func fakeDeleteKeepsRegisteredAndRacingStreamsOpenButSilent(deleteBeforeRegistra
     #expect(try stream.isClosed())
 }
 
-@Test func fakeStopReleasesHeldExchangesAndUnblocksSocketOwners() async throws {
+@Test func fakeStopUnblocksSocketOwnersAndMakesLateReleasesSafe() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }
     let cookie = try await fakeCookie(fake)
     let uid = UUID().uuidString
     try fakePut(fake, cookie, uid, "[]")
     fake.holdNextStreamHeaders(1)
-    let headers = try FakeWireSocket(fake.url)
+    let headers = try IndependentEyreWireClient(fake.url)
     defer { headers.disconnect() }
     try headers.request("GET", path: "/~/channel/\(uid)", cookie: cookie)
     try await fakeEventually { fake.heldStreamHeaderCount() == 1 }
     fake.holdNextStreamRegistrations(1)
-    let registration = try FakeWireSocket(fake.url)
+    let registration = try IndependentEyreWireClient(fake.url)
     defer { registration.disconnect() }
     try registration.request("GET", path: "/~/channel/\(uid)", cookie: cookie)
     try await fakeEventually { fake.heldStreamRegistrationCount() == 1 }
     fake.holdNextPuts(1)
-    let put = try FakeWireSocket(fake.url)
+    let put = try IndependentEyreWireClient(fake.url)
     defer { put.disconnect() }
     try put.request("PUT", path: "/~/channel/\(uid)", cookie: cookie, body: "[]")
     try await fakeEventually { fake.heldPutCount() == 1 }
     fake.holdNextScrys(1)
-    let scry = try FakeWireSocket(fake.url)
+    let scry = try IndependentEyreWireClient(fake.url)
     defer { scry.disconnect() }
     try scry.request("GET", path: "/~/scry/test/state.json", cookie: cookie)
     try await fakeEventually { fake.heldScryCount() == 1 }
@@ -175,7 +171,7 @@ func fakeDeleteKeepsRegisteredAndRacingStreamsOpenButSilent(deleteBeforeRegistra
     let firstLogin = Task { try await fake.login(AeroSession(shipURL: fake.url)) }
     let secondLogin = Task { try await fake.login(AeroSession(shipURL: fake.url)) }
     try await fakeEventually { fake.requests().filter { $0.path == "/~/login" }.count == 3 }
-    let partial = try FakeWireSocket(fake.url)
+    let partial = try IndependentEyreWireClient(fake.url)
     defer { partial.disconnect() }
     try partial.send("GET / HTTP/1.1\r\n")
     try await fakeEventually { fake.openConnectionCount() == 7 }
@@ -191,7 +187,6 @@ func fakeDeleteKeepsRegisteredAndRacingStreamsOpenButSilent(deleteBeforeRegistra
     }
     if case .success = await firstLogin.result { Issue.record("Stopped login unexpectedly succeeded") }
     if case .success = await secondLogin.result { Issue.record("Stopped login unexpectedly succeeded") }
-    // Late release calls must not touch descriptors already closed by stop.
     fake.releaseStreamHeaders()
     fake.releaseStreamRegistrations()
     fake.releaseHeldPuts()
@@ -207,7 +202,7 @@ func fakeDeleteKeepsRegisteredAndRacingStreamsOpenButSilent(deleteBeforeRegistra
     let uid = UUID().uuidString
     try fakePut(fake, cookie, uid, "[]")
     for _ in 0..<32 {
-        let stream = try FakeWireSocket(fake.url)
+        let stream = try IndependentEyreWireClient(fake.url)
         defer { stream.disconnect() }
         try stream.request("GET", path: "/~/channel/\(uid)", cookie: cookie)
         #expect(try stream.status() == 200)
@@ -235,7 +230,7 @@ private func fakePut(_ fake: FakeEyre, _ cookie: String, _ uid: String, _ body: 
 private func fakeStatus(
     _ fake: FakeEyre, _ cookie: String, _ method: String, _ uid: String, body: String = ""
 ) throws -> Int {
-    let socket = try FakeWireSocket(fake.url)
+    let socket = try IndependentEyreWireClient(fake.url)
     defer { socket.disconnect() }
     try socket.request(method, path: "/~/channel/\(uid)", cookie: cookie, body: body)
     return try socket.status()
@@ -263,8 +258,7 @@ private enum FakeWireError: Error {
     case malformed
 }
 
-// A separate wire client keeps these tests independent of AeroSession's SSE and replay logic.
-private final class FakeWireSocket {
+private final class IndependentEyreWireClient {
     private var fd: Int32
     private var buffered = Data()
 

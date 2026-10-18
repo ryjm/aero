@@ -25,7 +25,6 @@ final class FakeEyre: @unchecked Sendable {
     private var token = ""
     private var validSessions: [String: String] = [:]
     private var identityCodes: [String: String] = [:]
-    // Only an exchange's owner closes it; shutdown and close share this lock.
     private var clients: Set<Int32> = []
     private var streamHeadersToHold = 0
     private var heldStreamHeaders: Set<Int32> = []
@@ -193,7 +192,7 @@ final class FakeEyre: @unchecked Sendable {
         return stopped && listenFD < 0 && acceptLoopExited
     }
 
-    private func finish(_ fd: Int32) {
+    private func closeOwnedSocket(_ fd: Int32) {
         lock.lock()
         defer { lock.unlock() }
         precondition(clients.remove(fd) != nil)
@@ -244,7 +243,7 @@ final class FakeEyre: @unchecked Sendable {
         lock.unlock()
         for item in held {
             writeResponse(item.fd, FakeResponse(status: status, headers: [], body: body))
-            finish(item.fd)
+            closeOwnedSocket(item.fd)
         }
     }
 
@@ -441,7 +440,7 @@ final class FakeEyre: @unchecked Sendable {
         lock.unlock()
         for (fd, response) in responses {
             writeResponse(fd, response)
-            finish(fd)
+            closeOwnedSocket(fd)
         }
     }
 
@@ -460,7 +459,7 @@ final class FakeEyre: @unchecked Sendable {
         }
         lock.unlock()
         if let response { writeResponse(item.fd, response) }
-        finish(item.fd)
+        closeOwnedSocket(item.fd)
     }
 
     func releaseHeldPuts(status: Int? = nil) {
@@ -478,7 +477,7 @@ final class FakeEyre: @unchecked Sendable {
         lock.unlock()
         for (fd, response) in responses {
             writeResponse(fd, response)
-            finish(fd)
+            closeOwnedSocket(fd)
         }
     }
 
@@ -495,7 +494,7 @@ final class FakeEyre: @unchecked Sendable {
         lock.unlock()
         for (item, response) in zip(held, responses) {
             writeResponse(item.fd, response)
-            finish(item.fd)
+            closeOwnedSocket(item.fd)
         }
     }
 
@@ -642,13 +641,13 @@ final class FakeEyre: @unchecked Sendable {
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         guard let request = readRequest(fd) else {
-            finish(fd)
+            closeOwnedSocket(fd)
             return
         }
         lock.lock()
         if stopped {
             lock.unlock()
-            finish(fd)
+            closeOwnedSocket(fd)
             return
         }
         recorded.append(request)
@@ -703,14 +702,14 @@ final class FakeEyre: @unchecked Sendable {
             acceptedChannelPutFailure = nil
             lock.unlock()
             writeResponse(fd, FakeResponse(status: status, headers: [], body: "upstream response lost"))
-            finish(fd)
+            closeOwnedSocket(fd)
             return
         }
         lock.unlock()
         switch routed {
         case let .http(response):
             writeResponse(fd, response)
-            finish(fd)
+            closeOwnedSocket(fd)
         case let .stream(plan):
             streamChannel(fd, plan)
         }
@@ -901,7 +900,7 @@ final class FakeEyre: @unchecked Sendable {
         }
         if stopped {
             lock.unlock()
-            finish(fd)
+            closeOwnedSocket(fd)
             return
         }
         openStreams.append(OpenStream(
@@ -921,7 +920,7 @@ final class FakeEyre: @unchecked Sendable {
             lock.lock()
             openStreams.removeAll { $0.fd == fd }
             lock.unlock()
-            finish(fd)
+            closeOwnedSocket(fd)
         }
         guard canWrite else { return }
         let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n:\n"
