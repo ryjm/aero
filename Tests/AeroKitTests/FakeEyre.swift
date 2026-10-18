@@ -19,6 +19,7 @@ final class FakeEyre: @unchecked Sendable {
     private let lock = NSCondition()
     private var listenFD: Int32 = -1
     private var stopped = false
+    private var acceptLoopExited = false
     private var recorded: [RecordedRequest] = []
     private var serial = 0
     private var token = ""
@@ -183,6 +184,12 @@ final class FakeEyre: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return clients.count
+    }
+
+    func hasStoppedAccepting() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped && listenFD < 0 && acceptLoopExited
     }
 
     private func finish(_ fd: Int32) {
@@ -585,6 +592,12 @@ final class FakeEyre: @unchecked Sendable {
     }
 
     private func acceptLoop() {
+        defer {
+            lock.lock()
+            acceptLoopExited = true
+            lock.broadcast()
+            lock.unlock()
+        }
         while true {
             lock.lock()
             guard !stopped else {
