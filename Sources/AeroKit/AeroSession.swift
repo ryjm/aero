@@ -753,6 +753,8 @@ public actor AeroSession {
 
     private func streamLoop(_ channel: Incarnation) async {
         var attempt = 0
+        let retryLimit = 5
+        var retriesRemaining = retryLimit
         defer {
             if self.live === channel { channel.streamTask = nil }
         }
@@ -762,6 +764,7 @@ public actor AeroSession {
             switch end {
             case let .dropped(received):
                 attempt = received ? 1 : attempt + 1
+                if received { retriesRemaining = retryLimit }
             case .idle:
                 await recover(auth: nil, failure: .channelReset)
                 return
@@ -777,6 +780,12 @@ public actor AeroSession {
             case .cancelled:
                 return
             case let .status(code) where Self.retriesOn(code):
+                if retriesRemaining == 0 {
+                    failEveryone(AeroError.http(status: code, body: ""), ambiguousPokes: true)
+                    retire(channel, cancelTask: false)
+                    return
+                }
+                retriesRemaining -= 1
                 attempt += 1
             case let .status(code):
                 failEveryone(AeroError.http(status: code, body: ""))
@@ -850,8 +859,8 @@ public actor AeroSession {
                     return .status(code)
                 }
             case let .signal(.data(chunk)):
+                if !chunk.isEmpty { received = true }
                 for frame in parser.append(chunk) {
-                    received = true
                     apply(frame, on: channel)
                 }
             case .signal(.done):
