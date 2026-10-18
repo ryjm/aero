@@ -453,7 +453,7 @@ public actor AeroSession {
                     return
                 }
                 poke.parked = true
-                channel.planted = true
+                channel.creation = .confirmed
                 startStream(channel)
                 return
             } catch let error as AeroError where error == .unauthorized || error == .forbidden {
@@ -523,7 +523,7 @@ public actor AeroSession {
     }
 
     private func finishSubscribeAttempt(_ watch: Watch, channel: Incarnation, id: Int) async {
-        channel.planted = true
+        channel.creation = .confirmed
         let owns = watches[watch.token] === watch
             && watch.bound?.0 === channel
             && watch.bound?.1 == id
@@ -638,6 +638,7 @@ public actor AeroSession {
 
     private func put(_ channel: Incarnation, _ actions: [JSONValue]) async throws {
         if channel.deleteStarted { throw AeroError.channelReset }
+        if channel.creation == .unattempted { channel.creation = .attempted }
         channel.inflight += 1
         defer { finishInflight(channel) }
         let response = try await transport.send(
@@ -694,7 +695,7 @@ public actor AeroSession {
 
     private func startStream(_ channel: Incarnation) {
         // A GET before the first successful PUT is a 404, and that 404 looks like a reap.
-        guard channel.planted, channel.streamTask == nil, !channel.retired, live === channel else { return }
+        guard channel.creation == .confirmed, channel.streamTask == nil, !channel.retired, live === channel else { return }
         guard case .ready = phase else { return }
         channel.streamTask = Task { await self.streamLoop(channel) }
     }
@@ -1119,7 +1120,7 @@ public actor AeroSession {
 
     private func scheduleDelete(_ channel: Incarnation) {
         if channel.cleanup != nil { return }
-        if !channel.planted, channel.inflight == 0 { return }
+        if channel.creation == .unattempted { return }
         if !pendingDeletes.contains(where: { $0 === channel }) {
             pendingDeletes.append(channel)
         }
@@ -1236,6 +1237,12 @@ private struct Auth: Sendable {
     var code: String
 }
 
+private enum ChannelCreation: Sendable {
+    case unattempted
+    case attempted
+    case confirmed
+}
+
 private final class Incarnation: @unchecked Sendable {
     let uid: String
     let cookie: String
@@ -1248,7 +1255,7 @@ private final class Incarnation: @unchecked Sendable {
     var stream: SSEConnection?
     var streamTask: Task<Void, Never>?
     var retired = false
-    var planted = false
+    var creation = ChannelCreation.unattempted
     var deleteStarted = false
     var cleanup: Task<Void, Error>?
 
