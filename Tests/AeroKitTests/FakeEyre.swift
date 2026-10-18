@@ -50,6 +50,8 @@ final class FakeEyre: @unchecked Sendable {
     private var acceptPutsBeforeHold = 0
     private var heldPuts: [HeldExchange] = []
     private var heldLogin: HeldExchange?
+    private var scrysToHold = 0
+    private var heldScrys: [HeldExchange] = []
     private var executedPokes: [String] = []
 
     init(code: String = "lidlut-tabwed-pillex-ridrup", shipName: String = "~sampel-palnet") {
@@ -125,6 +127,29 @@ final class FakeEyre: @unchecked Sendable {
         lock.lock()
         scryStatuses.append(contentsOf: statuses)
         lock.unlock()
+    }
+
+    func holdNextScrys(_ count: Int) {
+        lock.lock()
+        scrysToHold += count
+        lock.unlock()
+    }
+
+    func heldScryCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return heldScrys.count
+    }
+
+    func releaseHeldScrys(status: Int) {
+        lock.lock()
+        let held = heldScrys
+        heldScrys.removeAll()
+        lock.unlock()
+        for item in held {
+            writeResponse(item.fd, FakeResponse(status: status, headers: [], body: "no"))
+            close(item.fd)
+        }
     }
 
     func setScryForbiddenRemaining(_ value: Int) {
@@ -453,6 +478,12 @@ final class FakeEyre: @unchecked Sendable {
         }
         lock.lock()
         recorded.append(request)
+        if scrysToHold > 0, request.method == "GET", request.path.hasPrefix("/~/scry/") {
+            scrysToHold -= 1
+            heldScrys.append(HeldExchange(fd: fd, request: request))
+            lock.unlock()
+            return
+        }
         if holdLogin, request.method == "POST", request.path == "/~/login" {
             heldLogin = HeldExchange(fd: fd, request: request)
             lock.unlock()

@@ -1068,6 +1068,45 @@ func unattributableMalformedEventFailsChannelConsumers(_ payload: String) async 
     #expect(fake.requests().filter { $0.path == "/~/channel/\(uid)" && $0.body.contains("\"delete\"") }.count == 1)
 }
 
+@Test(arguments: [false, true])
+func closeReleasesRefreshCallersBeforeLoginReturns(_ joinedBeforeClose: Bool) async throws {
+    let (fake, session) = try await loggedIn()
+    defer {
+        fake.releaseHeldScrys(status: 401)
+        fake.releaseLogin()
+        fake.stop()
+    }
+    fake.setHoldLogin(true)
+    fake.failNextScrys([401])
+    let firstDone = CloseFlag()
+    let first = Task {
+        defer { firstDone.done = true }
+        return try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
+    fake.holdNextScrys(1)
+    let secondDone = CloseFlag()
+    let second = Task {
+        defer { secondDone.done = true }
+        return try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    try await waitFor { fake.heldScryCount() == 1 }
+    if joinedBeforeClose {
+        fake.releaseHeldScrys(status: 401)
+        try await waitFor { await session.sharedLogins == 1 }
+    }
+    try await session.close()
+    if !joinedBeforeClose { fake.releaseHeldScrys(status: 401) }
+    try await waitFor { firstDone.done && secondDone.done }
+    await #expect(throws: AeroError.closed) { try await first.value }
+    await #expect(throws: AeroError.closed) { try await second.value }
+    #expect(fake.requests().filter { $0.path.hasPrefix("/~/scry/") }.count == 2)
+    fake.releaseLogin()
+    await session.settled()
+    #expect(await session.ship == nil)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+}
+
 private extension AeroSession {
     func pendingCleanupCount() -> Int? {
         let pending = Mirror(reflecting: self).children.first { $0.label == "pendingDeletes" }
