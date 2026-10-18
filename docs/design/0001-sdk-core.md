@@ -81,6 +81,8 @@ Channel creation is unattempted, attempted, or confirmed. Sending a PUT makes cl
 
 A malformed event with a usable operation id follows the normal ack cadence. If it names a live subscription or poke, only that operation receives the error; an unknown wire is ignored, just like a late valid event. A missing or unparseable operation id instead ends that stream read and enters the same non-auth recovery path as idle or 404. The old incarnation is retired and deleted after its PUTs drain, removing its subscriptions on the ship; live subscriptions are resubscribed on a new uid and survive successful recovery. Pending pokes use the reset dispositions above. This path deletes the old channel rather than acking the unattributable frame or silently abandoning its watches.
 
+When a decode error names a live watch, that watch ends with the decode error and unsubscribes on its current incarnation, best effort. If its subscribe PUT is still pending, the existing subscribe-completion path sends the unsubscribe after that PUT settles. A failed unsubscribe does not replace the decode error or affect sibling watches; close-time DELETE remains responsible for removing any watch left on the ship.
+
 Cancel and a watch timeout both unsubscribe on the ship. If the subscribe PUT has not returned yet, the unsubscribe is sent after that PUT, so it cannot arrive first and leave the watch installed.
 
 If unsubscribe fails after its incarnation was retired, the watch finishes cleanly and unsubscribe succeeds: the retired incarnation's DELETE owns removal on the ship. Dropping watches are not resubscribed. A failure on a still-live incarnation leaves the watch active and reports the error so unsubscribe can be retried.

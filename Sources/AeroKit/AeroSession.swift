@@ -965,7 +965,11 @@ public actor AeroSession {
             if let id = operationID(in: frame.data) {
                 let token = channel.wires[id]
                 if let token, let watch = watches[token], watch.bound?.0 === channel {
+                    let settled = watch.subscribeSettled
                     failWatch(watch, error)
+                    if settled {
+                        Task { try? await self.sendUnsubscribe(channel, subscription: id) }
+                    }
                 } else if let token, let poke = pokes[token], poke.bound?.0 === channel {
                     failPoke(poke, error)
                 }
