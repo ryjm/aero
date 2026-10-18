@@ -40,7 +40,6 @@ public actor AeroSession {
     private var timers: [UUID: Task<Void, Never>] = [:]
     private var recoveryTask: Task<Void, Never>?
     private var closeTask: Task<Void, Error>?
-    private var inRecover = false
     private var queuedFailure: (auth: Bool, failure: AeroError)?
     private var authStrikes = 0
     private var loginJoins = 0
@@ -995,28 +994,25 @@ public actor AeroSession {
     }
 
     private func recover(auth: Bool, failure: AeroError) async {
-        if inRecover {
+        if recoveryTask != nil {
             if queuedFailure == nil || auth {
                 queuedFailure = (auth, failure)
             }
-            return
-        }
-        if let recoveryTask {
-            await recoveryTask.value
             return
         }
         let task = Task { await self.recoverLoop(auth: auth, failure: failure) }
         recoveryTask = task
         await task.value
         await recoveryCompletion?()
-        recoveryTask = nil
-        recoveryCount += 1
-        wakeIdle()
     }
 
     private func recoverLoop(auth: Bool, failure: AeroError) async {
-        inRecover = true
-        defer { inRecover = false }
+        defer {
+            queuedFailure = nil
+            recoveryTask = nil
+            recoveryCount += 1
+            wakeIdle()
+        }
         var step = (auth, failure)
         while !isClosed {
             await runRecover(auth: step.0, failure: step.1)

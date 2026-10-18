@@ -65,6 +65,8 @@ A poke whose PUT was rejected with 401 or 403 is sent once more after that login
 
 The new incarnation sends one PUT so the ship creates the channel, then opens the event stream, then sends the remaining resubscribes. An ack for the first subscription is not stuck behind a later slow PUT. A GET before that first PUT would be a 404, and that 404 would look like a reap.
 
+One recovery task owns its queued failures and clears its ownership before completing. A failure arriving after completion starts another recovery instead of joining already-finished work.
+
 Channel creation is unattempted, attempted, or confirmed. Sending a PUT makes cleanup necessary even if its response is lost or replaced by a proxy error. Only a confirmed successful PUT permits opening SSE.
 
 An event the client cannot decode is still acked, so Eyre can move on. If it names a live subscription or poke, only that operation receives the error. A valid operation id with no live wire is ignored, just like a late valid event. Only a missing or unparseable operation id sends the decoding error to every operation bound to that incarnation. The channel remains available for new operations.
