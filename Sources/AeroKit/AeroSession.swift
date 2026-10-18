@@ -34,6 +34,7 @@ public actor AeroSession {
     private let idleLimit: Duration
     private let closeTimeout: Duration
     private let recoveryCompletion: (@Sendable () async -> Void)?
+    private let recoveryStarting: (@Sendable () async -> Void)?
     private var phase: Phase = .signedOut
     private var live: Incarnation?
     private var watches: [UUID: Watch] = [:]
@@ -61,7 +62,8 @@ public actor AeroSession {
         ackEvery: Int,
         idleLimit: Duration = .seconds(45),
         recoveryCompletion: (@Sendable () async -> Void)? = nil,
-        closeTimeout: Duration = .seconds(30)
+        closeTimeout: Duration = .seconds(30),
+        recoveryStarting: (@Sendable () async -> Void)? = nil
     ) {
         precondition(idleLimit > .zero)
         precondition(closeTimeout > .zero)
@@ -72,6 +74,7 @@ public actor AeroSession {
         self.idleLimit = idleLimit
         self.closeTimeout = closeTimeout
         self.recoveryCompletion = recoveryCompletion
+        self.recoveryStarting = recoveryStarting
     }
 
     var openEventSessions: Int { transport.sessions.open }
@@ -79,6 +82,7 @@ public actor AeroSession {
     var recoveries: Int { recoveryCount }
     var sharedLogins: Int { loginJoins }
     var pendingCleanups: Int { pendingDeletes.count }
+    var queuedAuthRecovery: Bool { queuedFailure?.auth != nil }
     var acceptedPokeCount: Int {
         pokes.values.lazy.filter { !$0.finished && $0.attempt == .accepted }.count
     }
@@ -1092,7 +1096,10 @@ public actor AeroSession {
             }
             return
         }
-        let task = Task { await self.recoverLoop(auth: auth, failure: failure) }
+        let task = Task {
+            await self.recoveryStarting?()
+            await self.recoverLoop(auth: auth, failure: failure)
+        }
         recoveryTask = task
         await task.value
         await recoveryCompletion?()

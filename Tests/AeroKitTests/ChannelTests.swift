@@ -1153,7 +1153,7 @@ func closeReleasesRefreshCallersBeforeLoginReturns(_ joinedBeforeClose: Bool) as
 }
 
 @Test func failureAfterRecoveryFinishesStartsAnotherRecovery() async throws {
-    let gate = RecoveryCompletionGate()
+    let gate = RecoveryGate()
     let (fake, session) = try await loggedIn(recoveryCompletion: { await gate.pauseOnce() })
     defer {
         Task { await gate.release() }
@@ -1466,7 +1466,49 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     try await session.close()
 }
 
-private actor RecoveryCompletionGate {
+@Test func queuedChannelResetPreservesRejectedPokeAuthRetry() async throws {
+    let gate = RecoveryGate()
+    let (fake, session) = try await loggedIn(
+        ackEvery: 100, ackTimeout: .seconds(5),
+        recoveryStarting: { await gate.pauseOnce() }
+    )
+    defer {
+        Task { await gate.release() }
+        fake.releaseHeldPuts(status: 401)
+        fake.releaseLogin()
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.setHoldLogin(true)
+    fake.failNextScrys([401])
+    let scry = Task {
+        try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
+    fake.holdNextPuts(1)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("retry once"))
+    }
+    try await waitFor { fake.heldPutCount() == 1 }
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { await gate.reached }
+    fake.releaseHeldPuts(status: 401)
+    try await waitFor { await session.queuedAuthRecovery }
+    await gate.release()
+    try await waitFor { await session.sharedLogins == 1 }
+    fake.releaseLogin()
+    _ = try await scry.value
+    try await poke.value
+    #expect(fake.pokeExecutions() == ["retry once"])
+    #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 2)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    fake.pushFact(.string("healthy"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("healthy"), mark: nil))
+    try await session.close()
+}
+
+private actor RecoveryGate {
     private(set) var reached = false
     private var released = false
     private var waiter: CheckedContinuation<Void, Never>?
@@ -1509,7 +1551,8 @@ private func loggedIn(
     recoveryCompletion: (@Sendable () async -> Void)? = nil,
     closeTimeout: Duration = .seconds(30),
     ackTimeout: Duration = .seconds(2),
-    idleLimit: Duration = .seconds(45)
+    idleLimit: Duration = .seconds(45),
+    recoveryStarting: (@Sendable () async -> Void)? = nil
 ) async throws -> (FakeEyre, AeroSession) {
     let fake = FakeEyre()
     let session = AeroSession(
@@ -1519,7 +1562,8 @@ private func loggedIn(
         ackEvery: ackEvery,
         idleLimit: idleLimit,
         recoveryCompletion: recoveryCompletion,
-        closeTimeout: closeTimeout
+        closeTimeout: closeTimeout,
+        recoveryStarting: recoveryStarting
     )
     try await session.login(code: "lidlut-tabwed-pillex-ridrup")
     return (fake, session)
