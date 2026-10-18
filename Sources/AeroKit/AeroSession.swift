@@ -1032,7 +1032,7 @@ public actor AeroSession {
     private func recover(auth: Auth?, failure: AeroError) async {
         if recoveryTask != nil {
             if queuedFailure == nil || auth != nil {
-                queuedFailure = (auth, failure)
+                queuedFailure = (auth: auth, failure: failure)
             }
             return
         }
@@ -1049,9 +1049,9 @@ public actor AeroSession {
             recoveryCount += 1
             wakeIdle()
         }
-        var step = (auth, failure)
+        var step: (auth: Auth?, failure: AeroError) = (auth: auth, failure: failure)
         while !isClosed {
-            await runRecover(auth: step.0, failure: step.1)
+            await runRecover(auth: step.auth, failure: step.failure)
             guard let next = queuedFailure, !isClosed else { return }
             queuedFailure = nil
             step = next
@@ -1135,7 +1135,7 @@ public actor AeroSession {
                 try await put(channel, [subscribeAction(watch, id: id)])
                 await finishSubscribeAttempt(watch, channel: channel, id: id)
             } catch let error as AeroError where error == .unauthorized || error == .forbidden {
-                queuedFailure = (true, error)
+                queuedFailure = (auth: channel.auth, failure: error)
                 return
             } catch {
                 guard watch.bound?.0 === channel, !watch.finished else { continue }
