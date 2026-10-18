@@ -27,6 +27,7 @@ public struct Urbauth: Equatable, Sendable, CustomStringConvertible, CustomRefle
 }
 
 public actor AeroSession {
+    private static let retryLimit = 5
     private let transport: EyreTransport
     private let ackTimeout: Duration
     private let reconnectBaseMS: Int
@@ -50,6 +51,7 @@ public actor AeroSession {
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var recoveryCount = 0
     private var pendingDeletes: [Incarnation] = []
+    private var malformedRetriesRemaining = AeroSession.retryLimit
 
     public init(shipURL: URL) {
         self.init(shipURL: shipURL, ackTimeout: .seconds(30), reconnectBaseMS: 750, ackEvery: 20)
@@ -828,8 +830,7 @@ public actor AeroSession {
 
     private func streamLoop(_ channel: Incarnation) async {
         var attempt = 0
-        let retryLimit = 5
-        var retriesRemaining = retryLimit
+        var retriesRemaining = Self.retryLimit
         defer {
             if self.live === channel { channel.streamTask = nil }
         }
@@ -839,10 +840,21 @@ public actor AeroSession {
             switch end {
             case let .dropped(received):
                 attempt = received ? 1 : attempt + 1
-                if received { retriesRemaining = retryLimit }
-            case .idle, .malformed:
+                if received { retriesRemaining = Self.retryLimit }
+            case .idle:
                 await recover(auth: nil, failure: .channelReset)
                 return
+            case let .malformed(error):
+                guard malformedRetriesRemaining > 0 else {
+                    for poke in Array(pokes.values) {
+                        failPokeOnChannelReset(poke, preservingAuthRetry: true)
+                    }
+                    for watch in Array(watches.values) { failWatch(watch, error) }
+                    retire(channel, cancelTask: false)
+                    return
+                }
+                malformedRetriesRemaining -= 1
+                attempt = Self.retryLimit - malformedRetriesRemaining
             case let .status(code) where code == 404 || code == 500:
                 await recover(auth: nil, failure: .channelReset)
                 return
@@ -871,6 +883,11 @@ public actor AeroSession {
             do {
                 try await Task.sleep(for: backoff(attempt))
             } catch {
+                return
+            }
+            if case .malformed = end {
+                guard !channel.retired, live === channel else { return }
+                await recover(auth: nil, failure: .channelReset)
                 return
             }
         }
@@ -936,7 +953,9 @@ public actor AeroSession {
             case let .signal(.data(chunk)):
                 if !chunk.isEmpty { received = true }
                 for frame in parser.append(chunk) {
-                    if apply(frame, on: channel) == .resetChannel { return .malformed }
+                    if case let .resetChannel(error) = apply(frame, on: channel) {
+                        return .malformed(error)
+                    }
                 }
             case .signal(.done):
                 if channel.stream === connection { channel.stream = nil }
@@ -974,7 +993,7 @@ public actor AeroSession {
                     failPoke(poke, error)
                 }
             } else {
-                return .resetChannel
+                return .resetChannel(error)
             }
         }
         if let pendingAck {
@@ -1000,6 +1019,7 @@ public actor AeroSession {
                   poke.bound?.0 === channel,
                   !poke.finished
             else { return }
+            malformedRetriesRemaining = Self.retryLimit
             poke.finished = true
             timers[token]?.cancel()
             timers[token] = nil
@@ -1017,6 +1037,7 @@ public actor AeroSession {
                   let watch = watches[token],
                   watch.bound?.0 === channel
             else { return }
+            if watch.wait != nil { malformedRetriesRemaining = Self.retryLimit }
             timers[token]?.cancel()
             timers[token] = nil
             watch.awaiting = false
@@ -1033,6 +1054,7 @@ public actor AeroSession {
                   watch.bound?.0 === channel,
                   !watch.finished
             else { return }
+            malformedRetriesRemaining = Self.retryLimit
             watch.events.yield(.fact(id: id, json: json, mark: mark))
         case let .kick(id):
             guard let token = channel.wires[id],
@@ -1484,7 +1506,7 @@ private final class PokeOp: @unchecked Sendable {
 
 private enum FrameDisposition {
     case consumed
-    case resetChannel
+    case resetChannel(Error)
 }
 
 private enum StreamEnd {
@@ -1492,7 +1514,7 @@ private enum StreamEnd {
     case status(Int)
     case cancelled
     case idle
-    case malformed
+    case malformed(Error)
 }
 
 private struct IdleWindow: Sendable {
