@@ -243,18 +243,19 @@ We pick C. The boundary is the contract every later module copies. C puts teardo
 - It is built on the existing internal `requestJSON(path:method:body:auth:)`.
 - It sends the `urbauth-~ship` cookie.
 - On a 401 or 403 it re-logs in once and retries, the same as `scry`.
-- It returns the decoded body as `JSONValue`. A body that is not JSON throws.
+- It returns the decoded body as `JSONValue`. An empty successful body returns `.null`, matching `requestJSON`. A non-empty body that is not JSON throws `AeroError.invalidJSON`.
 
 ### `ModuleScope`
 
 `ModuleScope` wraps any `ShipAccess` and forwards each call.
 
 - It records every `Subscription` it returned.
-- `end()` unsubscribes each recorded subscription.
-- `end()` is idempotent. A second call sends nothing.
-- After `end()`, every call throws `AeroError.closed`.
-- A subscribe that was in flight when `end()` ran is unsubscribed when it returns. The caller gets `AeroError.closed`.
-- An explicit `unsubscribe` through the scope removes that subscription from the record.
+- `end()` unsubscribes each recorded subscription. Successful unsubscribes finish their original streams. Failure is best effort and does not stop cleanup of other watches; session close-time DELETE is the backstop.
+- `end()` is idempotent. A second call sends nothing and does not join cleanup already in progress.
+- After `end()`, every new call throws `AeroError.closed` without sending a request. Reads admitted before end may finish.
+- A subscribe that was in flight when `end()` ran is unsubscribed best effort when it returns. The caller gets `AeroError.closed`. `end()` does not wait for pending watch acknowledgements.
+- An explicit `unsubscribe` removes that subscription from the record before awaiting the request. Failure restores ownership while open; if end ran meanwhile, one best-effort cleanup attempt runs before the original error is rethrown.
+- Ending a scope does not close the underlying session or end watches owned by another scope.
 
 ### `NativeContext`
 

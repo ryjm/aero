@@ -57,7 +57,15 @@ The phase is an enum.
 
 `Ship` is a parsed `@p`. `ShipPath` is a parsed path. `JSONValue` is JSON decoded at the edge. `ChannelEvent` is a poke ack, a watch ack, a fact, or a kick. `AeroError` is the failure. Initializers reject bad names and bad JSON. After that the actor trusts the values.
 
-The public methods are `login`, `scry`, `thread`, `poke`, `subscribe`, `unsubscribe`, and `close`. The caller does not open the event stream, pick a channel uid, or send acks. The type owns the cookie, reconnect, dedupe, and the ack cadence.
+The session and channel methods are `login`, `scry`, `fetchJSON`, `thread`, `poke`, `subscribe`, `unsubscribe`, and `close`. The caller does not open the event stream, pick a channel uid, or send acks. The type owns the cookie, reconnect, dedupe, and the ack cadence.
+
+`fetchJSON(path:)` GETs a ship HTTP route with the session cookie and the same one-time 401/403 re-login as `scry`. It returns `JSONValue.null` for an empty successful body. A non-empty body that is not JSON throws `AeroError.invalidJSON`; other HTTP failures retain their status and body. Calls after close throw `closed` without sending a request.
+
+`ShipAccess: Sendable` exposes only `scry(app:path:)`, `fetchJSON(path:)`, `subscribe(app:path:ship:)`, and `unsubscribe(_:)`. `AeroSession` conforms. It does not expose login, credentials, poke, or session shutdown to modules.
+
+`ModuleScope` is an actor implementing `ShipAccess`, initialized with any conforming access. It records returned subscriptions by their internal stable token. `end()` rejects new operations with `closed`, removes the recorded subscriptions, and attempts to unsubscribe each one. Successful unsubscribes finish the original event streams. Cleanup is best effort: a failure does not stop other unsubscribes, and session close-time DELETE remains the backstop. Repeated `end()` calls send nothing; they do not join cleanup already in progress.
+
+An in-flight subscribe is not awaited by `end()`. When it returns, the scope attempts to unsubscribe it and throws `closed` to its caller. Reads admitted before end may finish. Explicit unsubscribe removes a watch from scope ownership before awaiting the request. If it fails while the scope is still open, ownership is restored for later cleanup. If it fails after end, the scope makes one best-effort cleanup attempt and preserves the original error. Ending a scope never closes the underlying session or ends another scope's watches.
 
 A 401 or a 403 on any request, including the event stream, logs in once and opens a new incarnation. A scry and the event stream that both see the same expired cookie share that login. A second failure of the cookie from that login fails every open subscription with `unauthorized` or `forbidden`. A 404 or a 500 opens a new incarnation without logging in. An open stream that receives no bytes for 45 seconds opens a new incarnation the same way, a closed socket still retries that uid, and a colon comment counts as a byte. A parked poke on that recovery throws `outcomeUnknown`. Any other non-transient status fails the open subscriptions and still deletes the channel.
 
@@ -109,7 +117,7 @@ The HTTP stack is created with no cookie storage. Only `login` reads `Set-Cookie
 
 Two shapes were compared locally. Arena runners were not started. The Task tool refused to spawn them.
 
-The actor is the base because the public API stays the seven methods above.
+The actor is the base because session and channel lifecycle remain behind the methods above.
 
 The reducer sketch contributes the phase enum. Transitions are methods on the actor. A free function that returns a list of effects was not added. It would sit under the same API as a second model, and the tests drive the actor through a fake ship.
 
