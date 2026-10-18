@@ -69,7 +69,7 @@ A poke whose PUT was rejected with 401 or 403 is sent once more after that login
 
 If re-login fails while a poke PUT is still in flight, the poke reports `outcomeUnknown`: the later PUT response cannot establish a safe replay. A PUT already rejected with 401 or 403 instead reports the recovery failure, because that attempt did not execute. Close still reports `closed`.
 
-For a non-auth channel reset (404, 500, or idle recovery), an in-flight PUT and an accepted poke awaiting its ack both fail with `outcomeUnknown`; neither is replayed. A late successful PUT cannot retroactively change that result. A definitively auth-rejected attempt fails with `channelReset` on this reset path; the separate one-time auth-retry policy is unchanged. An unsent operation has no retired-channel attempt and can send once on the live incarnation. Completed operations retain their result or definite error. Channel cleanup still waits for in-flight PUTs before DELETE.
+For a non-auth channel reset (404, 500, idle recovery, or an unattributable malformed event), an in-flight PUT and an accepted poke awaiting its ack both fail with `outcomeUnknown`; neither is replayed. A late successful PUT cannot retroactively change that result. A definitively auth-rejected attempt fails with `channelReset` on this reset path; the separate one-time auth-retry policy is unchanged. An unsent operation has no retired-channel attempt and can send once on the live incarnation. Completed operations retain their result or definite error. Channel cleanup still waits for in-flight PUTs before DELETE.
 
 The new incarnation sends one PUT so the ship creates the channel, then opens the event stream, then sends the remaining resubscribes. An ack for the first subscription is not stuck behind a later slow PUT. A GET before that first PUT would be a 404, and that 404 would look like a reap.
 
@@ -77,7 +77,7 @@ One recovery task owns its queued failures and clears its ownership before compl
 
 Channel creation is unattempted, attempted, or confirmed. Sending a PUT makes cleanup necessary even if its response is lost or replaced by a proxy error. Only a confirmed successful PUT permits opening SSE.
 
-An event the client cannot decode is still acked, so Eyre can move on. If it names a live subscription or poke, only that operation receives the error. A valid operation id with no live wire is ignored, just like a late valid event. Only a missing or unparseable operation id sends the decoding error to every operation bound to that incarnation. The channel remains available for new operations.
+A malformed event with a usable operation id follows the normal ack cadence. If it names a live subscription or poke, only that operation receives the error; an unknown wire is ignored, just like a late valid event. A missing or unparseable operation id instead ends that stream read and enters the same non-auth recovery path as idle or 404. The old incarnation is retired and deleted after its PUTs drain, removing its subscriptions on the ship; live subscriptions are resubscribed on a new uid and survive successful recovery. Pending pokes use the reset dispositions above. This path deletes the old channel rather than acking the unattributable frame or silently abandoning its watches.
 
 Cancel and a watch timeout both unsubscribe on the ship. If the subscribe PUT has not returned yet, the unsubscribe is sent after that PUT, so it cannot arrive first and leave the watch installed.
 

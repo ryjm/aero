@@ -817,7 +817,7 @@ public actor AeroSession {
             case let .dropped(received):
                 attempt = received ? 1 : attempt + 1
                 if received { retriesRemaining = retryLimit }
-            case .idle:
+            case .idle, .malformed:
                 await recover(auth: nil, failure: .channelReset)
                 return
             case let .status(code) where code == 404 || code == 500:
@@ -913,7 +913,7 @@ public actor AeroSession {
             case let .signal(.data(chunk)):
                 if !chunk.isEmpty { received = true }
                 for frame in parser.append(chunk) {
-                    apply(frame, on: channel)
+                    if apply(frame, on: channel) == .resetChannel { return .malformed }
                 }
             case .signal(.done):
                 if channel.stream === connection { channel.stream = nil }
@@ -922,9 +922,9 @@ public actor AeroSession {
         }
     }
 
-    private func apply(_ frame: (id: String, data: Data), on channel: Incarnation) {
-        guard !channel.retired, live === channel else { return }
-        guard let eventID = Int(frame.id), eventID > channel.lastHeard else { return }
+    private func apply(_ frame: (id: String, data: Data), on channel: Incarnation) -> FrameDisposition {
+        guard !channel.retired, live === channel else { return .consumed }
+        guard let eventID = Int(frame.id), eventID > channel.lastHeard else { return .consumed }
         channel.lastHeard = eventID
         // tlon-apps acks when the gap since the last ack is more than 20.
         // Eyre clogs a subscription at 50 unacked facts once that ack is 30s old.
@@ -947,17 +947,13 @@ public actor AeroSession {
                     failPoke(poke, error)
                 }
             } else {
-                for watch in Array(watches.values) where watch.bound?.0 === channel {
-                    failWatch(watch, error)
-                }
-                for poke in Array(pokes.values) where poke.bound?.0 === channel {
-                    failPoke(poke, error)
-                }
+                return .resetChannel
             }
         }
         if let pendingAck {
             Task { await self.putAck(channel, eventID: pendingAck.eventID, previous: pendingAck.previous) }
         }
+        return .consumed
     }
 
     private func operationID(in data: Data) -> Int? {
@@ -1456,11 +1452,17 @@ private final class PokeOp: @unchecked Sendable {
     }
 }
 
+private enum FrameDisposition {
+    case consumed
+    case resetChannel
+}
+
 private enum StreamEnd {
     case dropped(received: Bool)
     case status(Int)
     case cancelled
     case idle
+    case malformed
 }
 
 private struct IdleWindow: Sendable {
