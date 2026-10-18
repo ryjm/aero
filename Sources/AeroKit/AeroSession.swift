@@ -32,6 +32,7 @@ public actor AeroSession {
     private let reconnectBaseMS: Int
     private let ackEvery: Int
     private let idleLimit: Duration
+    private let recoveryCompletion: (@Sendable () async -> Void)?
     private var phase: Phase = .signedOut
     private var live: Incarnation?
     private var watches: [UUID: Watch] = [:]
@@ -58,7 +59,8 @@ public actor AeroSession {
         ackTimeout: Duration,
         reconnectBaseMS: Int,
         ackEvery: Int,
-        idleLimit: Duration = .seconds(45)
+        idleLimit: Duration = .seconds(45),
+        recoveryCompletion: (@Sendable () async -> Void)? = nil
     ) {
         precondition(idleLimit > .zero)
         transport = EyreTransport(shipURL: shipURL)
@@ -66,6 +68,7 @@ public actor AeroSession {
         self.reconnectBaseMS = reconnectBaseMS
         self.ackEvery = ackEvery
         self.idleLimit = idleLimit
+        self.recoveryCompletion = recoveryCompletion
     }
 
     var openEventSessions: Int { transport.sessions.open }
@@ -1005,6 +1008,7 @@ public actor AeroSession {
         let task = Task { await self.recoverLoop(auth: auth, failure: failure) }
         recoveryTask = task
         await task.value
+        await recoveryCompletion?()
         recoveryTask = nil
         recoveryCount += 1
         wakeIdle()

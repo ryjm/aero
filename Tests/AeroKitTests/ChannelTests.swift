@@ -1135,6 +1135,49 @@ func closeReleasesRefreshCallersBeforeLoginReturns(_ joinedBeforeClose: Bool) as
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
 }
 
+@Test func failureAfterRecoveryFinishesStartsAnotherRecovery() async throws {
+    let gate = RecoveryCompletionGate()
+    let (fake, session) = try await loggedIn(recoveryCompletion: { await gate.pauseOnce() })
+    defer {
+        Task { await gate.release() }
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { await gate.reached }
+    fake.pushFact(.string("first recovery"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("first recovery"), mark: nil))
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { subscribeCount(fake) == 3 }
+    fake.pushFact(.string("recovered twice"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("recovered twice"), mark: nil))
+    await gate.release()
+    await session.settled()
+    #expect(await session.recoveries == 2)
+    try await session.close()
+}
+
+private actor RecoveryCompletionGate {
+    private(set) var reached = false
+    private var released = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func pauseOnce() async {
+        guard !reached else { return }
+        reached = true
+        if released { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    func release() {
+        released = true
+        waiter?.resume()
+        waiter = nil
+    }
+}
+
 
 private final class CloseFlag: @unchecked Sendable {
     private let lock = NSLock()
@@ -1153,13 +1196,17 @@ private final class CloseFlag: @unchecked Sendable {
     }
 }
 
-private func loggedIn(ackEvery: Int = 20) async throws -> (FakeEyre, AeroSession) {
+private func loggedIn(
+    ackEvery: Int = 20,
+    recoveryCompletion: (@Sendable () async -> Void)? = nil
+) async throws -> (FakeEyre, AeroSession) {
     let fake = FakeEyre()
     let session = AeroSession(
         shipURL: fake.url,
         ackTimeout: .seconds(2),
         reconnectBaseMS: 30,
-        ackEvery: ackEvery
+        ackEvery: ackEvery,
+        recoveryCompletion: recoveryCompletion
     )
     try await session.login(code: "lidlut-tabwed-pillex-ridrup")
     return (fake, session)
