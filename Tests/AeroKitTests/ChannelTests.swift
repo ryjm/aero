@@ -580,30 +580,36 @@ import Testing
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
 }
 
-@Test func malformedEventFailsOnlyThatSubscription() async throws {
-    let (fake, session) = try await loggedIn(ackEvery: 0)
+@Test(arguments: [false, true])
+func malformedFactUnsubscribesOnlyItsWatch(_ rejectUnsubscribe: Bool) async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
     defer { fake.stop() }
     let broken = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     let healthy = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
-    fake.pushRaw(#"{"id":1}"#)
-    let watching = Task { () -> Error? in
-        do {
-            for try await _ in broken.events {}
-            return nil
-        } catch {
-            return error
+    let uid = try #require(channelUID(fake.requests()))
+    if rejectUnsubscribe { fake.failNextChannelPuts([503]) }
+    fake.pushRaw(#"{"id":1,"response":"diff"}"#)
+    await #expect(throws: AeroError.malformedEvent("json")) {
+        try await firstEvent(broken)
+    }
+    try await waitFor {
+        fake.requests().contains {
+            $0.path == "/~/channel/\(uid)"
+                && $0.body.contains("\"action\":\"unsubscribe\"")
+                && $0.body.contains("\"subscription\":1")
         }
     }
-    let error = await watching.value
-    #expect(error as? AeroError == .malformedEvent("response"))
-    try await waitFor { ackBodies(fake).contains { $0.contains("\"event-id\":2") } }
-    fake.pushFact(.string("other"))
-    let fact = try await firstEvent(healthy)
-    guard case let .fact(_, json, _) = fact else {
-        Issue.record("healthy subscription ended")
-        return
+    if rejectUnsubscribe {
+        #expect(fake.subscriptionIDs() == [1, 2])
+    } else {
+        try await waitFor { fake.subscriptionIDs() == [2] }
     }
-    #expect(json == .string("other"))
+    fake.pushFact(.string("other"))
+    #expect(try await firstEvent(healthy) == .fact(id: 2, json: .string("other"), mark: nil))
+    #expect(channelUID(fake.requests()) == uid)
+    try await session.close()
+    #expect(fake.liveChannelCount() == 0)
+    #expect(fake.requests().contains { $0.path == "/~/channel/\(uid)" && $0.body.contains("\"delete\"") })
 }
 
 @Test func cancelSubscribeUnsubscribesOnTheShip() async throws {
@@ -727,18 +733,11 @@ import Testing
     fake.dropStreams()
     try await waitFor { await session.recoveries > recoveries }
     fake.releaseHeldPutsAsAccepted()
-    let failed = await poke.result
+    await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
     #expect(fake.pokeExecutions() == ["once"])
     #expect(fake.requests().filter { $0.body.contains("\"json\":\"once\"") }.count == 1)
-    guard case let .failure(error) = failed else {
-        Issue.record("accepted poke completed")
-        return
-    }
-    // Closing the event stream can reset this PUT before its 204 is written.
-    // A transport failure is final as well: the poke was not sent again.
-    let aero = error as? AeroError
-    #expect(aero == .outcomeUnknown || aero == .http(status: 0, body: ""))
-    _ = subscription
+    try await session.close()
+    #expect(try await firstEvent(subscription) == nil)
 }
 
 @Test func expiredChannelDeleteLetsCloseFinish() async throws {
@@ -978,6 +977,655 @@ import Testing
     #expect(await session.openEventSessions == 0)
 }
 
+@Test func scryDuringAndAfterCloseSendsNothing() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.holdNextPuts(1)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .null)
+    }
+    try await waitFor { fake.heldPutCount() == 1 }
+    let closing = Task { try await session.close() }
+    try await waitFor { await session.ship == nil }
+    await #expect(throws: AeroError.closed) {
+        try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    fake.releaseHeldPuts()
+    try await closing.value
+    await #expect(throws: AeroError.closed) { try await poke.value }
+    await #expect(throws: AeroError.closed) {
+        try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    #expect(!fake.requests().contains { $0.path.hasPrefix("/~/scry/") })
+}
+
+@Test func completedRetirementsDoNotAccumulateBeforeClose() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    for _ in 0..<3 {
+        let uid = try #require(channelUID(fake.requests()))
+        let count = subscribeCount(fake)
+        fake.failNextChannelGets([404])
+        fake.dropStreams()
+        try await waitFor { subscribeCount(fake) > count && !fake.channelLive(uid) }
+        try await waitFor { await session.pendingCleanups == 0 }
+    }
+    fake.pushFact(.string("survived"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("survived"), mark: nil))
+    try await session.close()
+}
+
+@Test func failedCleanupRemainsAvailableForCloseRetry() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.failNextChannelDeletes([500, 500])
+    try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .null)
+    await #expect(throws: AeroError.http(status: 500, body: "no")) {
+        try await session.close()
+    }
+    #expect(await session.pendingCleanups == 1)
+    #expect(fake.requests().filter { $0.body.contains("\"delete\"") }.count == 2)
+    try await session.close()
+    #expect(await session.pendingCleanups == 0)
+    #expect(fake.liveChannelCount() == 0)
+    #expect(fake.requests().filter { $0.body.contains("\"delete\"") }.count == 3)
+    #expect(try await firstEvent(subscription) == nil)
+}
+
+@Test(arguments: ["{}", #"{"id":"bad"}"#, #"{"id":-1}"#, "{"])
+func unattributableMalformedEventRecoversChannelConsumers(_ payload: String) async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let first = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let second = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
+    let oldUID = try #require(channelUID(fake.requests()))
+    fake.setHoldPokeAck(true)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("pending"))
+    }
+    try await waitFor { await session.acceptedPokeCount == 1 }
+    fake.pushRaw(payload)
+    await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
+    try await waitFor { subscribeCount(fake) == 4 }
+    let replacement = try #require(fake.requests().last { $0.body.contains("\"subscribe\"") })
+    let newUID = String(replacement.path.dropFirst("/~/channel/".count))
+    #expect(newUID != oldUID)
+    try await waitFor {
+        !fake.channelLive(oldUID)
+            && fake.requests().contains { $0.path == "/~/channel/\(oldUID)" && $0.body.contains("\"delete\"") }
+    }
+    #expect(fake.liveChannelCount() == 1)
+    #expect(fake.subscriptionIDs() == [1, 2])
+    fake.pushRaw(#"{"id":1,"response":"diff","json":"first recovered"}"#)
+    fake.pushRaw(#"{"id":2,"response":"diff","json":"second recovered"}"#)
+    #expect(try await firstEvent(first) == .fact(id: 1, json: .string("first recovered"), mark: nil))
+    #expect(try await firstEvent(second) == .fact(id: 2, json: .string("second recovered"), mark: nil))
+    #expect(fake.pokeExecutions() == ["pending"])
+    #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 1)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
+    try await session.close()
+}
+
+@Test func malformedEventsForUnknownWiresLeaveChannelHealthy() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 0)
+    defer { fake.stop() }
+    let leaving = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    try await session.unsubscribe(leaving)
+    try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .null)
+    let pokeRequest = try #require(fake.requests().last { $0.body.contains("\"poke\"") })
+    let actions = try JSONValue.parse(Data(pokeRequest.body.utf8))
+    guard case let .array(items) = actions, case let .object(fields) = items.first,
+          case let .int(pokeID) = fields["id"] else {
+        Issue.record("missing poke wire id")
+        return
+    }
+    let kept = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
+    let uid = try #require(channelUID(fake.requests()))
+    for id in [Int64(999), 1, pokeID] {
+        fake.pushRaw("{\"id\":\(id)}")
+    }
+    fake.pushFact(.string("healthy"))
+    guard case let .fact(_, json, _) = try await firstEvent(kept) else {
+        Issue.record("healthy subscription ended")
+        return
+    }
+    #expect(json == .string("healthy"))
+    #expect(channelUID(fake.requests()) == uid)
+    try await session.close()
+}
+
+@Test(arguments: [408, 500, 502, 503, 504])
+func executedPokeWithFailedResponseHasUnknownOutcome(_ status: Int) async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.failNextAcceptedChannelPutResponse(status: status)
+    await #expect(throws: AeroError.outcomeUnknown) {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("once"))
+    }
+    #expect(fake.pokeExecutions() == ["once"])
+    #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 1)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
+    try await session.close()
+}
+
+@Test(arguments: [400, 404, 409, 422, 429])
+func definitivelyRejectedPokeKeepsItsHTTPError(_ status: Int) async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.failNextChannelPuts([status])
+    await #expect(throws: AeroError.http(status: status, body: "no")) {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .null)
+    }
+    #expect(fake.pokeExecutions().isEmpty)
+    #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 1)
+    try await session.close()
+}
+
+@Test func closeDeletesChannelWhoseFirstPutResponseFailed() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.failNextAcceptedChannelPutResponse()
+    await #expect(throws: AeroError.outcomeUnknown) {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("executed"))
+    }
+    let uid = try #require(channelUID(fake.requests()))
+    #expect(fake.pokeExecutions() == ["executed"])
+    #expect(fake.channelLive(uid))
+    #expect(channelGets(fake) == 0)
+    try await session.close()
+    #expect(!fake.channelLive(uid))
+    #expect(fake.requests().filter { $0.path == "/~/channel/\(uid)" && $0.body.contains("\"delete\"") }.count == 1)
+}
+
+@Test(arguments: [false, true])
+func closeReleasesRefreshCallersBeforeLoginReturns(_ joinedBeforeClose: Bool) async throws {
+    let (fake, session) = try await loggedIn()
+    defer {
+        fake.releaseHeldScrys(status: 401)
+        fake.releaseLogin()
+        fake.stop()
+    }
+    fake.setHoldLogin(true)
+    fake.failNextScrys([401])
+    let firstDone = CloseFlag()
+    let first = Task {
+        defer { firstDone.done = true }
+        return try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
+    fake.holdNextScrys(1)
+    let secondDone = CloseFlag()
+    let second = Task {
+        defer { secondDone.done = true }
+        return try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    try await waitFor { fake.heldScryCount() == 1 }
+    if joinedBeforeClose {
+        fake.releaseHeldScrys(status: 401)
+        try await waitFor { await session.sharedLogins == 1 }
+    }
+    try await session.close()
+    if !joinedBeforeClose { fake.releaseHeldScrys(status: 401) }
+    try await waitFor { firstDone.done && secondDone.done }
+    await #expect(throws: AeroError.closed) { try await first.value }
+    await #expect(throws: AeroError.closed) { try await second.value }
+    #expect(fake.requests().filter { $0.path.hasPrefix("/~/scry/") }.count == 2)
+    fake.releaseLogin()
+    await session.settled()
+    #expect(await session.ship == nil)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+}
+
+@Test func failureAfterRecoveryFinishesStartsAnotherRecovery() async throws {
+    let gate = RecoveryGate()
+    let (fake, session) = try await loggedIn(recoveryCompletion: { await gate.pauseOnce() })
+    defer {
+        Task { await gate.release() }
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { await gate.reached }
+    fake.pushFact(.string("first recovery"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("first recovery"), mark: nil))
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { subscribeCount(fake) == 3 }
+    fake.pushFact(.string("recovered twice"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("recovered twice"), mark: nil))
+    await gate.release()
+    await session.settled()
+    #expect(await session.recoveries == 2)
+    try await session.close()
+}
+
+@Test func failedUnsubscribeAfterRetirementFinishesTheWatch() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer {
+        fake.releaseHeldPuts(status: 500)
+        fake.stop()
+    }
+    let leaving = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let kept = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
+    let oldUID = try #require(channelUID(fake.requests()))
+    fake.holdNextPuts(1)
+    let unsubscribe = Task { try await session.unsubscribe(leaving) }
+    try await waitFor { fake.heldPutCount() == 1 }
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { subscribeCount(fake) == 3 }
+    fake.pushFact(.string("kept"))
+    #expect(try await firstEvent(kept) == .fact(id: 1, json: .string("kept"), mark: nil))
+    fake.releaseHeldPuts(status: 500)
+    try await unsubscribe.value
+    #expect(try await firstEvent(leaving) == nil)
+    try await waitFor { !fake.channelLive(oldUID) }
+    await session.settled()
+    #expect(subscribeCount(fake) == 3)
+    fake.pushFact(.string("still kept"))
+    #expect(try await firstEvent(kept) == .fact(id: 1, json: .string("still kept"), mark: nil))
+    #expect(fake.subscriptionIDs() == [1])
+    try await session.close()
+}
+
+@Test func failedRecoveryReportsUnsettledPokeAsOutcomeUnknown() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer {
+        fake.releaseHeldPutsAsAccepted()
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.holdNextPuts(1)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("once"))
+    }
+    try await waitFor { fake.heldPutCount() == 1 }
+    fake.failNextLogin(503)
+    fake.failNextChannelGets([401])
+    fake.dropStreams()
+    await #expect(throws: AeroError.http(status: 503, body: "no")) {
+        try await firstEvent(subscription)
+    }
+    fake.releaseHeldPutsAsAccepted()
+    await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
+    #expect(fake.pokeExecutions() == ["once"])
+    #expect(fake.requests().filter { $0.body.contains("\"poke\"") }.count == 1)
+    try await session.close()
+}
+
+@Test func failedRecoveryPreservesFailureForRejectedPoke() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.failNextChannelPuts([401])
+    fake.failNextLogin(503)
+    await #expect(throws: AeroError.http(status: 503, body: "no")) {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .null)
+    }
+    #expect(fake.pokeExecutions().isEmpty)
+    try await session.close()
+}
+
+@Test(arguments: [401, 403])
+func oldCookieSuccessDoesNotForgiveReplacementFailure(_ status: Int) async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer {
+        fake.releaseHeldScrys(status: 200, body: "{}")
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.holdNextScrys(1)
+    let oldScry = Task {
+        try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    try await waitFor { fake.heldScryCount() == 1 }
+    fake.setHoldWatchAck(true)
+    fake.failNextChannelGets([status])
+    fake.dropStreams()
+    try await waitFor { subscribeCount(fake) == 2 }
+    let replacement = try #require(channelUID(fake.requests()))
+    try await waitFor { fake.hasStream(replacement) }
+    fake.releaseHeldScrys(status: 200, body: "{}")
+    #expect(try await oldScry.value == .object([:]))
+    fake.failNextChannelGets([status])
+    fake.dropStreams()
+    let expected: AeroError = status == 401 ? .unauthorized : .forbidden
+    await #expect(throws: expected) { try await firstEvent(subscription) }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    try await session.close()
+}
+
+@Test func successfulReplacementCookieAllowsLaterRefresh() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    for count in 2...3 {
+        fake.failNextChannelGets([401])
+        fake.dropStreams()
+        try await waitFor { subscribeCount(fake) == count }
+        fake.pushFact(.int(Int64(count)))
+        #expect(try await firstEvent(subscription) == .fact(id: 1, json: .int(Int64(count)), mark: nil))
+    }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 3)
+    try await session.close()
+}
+
+@Test(arguments: [408, 429, 502, 503, 504])
+func persistentTransientStreamStatusExhaustsRetries(_ status: Int) async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100, reconnectBaseMS: 1)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let uid = try #require(channelUID(fake.requests()))
+    fake.setHoldPokeAck(true)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("once"))
+    }
+    try await waitFor { fake.pokeExecutions() == ["once"] }
+    fake.failNextChannelGets(Array(repeating: status, count: 6))
+    fake.dropStreams()
+    await #expect(throws: AeroError.http(status: status, body: "")) {
+        try await firstEvent(subscription)
+    }
+    await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
+    try await waitFor { await session.pendingCleanups == 0 }
+    #expect(!fake.channelLive(uid))
+    #expect(channelGets(fake) == 7)
+    #expect(subscribeCount(fake) == 1)
+    #expect(fake.pokeExecutions() == ["once"])
+    fake.setHoldPokeAck(false)
+    let next = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
+    #expect(channelUID(fake.requests()) != uid)
+    fake.pushFact(.string("usable"))
+    #expect(try await firstEvent(next) == .fact(id: 1, json: .string("usable"), mark: nil))
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
+    #expect(fake.requests().filter { $0.method == "GET" && $0.path == "/~/channel/\(uid)" }.count == 7)
+    try await session.close()
+}
+
+@Test func streamHeadersDoNotResetTransientRetryBudget() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100, reconnectBaseMS: 1)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.respondToNextChannelGets(Array(repeating: (status: 503, body: "no"), count: 5)
+        + [(status: 200, body: ""), (status: 503, body: "no")])
+    fake.dropStreams()
+    await #expect(throws: AeroError.http(status: 503, body: "")) {
+        try await firstEvent(subscription)
+    }
+    #expect(channelGets(fake) == 8)
+    try await session.close()
+}
+
+@Test func sseCommentBytesResetTransientRetryBudget() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100, reconnectBaseMS: 1)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let uid = try #require(channelUID(fake.requests()))
+    let failures = Array(repeating: (status: 503, body: "no"), count: 5)
+    fake.respondToNextChannelGets(failures + [(status: 200, body: ": heartbeat\n\n")] + failures)
+    fake.dropStreams()
+    try await waitFor { channelGets(fake) == 13 && fake.hasStream(uid) }
+    fake.pushFact(.string("reset"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("reset"), mark: nil))
+    #expect(subscribeCount(fake) == 1)
+    try await session.close()
+}
+
+@Test func closeDeadlineReleasesCallersButPreservesPutDrain() async throws {
+    let limit = Duration.milliseconds(80)
+    let (fake, session) = try await loggedIn(ackEvery: 100, closeTimeout: limit)
+    defer {
+        fake.releaseHeldPutsAsAccepted()
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let uid = try #require(channelUID(fake.requests()))
+    fake.holdNextPuts(1)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("late"))
+    }
+    try await waitFor { fake.heldPutCount() == 1 }
+    let firstDone = CloseFlag()
+    let secondDone = CloseFlag()
+    let start = ContinuousClock.now
+    let first = Task {
+        defer { firstDone.done = true }
+        try await session.close()
+    }
+    let second = Task {
+        defer { secondDone.done = true }
+        try await session.close()
+    }
+    try await waitFor(timeout: .seconds(1)) { firstDone.done && secondDone.done }
+    #expect(ContinuousClock.now - start >= limit)
+    await #expect(throws: AeroError.self) { try await first.value }
+    await #expect(throws: AeroError.self) { try await second.value }
+    #expect(await session.pendingCleanups == 1)
+    #expect(!fake.requests().contains { $0.body.contains("\"delete\"") })
+    await #expect(throws: AeroError.closed) { try await poke.value }
+    #expect(try await firstEvent(subscription) == nil)
+    await #expect(throws: AeroError.closed) {
+        try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    fake.releaseHeldPutsAsAccepted()
+    try await waitFor { await session.pendingCleanups == 0 }
+    #expect(fake.pokeExecutions() == ["late"])
+    #expect(!fake.channelLive(uid))
+    try await session.close()
+    #expect(fake.requests().filter { $0.body.contains("\"delete\"") }.count == 1)
+}
+
+@Test func closeDeadlineIncludesDeleteAndLaterCloseSharesCleanup() async throws {
+    let limit = Duration.milliseconds(80)
+    let (fake, session) = try await loggedIn(ackEvery: 100, closeTimeout: limit)
+    defer {
+        fake.releaseHeldPuts()
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.holdNextDeletes(1)
+    let done = CloseFlag()
+    let closing = Task {
+        defer { done.done = true }
+        try await session.close()
+    }
+    try await waitFor { fake.heldPutCount() == 1 }
+    try await waitFor(timeout: .seconds(1)) { done.done }
+    await #expect(throws: AeroError.self) { try await closing.value }
+    #expect(await session.pendingCleanups == 1)
+    #expect(fake.liveChannelCount() == 1)
+    let later = Task { try await session.close() }
+    fake.releaseHeldPuts()
+    try await later.value
+    #expect(try await firstEvent(subscription) == nil)
+    #expect(await session.pendingCleanups == 0)
+    #expect(fake.liveChannelCount() == 0)
+    #expect(fake.requests().filter { $0.body.contains("\"delete\"") }.count == 1)
+}
+
+@Test(arguments: [404, 500])
+func channelResetReportsInFlightPokeAsUnknown(_ status: Int) async throws {
+    try await assertInFlightPokeReset(status: status)
+}
+
+@Test func idleResetReportsInFlightPokeAsUnknown() async throws {
+    try await assertInFlightPokeReset(status: nil)
+}
+
+private func assertInFlightPokeReset(status: Int?) async throws {
+    let (fake, session) = try await loggedIn(
+        ackEvery: 100, ackTimeout: .seconds(5),
+        idleLimit: status == nil ? .milliseconds(800) : .seconds(45)
+    )
+    defer {
+        fake.releaseHeldPutsAsAccepted()
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let uid = try #require(channelUID(fake.requests()))
+    fake.holdNextPuts(1)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("late reset"))
+    }
+    try await waitFor { fake.heldPutCount() == 1 }
+    if let status {
+        fake.failNextChannelGets([status])
+        fake.dropStreams()
+    } else {
+        fake.reap()
+    }
+    try await waitFor { subscribeCount(fake) == 2 }
+    fake.pushFact(.string("replacement ready"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("replacement ready"), mark: nil))
+    #expect(!fake.requests().contains { $0.path == "/~/channel/\(uid)" && $0.body.contains("\"delete\"") })
+    fake.releaseHeldPutsAsAccepted()
+    await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
+    #expect(fake.pokeExecutions() == ["late reset"])
+    #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 1)
+    try await waitFor {
+        !fake.channelLive(uid)
+            && fake.requests().contains { $0.path == "/~/channel/\(uid)" && $0.body.contains("\"delete\"") }
+    }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
+    try await session.close()
+}
+
+@Test func queuedChannelResetPreservesRejectedPokeAuthRetry() async throws {
+    let gate = RecoveryGate()
+    let (fake, session) = try await loggedIn(
+        ackEvery: 100, ackTimeout: .seconds(5),
+        recoveryStarting: { await gate.pauseOnce() }
+    )
+    defer {
+        Task { await gate.release() }
+        fake.releaseHeldPuts(status: 401)
+        fake.releaseLogin()
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.setHoldLogin(true)
+    fake.failNextScrys([401])
+    let scry = Task {
+        try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
+    fake.holdNextPuts(1)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("retry once"))
+    }
+    try await waitFor { fake.heldPutCount() == 1 }
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { await gate.reached }
+    fake.releaseHeldPuts(status: 401)
+    try await waitFor { await session.queuedAuthRecovery }
+    await gate.release()
+    try await waitFor { await session.sharedLogins == 1 }
+    fake.releaseLogin()
+    _ = try await scry.value
+    try await poke.value
+    #expect(fake.pokeExecutions() == ["retry once"])
+    #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 2)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    fake.pushFact(.string("healthy"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("healthy"), mark: nil))
+    try await session.close()
+}
+
+@Test func malformedFloodExhaustsSessionBudgetWithoutRefillingOnReacks() async throws {
+    let limit = 5
+    let (fake, session) = try await loggedIn(ackEvery: 100, reconnectBaseMS: 1)
+    defer { fake.stop() }
+    let first = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let second = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
+    let unknown = #"{"id":999,"response":"diff","json":"noise"}"#
+    fake.setSubscribeTrailingEvents([unknown, "{}"])
+    let firstEnd = Task { try await firstEvent(first, timeout: .milliseconds(500)) }
+    let secondEnd = Task { try await firstEvent(second, timeout: .milliseconds(500)) }
+    fake.writeHeartbeat()
+    fake.pushRaw(unknown)
+    fake.pushRaw("{}")
+    await #expect(throws: AeroError.malformedEvent("id")) { try await firstEnd.value }
+    await #expect(throws: AeroError.malformedEvent("id")) { try await secondEnd.value }
+    try await waitFor(timeout: .milliseconds(500)) {
+        let pending = await session.pendingCleanups
+        let settled = await session.isSettled
+        return pending == 0 && settled
+    }
+    let subscribes = fake.requests().filter { $0.body.contains("\"action\":\"subscribe\"") }
+    let paths = Set(subscribes.map(\.path))
+    try #require(paths.count <= limit + 1)
+    #expect(paths.count > 1)
+    #expect(subscribes.count <= 2 * (limit + 1))
+    let recoveries = await session.recoveries
+    #expect(recoveries <= limit)
+    let lastPath = try #require(subscribes.last).path
+    #expect(fake.requests().contains { $0.path == lastPath && $0.body.contains("\"delete\"") })
+    #expect(fake.liveChannelCount() == 0)
+    #expect(await session.openEventSessions == 0)
+    #expect(await session.ship != nil)
+    _ = try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    #expect(subscribeCount(fake) == subscribes.count)
+    fake.setHoldWatchAck(true)
+    await #expect(throws: AeroError.malformedEvent("id")) {
+        try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    #expect(subscribeCount(fake) == subscribes.count + 1)
+    #expect(await session.recoveries == recoveries)
+    fake.setSubscribeTrailingEvents([])
+    fake.releaseWatchAcks()
+    let next = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.pushRaw("{}")
+    try await waitFor { await session.recoveries == recoveries + 1 }
+    #expect(subscribeCount(fake) == subscribes.count + 3)
+    fake.pushFact(.string("usable"))
+    #expect(try await firstEvent(next) == .fact(id: 1, json: .string("usable"), mark: nil))
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
+    try await session.close()
+}
+
+@Test func attributedFactsRefillMalformedRecoveryBudget() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100, reconnectBaseMS: 1)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.setHoldWatchAck(true)
+    var previous = try #require(fake.requests().last { $0.body.contains("\"subscribe\"") }).path
+    for recovery in 1...6 {
+        fake.pushRaw("{}")
+        try await waitFor(timeout: .milliseconds(500)) { await session.recoveries == recovery }
+        #expect(subscribeCount(fake) == recovery + 1)
+        let replacement = try #require(fake.requests().last { $0.body.contains("\"subscribe\"") }).path
+        #expect(replacement != previous)
+        previous = replacement
+        fake.pushFact(.int(Int64(recovery)))
+        #expect(try await firstEvent(subscription, timeout: .milliseconds(500)) == .fact(id: 1, json: .int(Int64(recovery)), mark: nil))
+    }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
+    try await session.close()
+}
+
+private actor RecoveryGate {
+    private(set) var reached = false
+    private var released = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func pauseOnce() async {
+        guard !reached else { return }
+        reached = true
+        if released { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    func release() {
+        released = true
+        waiter?.resume()
+        waiter = nil
+    }
+}
+
+
 private final class CloseFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var stored = false
@@ -995,13 +1643,25 @@ private final class CloseFlag: @unchecked Sendable {
     }
 }
 
-private func loggedIn(ackEvery: Int = 20) async throws -> (FakeEyre, AeroSession) {
+private func loggedIn(
+    ackEvery: Int = 20,
+    reconnectBaseMS: Int = 30,
+    recoveryCompletion: (@Sendable () async -> Void)? = nil,
+    closeTimeout: Duration = .seconds(30),
+    ackTimeout: Duration = .seconds(2),
+    idleLimit: Duration = .seconds(45),
+    recoveryStarting: (@Sendable () async -> Void)? = nil
+) async throws -> (FakeEyre, AeroSession) {
     let fake = FakeEyre()
     let session = AeroSession(
         shipURL: fake.url,
-        ackTimeout: .seconds(2),
-        reconnectBaseMS: 30,
-        ackEvery: ackEvery
+        ackTimeout: ackTimeout,
+        reconnectBaseMS: reconnectBaseMS,
+        ackEvery: ackEvery,
+        idleLimit: idleLimit,
+        recoveryCompletion: recoveryCompletion,
+        closeTimeout: closeTimeout,
+        recoveryStarting: recoveryStarting
     )
     try await session.login(code: "lidlut-tabwed-pillex-ridrup")
     return (fake, session)
@@ -1028,14 +1688,14 @@ private func channelUID<S: Sequence>(_ requests: S) -> String? where S.Element =
 
 private struct WaitTimeout: Error {}
 
-private func firstEvent(_ subscription: Subscription) async throws -> ChannelEvent? {
+private func firstEvent(_ subscription: Subscription, timeout: Duration = .seconds(2)) async throws -> ChannelEvent? {
     try await withThrowingTaskGroup(of: ChannelEvent?.self) { group in
         group.addTask {
             var iterator = subscription.events.makeAsyncIterator()
             return try await iterator.next()
         }
         group.addTask {
-            try await Task.sleep(for: .seconds(2))
+            try await Task.sleep(for: timeout)
             throw WaitTimeout()
         }
         let value = try await group.next() ?? nil

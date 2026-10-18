@@ -37,18 +37,25 @@ final class FakeEyre: @unchecked Sendable {
     private var extraSetCookie: String?
     private var holdPokeAck = false
     private var holdWatchAck = false
+    private var subscribeTrailingEvents: [String] = []
     private var nextPokeError: String?
     private var resendPrevious = false
     private var channelGetFailures: [Int] = []
+    private var channelGetResponses: [FakeResponse] = []
     private var channelPutFailures: [Int] = []
+    private var channelDeleteFailures: [Int] = []
     private var delayNextAcceptedChannelPut = false
+    private var acceptedChannelPutFailure: Int?
     private var subscribeErrors = 0
     private var holdLogin = false
     private var loginFailures: [Int] = []
     private var putsToHold = 0
+    private var deletesToHold = 0
     private var acceptPutsBeforeHold = 0
     private var heldPuts: [HeldExchange] = []
     private var heldLogin: HeldExchange?
+    private var scrysToHold = 0
+    private var heldScrys: [HeldExchange] = []
     private var executedPokes: [String] = []
 
     init(code: String = "lidlut-tabwed-pillex-ridrup", shipName: String = "~sampel-palnet") {
@@ -126,6 +133,29 @@ final class FakeEyre: @unchecked Sendable {
         lock.unlock()
     }
 
+    func holdNextScrys(_ count: Int) {
+        lock.lock()
+        scrysToHold += count
+        lock.unlock()
+    }
+
+    func heldScryCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return heldScrys.count
+    }
+
+    func releaseHeldScrys(status: Int, body: String = "no") {
+        lock.lock()
+        let held = heldScrys
+        heldScrys.removeAll()
+        lock.unlock()
+        for item in held {
+            writeResponse(item.fd, FakeResponse(status: status, headers: [], body: body))
+            close(item.fd)
+        }
+    }
+
     func setScryForbiddenRemaining(_ value: Int) {
         lock.lock()
         scryForbiddenRemaining = value
@@ -175,6 +205,12 @@ final class FakeEyre: @unchecked Sendable {
         lock.unlock()
     }
 
+    func setSubscribeTrailingEvents(_ events: [String]) {
+        lock.lock()
+        subscribeTrailingEvents = events
+        lock.unlock()
+    }
+
     func setNextPokeError(_ value: String?) {
         lock.lock()
         nextPokeError = value
@@ -190,6 +226,12 @@ final class FakeEyre: @unchecked Sendable {
     func setDelayNextAcceptedChannelPut(_ value: Bool) {
         lock.lock()
         delayNextAcceptedChannelPut = value
+        lock.unlock()
+    }
+
+    func failNextAcceptedChannelPutResponse(status: Int = 502) {
+        lock.lock()
+        acceptedChannelPutFailure = status
         lock.unlock()
     }
 
@@ -223,15 +265,35 @@ final class FakeEyre: @unchecked Sendable {
         lock.unlock()
     }
 
+    func respondToNextChannelGets(_ responses: [(status: Int, body: String)]) {
+        lock.lock()
+        channelGetResponses.append(contentsOf: responses.map {
+            FakeResponse(status: $0.status, headers: [("Content-Type", "text/event-stream")], body: $0.body)
+        })
+        lock.unlock()
+    }
+
     func failNextChannelPuts(_ statuses: [Int]) {
         lock.lock()
         channelPutFailures.append(contentsOf: statuses)
         lock.unlock()
     }
 
+    func failNextChannelDeletes(_ statuses: [Int]) {
+        lock.lock()
+        channelDeleteFailures.append(contentsOf: statuses)
+        lock.unlock()
+    }
+
     func holdNextPuts(_ count: Int) {
         lock.lock()
         putsToHold += count
+        lock.unlock()
+    }
+
+    func holdNextDeletes(_ count: Int) {
+        lock.lock()
+        deletesToHold += count
         lock.unlock()
     }
 
@@ -246,6 +308,12 @@ final class FakeEyre: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return heldPuts.count
+    }
+
+    func hasStream(_ uid: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return openStreams.contains { $0.uid == uid && !$0.silent }
     }
 
     func channelLive(_ uid: String) -> Bool {
@@ -446,6 +514,20 @@ final class FakeEyre: @unchecked Sendable {
         }
         lock.lock()
         recorded.append(request)
+        if deletesToHold > 0, request.method == "PUT", channelUID(request.path) != nil,
+           request.body.contains("\"delete\"")
+        {
+            deletesToHold -= 1
+            heldPuts.append(HeldExchange(fd: fd, request: request))
+            lock.unlock()
+            return
+        }
+        if scrysToHold > 0, request.method == "GET", request.path.hasPrefix("/~/scry/") {
+            scrysToHold -= 1
+            heldScrys.append(HeldExchange(fd: fd, request: request))
+            lock.unlock()
+            return
+        }
         if holdLogin, request.method == "POST", request.path == "/~/login" {
             heldLogin = HeldExchange(fd: fd, request: request)
             lock.unlock()
@@ -476,6 +558,16 @@ final class FakeEyre: @unchecked Sendable {
             return
         }
         let routed = route(request)
+        if let status = acceptedChannelPutFailure, request.method == "PUT",
+           channelUID(request.path) != nil, case let .http(response) = routed,
+           response.status == 204
+        {
+            acceptedChannelPutFailure = nil
+            lock.unlock()
+            writeResponse(fd, FakeResponse(status: status, headers: [], body: "upstream response lost"))
+            close(fd)
+            return
+        }
         lock.unlock()
         switch routed {
         case let .http(response):
@@ -539,6 +631,10 @@ final class FakeEyre: @unchecked Sendable {
 
     private func routeChannel(_ request: RecordedRequest, uid: String) -> Route {
         if request.method == "PUT" {
+            if request.body.contains("\"delete\""), !channelDeleteFailures.isEmpty {
+                let status = channelDeleteFailures.removeFirst()
+                return .http(FakeResponse(status: status, headers: [], body: "no"))
+            }
             if !channelPutFailures.isEmpty {
                 let status = channelPutFailures.removeFirst()
                 return .http(FakeResponse(status: status, headers: [], body: "no"))
@@ -558,6 +654,9 @@ final class FakeEyre: @unchecked Sendable {
             return .http(FakeResponse(status: 204, headers: [], body: ""))
         }
         if request.method == "GET" {
+            if !channelGetResponses.isEmpty {
+                return .http(channelGetResponses.removeFirst())
+            }
             if !channelGetFailures.isEmpty {
                 let status = channelGetFailures.removeFirst()
                 return .http(FakeResponse(status: status, headers: [], body: "no"))
@@ -607,9 +706,10 @@ final class FakeEyre: @unchecked Sendable {
                 }
                 if holdWatchAck {
                     heldWatches.append((uid, id))
-                    continue
+                } else {
+                    enqueue(uid, "{\"id\":\(id),\"ok\":\"ok\",\"response\":\"subscribe\"}")
                 }
-                enqueue(uid, "{\"id\":\(id),\"ok\":\"ok\",\"response\":\"subscribe\"}")
+                for event in subscribeTrailingEvents { enqueue(uid, event) }
             case "unsubscribe":
                 channels[uid]?.subscriptions.remove(intValue(action["subscription"]))
             case "ack":
