@@ -43,7 +43,7 @@ public actor AeroSession {
     private var queuedFailure: (auth: Bool, failure: AeroError)?
     private var authStrikes = 0
     private var loginJoins = 0
-    private var refreshTask: Task<Void, Error>?
+    private var refreshFlight: RefreshFlight?
     private var loginsInFlight = 0
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var recoveryCount = 0
@@ -237,6 +237,9 @@ public actor AeroSession {
 
     private func runClose() async throws {
         phase = .closing
+        if let refreshFlight {
+            finishRefresh(refreshFlight, result: .failure(AeroError.closed))
+        }
         retireLive()
         for timer in timers.values { timer.cancel() }
         timers.removeAll()
@@ -392,28 +395,47 @@ public actor AeroSession {
     }
 
     private func refreshSession(failedCookie: String, failure: AeroError) async throws {
-        if let refreshTask {
+        try admit()
+        let flight: RefreshFlight
+        let startsLogin: Bool
+        if let refreshFlight {
             loginJoins += 1
-            try await refreshTask.value
-            return
+            flight = refreshFlight
+            startsLogin = false
+        } else {
+            guard case let .ready(auth) = phase else { throw AeroError.notAuthenticated }
+            if auth.cookie != failedCookie { return }
+            if authStrikes >= 1 { throw failure }
+            authStrikes = 1
+            flight = RefreshFlight()
+            refreshFlight = flight
+            startsLogin = true
         }
-        if case let .ready(auth) = phase, auth.cookie != failedCookie {
-            return
+        try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, Error>) in
+            flight.waiters.append(waiter)
+            if startsLogin {
+                Task { await self.runRefresh(flight) }
+            }
         }
-        if authStrikes >= 1 {
-            throw failure
-        }
-        guard case .ready = phase else { throw AeroError.notAuthenticated }
-        authStrikes = 1
-        let task = Task { try await self.loginAgain() }
-        refreshTask = task
+        try admit()
+    }
+
+    private func runRefresh(_ flight: RefreshFlight) async {
         do {
-            try await task.value
-            refreshTask = nil
+            try admit()
+            try await loginAgain()
+            finishRefresh(flight, result: .success(()))
         } catch {
-            refreshTask = nil
-            throw error
+            finishRefresh(flight, result: .failure(error))
         }
+    }
+
+    private func finishRefresh(_ flight: RefreshFlight, result: Result<Void, Error>) {
+        guard refreshFlight === flight else { return }
+        refreshFlight = nil
+        let waiters = flight.waiters
+        flight.waiters.removeAll()
+        for waiter in waiters { waiter.resume(with: result) }
     }
 
     private func loginAgain() async throws {
@@ -1235,6 +1257,10 @@ private struct Auth: Sendable {
     var ship: Ship
     var cookie: String
     var code: String
+}
+
+private final class RefreshFlight: @unchecked Sendable {
+    var waiters: [CheckedContinuation<Void, Error>] = []
 }
 
 private enum ChannelCreation: Sendable {
