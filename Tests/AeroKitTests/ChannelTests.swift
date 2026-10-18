@@ -1185,6 +1185,43 @@ func closeReleasesRefreshCallersBeforeLoginReturns(_ joinedBeforeClose: Bool) as
     try await session.close()
 }
 
+@Test func failedRecoveryReportsUnsettledPokeAsOutcomeUnknown() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer {
+        fake.releaseHeldPutsAsAccepted()
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.holdNextPuts(1)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("once"))
+    }
+    try await waitFor { fake.heldPutCount() == 1 }
+    fake.failNextLogin(503)
+    fake.failNextChannelGets([401])
+    fake.dropStreams()
+    await #expect(throws: AeroError.http(status: 503, body: "no")) {
+        try await firstEvent(subscription)
+    }
+    fake.releaseHeldPutsAsAccepted()
+    await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
+    #expect(fake.pokeExecutions() == ["once"])
+    #expect(fake.requests().filter { $0.body.contains("\"poke\"") }.count == 1)
+    try await session.close()
+}
+
+@Test func failedRecoveryPreservesFailureForRejectedPoke() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.failNextChannelPuts([401])
+    fake.failNextLogin(503)
+    await #expect(throws: AeroError.http(status: 503, body: "no")) {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .null)
+    }
+    #expect(fake.pokeExecutions().isEmpty)
+    try await session.close()
+}
+
 private actor RecoveryCompletionGate {
     private(set) var reached = false
     private var released = false
