@@ -1163,16 +1163,17 @@ func closeReleasesRefreshCallersBeforeLoginReturns(_ joinedBeforeClose: Bool) as
     try await session.close()
 }
 
-@Test func failedUnsubscribeAfterRecoveryRestoresTheWatch() async throws {
+@Test func failedUnsubscribeAfterRetirementFinishesTheWatch() async throws {
     let (fake, session) = try await loggedIn(ackEvery: 100)
     defer {
         fake.releaseHeldPuts(status: 500)
         fake.stop()
     }
-    let restored = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let leaving = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     let kept = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
+    let oldUID = try #require(channelUID(fake.requests()))
     fake.holdNextPuts(1)
-    let unsubscribe = Task { try await session.unsubscribe(restored) }
+    let unsubscribe = Task { try await session.unsubscribe(leaving) }
     try await waitFor { fake.heldPutCount() == 1 }
     fake.failNextChannelGets([404])
     fake.dropStreams()
@@ -1180,11 +1181,13 @@ func closeReleasesRefreshCallersBeforeLoginReturns(_ joinedBeforeClose: Bool) as
     fake.pushFact(.string("kept"))
     #expect(try await firstEvent(kept) == .fact(id: 1, json: .string("kept"), mark: nil))
     fake.releaseHeldPuts(status: 500)
-    await #expect(throws: AeroError.http(status: 500, body: "no")) { try await unsubscribe.value }
-    try await waitFor { subscribeCount(fake) == 4 }
-    fake.pushFact(.string("restored"))
-    #expect(try await firstEvent(restored) == .fact(id: 2, json: .string("restored"), mark: nil))
-    try await session.unsubscribe(restored)
+    try await unsubscribe.value
+    #expect(try await firstEvent(leaving) == nil)
+    try await waitFor { !fake.channelLive(oldUID) }
+    await session.settled()
+    #expect(subscribeCount(fake) == 3)
+    fake.pushFact(.string("still kept"))
+    #expect(try await firstEvent(kept) == .fact(id: 1, json: .string("still kept"), mark: nil))
     #expect(fake.subscriptionIDs() == [1])
     try await session.close()
 }
