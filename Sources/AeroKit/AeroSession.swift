@@ -214,6 +214,14 @@ public actor AeroSession {
         } catch {
             if let current = watches[token], !current.finished, current.bound?.0 === channel {
                 current.dropping = false
+                if channel.retired {
+                    current.bound = nil
+                    current.subscribeSettled = false
+                    current.awaiting = true
+                    current.deadline = ContinuousClock.now + ackTimeout
+                    armTimer(token, deadline: current.deadline, poke: false)
+                    await sendSubscribe(token)
+                }
             }
             throw error
         }

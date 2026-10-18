@@ -73,6 +73,8 @@ An event the client cannot decode is still acked, so Eyre can move on. If it nam
 
 Cancel and a watch timeout both unsubscribe on the ship. If the subscribe PUT has not returned yet, the unsubscribe is sent after that PUT, so it cannot arrive first and leave the watch installed.
 
+If unsubscribe fails after its incarnation was retired, the watch is subscribed on the live incarnation with a new ack deadline. The unsubscribe call still reports its original error; restoration failure ends the watch rather than stranding it on the retired channel.
+
 `close` finishes each open subscription stream without an error. The caller asked to shut down, and a thrown `closed` on that stream would look like a failed subscription. A poke, or a subscribe that has not returned yet, still throws `closed`, because that call has no result. `close` then drains the incarnation's PUTs and deletes the uid. The delete treats a 2xx, a 401, a 403, or a 404 as done. A 401 or a 403 means this cookie can no longer see the channel, and Eyre reaps it. A 5xx is retried once. When every retired channel is done, `close` reaches `closed`. A later `close` retries only while a 5xx is still outstanding. Every caller of one `close` waits for that same cleanup.
 
 Successful retired-channel cleanup immediately releases its entry from the pending cleanup collection. Failed cleanup remains available to a later close.
