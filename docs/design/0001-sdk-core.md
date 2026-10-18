@@ -81,7 +81,9 @@ Cancel and a watch timeout both unsubscribe on the ship. If the subscribe PUT ha
 
 If unsubscribe fails after its incarnation was retired, the watch finishes cleanly and unsubscribe succeeds: the retired incarnation's DELETE owns removal on the ship. Dropping watches are not resubscribed. A failure on a still-live incarnation leaves the watch active and reports the error so unsubscribe can be retried.
 
-`close` finishes each open subscription stream without an error. The caller asked to shut down, and a thrown `closed` on that stream would look like a failed subscription. A poke, or a subscribe that has not returned yet, still throws `closed`, because that call has no result. `close` then drains the incarnation's PUTs and deletes the uid. The delete treats a 2xx, a 401, a 403, or a 404 as done. A 401 or a 403 means this cookie can no longer see the channel, and Eyre reaps it. A 5xx is retried once. When every retired channel is done, `close` reaches `closed`. A later `close` retries only while a 5xx is still outstanding. Every caller of one `close` waits for that same cleanup.
+`close` finishes each open subscription stream without an error. The caller asked to shut down, and a thrown `closed` on that stream would look like a failed subscription. A poke, or a subscribe that has not returned yet, still throws `closed`, because that call has no result. Cleanup then drains the incarnations' PUTs and deletes their uids. The delete treats a 2xx, a 401, a 403, or a 404 as done. A 401 or a 403 means this cookie can no longer see the channel, and Eyre reaps it. A 5xx is retried once. When every retired channel is done, the session reaches `closed`.
+
+`close() async throws` has a 30-second total caller-wait deadline, shared by concurrent callers of that attempt. It spans PUT drain, all retired channels, DELETE responses, and DELETE retries; neither progress nor another joining caller restarts it. Expiry throws `closeTimedOut` to those callers without cancelling cleanup or sending DELETE ahead of a PUT. The session refuses new work and remains closing until cleanup finishes. Cleanup continues even if nobody calls close again. A later close gets a fresh bounded wait on the same running cleanup; if cleanup has failed, it retries only the outstanding channels. A close after successful cleanup returns immediately.
 
 Successful retired-channel cleanup immediately releases its entry from the pending cleanup collection. Failed cleanup remains available to a later close.
 
@@ -91,7 +93,7 @@ Close immediately releases every caller waiting for a shared re-login with `clos
 
 Requests admitted during or after close throw `closed`, including scry and thread. A signed-out session still throws `notAuthenticated`.
 
-The HTTP stack is created with no cookie storage. Only `login` reads `Set-Cookie`. Every other request copies the stored cookie into the `Cookie` header, and a missing cookie throws before the request is sent. Cleanup requests use a short resource timeout so a slow body cannot hold `close` open for days.
+The HTTP stack is created with no cookie storage. Only `login` reads `Set-Cookie`. Every other request copies the stored cookie into the `Cookie` header, and a missing cookie throws before the request is sent. Cleanup HTTP requests retain their short resource timeout; the separate close deadline bounds callers even when a preceding PUT is still draining.
 
 ## Synthesis decision
 

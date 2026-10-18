@@ -40,7 +40,8 @@ public actor AeroSession {
     private var pokes: [UUID: PokeOp] = [:]
     private var timers: [UUID: Task<Void, Never>] = [:]
     private var recoveryTask: Task<Void, Never>?
-    private var closeTask: Task<Void, Error>?
+    private var closeTask: Task<Void, Never>?
+    private var closeAttempt: CloseAttempt?
     private var queuedFailure: (auth: Auth?, failure: AeroError)?
     private var loginJoins = 0
     private var refreshFlight: RefreshFlight?
@@ -232,23 +233,56 @@ public actor AeroSession {
     }
 
     public func close() async throws {
-        if let closeTask {
-            try await closeTask.value
-            return
-        }
         if case .closed = phase { return }
-        let task = Task { try await self.runClose() }
-        closeTask = task
-        do {
-            try await task.value
-        } catch {
-            closeTask = nil
-            throw error
+        let attempt: CloseAttempt
+        if let closeAttempt {
+            attempt = closeAttempt
+        } else {
+            attempt = CloseAttempt(deadline: ContinuousClock.now + closeTimeout)
+            closeAttempt = attempt
+            attempt.timer = Task {
+                do {
+                    try await Task.sleep(until: attempt.deadline, clock: ContinuousClock())
+                } catch {
+                    return
+                }
+                self.finishCloseWait(attempt, result: .failure(AeroError.closeTimedOut))
+            }
+        }
+        if closeTask == nil {
+            phase = .closing
+            closeTask = Task { await self.performClose() }
+        }
+        try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, Error>) in
+            attempt.waiters.append(waiter)
         }
     }
 
+    private func performClose() async {
+        let result: Result<Void, Error>
+        do {
+            try await runClose()
+            result = .success(())
+        } catch {
+            result = .failure(error)
+        }
+        closeTask = nil
+        if let closeAttempt {
+            finishCloseWait(closeAttempt, result: result)
+        }
+    }
+
+    private func finishCloseWait(_ attempt: CloseAttempt, result: Result<Void, Error>) {
+        guard closeAttempt === attempt else { return }
+        closeAttempt = nil
+        attempt.timer?.cancel()
+        attempt.timer = nil
+        let waiters = attempt.waiters
+        attempt.waiters.removeAll()
+        for waiter in waiters { waiter.resume(with: result) }
+    }
+
     private func runClose() async throws {
-        phase = .closing
         if let refreshFlight {
             finishRefresh(refreshFlight, result: .failure(AeroError.closed))
         }
@@ -1310,6 +1344,16 @@ private final class RefreshFlight: @unchecked Sendable {
 
     init(auth: Auth) {
         self.auth = auth
+    }
+}
+
+private final class CloseAttempt: @unchecked Sendable {
+    let deadline: ContinuousClock.Instant
+    var waiters: [CheckedContinuation<Void, Error>] = []
+    var timer: Task<Void, Never>?
+
+    init(deadline: ContinuousClock.Instant) {
+        self.deadline = deadline
     }
 }
 
