@@ -1062,24 +1062,37 @@ import Testing
     #expect(try await firstEvent(subscription) == nil)
 }
 
-@Test(arguments: ["{}", #"{"id":"bad"}"#, #"{"id":-1}"#])
-func unattributableMalformedEventFailsChannelConsumers(_ payload: String) async throws {
-    let (fake, session) = try await loggedIn(ackEvery: 0)
+@Test(arguments: ["{}", #"{"id":"bad"}"#, #"{"id":-1}"#, "{"])
+func unattributableMalformedEventRecoversChannelConsumers(_ payload: String) async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
     defer { fake.stop() }
     let first = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     let second = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
-    try await waitFor { fake.ackedEvent() == 1 }
+    let oldUID = try #require(channelUID(fake.requests()))
     fake.setHoldPokeAck(true)
     let poke = Task {
         try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("pending"))
     }
-    try await waitFor { fake.pokeExecutions() == ["pending"] }
-    let expected = AeroError.malformedEvent("id")
+    try await waitFor { await session.acceptedPokeCount == 1 }
     fake.pushRaw(payload)
-    await #expect(throws: expected) { try await firstEvent(first) }
-    await #expect(throws: expected) { try await firstEvent(second) }
-    await #expect(throws: expected) { try await poke.value }
-    try await waitFor { fake.ackedEvent() == 2 }
+    await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
+    try await waitFor { subscribeCount(fake) == 4 }
+    let replacement = try #require(fake.requests().last { $0.body.contains("\"subscribe\"") })
+    let newUID = String(replacement.path.dropFirst("/~/channel/".count))
+    #expect(newUID != oldUID)
+    try await waitFor {
+        !fake.channelLive(oldUID)
+            && fake.requests().contains { $0.path == "/~/channel/\(oldUID)" && $0.body.contains("\"delete\"") }
+    }
+    #expect(fake.liveChannelCount() == 1)
+    #expect(fake.subscriptionIDs() == [1, 2])
+    fake.pushRaw(#"{"id":1,"response":"diff","json":"first recovered"}"#)
+    fake.pushRaw(#"{"id":2,"response":"diff","json":"second recovered"}"#)
+    #expect(try await firstEvent(first) == .fact(id: 1, json: .string("first recovered"), mark: nil))
+    #expect(try await firstEvent(second) == .fact(id: 2, json: .string("second recovered"), mark: nil))
+    #expect(fake.pokeExecutions() == ["pending"])
+    #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 1)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
     try await session.close()
 }
 
@@ -1167,7 +1180,7 @@ func closeReleasesRefreshCallersBeforeLoginReturns(_ joinedBeforeClose: Bool) as
 }
 
 @Test func failureAfterRecoveryFinishesStartsAnotherRecovery() async throws {
-    let gate = RecoveryCompletionGate()
+    let gate = RecoveryGate()
     let (fake, session) = try await loggedIn(recoveryCompletion: { await gate.pauseOnce() })
     defer {
         Task { await gate.release() }
@@ -1433,7 +1446,96 @@ func persistentTransientStreamStatusExhaustsRetries(_ status: Int) async throws 
     #expect(fake.requests().filter { $0.body.contains("\"delete\"") }.count == 1)
 }
 
-private actor RecoveryCompletionGate {
+@Test(arguments: [404, 500])
+func channelResetReportsInFlightPokeAsUnknown(_ status: Int) async throws {
+    try await assertInFlightPokeReset(status: status)
+}
+
+@Test func idleResetReportsInFlightPokeAsUnknown() async throws {
+    try await assertInFlightPokeReset(status: nil)
+}
+
+private func assertInFlightPokeReset(status: Int?) async throws {
+    let (fake, session) = try await loggedIn(
+        ackEvery: 100, ackTimeout: .seconds(5),
+        idleLimit: status == nil ? .milliseconds(800) : .seconds(45)
+    )
+    defer {
+        fake.releaseHeldPutsAsAccepted()
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let uid = try #require(channelUID(fake.requests()))
+    fake.holdNextPuts(1)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("late reset"))
+    }
+    try await waitFor { fake.heldPutCount() == 1 }
+    if let status {
+        fake.failNextChannelGets([status])
+        fake.dropStreams()
+    } else {
+        fake.reap()
+    }
+    try await waitFor { subscribeCount(fake) == 2 }
+    fake.pushFact(.string("replacement ready"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("replacement ready"), mark: nil))
+    #expect(!fake.requests().contains { $0.path == "/~/channel/\(uid)" && $0.body.contains("\"delete\"") })
+    fake.releaseHeldPutsAsAccepted()
+    await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
+    #expect(fake.pokeExecutions() == ["late reset"])
+    #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 1)
+    try await waitFor {
+        !fake.channelLive(uid)
+            && fake.requests().contains { $0.path == "/~/channel/\(uid)" && $0.body.contains("\"delete\"") }
+    }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
+    try await session.close()
+}
+
+@Test func queuedChannelResetPreservesRejectedPokeAuthRetry() async throws {
+    let gate = RecoveryGate()
+    let (fake, session) = try await loggedIn(
+        ackEvery: 100, ackTimeout: .seconds(5),
+        recoveryStarting: { await gate.pauseOnce() }
+    )
+    defer {
+        Task { await gate.release() }
+        fake.releaseHeldPuts(status: 401)
+        fake.releaseLogin()
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.setHoldLogin(true)
+    fake.failNextScrys([401])
+    let scry = Task {
+        try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
+    fake.holdNextPuts(1)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("retry once"))
+    }
+    try await waitFor { fake.heldPutCount() == 1 }
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { await gate.reached }
+    fake.releaseHeldPuts(status: 401)
+    try await waitFor { await session.queuedAuthRecovery }
+    await gate.release()
+    try await waitFor { await session.sharedLogins == 1 }
+    fake.releaseLogin()
+    _ = try await scry.value
+    try await poke.value
+    #expect(fake.pokeExecutions() == ["retry once"])
+    #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 2)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    fake.pushFact(.string("healthy"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("healthy"), mark: nil))
+    try await session.close()
+}
+
+private actor RecoveryGate {
     private(set) var reached = false
     private var released = false
     private var waiter: CheckedContinuation<Void, Never>?
@@ -1474,16 +1576,21 @@ private func loggedIn(
     ackEvery: Int = 20,
     reconnectBaseMS: Int = 30,
     recoveryCompletion: (@Sendable () async -> Void)? = nil,
-    closeTimeout: Duration = .seconds(30)
+    closeTimeout: Duration = .seconds(30),
+    ackTimeout: Duration = .seconds(2),
+    idleLimit: Duration = .seconds(45),
+    recoveryStarting: (@Sendable () async -> Void)? = nil
 ) async throws -> (FakeEyre, AeroSession) {
     let fake = FakeEyre()
     let session = AeroSession(
         shipURL: fake.url,
-        ackTimeout: .seconds(2),
+        ackTimeout: ackTimeout,
         reconnectBaseMS: reconnectBaseMS,
         ackEvery: ackEvery,
+        idleLimit: idleLimit,
         recoveryCompletion: recoveryCompletion,
-        closeTimeout: closeTimeout
+        closeTimeout: closeTimeout,
+        recoveryStarting: recoveryStarting
     )
     try await fake.login(session)
     return (fake, session)

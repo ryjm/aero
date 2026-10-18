@@ -35,6 +35,7 @@ public actor AeroSession {
     private let watchdogs = WatchdogTasks()
     private let closeTimeout: Duration
     private let recoveryCompletion: (@Sendable () async -> Void)?
+    private let recoveryStarting: (@Sendable () async -> Void)?
     private var phase: Phase = .signedOut
     private var live: Incarnation?
     private var watches: [UUID: Watch] = [:]
@@ -62,7 +63,8 @@ public actor AeroSession {
         ackEvery: Int,
         idleLimit: Duration = .seconds(45),
         recoveryCompletion: (@Sendable () async -> Void)? = nil,
-        closeTimeout: Duration = .seconds(30)
+        closeTimeout: Duration = .seconds(30),
+        recoveryStarting: (@Sendable () async -> Void)? = nil
     ) {
         precondition(idleLimit > .zero)
         precondition(closeTimeout > .zero)
@@ -73,6 +75,7 @@ public actor AeroSession {
         self.idleLimit = idleLimit
         self.closeTimeout = closeTimeout
         self.recoveryCompletion = recoveryCompletion
+        self.recoveryStarting = recoveryStarting
     }
 
     var openEventSessions: Int { transport.sessions.open }
@@ -83,6 +86,7 @@ public actor AeroSession {
     var activeWatchdogs: Int { watchdogs.active }
     var receivedStreamBytes: Int { streamBytes }
     var closeWaiterCount: Int { closeAttempt?.waiters.count ?? 0 }
+    var queuedAuthRecovery: Bool { queuedFailure?.auth != nil }
     var acceptedPokeCount: Int {
         pokes.values.lazy.filter { !$0.finished && $0.attempt == .accepted }.count
     }
@@ -529,12 +533,12 @@ public actor AeroSession {
             do {
                 try await put(channel, [action])
                 guard let poke = pokes[token], !poke.finished else { return }
+                poke.attempt = .accepted
                 if channel.retired || poke.bound?.0 !== channel {
                     // The ship accepted this attempt. Sending it again would run it twice.
-                    failPoke(poke, AeroError.outcomeUnknown)
+                    failPokeOnChannelReset(poke)
                     return
                 }
-                poke.attempt = .accepted
                 channel.creation = .confirmed
                 startStream(channel)
                 return
@@ -543,7 +547,7 @@ public actor AeroSession {
                 poke.attempt = .rejectedAuth
                 if channel.retired {
                     if poke.triedAuth {
-                        failPoke(poke, AeroError.channelReset)
+                        failPokeOnChannelReset(poke)
                         return
                     }
                     poke.triedAuth = true
@@ -560,7 +564,7 @@ public actor AeroSession {
             } catch {
                 guard let poke = pokes[token], !poke.finished else { return }
                 if channel.retired {
-                    failPoke(poke, AeroError.channelReset)
+                    failPokeOnChannelReset(poke)
                     return
                 }
                 failPoke(poke, error)
@@ -644,6 +648,18 @@ public actor AeroSession {
         failWatch(watch, CancellationError())
         if settled, let (channel, id) = bound {
             try? await sendUnsubscribe(channel, subscription: id)
+        }
+    }
+
+    private func failPokeOnChannelReset(_ poke: PokeOp, preservingAuthRetry: Bool = false) {
+        switch poke.attempt {
+        case .unsent:
+            return
+        case .inFlight, .accepted:
+            failPoke(poke, AeroError.outcomeUnknown)
+        case .rejectedAuth:
+            if preservingAuthRetry { return }
+            failPoke(poke, AeroError.channelReset)
         }
     }
 
@@ -798,7 +814,7 @@ public actor AeroSession {
             case let .dropped(received):
                 attempt = received ? 1 : attempt + 1
                 if received { retriesRemaining = retryLimit }
-            case .idle:
+            case .idle, .malformed:
                 await recover(auth: nil, failure: .channelReset)
                 return
             case let .status(code) where code == 404 || code == 500:
@@ -895,7 +911,7 @@ public actor AeroSession {
                 streamBytes += chunk.count
                 if !chunk.isEmpty { received = true }
                 for frame in parser.append(chunk) {
-                    apply(frame, on: channel)
+                    if apply(frame, on: channel) == .resetChannel { return .malformed }
                 }
             case .signal(.done):
                 if channel.stream === connection { channel.stream = nil }
@@ -904,9 +920,9 @@ public actor AeroSession {
         }
     }
 
-    private func apply(_ frame: (id: String, data: Data), on channel: Incarnation) {
-        guard !channel.retired, live === channel else { return }
-        guard let eventID = Int(frame.id), eventID > channel.lastHeard else { return }
+    private func apply(_ frame: (id: String, data: Data), on channel: Incarnation) -> FrameDisposition {
+        guard !channel.retired, live === channel else { return .consumed }
+        guard let eventID = Int(frame.id), eventID > channel.lastHeard else { return .consumed }
         channel.lastHeard = eventID
         // tlon-apps acks when the gap since the last ack is more than 20.
         // Eyre clogs a subscription at 50 unacked facts once that ack is 30s old.
@@ -929,17 +945,13 @@ public actor AeroSession {
                     failPoke(poke, error)
                 }
             } else {
-                for watch in Array(watches.values) where watch.bound?.0 === channel {
-                    failWatch(watch, error)
-                }
-                for poke in Array(pokes.values) where poke.bound?.0 === channel {
-                    failPoke(poke, error)
-                }
+                return .resetChannel
             }
         }
         if let pendingAck {
             Task { await self.putAck(channel, eventID: pendingAck.eventID, previous: pendingAck.previous) }
         }
+        return .consumed
     }
 
     private func operationID(in data: Data) -> Int? {
@@ -1078,7 +1090,10 @@ public actor AeroSession {
             }
             return
         }
-        let task = Task { await self.recoverLoop(auth: auth, failure: failure) }
+        let task = Task {
+            await self.recoveryStarting?()
+            await self.recoverLoop(auth: auth, failure: failure)
+        }
         recoveryTask = task
         await task.value
         await recoveryCompletion?()
@@ -1117,15 +1132,11 @@ public actor AeroSession {
             live = nil
             if auth != nil {
                 for poke in Array(pokes.values) where !poke.finished && poke.attempt == .accepted && poke.bound?.0 === old {
-                    failPoke(poke, AeroError.outcomeUnknown)
+                    failPokeOnChannelReset(poke)
                 }
             } else {
                 for poke in Array(pokes.values) where !poke.finished && poke.bound?.0 === old {
-                    if poke.attempt == .accepted {
-                        failPoke(poke, AeroError.outcomeUnknown)
-                    } else if poke.attempt != .rejectedAuth {
-                        failPoke(poke, AeroError.channelReset)
-                    }
+                    failPokeOnChannelReset(poke, preservingAuthRetry: true)
                 }
             }
             scheduleDelete(old)
@@ -1435,11 +1446,17 @@ private final class PokeOp: @unchecked Sendable {
     }
 }
 
+private enum FrameDisposition {
+    case consumed
+    case resetChannel
+}
+
 private enum StreamEnd {
     case dropped(received: Bool)
     case status(Int)
     case cancelled
     case idle
+    case malformed
 }
 
 private struct IdleWindow: Sendable {
