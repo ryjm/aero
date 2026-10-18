@@ -1000,6 +1000,44 @@ import Testing
     #expect(!fake.requests().contains { $0.path.hasPrefix("/~/scry/") })
 }
 
+@Test func completedRetirementsDoNotAccumulateBeforeClose() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    for _ in 0..<3 {
+        let uid = try #require(channelUID(fake.requests()))
+        let count = subscribeCount(fake)
+        fake.failNextChannelGets([404])
+        fake.dropStreams()
+        try await waitFor { subscribeCount(fake) > count && !fake.channelLive(uid) }
+        try await waitFor { await session.pendingCleanupCount() == 0 }
+    }
+    fake.pushFact(.string("survived"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("survived"), mark: nil))
+    try await session.close()
+}
+
+@Test func failedCleanupRemainsAvailableForCloseRetry() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    _ = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.failNextChannelPuts([500, 500])
+    await #expect(throws: AeroError.http(status: 500, body: "no")) {
+        try await session.close()
+    }
+    #expect(await session.pendingCleanupCount() == 1)
+    try await session.close()
+    #expect(await session.pendingCleanupCount() == 0)
+    #expect(fake.liveChannelCount() == 0)
+}
+
+private extension AeroSession {
+    func pendingCleanupCount() -> Int? {
+        let pending = Mirror(reflecting: self).children.first { $0.label == "pendingDeletes" }
+        return (pending?.value as? [AnyObject])?.count
+    }
+}
+
 private final class CloseFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var stored = false
