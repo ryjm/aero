@@ -41,6 +41,8 @@ struct SeerModule: NativeModule {
 
 `ShipAccess` exposes only scry, JSON fetch, subscribe, and unsubscribe. `ModuleScope` implements it without retaining the caller's subscription stream. Stream drop, reader cancellation, and stream termination prune its watch records. `end()` rejects new calls and attempts each owned unsubscribe without closing the session or touching other scopes. Cleanup is best effort, not a barrier: pending operations may finish later, and failed watch cleanup relies on session close. Unsubscribing a watch the scope does not own is a no-op while open.
 
+Events already buffered in a scope's wrapper stream survive teardown and may still be yielded after `unsubscribe` or `end`. Cancel the reading task as well when delivery must stop with the screen's lifetime.
+
 ## App
 
 `App/` is the iPhone shell. It stores the +code in the Keychain, lists charges, and opens a native screen or a web view. `docs/design/0003-app-shell.md` is the shape. The iOS job in CI builds it for the simulator.

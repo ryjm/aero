@@ -251,6 +251,7 @@ We pick C. The boundary is the contract every later module copies. C puts teardo
 
 - Each subscription forwards through the scope's own termination-aware stream. It records the forwarding task by token, without retaining the returned consumer stream. Dropping that stream, cancelling its reader, or underlying termination prunes the record and attempts unsubscribe before cancelling the forwarding task.
 - `end()` attempts to unsubscribe each recorded watch. Successful unsubscribes finish their consumer streams. Failure does not stop cleanup of other watches; session close-time DELETE is the backstop. A failed end unsubscribe may leave the watch and its forwarding task alive until session cleanup.
+- Events already buffered in the wrapper stream survive teardown and may still be yielded after `unsubscribe` or `end`. Consumers needing screen-lifetime delivery must also cancel their reading task.
 - `end()` is idempotent. A second call sends nothing and does not join cleanup already in progress.
 - After `end()`, every new call throws `AeroError.closed` without sending a request. Reads admitted before end may finish.
 - A subscribe that was in flight when `end()` ran is unsubscribed best effort if it succeeds later, and its caller gets `AeroError.closed`. An underlying subscribe error passes through unchanged. `end()` does not wait for pending watch acknowledgements.
