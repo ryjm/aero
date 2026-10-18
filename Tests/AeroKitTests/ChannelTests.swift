@@ -570,23 +570,36 @@ import Testing
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
 }
 
-@Test func malformedEventFailsOnlyThatSubscription() async throws {
-    let (fake, session) = try await loggedIn(ackEvery: 0)
+@Test(arguments: [false, true])
+func malformedFactUnsubscribesOnlyItsWatch(_ rejectUnsubscribe: Bool) async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
     defer { fake.stop() }
     let broken = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     let healthy = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
-    fake.pushRaw(#"{"id":1}"#)
-    await #expect(throws: AeroError.malformedEvent("response")) {
+    let uid = try #require(channelUID(fake.requests()))
+    if rejectUnsubscribe { fake.failNextChannelPuts([503]) }
+    fake.pushRaw(#"{"id":1,"response":"diff"}"#)
+    await #expect(throws: AeroError.malformedEvent("json")) {
         try await firstEvent(broken)
     }
-    try await waitFor { ackBodies(fake).contains { $0.contains("\"event-id\":2") } }
-    fake.pushFact(.string("other"))
-    let fact = try await firstEvent(healthy)
-    guard case let .fact(_, json, _) = fact else {
-        Issue.record("healthy subscription ended")
-        return
+    try await waitFor {
+        fake.requests().contains {
+            $0.path == "/~/channel/\(uid)"
+                && $0.body.contains("\"action\":\"unsubscribe\"")
+                && $0.body.contains("\"subscription\":1")
+        }
     }
-    #expect(json == .string("other"))
+    if rejectUnsubscribe {
+        #expect(fake.subscriptionIDs() == [1, 2])
+    } else {
+        try await waitFor { fake.subscriptionIDs() == [2] }
+    }
+    fake.pushFact(.string("other"))
+    #expect(try await firstEvent(healthy) == .fact(id: 2, json: .string("other"), mark: nil))
+    #expect(channelUID(fake.requests()) == uid)
+    try await session.close()
+    #expect(fake.liveChannelCount() == 0)
+    #expect(fake.requests().contains { $0.path == "/~/channel/\(uid)" && $0.body.contains("\"delete\"") })
 }
 
 @Test func cancelSubscribeUnsubscribesOnTheShip() async throws {
@@ -790,6 +803,7 @@ import Testing
     fake.pushFact(.string("healthy"))
     #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("healthy"), mark: nil))
     try await session.close()
+    #expect(try await firstEvent(subscription) == nil)
 }
 
 @Test func expiredChannelDeleteLetsCloseFinish() async throws {
@@ -1127,11 +1141,38 @@ func unattributableMalformedEventRecoversChannelConsumers(_ payload: String) asy
     try await session.close()
 }
 
+@Test(arguments: [408, 500, 502, 503, 504])
+func executedPokeWithFailedResponseHasUnknownOutcome(_ status: Int) async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.failNextAcceptedChannelPutResponse(status: status)
+    await #expect(throws: AeroError.outcomeUnknown) {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("once"))
+    }
+    #expect(fake.pokeExecutions() == ["once"])
+    #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 1)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
+    try await session.close()
+}
+
+@Test(arguments: [400, 404, 409, 422, 429])
+func definitivelyRejectedPokeKeepsItsHTTPError(_ status: Int) async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.failNextChannelPuts([status])
+    await #expect(throws: AeroError.http(status: status, body: "no")) {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .null)
+    }
+    #expect(fake.pokeExecutions().isEmpty)
+    #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 1)
+    try await session.close()
+}
+
 @Test func closeDeletesChannelWhoseFirstPutResponseFailed() async throws {
     let (fake, session) = try await loggedIn()
     defer { fake.stop() }
     fake.failNextAcceptedChannelPutResponse()
-    await #expect(throws: AeroError.http(status: 502, body: "upstream response lost")) {
+    await #expect(throws: AeroError.outcomeUnknown) {
         try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("executed"))
     }
     let uid = try #require(channelUID(fake.requests()))

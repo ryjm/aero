@@ -531,7 +531,7 @@ public actor AeroSession {
                 "json": poke.json,
             ])
             do {
-                try await put(channel, [action])
+                try await put(channel, [action], isPoke: true)
                 guard let poke = pokes[token], !poke.finished else { return }
                 poke.attempt = .accepted
                 if channel.retired || poke.bound?.0 !== channel {
@@ -563,11 +563,7 @@ public actor AeroSession {
                 guard pokes[token]?.finished == false else { return }
             } catch {
                 guard let poke = pokes[token], !poke.finished else { return }
-                if channel.retired {
-                    failPokeOnChannelReset(poke)
-                    return
-                }
-                failPoke(poke, error)
+                failPoke(poke, Self.pokePUTError(error))
                 return
             }
         }
@@ -736,7 +732,27 @@ public actor AeroSession {
         }
     }
 
-    private func put(_ channel: Incarnation, _ actions: [JSONValue]) async throws {
+    static func pokePUTError(_ error: Error) -> AeroError {
+        if let error = error as? AeroError {
+            guard case let .http(status, _) = error else { return error }
+            if (400..<500).contains(status), status != 408 { return error }
+            return .outcomeUnknown
+        }
+        let failure = error as NSError
+        if failure.domain == NSURLErrorDomain {
+            switch failure.code {
+            case URLError.cannotConnectToHost.rawValue,
+                 URLError.cannotFindHost.rawValue,
+                 URLError.dnsLookupFailed.rawValue:
+                return .http(status: 0, body: "")
+            default:
+                break
+            }
+        }
+        return .outcomeUnknown
+    }
+
+    private func put(_ channel: Incarnation, _ actions: [JSONValue], isPoke: Bool = false) async throws {
         if channel.deleteStarted { throw AeroError.channelReset }
         if channel.creation == .unattempted { channel.creation = .attempted }
         channel.inflight += 1
@@ -746,7 +762,8 @@ public actor AeroSession {
             method: "PUT",
             cookie: channel.auth.cookie,
             body: JSONValue.array(actions).utf8(),
-            contentType: "application/json"
+            contentType: "application/json",
+            preserveNetworkError: isPoke
         )
         switch response.status {
         case 200..<300:
@@ -940,7 +957,11 @@ public actor AeroSession {
             if let id = operationID(in: frame.data) {
                 let token = channel.wires[id]
                 if let token, let watch = watches[token], watch.bound?.0 === channel {
+                    let settled = watch.subscribeSettled
                     failWatch(watch, error)
+                    if settled {
+                        Task { try? await self.sendUnsubscribe(channel, subscription: id) }
+                    }
                 } else if let token, let poke = pokes[token], poke.bound?.0 === channel {
                     failPoke(poke, error)
                 }
