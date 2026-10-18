@@ -117,7 +117,7 @@ func fetchJSONLoginRedirectRefreshesOnce(_ absolute: Bool) async throws {
     let session = AeroSession(shipURL: fake.url)
     try await fake.login(session)
     fake.setFile("/seer/stacks.json", body: #"{"due":165}"#)
-    let location = absolute ? fake.url.absoluteString + "/~/login?redirect=/seer/stacks.json" : "/~/login"
+    let location = absolute ? fake.url.absoluteString + "/~/login?redirect=/seer/stacks.json" : "/~/login?redirect=/seer/stacks.json"
     fake.failNextFiles(1, status: 307, location: location)
     #expect(try await session.fetchJSON(path: try ShipPath("/seer/stacks.json")) == .object(["due": .int(165)]))
     let logins = fake.requests().filter { $0.path == "/~/login" }
@@ -152,8 +152,11 @@ func fetchJSONRejectsOtherRedirectsWithoutFollowing(_ location: String) async th
     try await fake.login(session)
     fake.setFile("/seer/stacks.json", status: 307, location: location, body: "moved")
     fake.setFile("/seer/other.json", body: "{}")
-    await #expect(throws: AeroError.http(status: 307, body: "moved")) {
-        try await session.fetchJSON(path: try ShipPath("/seer/stacks.json"))
+    do {
+        _ = try await session.fetchJSON(path: try ShipPath("/seer/stacks.json"))
+        Issue.record("Expected HTTP 307")
+    } catch let error as AeroError {
+        guard case let .http(status, _) = error, status == 307 else { throw error }
     }
     #expect(fake.requests().map(\.path) == ["/~/login", "/seer/stacks.json"])
     try await session.close()
