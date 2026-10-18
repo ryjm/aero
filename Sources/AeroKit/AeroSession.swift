@@ -32,6 +32,7 @@ public actor AeroSession {
     private let reconnectBaseMS: Int
     private let ackEvery: Int
     private let idleLimit: Duration
+    private let watchdogs = WatchdogTasks()
     private let closeTimeout: Duration
     private let recoveryCompletion: (@Sendable () async -> Void)?
     private var phase: Phase = .signedOut
@@ -46,9 +47,9 @@ public actor AeroSession {
     private var loginJoins = 0
     private var refreshFlight: RefreshFlight?
     private var loginsInFlight = 0
-    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var recoveryCount = 0
     private var pendingDeletes: [Incarnation] = []
+    private var streamBytes = 0
 
     public init(shipURL: URL) {
         self.init(shipURL: shipURL, ackTimeout: .seconds(30), reconnectBaseMS: 750, ackEvery: 20)
@@ -79,6 +80,12 @@ public actor AeroSession {
     var recoveries: Int { recoveryCount }
     var sharedLogins: Int { loginJoins }
     var pendingCleanups: Int { pendingDeletes.count }
+    var activeWatchdogs: Int { watchdogs.active }
+    var receivedStreamBytes: Int { streamBytes }
+    var closeWaiterCount: Int { closeAttempt?.waiters.count ?? 0 }
+    var acceptedPokeCount: Int {
+        pokes.values.lazy.filter { !$0.finished && $0.attempt == .accepted }.count
+    }
 
     public var ship: Ship? {
         if case let .ready(auth) = phase { return auth.ship }
@@ -93,17 +100,7 @@ public actor AeroSession {
         return Urbauth(name: name, value: value)
     }
 
-    func settled() async {
-        while recoveryTask != nil || loginsInFlight > 0 {
-            await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
-                if self.recoveryTask == nil, self.loginsInFlight == 0 {
-                    waiter.resume()
-                } else {
-                    self.idleWaiters.append(waiter)
-                }
-            }
-        }
-    }
+    var isSettled: Bool { recoveryTask == nil && loginsInFlight == 0 }
 
     public func login(code: String) async throws {
         if case .closed = phase { throw AeroError.closed }
@@ -303,7 +300,6 @@ public actor AeroSession {
             pendingDeletes.removeAll()
             phase = .closed
         }
-        wakeIdle()
         if let failure { throw failure }
     }
 
@@ -325,7 +321,6 @@ public actor AeroSession {
         loginsInFlight += 1
         defer {
             loginsInFlight -= 1
-            wakeIdle()
         }
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-")
@@ -860,7 +855,7 @@ public actor AeroSession {
         }
         let connection = transport.stream(request)
         channel.stream = connection
-        let gate = IdleGate(limit: idleLimit, now: ContinuousClock.now)
+        let gate = IdleGate(limit: idleLimit, now: ContinuousClock.now, watchdogs: watchdogs)
         return await withTaskGroup(of: Void.self) { group in
             group.addTask {
                 for await signal in connection.signals {
@@ -897,6 +892,7 @@ public actor AeroSession {
                     return .status(code)
                 }
             case let .signal(.data(chunk)):
+                streamBytes += chunk.count
                 if !chunk.isEmpty { received = true }
                 for frame in parser.append(chunk) {
                     apply(frame, on: channel)
@@ -1093,7 +1089,6 @@ public actor AeroSession {
             queuedFailure = nil
             recoveryTask = nil
             recoveryCount += 1
-            wakeIdle()
         }
         var step: (auth: Auth?, failure: AeroError) = (auth: auth, failure: failure)
         while !isClosed {
@@ -1289,12 +1284,6 @@ public actor AeroSession {
         return try admit().ship.bare
     }
 
-    private func wakeIdle() {
-        let waiters = idleWaiters
-        idleWaiters.removeAll()
-        for waiter in waiters { waiter.resume() }
-    }
-
     private func backoff(_ attempt: Int) -> Duration {
         let shift = min(max(attempt - 1, 0), 6)
         let delay = min(5000, reconnectBaseMS * (1 << shift))
@@ -1473,8 +1462,32 @@ private enum GateEvent: Sendable {
     case ended
 }
 
+private final class WatchdogTasks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var active: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+
+    func started() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+
+    func finished() {
+        lock.lock()
+        count -= 1
+        lock.unlock()
+    }
+}
+
 private final class IdleGate: @unchecked Sendable {
     private let lock = NSLock()
+    private let watchdogs: WatchdogTasks
     private var window: IdleWindow
     private var buffer: [SSESignal] = []
     private var finished = false
@@ -1483,8 +1496,9 @@ private final class IdleGate: @unchecked Sendable {
     // onCancel can run before install stores the waiter.
     private var abandoned = false
 
-    init(limit: Duration, now: ContinuousClock.Instant) {
+    init(limit: Duration, now: ContinuousClock.Instant, watchdogs: WatchdogTasks) {
         window = IdleWindow(limit: limit, now: now)
+        self.watchdogs = watchdogs
     }
 
     func deliver(_ signal: SSESignal, now: ContinuousClock.Instant) {
@@ -1514,6 +1528,8 @@ private final class IdleGate: @unchecked Sendable {
             let deadline = snapshotDeadline()
             await withTaskGroup(of: Void.self) { group in
                 group.addTask {
+                    self.watchdogs.started()
+                    defer { self.watchdogs.finished() }
                     do {
                         try await Task.sleep(until: deadline, clock: ContinuousClock())
                     } catch {
