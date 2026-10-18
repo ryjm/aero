@@ -978,6 +978,28 @@ import Testing
     #expect(await session.openEventSessions == 0)
 }
 
+@Test func scryDuringAndAfterCloseSendsNothing() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.holdNextPuts(1)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .null)
+    }
+    try await waitFor { fake.heldPutCount() == 1 }
+    let closing = Task { try await session.close() }
+    try await waitFor { await session.ship == nil }
+    await #expect(throws: AeroError.closed) {
+        try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    fake.releaseHeldPuts()
+    try await closing.value
+    await #expect(throws: AeroError.closed) { try await poke.value }
+    await #expect(throws: AeroError.closed) {
+        try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
+    }
+    #expect(!fake.requests().contains { $0.path.hasPrefix("/~/scry/") })
+}
+
 private final class CloseFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var stored = false
