@@ -165,3 +165,18 @@ import Testing
     }
     #expect(fake.requests().filter { $0.path.hasPrefix("/~/scry/") }.isEmpty)
 }
+
+@Test(arguments: [URLError.Code.cannotConnectToHost, .cannotFindHost, .dnsLookupFailed])
+func pokeConnectionSetupFailureIsDefinite(_ code: URLError.Code) {
+    #expect(AeroSession.pokePUTError(URLError(code)) == .http(status: 0, body: ""))
+}
+
+@Test(arguments: [URLError.Code.timedOut, .networkConnectionLost, .cancelled, .cannotParseResponse])
+func pokeUncertainTransportFailureHasUnknownOutcome(_ code: URLError.Code) {
+    #expect(AeroSession.pokePUTError(URLError(code)) == .outcomeUnknown)
+}
+
+@Test func pokeTransportClassificationChecksErrorDomain() {
+    let error = NSError(domain: "TestTransport", code: URLError.cannotConnectToHost.rawValue)
+    #expect(AeroSession.pokePUTError(error) == .outcomeUnknown)
+}

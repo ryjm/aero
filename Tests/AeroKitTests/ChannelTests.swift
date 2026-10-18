@@ -727,18 +727,11 @@ import Testing
     fake.dropStreams()
     try await waitFor { await session.recoveries > recoveries }
     fake.releaseHeldPutsAsAccepted()
-    let failed = await poke.result
+    await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
     #expect(fake.pokeExecutions() == ["once"])
     #expect(fake.requests().filter { $0.body.contains("\"json\":\"once\"") }.count == 1)
-    guard case let .failure(error) = failed else {
-        Issue.record("accepted poke completed")
-        return
-    }
-    // Closing the event stream can reset this PUT before its 204 is written.
-    // A transport failure is final as well: the poke was not sent again.
-    let aero = error as? AeroError
-    #expect(aero == .outcomeUnknown || aero == .http(status: 0, body: ""))
-    _ = subscription
+    try await session.close()
+    #expect(try await firstEvent(subscription) == nil)
 }
 
 @Test func expiredChannelDeleteLetsCloseFinish() async throws {

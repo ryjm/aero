@@ -68,7 +68,8 @@ final class EyreTransport: Sendable {
         contentType: String?,
         extra: [String: String] = [:],
         session override: URLSession? = nil,
-        redirects: Bool = true
+        redirects: Bool = true,
+        preserveNetworkError: Bool = false
     ) async throws -> HTTPResult {
         let request = try makeRequest(
             path: path,
@@ -84,6 +85,7 @@ final class EyreTransport: Sendable {
         do {
             (data, response) = try await client.data(for: request)
         } catch {
+            if preserveNetworkError { throw error }
             throw AeroError.http(status: 0, body: "")
         }
         guard let http = response as? HTTPURLResponse else {
