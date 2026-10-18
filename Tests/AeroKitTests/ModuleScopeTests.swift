@@ -182,6 +182,25 @@ func scopeEndDuringExplicitUnsubscribe(_ fail: Bool) async throws {
     try await session.close()
 }
 
+@Test func scopeCannotUnsubscribeAnotherScopesWatch() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = try await scopeSession(fake)
+    let first = ModuleScope(session)
+    let second = ModuleScope(session)
+    let watch = try await first.subscribe(app: try Term("seer"), path: try ShipPath("/seertile"), ship: nil)
+    try await second.unsubscribe(watch)
+    #expect(scopeUnsubscribes(fake).isEmpty)
+    #expect(fake.subscriptionIDs() == [1])
+    fake.pushFact(.int(165))
+    #expect(try await firstEvent(watch) == .fact(id: 1, json: .int(165), mark: nil))
+    await second.end()
+    #expect(fake.subscriptionIDs() == [1])
+    await first.end()
+    #expect(fake.subscriptionIDs().isEmpty)
+    try await session.close()
+}
+
 @Test func droppingScopedStreamUnsubscribesWithoutAReader() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }

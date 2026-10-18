@@ -51,20 +51,18 @@ public actor ModuleScope: ShipAccess {
     public func unsubscribe(_ subscription: Subscription) async throws {
         try admit()
         let token = subscription.token
-        let owned = subscriptions.removeValue(forKey: token)
+        guard let owned = subscriptions.removeValue(forKey: token) else { return }
         unsubscribing[token] = false
         defer { unsubscribing[token] = nil }
         do {
             try await access.unsubscribe(Self.handle(token))
-            owned?.cancel()
+            owned.cancel()
         } catch {
-            if let owned {
-                if ended || unsubscribing[token] == true {
-                    try? await access.unsubscribe(Self.handle(token))
-                    owned.cancel()
-                } else {
-                    subscriptions[token] = owned
-                }
+            if ended || unsubscribing[token] == true {
+                try? await access.unsubscribe(Self.handle(token))
+                owned.cancel()
+            } else {
+                subscriptions[token] = owned
             }
             throw error
         }
