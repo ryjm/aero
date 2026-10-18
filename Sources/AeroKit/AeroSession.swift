@@ -1153,6 +1153,7 @@ public actor AeroSession {
             break
         }
         try await deleteHTTP(channel)
+        pendingDeletes.removeAll { $0 === channel }
     }
 
     private func deleteHTTP(_ channel: Incarnation) async throws {

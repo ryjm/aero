@@ -71,6 +71,8 @@ Cancel and a watch timeout both unsubscribe on the ship. If the subscribe PUT ha
 
 `close` finishes each open subscription stream without an error. The caller asked to shut down, and a thrown `closed` on that stream would look like a failed subscription. A poke, or a subscribe that has not returned yet, still throws `closed`, because that call has no result. `close` then drains the incarnation's PUTs and deletes the uid. The delete treats a 2xx, a 401, a 403, or a 404 as done. A 401 or a 403 means this cookie can no longer see the channel, and Eyre reaps it. A 5xx is retried once. When every retired channel is done, `close` reaches `closed`. A later `close` retries only while a 5xx is still outstanding. Every caller of one `close` waits for that same cleanup.
 
+Successful retired-channel cleanup immediately releases its entry from the pending cleanup collection. Failed cleanup remains available to a later close.
+
 An event id at or below the last applied id is dropped. An ack for an older id is not sent. `close` on a closed session does nothing. A failed `login` leaves the previous cookie in place. A login that finishes after `close` sees `closed` and does not become the session.
 
 Requests admitted during or after close throw `closed`, including scry and thread. A signed-out session still throws `notAuthenticated`.
