@@ -134,7 +134,7 @@ Still possible:
 
 - A subscription that outlives the screen. An unstructured `Task` or a model object that stays alive keeps its watch. It can keep calling the ship after the user left.
 
-This is the smallest diff. It depends on the stream-drop path. When a stream terminates, `subscriberEnded` sends an unsubscribe. `cancelSubscribeUnsubscribesOnTheShip` covers cancelling before `subscribe` returns. No test covers dropping a returned stream. That a dropped stream always fires `onTermination` is inferred. Every module author would also have to re-learn the teardown rule.
+This is the smallest diff. It depends on consumer teardown. When a stream terminates, `subscriberEnded` sends an unsubscribe. Tests now cover cancellation before and after `subscribe` returns, plus dropping a scoped stream without a reader. The narrow handle still leaves every module author responsible for teardown.
 
 ### Design B, shell-owned feeds
 
@@ -214,14 +214,14 @@ This costs one small actor and one new public method. My estimate is a diff abou
 | Watch can outlive the screen | Yes | No | Yes, while operations are pending or cleanup fails |
 | Calls after the user left | Possible | No | New calls after end throw `AeroError.closed`; admitted work and cleanup may finish |
 | Teardown owner | Each module | Shell | Shell |
-| Depends on the untested stream drop | Yes | No | No |
+| Consumer stream termination | Module owns teardown | No consumer-owned watch stream | Tested drop/cancel/finish cleanup, plus shell-owned best-effort `end()` |
 | Writes | Direct calls | Intent enum | Direct calls, added later |
 | `any NativeScreen` still works | Yes | Needs a box | Yes |
 | Size | Smallest | Largest | One actor, one method |
 
 ### Pick
 
-We pick C. The boundary is the contract every later module copies. C puts teardown in the shell, where 0003 already put the open token, and it costs one actor. A is smaller. It leaves teardown to each module and depends on a stream-drop path no test covers. B is safe. It rebuilds the effect list 0003 rejected.
+We pick C. The boundary is the contract every later module copies. C puts teardown in the shell, where 0003 already put the open token, and adds tested consumer-stream cleanup through a forwarding task. A is smaller but leaves teardown to each module. B rebuilds the effect list 0003 rejected.
 
 ## Shape
 
@@ -242,13 +242,14 @@ We pick C. The boundary is the contract every later module copies. C puts teardo
 - It is built on the existing internal JSON request and authentication helpers.
 - It sends the `urbauth-~ship` cookie and never follows redirects.
 - On a 401, 403, or a 3xx Location resolving to the same ship's `/~/login`, it re-logs in once and retries. A second login redirect throws `unauthorized`. Other 3xx responses throw `http(status:body:)`.
+- Login redirect Locations may be relative, including `/~/login?redirect=/seer/stacks.json`, or absolute. Matching the resolved path and origin treats them as a 401; the query does not affect classification. Other redirects remain HTTP failures even when FoundationNetworking delivers an empty response body.
 - It returns the decoded body as `JSONValue`. An empty successful body returns `.null`, matching `requestJSON`. A non-empty body that is not JSON throws `AeroError.invalidJSON`.
 
 ### `ModuleScope`
 
 `ModuleScope` wraps any `ShipAccess` and admits calls only while open.
 
-- It records a forwarding task by each subscription's token, without retaining the returned consumer stream. Dropping that stream, cancelling its reader, or underlying termination prunes the record and attempts unsubscribe before cancelling the forwarding task.
+- Each subscription forwards through the scope's own termination-aware stream. It records the forwarding task by token, without retaining the returned consumer stream. Dropping that stream, cancelling its reader, or underlying termination prunes the record and attempts unsubscribe before cancelling the forwarding task.
 - `end()` attempts to unsubscribe each recorded watch. Successful unsubscribes finish their consumer streams. Failure does not stop cleanup of other watches; session close-time DELETE is the backstop. A failed end unsubscribe may leave the watch and its forwarding task alive until session cleanup.
 - `end()` is idempotent. A second call sends nothing and does not join cleanup already in progress.
 - After `end()`, every new call throws `AeroError.closed` without sending a request. Reads admitted before end may finish.
