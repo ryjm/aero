@@ -771,7 +771,6 @@ public actor AeroSession {
             cookie: channel.auth.cookie,
             body: JSONValue.array(actions).utf8(),
             contentType: "application/json",
-            redirects: !isPoke,
             preserveNetworkError: isPoke
         )
         switch response.status {
