@@ -52,6 +52,8 @@ final class FakeEyre: @unchecked Sendable {
     private var channelDeleteFailures: [Int] = []
     private var delayNextAcceptedChannelPut = false
     private var acceptedChannelPutFailure: Int?
+    private var subscribeResponsesToHold = 0
+    private var heldSubscribeResponses: Set<Int32> = []
     private var subscribeErrors = 0
     private var holdLogin = false
     private var loginFailures: [Int] = []
@@ -325,6 +327,25 @@ final class FakeEyre: @unchecked Sendable {
     func failNextAcceptedChannelPutResponse(status: Int = 502) {
         lock.lock()
         acceptedChannelPutFailure = status
+        lock.unlock()
+    }
+
+    func holdNextSubscribeResponse() {
+        lock.lock()
+        subscribeResponsesToHold += 1
+        lock.unlock()
+    }
+
+    func heldSubscribeResponseCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return heldSubscribeResponses.count
+    }
+
+    func releaseSubscribeResponses() {
+        lock.lock()
+        heldSubscribeResponses.removeAll()
+        lock.broadcast()
         lock.unlock()
     }
 
@@ -697,6 +718,14 @@ final class FakeEyre: @unchecked Sendable {
             return
         }
         let routed = route(request)
+        if subscribeResponsesToHold > 0, request.method == "PUT",
+           request.body.contains("\"action\":\"subscribe\""),
+           case let .http(response) = routed, response.status == 204 {
+            subscribeResponsesToHold -= 1
+            heldSubscribeResponses.insert(fd)
+            while !stopped && heldSubscribeResponses.contains(fd) { lock.wait() }
+            heldSubscribeResponses.remove(fd)
+        }
         if let status = acceptedChannelPutFailure, request.method == "PUT",
            channelUID(request.path) != nil, case let .http(response) = routed,
            response.status == 204

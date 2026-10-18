@@ -89,6 +89,7 @@ public actor AeroSession {
     var receivedStreamBytes: Int { streamBytes }
     var closeWaiterCount: Int { closeAttempt?.waiters.count ?? 0 }
     var queuedAuthRecovery: Bool { queuedFailure?.auth != nil }
+    private(set) var pendingSubscribeAttempts = 0
     var acceptedPokeCount: Int {
         pokes.values.lazy.filter { !$0.finished && $0.attempt == .accepted }.count
     }
@@ -222,9 +223,13 @@ public actor AeroSession {
             finishWatch(watch)
             return
         }
+        watch.unsubscribeSent = (channel, id)
         do {
             try await sendUnsubscribe(channel, subscription: id)
         } catch {
+            if watch.unsubscribeSent?.0 === channel, watch.unsubscribeSent?.1 == id {
+                watch.unsubscribeSent = nil
+            }
             if channel.retired {
                 if let current = watches[token], current.bound?.0 === channel {
                     finishWatch(current)
@@ -611,6 +616,8 @@ public actor AeroSession {
         channel.wires[id] = token
         watch.bound = (channel, id)
         watch.subscribeSettled = false
+        pendingSubscribeAttempts += 1
+        defer { pendingSubscribeAttempts -= 1 }
         do {
             try await put(channel, [subscribeAction(watch, id: id)])
             await finishSubscribeAttempt(watch, channel: channel, id: id)
@@ -620,7 +627,8 @@ public actor AeroSession {
             await recover(auth: channel.auth, failure: error)
         } catch {
             guard let current = watches[token], current.bound?.0 === channel, !current.finished else {
-                if !channel.retired, !channel.deleteStarted {
+                if !channel.retired, !channel.deleteStarted,
+                   !(watch.unsubscribeSent?.0 === channel && watch.unsubscribeSent?.1 == id) {
                     try? await sendUnsubscribe(channel, subscription: id)
                 }
                 return
@@ -632,18 +640,20 @@ public actor AeroSession {
 
     private func finishSubscribeAttempt(_ watch: Watch, channel: Incarnation, id: Int) async {
         channel.creation = .confirmed
+        if watch.bound?.0 === channel, watch.bound?.1 == id {
+            watch.subscribeSettled = true
+        }
         let owns = watches[watch.token] === watch
             && watch.bound?.0 === channel
             && watch.bound?.1 == id
             && !watch.finished
             && !watch.dropping
         if owns {
-            watch.subscribeSettled = true
-            // The first successful PUT creates the channel. Later acks must not wait behind the rest.
             if !channel.retired { startStream(channel) }
             return
         }
-        if !channel.retired, !channel.deleteStarted {
+        if !channel.retired, !channel.deleteStarted,
+           !(watch.unsubscribeSent?.0 === channel && watch.unsubscribeSent?.1 == id) {
             try? await sendUnsubscribe(channel, subscription: id)
         }
     }
@@ -1247,6 +1257,8 @@ public actor AeroSession {
             watch.subscribeSettled = false
             watch.bound = (channel, id)
             watch.awaiting = true
+            pendingSubscribeAttempts += 1
+            defer { pendingSubscribeAttempts -= 1 }
             if timers[watch.token] == nil {
                 watch.deadline = ContinuousClock.now + ackTimeout
                 armTimer(watch.token, deadline: watch.deadline, poke: false)
@@ -1466,6 +1478,7 @@ private final class Watch: @unchecked Sendable {
     var finished = false
     var subscribeSettled = false
     var bound: (Incarnation, Int)?
+    var unsubscribeSent: (Incarnation, Int)?
 
     init(
         token: UUID,

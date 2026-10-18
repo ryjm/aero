@@ -635,6 +635,32 @@ func malformedFactUnsubscribesOnlyItsWatch(_ rejectUnsubscribe: Bool) async thro
     try await session.close()
 }
 
+@Test func unsubscribeBeforeSubscribePUTSettlesSendsOnlyOnce() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100, ackTimeout: .seconds(10))
+    defer { fake.stop() }
+    let initial = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    try await session.unsubscribe(initial)
+    try await waitFor { await session.pendingSubscribeAttempts == 0 }
+    fake.holdNextSubscribeResponse()
+    let watch = try await session.subscribe(app: try Term("seer"), path: try ShipPath("/seertile"))
+    #expect(fake.heldSubscribeResponseCount() == 1)
+    #expect(await session.pendingSubscribeAttempts == 1)
+    let id = try #require(fake.subscriptionIDs().first)
+    try await session.unsubscribe(watch)
+    #expect(fake.subscriptionIDs().isEmpty)
+    fake.releaseSubscribeResponses()
+    try await waitFor { await session.pendingSubscribeAttempts == 0 }
+    let unsubscribes = fake.requests().filter {
+        $0.method == "PUT"
+            && $0.body.contains("\"action\":\"unsubscribe\"")
+            && $0.body.contains("\"subscription\":\(id)")
+    }
+    #expect(unsubscribes.count == 1)
+    #expect(fake.subscriptionIDs().isEmpty)
+    #expect(try await firstEvent(watch) == nil)
+    try await session.close()
+}
+
 @Test func firstResubscribeAckIsNotStuckBehindTheNextPut() async throws {
     let (fake, session) = try await loggedIn(ackEvery: 100)
     defer { fake.stop() }
