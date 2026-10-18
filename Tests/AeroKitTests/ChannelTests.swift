@@ -1052,6 +1052,22 @@ func unattributableMalformedEventFailsChannelConsumers(_ payload: String) async 
     try await session.close()
 }
 
+@Test func closeDeletesChannelWhoseFirstPutResponseFailed() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.failNextAcceptedChannelPutResponse()
+    await #expect(throws: AeroError.http(status: 502, body: "upstream response lost")) {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("executed"))
+    }
+    let uid = try #require(channelUID(fake.requests()))
+    #expect(fake.pokeExecutions() == ["executed"])
+    #expect(fake.channelLive(uid))
+    #expect(channelGets(fake) == 0)
+    try await session.close()
+    #expect(!fake.channelLive(uid))
+    #expect(fake.requests().filter { $0.path == "/~/channel/\(uid)" && $0.body.contains("\"delete\"") }.count == 1)
+}
+
 private extension AeroSession {
     func pendingCleanupCount() -> Int? {
         let pending = Mirror(reflecting: self).children.first { $0.label == "pendingDeletes" }

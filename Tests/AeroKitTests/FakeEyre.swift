@@ -42,6 +42,7 @@ final class FakeEyre: @unchecked Sendable {
     private var channelGetFailures: [Int] = []
     private var channelPutFailures: [Int] = []
     private var delayNextAcceptedChannelPut = false
+    private var failAcceptedChannelPutResponse = false
     private var subscribeErrors = 0
     private var holdLogin = false
     private var loginFailures: [Int] = []
@@ -190,6 +191,12 @@ final class FakeEyre: @unchecked Sendable {
     func setDelayNextAcceptedChannelPut(_ value: Bool) {
         lock.lock()
         delayNextAcceptedChannelPut = value
+        lock.unlock()
+    }
+
+    func failNextAcceptedChannelPutResponse() {
+        lock.lock()
+        failAcceptedChannelPutResponse = true
         lock.unlock()
     }
 
@@ -476,6 +483,16 @@ final class FakeEyre: @unchecked Sendable {
             return
         }
         let routed = route(request)
+        if failAcceptedChannelPutResponse, request.method == "PUT",
+           channelUID(request.path) != nil, case let .http(response) = routed,
+           response.status == 204
+        {
+            failAcceptedChannelPutResponse = false
+            lock.unlock()
+            writeResponse(fd, FakeResponse(status: 502, headers: [], body: "upstream response lost"))
+            close(fd)
+            return
+        }
         lock.unlock()
         switch routed {
         case let .http(response):
