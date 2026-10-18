@@ -161,7 +161,7 @@ import Testing
     try await session.login(code: "lidlut-tabwed-pillex-ridrup")
     await #expect(throws: AeroError.invalidTerm("Docket")) {
         let app = try Term("Docket")
-        try await session.scry(app: app, path: try ShipPath("/charges"))
+        _ = try await session.scry(app: app, path: try ShipPath("/charges"))
     }
     #expect(fake.requests().filter { $0.path.hasPrefix("/~/scry/") }.isEmpty)
 }
