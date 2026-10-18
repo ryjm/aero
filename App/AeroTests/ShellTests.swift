@@ -110,20 +110,55 @@ import Testing
     let store = KeychainCodeStore()
     let account = "ryjm.aero.test.\(UUID().uuidString)"
     defer { try? store.delete(account: account) }
-    try store.write(account: account, code: "lidlut-tabwed-pillex-ridrup")
-    let query: [String: Any] = [
+    do {
+        try store.write(account: account, code: "lidlut-tabwed-pillex-ridrup")
+    } catch {
+        print("keychain write failed \(error)")
+        throw error
+    }
+
+    let expected = kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
+    var item: CFTypeRef?
+    let status = SecItemCopyMatching(attributeQuery(account: account) as CFDictionary, &item)
+    let attributes = item as? [String: Any]
+    if let accessible = attributes?[kSecAttrAccessible as String] as? String {
+        if status != errSecSuccess || accessible != expected {
+            print("keychain accessible \(accessible) status \(status)")
+        }
+        #expect(status == errSecSuccess)
+        #expect(accessible == expected)
+        return
+    }
+
+    let wanted = protectionStatus(account: account, accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
+    let unlocked = protectionStatus(account: account, accessible: kSecAttrAccessibleWhenUnlocked)
+    if wanted != errSecSuccess || unlocked != errSecItemNotFound {
+        let keys = attributes?.keys.sorted() ?? []
+        print("keychain attribute missing status \(status) keys \(keys) wanted \(wanted) unlocked \(unlocked)")
+    }
+    #expect(wanted == errSecSuccess)
+    #expect(unlocked == errSecItemNotFound)
+}
+
+private func attributeQuery(account: String) -> [String: Any] {
+    [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: "ryjm.aero.code",
         kSecAttrAccount as String: account,
         kSecReturnAttributes as String: true,
         kSecMatchLimit as String: kSecMatchLimitOne,
     ]
-    var item: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &item)
-    #expect(status == errSecSuccess)
-    let attributes = try #require(item as? [String: Any])
-    let accessible = try #require(attributes[kSecAttrAccessible as String] as? String)
-    #expect(accessible == (kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String))
+}
+
+private func protectionStatus(account: String, accessible: CFString) -> OSStatus {
+    let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "ryjm.aero.code",
+        kSecAttrAccount as String: account,
+        kSecAttrAccessible as String: accessible,
+        kSecMatchLimit as String: kSecMatchLimitOne,
+    ]
+    return SecItemCopyMatching(query as CFDictionary, nil)
 }
 
 @Test func accessCodeDumpOmitsTheText() throws {

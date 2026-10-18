@@ -112,9 +112,9 @@ This getter exists because the web view's store is not the jar AeroKit refuses. 
 
 The app is an Xcode target under `App/`. `Package.swift` stays the AeroKit library. The checked-in project uses synchronized root groups for `App/Aero`, `App/AeroTests`, and `App/AeroUITests`, so a new Swift file does not edit the project. The shared scheme is `Aero`. It runs `AeroTests` and `AeroUITests`. It does not run `AeroKitTests`.
 
-The bundle id is `ryjm.aero`. The deployment target is iOS 17.0. The language mode is Swift 6. Signing is manual, the identity is empty, and code signing is not required. There is no team and no App Store setup. `Info.plist` sets an empty launch screen and `NSAllowsArbitraryLoads`, because the user can type an `http` ship URL.
+The bundle id is `ryjm.aero`. The deployment target is iOS 17.0. The language mode is Swift 6. Signing is manual. There is no team and no App Store setup. Device builds stay unsigned. Simulator builds use an ad-hoc signature, so the process has an application identifier and the Keychain accepts the code. `Info.plist` sets an empty launch screen and `NSAllowsArbitraryLoads`, because the user can type an `http` ship URL.
 
-The Keychain service is `ryjm.aero.code`. The account is the canonical ship URL. The item is available after first unlock, this device only. `write` updates an existing item or adds one. It does not delete first.
+The Keychain service is `ryjm.aero.code`. The account is the canonical ship URL. The item is `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, so it is readable while the device is unlocked and it stays on this device. `write` updates an existing item or adds one. It does not delete first.
 
 The `ios` job sits beside the existing `linux` and `macos` jobs. Those two jobs stay `swift build` and `swift test` on Swift 6.2.1. The new job runs on `macos-26`, selects `/Applications/Xcode_26.6.app`, and runs `xcodebuild test` for the `Aero` scheme. `xcodebuild -showdestinations` on that image lists only the simulator placeholder. The image ships the iOS 26.5 runtime, including iPhone 17, and the job takes that device id from `xcrun simctl list devices available`. The UI test launches the app and checks that the ship URL field and the code field exist. It does not type a code.
 
@@ -146,7 +146,7 @@ The `ios` job sits beside the existing `linux` and `macos` jobs. Those two jobs 
 
 Two sketches were compared. Both picked the synchronized Xcode project and a name-and-value cookie read. The base is `ShipShell` with `transition` returning only the next phase.
 
-The other sketch contributed four pieces. `Charge.pageURL(on:)` shares the URL join with `makeRequest`, so the app does not keep a second copy of the glob-base rule. `WebSeed` is constructable only after `setCookie` returns, on a non-persistent store. `ChargeList` sits inside `ready`, so a failed list is not an empty list and not a signed-out ship. The `ios` job pins `macos-26` and Xcode 26.6, with signing turned off for the simulator.
+The other sketch contributed four pieces. `Charge.pageURL(on:)` shares the URL join with `makeRequest`, so the app does not keep a second copy of the glob-base rule. `WebSeed` is constructable only after `setCookie` returns, on a non-persistent store. `ChargeList` sits inside `ready`, so a failed list is not an empty list and not a signed-out ship. The `ios` job pins `macos-26` and Xcode 26.6. The simulator build is ad-hoc signed.
 
 The effect list, the per-attempt actor, and a login attempt token were not taken. One in-flight login and a `disconnect` that waits until that login finishes make a login token unnecessary. An open still has its own token, because two opens share one session. A custom image loader was not taken. `AsyncImage` does not write the web view's cookie store.
 
