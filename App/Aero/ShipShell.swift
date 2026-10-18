@@ -26,21 +26,77 @@ enum Opened {
     case web(WebSeed)
 }
 
+protocol ShipSession: AnyObject, Sendable {
+    func login(code: String) async throws
+    var ship: Ship? { get async }
+    func charges() async throws -> [Charge]
+    func nativeManifest(for charge: Charge) async throws -> NativeManifest?
+    func urbauth() async -> Urbauth?
+}
+
+private final class LiveShip: ShipSession, Sendable {
+    private let session: AeroSession
+
+    init(_ session: AeroSession) {
+        self.session = session
+    }
+
+    func login(code: String) async throws {
+        try await session.login(code: code)
+    }
+
+    var ship: Ship? {
+        get async { await session.ship }
+    }
+
+    func charges() async throws -> [Charge] {
+        try await session.charges()
+    }
+
+    func nativeManifest(for charge: Charge) async throws -> NativeManifest? {
+        try await session.nativeManifest(for: charge)
+    }
+
+    func urbauth() async -> Urbauth? {
+        await session.urbauth()
+    }
+}
+
+protocol CodeStoring: Sendable {
+    func read(account: String) -> String?
+    func write(account: String, code: String) throws
+    func delete(account: String) throws
+}
+
+protocol AddressStoring: Sendable {
+    func load() -> ShipAddress?
+    func save(_ address: ShipAddress)
+    func delete()
+}
+
 @MainActor
 @Observable
 final class ShipShell {
     private(set) var connection = Connection.signedOut
     private(set) var opened: Opened?
     private let registry: NativeRegistry
-    private let codes: KeychainCodeStore
-    private let addresses: DefaultsAddressStore
-    private var session: AeroSession?
+    private let codes: any CodeStoring
+    private let addresses: any AddressStoring
+    private let makeSession: @Sendable (URL) -> any ShipSession
+    private var session: (any ShipSession)?
     private var sessionAddress: ShipAddress?
+    private var openToken: UUID?
 
-    init(registry: NativeRegistry, codes: KeychainCodeStore, addresses: DefaultsAddressStore) {
+    init(
+        registry: NativeRegistry,
+        codes: any CodeStoring,
+        addresses: any AddressStoring,
+        makeSession: @escaping @Sendable (URL) -> any ShipSession = { LiveShip(AeroSession(shipURL: $0)) }
+    ) {
         self.registry = registry
         self.codes = codes
         self.addresses = addresses
+        self.makeSession = makeSession
     }
 
     func connect(urlText: String, codeText: String) async {
@@ -62,9 +118,11 @@ final class ShipShell {
     }
 
     func open(_ charge: Charge) async {
-        guard case let .ready(address, _, _) = connection, let session else { return }
+        guard case .ready = connection, let session else { return }
+        let token = UUID()
+        openToken = token
         let fetched: NativeManifest?? = try? await session.nativeManifest(for: charge)
-        guard self.session === session, case .ready = connection else { return }
+        guard openToken == token, self.session === session, case let .ready(address, _, _) = connection else { return }
         let manifest: NativeManifest? = fetched ?? nil
         let module = registry.resolve(charge: charge, manifest: manifest)
         switch Destination.choose(charge: charge, module: module, ship: address.url) {
@@ -72,9 +130,9 @@ final class ShipShell {
             opened = .native(screen)
         case let .web(page):
             guard let auth = await session.urbauth() else { return }
-            guard self.session === session, case .ready = connection else { return }
+            guard openToken == token, self.session === session, case .ready = connection else { return }
             guard let seed = await WebSeed.make(url: page, auth: auth) else { return }
-            guard self.session === session, case .ready = connection else { return }
+            guard openToken == token, self.session === session, case .ready = connection else { return }
             opened = .web(seed)
         case nil:
             return
@@ -85,20 +143,30 @@ final class ShipShell {
         let next = transition(connection, .disconnect)
         guard next != connection else { return }
         let current = address(in: connection)
-        if let current {
-            codes.delete(account: current.url.absoluteString)
-        }
-        if let stored = addresses.load(), stored != current {
-            codes.delete(account: stored.url.absoluteString)
-        }
-        addresses.delete()
+        openToken = nil
+        opened = nil
         session = nil
         sessionAddress = nil
-        opened = nil
-        connection = next
+        do {
+            if let current {
+                try codes.delete(account: current.url.absoluteString)
+            }
+            if let stored = addresses.load(), stored != current {
+                try codes.delete(account: stored.url.absoluteString)
+            }
+            addresses.delete()
+            connection = next
+        } catch {
+            if let current {
+                connection = .failed(current, .storage)
+            } else {
+                connection = next
+            }
+        }
     }
 
     func closeOpened() {
+        openToken = nil
         opened = nil
     }
 
@@ -119,14 +187,19 @@ final class ShipShell {
         } catch {
             let failure = Self.failure(for: error)
             if restoring, failure == .rejected {
-                codes.delete(account: address.url.absoluteString)
-                addresses.delete()
+                do {
+                    try codes.delete(account: address.url.absoluteString)
+                    addresses.delete()
+                } catch {
+                    connection = .failed(address, .storage)
+                    return
+                }
             }
             connection = transition(connection, .rejected(failure))
         }
     }
 
-    private func loadCharges(_ session: AeroSession) async {
+    private func loadCharges(_ session: any ShipSession) async {
         do {
             let rows = try await session.charges()
             guard self.session === session else { return }
@@ -140,17 +213,17 @@ final class ShipShell {
     private func remember(address: ShipAddress, code: AccessCode) throws {
         let previous = addresses.load()
         try codes.write(account: address.url.absoluteString, code: code.text)
-        addresses.save(address)
         if let previous, previous != address {
-            codes.delete(account: previous.url.absoluteString)
+            try codes.delete(account: previous.url.absoluteString)
         }
+        addresses.save(address)
     }
 
-    private func session(for address: ShipAddress) -> AeroSession {
+    private func session(for address: ShipAddress) -> any ShipSession {
         if let session, sessionAddress == address {
             return session
         }
-        let created = AeroSession(shipURL: address.url)
+        let created = makeSession(address.url)
         session = created
         sessionAddress = address
         return created
@@ -166,13 +239,11 @@ final class ShipShell {
     }
 
     private static func failure(for error: Error) -> ConnectionFailure {
-        guard let aero = error as? AeroError else { return .unreachable }
-        switch aero {
-        case .loginRejected, .invalidShip:
-            return .rejected
-        default:
+        if error is KeychainCodeError { return .storage }
+        guard let aero = error as? AeroError, aero.isCredentialRejection else {
             return .unreachable
         }
+        return .rejected
     }
 }
 
@@ -180,7 +251,7 @@ struct KeychainCodeError: Error, Equatable {
     var status: OSStatus
 }
 
-struct KeychainCodeStore: Sendable {
+struct KeychainCodeStore: CodeStoring {
     private static let service = "ryjm.aero.code"
 
     func read(account: String) -> String? {
@@ -198,7 +269,7 @@ struct KeychainCodeStore: Sendable {
         let query = baseQuery(account: account)
         let attributes = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
         ] as CFDictionary
         let updated = SecItemUpdate(query as CFDictionary, attributes)
         if updated == errSecSuccess { return }
@@ -207,15 +278,18 @@ struct KeychainCodeStore: Sendable {
         }
         var add = query
         add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         let added = SecItemAdd(add as CFDictionary, nil)
         guard added == errSecSuccess else {
             throw KeychainCodeError(status: added)
         }
     }
 
-    func delete(account: String) {
-        SecItemDelete(baseQuery(account: account) as CFDictionary)
+    func delete(account: String) throws {
+        let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainCodeError(status: status)
+        }
     }
 
     private func baseQuery(account: String) -> [String: Any] {
@@ -227,7 +301,7 @@ struct KeychainCodeStore: Sendable {
     }
 }
 
-struct DefaultsAddressStore: Sendable {
+struct DefaultsAddressStore: AddressStoring {
     private let key = "ryjm.aero.ship"
 
     func load() -> ShipAddress? {

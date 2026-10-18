@@ -1,5 +1,6 @@
 import XCTest
 
+@MainActor
 final class AeroUITests: XCTestCase {
     func testConnectFieldsExist() {
         let app = XCUIApplication()

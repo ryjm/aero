@@ -95,4 +95,54 @@ jobs:
           PY
           )"
           echo "Using destination $destination"
-          xcodebuild test -project App/Aero.xcodeproj -scheme Aero -destination "$destination"
+          result="${RUNNER_TEMP:-/tmp}/Aero.xcresult"
+          rm -rf "$result"
+          xcodebuild test -project App/Aero.xcodeproj -scheme Aero -destination "$destination" -resultBundlePath "$result"
+          python3 - "$result" << 'PY'
+          import json
+          import subprocess
+          import sys
+
+          bundle = sys.argv[1]
+          listed = subprocess.run(
+              ["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", bundle, "--format", "json"],
+              text=True,
+              capture_output=True,
+          )
+          if listed.returncode != 0:
+              sys.stderr.write(listed.stderr)
+              sys.exit(listed.returncode or 1)
+          try:
+              payload = json.loads(listed.stdout)
+          except json.JSONDecodeError:
+              sys.stderr.write(listed.stdout)
+              sys.exit("xcresulttool did not return JSON")
+
+          counts = {"AeroTests": 0, "AeroUITests": 0}
+
+          def walk(node, target):
+              if isinstance(node, dict):
+                  name = node.get("targetName") or target
+                  identifier = str(node.get("identifier") or node.get("name") or "")
+                  if name not in counts:
+                      for candidate in counts:
+                          if identifier.startswith(candidate + "/") or identifier.startswith(candidate + "."):
+                              name = candidate
+                              break
+                  result = str(node.get("result") or node.get("testStatus") or "")
+                  if result.lower() in {"passed", "failed", "skipped", "success", "failure", "expected failure"} and identifier:
+                      if name in counts:
+                          counts[name] += 1
+                  for value in node.values():
+                      walk(value, name if name in counts else target)
+              elif isinstance(node, list):
+                  for value in node:
+                      walk(value, target)
+
+          walk(payload, None)
+          print(f"Executed AeroTests={counts['AeroTests']} AeroUITests={counts['AeroUITests']}")
+          missing = [name for name, count in counts.items() if count == 0]
+          if missing:
+              sys.stderr.write(listed.stdout)
+              sys.exit(f"No tests executed for {', '.join(missing)}")
+          PY

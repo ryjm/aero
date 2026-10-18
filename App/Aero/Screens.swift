@@ -76,6 +76,8 @@ private struct ConnectForm: View {
             return "That code was rejected."
         case .unreachable:
             return "The ship could not be reached."
+        case .storage:
+            return "The saved code could not be removed."
         }
     }
 }

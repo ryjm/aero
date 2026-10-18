@@ -28,7 +28,7 @@ struct ShipAddress: Equatable, Sendable {
     }
 }
 
-struct AccessCode: Equatable, Sendable, CustomStringConvertible {
+struct AccessCode: Equatable, Sendable, CustomStringConvertible, CustomReflectable {
     let text: String
 
     init?(_ raw: String) {
@@ -38,6 +38,10 @@ struct AccessCode: Equatable, Sendable, CustomStringConvertible {
 
     var description: String {
         "AccessCode(redacted)"
+    }
+
+    var customMirror: Mirror {
+        Mirror(self, children: [], displayStyle: .struct)
     }
 }
 
@@ -57,6 +61,7 @@ enum ChargeList: Equatable, Sendable {
 enum ConnectionFailure: Equatable, Sendable {
     case rejected
     case unreachable
+    case storage
 }
 
 enum ConnectionEvent: Equatable, Sendable {

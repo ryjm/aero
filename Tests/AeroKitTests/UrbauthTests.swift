@@ -24,4 +24,10 @@ import Testing
     let rendered = String(describing: auth)
     #expect(rendered == "Urbauth(urbauth-~sampel-palnet)")
     #expect(!rendered.contains("0vsession.1"))
+    #expect(!String(reflecting: auth).contains("0vsession.1"))
+    var dumped = ""
+    dump(auth, to: &dumped)
+    #expect(!dumped.contains("0vsession.1"))
+    let mirrored = Mirror(reflecting: auth).children.map { String(describing: $0.value) }
+    #expect(mirrored.allSatisfy { !$0.contains("0vsession.1") })
 }

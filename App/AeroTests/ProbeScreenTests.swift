@@ -16,6 +16,7 @@ import UIKit
     #expect(hasIdentifier("native-example", in: controller.view))
 }
 
+@MainActor
 private func hasIdentifier(_ identifier: String, in view: UIView) -> Bool {
     if view.accessibilityIdentifier == identifier { return true }
     for subview in view.subviews where hasIdentifier(identifier, in: subview) {

@@ -17,4 +17,9 @@ public enum AeroError: Error, Equatable, Sendable {
     case channelReset
     case outcomeUnknown
     case closed
+
+    public var isCredentialRejection: Bool {
+        guard case let .loginRejected(status) = self else { return false }
+        return status == 400 || status == 401 || status == 403
+    }
 }

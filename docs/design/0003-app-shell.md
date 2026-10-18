@@ -55,7 +55,7 @@ The shipping registry is empty. `AeroTests` registers `ProbeScreen` and calls th
 - `ready(ShipAddress, Ship, ChargeList)` means login succeeded.
 - `failed(ShipAddress, ConnectionFailure)` means the form is back, with fixed copy for the failure.
 
-`ChargeList` is `loading`, `loaded([Charge])`, or `failed`. It lives inside `ready` because a list failure is not a signed-out ship. `ConnectionFailure` is `rejected` or `unreachable`. It stores no string. `AeroError.invalidShip` carries the raw `Set-Cookie`, and that string must not reach the UI or a log.
+`ChargeList` is `loading`, `loaded([Charge])`, or `failed`. It lives inside `ready` because a list failure is not a signed-out ship. `ConnectionFailure` is `rejected`, `unreachable`, or `storage`. It stores no string. `AeroError.invalidShip` carries the raw `Set-Cookie`, and that string must not reach the UI or a log.
 
 `transition(_:_:)` is a pure function. It returns the next `Connection` and no effect list. An effect list would restate `login` and `charges()` as cases the shell immediately turns back into those calls.
 
@@ -69,17 +69,17 @@ The shipping registry is empty. `AeroTests` registers `ProbeScreen` and calls th
 
 `ShipShell` is a `@MainActor` `@Observable` class. It owns the one `AeroSession`, the `Connection`, the optional `Opened`, the registry, the Keychain, and the address store. Views read `connection` and `opened` and call `connect`, `restore`, `open`, and `disconnect`.
 
-`connect` parses a `ShipAddress` first. A string that is not `http` or `https`, that has no host, or that has userinfo does not change the phase and does not touch the Keychain. The +code must not travel in the URL. When `transition` returns the same value, `connect` returns before `login`. Otherwise it stores `connecting` and logs in. The address and the code are written only after `AeroSession.login` succeeds. A rejected code is not stored. `loginRejected` and `invalidShip` become `rejected`. Every other error becomes `unreachable`. The `AeroError` value is dropped.
+`connect` parses a `ShipAddress` first. A string that is not `http` or `https`, that has no host, or that has userinfo does not change the phase and does not touch the Keychain. The +code must not travel in the URL. When `transition` returns the same value, `connect` returns before `login`. Otherwise it stores `connecting` and logs in. The address and the code are written only after `AeroSession.login` succeeds. A rejected code is not stored. `loginRejected` is a credential rejection only for status 400, 401, or 403, and that becomes `rejected`. A 429, a 5xx, and `invalidShip` become `unreachable`. Every other error becomes `unreachable`. A Keychain error becomes `storage`. The `AeroError` value is dropped.
 
-`restore` reads the address and the code. If either is missing it stays `signedOut`. On `rejected` during restore, it deletes the stored address and code so the next launch shows the form. On `unreachable` it keeps both, so the next launch retries.
+`restore` reads the address and the code. If either is missing it stays `signedOut`. On `rejected` during restore, it deletes the stored address and code so the next launch shows the form. If that Keychain delete fails, the address and code stay and the form shows `storage`. On `unreachable` it keeps both, so the next launch retries.
 
 The session is created when a login starts and replaced when the address changes. The same address reuses the actor. A failed `login` leaves any previous cookie in place inside AeroKit, and this shell does not call `login` again while `ready`. Disconnect drops the actor.
 
-Opening a charge is not a connection state. `Opened` is `native(any NativeScreen)` or `web(WebSeed)`. `Destination.choose` is pure. No page URL returns nil, even when a module resolved. A `NativeScreen` returns `.native`. Any other result with a page returns `.web` only after the shell has built a `WebSeed`. The list view renders `opened`. It does not resolve again.
+Opening a charge is not a connection state. `Opened` is `native(any NativeScreen)` or `web(WebSeed)`. Each `open` takes a token and replaces the previous one. `closeOpened` and `disconnect` clear it. After every await, `open` returns without writing `opened` when the token no longer matches. `Destination.choose` is pure. No page URL returns nil, even when a module resolved. A `NativeScreen` returns `.native`. Any other result with a page returns `.web` only after the shell has built a `WebSeed`. The list view renders `opened`. It does not resolve again.
 
 `NativeScreen` refines `NativeModule` with `makeView() -> AnyView`. The cast is the view lookup. There is no second id-to-view map. `NativeModule` stays free of SwiftUI.
 
-`ShipAddress` is the canonical ship URL. The host is lowercased. The path, query, and fragment are removed. A default port is removed. The Keychain account and the saved string are that URL. `AccessCode` is the +code. Its description is `AccessCode(redacted)`. The raw string stays in the file that writes the Keychain.
+`ShipAddress` is the canonical ship URL. The host is lowercased. The path, query, and fragment are removed. A default port is removed. The Keychain account and the saved string are that URL. `AccessCode` is the +code. Its description is `AccessCode(redacted)`. Its mirror has no children, so `dump` does not print the code. The raw string stays in the file that writes the Keychain. The Keychain item is `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`.
 
 Image and color are display only. A color string is a swatch when a leading `0x` and the dots come off and six hex digits remain, as in `0xd9.7706`. Anything else draws no swatch. An image is shown when it is an absolute `http` or `https` URL, or a relative path joined to the ship, and the path does not end in `.svg`. `AsyncImage` does not send the session cookie. An icon that requires auth can fail. The title still shows. A relative icon request uses the shared `URLSession`, which is not AeroKit's session and not the web view's store, so a guest cookie there does not replace the login.
 
@@ -100,7 +100,7 @@ The join is one internal function. `pageURL(on:)` and `EyreTransport.makeRequest
 
 ## Cookie
 
-`Urbauth` is the cookie name and the cookie value. `AeroSession.urbauth()` returns it when the phase is `ready`, and nil otherwise. The name is `urbauth-~ship`. `description` prints the name only. The value is not logged. `AeroError.invalidShip` is unchanged.
+`Urbauth` is the cookie name and the cookie value. `AeroSession.urbauth()` returns it when the phase is `ready`, and nil otherwise. The name is `urbauth-~ship`. The initializer is internal. `description` prints the name only. `customMirror` exposes the name and not the value, so `dump` does not print the cookie. `AeroError.invalidShip` is unchanged.
 
 `SessionCookie` stays internal. `urbauth()` splits the stored `name=value` header on the first `=`. It does not parse `Set-Cookie` again.
 
@@ -148,18 +148,18 @@ Two sketches were compared. Both picked the synchronized Xcode project and a nam
 
 The other sketch contributed four pieces. `Charge.pageURL(on:)` shares the URL join with `makeRequest`, so the app does not keep a second copy of the glob-base rule. `WebSeed` is constructable only after `setCookie` returns, on a non-persistent store. `ChargeList` sits inside `ready`, so a failed list is not an empty list and not a signed-out ship. The `ios` job pins `macos-26` and Xcode 26.6, with signing turned off for the simulator.
 
-The effect list, the per-attempt actor, and the attempt token were not taken. One in-flight login and a `disconnect` that waits until that login finishes make the token unnecessary. A custom image loader was not taken. `AsyncImage` does not write the web view's cookie store.
+The effect list, the per-attempt actor, and a login attempt token were not taken. One in-flight login and a `disconnect` that waits until that login finishes make a login token unnecessary. An open still has its own token, because two opens share one session. A custom image loader was not taken. `AsyncImage` does not write the web view's cookie store.
 
 The cookie-store protocol and the scheme-handler proxy were rejected in both sketches.
 
 ## Tradeoffs accepted
 
 - We accept a checked-in project file, in exchange for a CI job that does not install a generator. Synchronized groups keep new Swift files out of that project file.
-- We accept a public cookie name and value, in exchange for AeroKit never importing WebKit. Description redaction is the guard against a stray print. Callers must still not print `value` or the `HTTPCookie`, because the cookie's own description includes the value.
+- We accept a public cookie name and value, in exchange for AeroKit never importing WebKit. Description and mirror redaction are the guard against a stray print or `dump`. Callers must still not print `value` or the `HTTPCookie`, because the cookie's own description includes the value.
 - We accept that app unit tests run on the iOS job and not on Linux, in exchange for keeping SwiftUI and WebKit out of AeroKit. `pageURL(on:)` and `urbauth()` run in `AeroKitTests` on Linux.
 - We accept that the app job compiles AeroKit with Xcode 26.6's Swift while the package jobs pin Swift 6.2.1, in exchange for the simulator, the Keychain, and `WKWebView`.
 - We accept `NSAllowsArbitraryLoads`, in exchange for a ship URL the user typed as `http`.
-- We accept no second ship and no settings screen, in exchange for one `disconnect` on the ready list. Disconnect deletes the stored URL and code and returns to `signedOut`.
+- We accept no second ship and no settings screen, in exchange for one `disconnect` on the ready list. Disconnect deletes the stored URL and code and returns to `signedOut`. If the Keychain delete fails, the address and code stay and the form shows `storage`.
 - We accept that a tap during `connecting` ignores a corrected code, in exchange for one in-flight login. The user submits again from `failed`.
 - We accept that a web view already on screen is not reseeded after AeroKit's silent re-login, in exchange for seeding at each open. The next open reads `urbauth()` again.
 - We accept that SVG icons and auth-only icons may not appear, in exchange for not adding an image parser or a second HTTP client.

@@ -8,17 +8,21 @@ public struct Subscription: Sendable {
     fileprivate let token: UUID
 }
 
-public struct Urbauth: Equatable, Sendable, CustomStringConvertible {
+public struct Urbauth: Equatable, Sendable, CustomStringConvertible, CustomReflectable {
     public let name: String
     public let value: String
 
-    public init(name: String, value: String) {
+    init(name: String, value: String) {
         self.name = name
         self.value = value
     }
 
     public var description: String {
         "Urbauth(\(name))"
+    }
+
+    public var customMirror: Mirror {
+        Mirror(self, children: ["name": name], displayStyle: .struct)
     }
 }
 
@@ -275,7 +279,11 @@ public actor AeroSession {
             contentType: "application/x-www-form-urlencoded"
         )
         guard (200..<300).contains(response.status) else {
-            throw AeroError.loginRejected(status: response.status)
+            let rejected = AeroError.loginRejected(status: response.status)
+            if rejected.isCredentialRejection {
+                throw rejected
+            }
+            throw AeroError.http(status: response.status, body: Self.snippet(response.body))
         }
         guard let header = response.header("set-cookie"), let cookie = SessionCookie(setCookie: header) else {
             throw AeroError.invalidShip(response.header("set-cookie") ?? "")
