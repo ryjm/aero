@@ -69,6 +69,8 @@ A poke whose PUT was rejected with 401 or 403 is sent once more after that login
 
 If re-login fails while a poke PUT is still in flight, the poke reports `outcomeUnknown`: the later PUT response cannot establish a safe replay. A PUT already rejected with 401 or 403 instead reports the recovery failure, because that attempt did not execute. Close still reports `closed`.
 
+For a non-auth channel reset (404, 500, or idle recovery), an in-flight PUT and an accepted poke awaiting its ack both fail with `outcomeUnknown`; neither is replayed. A late successful PUT cannot retroactively change that result. A definitively auth-rejected attempt fails with `channelReset` on this reset path; the separate one-time auth-retry policy is unchanged. An unsent operation has no retired-channel attempt and can send once on the live incarnation. Completed operations retain their result or definite error. Channel cleanup still waits for in-flight PUTs before DELETE.
+
 The new incarnation sends one PUT so the ship creates the channel, then opens the event stream, then sends the remaining resubscribes. An ack for the first subscription is not stuck behind a later slow PUT. A GET before that first PUT would be a 404, and that 404 would look like a reap.
 
 One recovery task owns its queued failures and clears its ownership before completing. A failure arriving after completion starts another recovery instead of joining already-finished work.

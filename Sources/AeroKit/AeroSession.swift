@@ -534,12 +534,12 @@ public actor AeroSession {
             do {
                 try await put(channel, [action])
                 guard let poke = pokes[token], !poke.finished else { return }
+                poke.attempt = .accepted
                 if channel.retired || poke.bound?.0 !== channel {
                     // The ship accepted this attempt. Sending it again would run it twice.
-                    failPoke(poke, AeroError.outcomeUnknown)
+                    failPokeOnChannelReset(poke)
                     return
                 }
-                poke.attempt = .accepted
                 channel.creation = .confirmed
                 startStream(channel)
                 return
@@ -548,7 +548,7 @@ public actor AeroSession {
                 poke.attempt = .rejectedAuth
                 if channel.retired {
                     if poke.triedAuth {
-                        failPoke(poke, AeroError.channelReset)
+                        failPokeOnChannelReset(poke)
                         return
                     }
                     poke.triedAuth = true
@@ -565,7 +565,7 @@ public actor AeroSession {
             } catch {
                 guard let poke = pokes[token], !poke.finished else { return }
                 if channel.retired {
-                    failPoke(poke, AeroError.channelReset)
+                    failPokeOnChannelReset(poke)
                     return
                 }
                 failPoke(poke, error)
@@ -649,6 +649,17 @@ public actor AeroSession {
         failWatch(watch, CancellationError())
         if settled, let (channel, id) = bound {
             try? await sendUnsubscribe(channel, subscription: id)
+        }
+    }
+
+    private func failPokeOnChannelReset(_ poke: PokeOp) {
+        switch poke.attempt {
+        case .unsent:
+            return
+        case .inFlight, .accepted:
+            failPoke(poke, AeroError.outcomeUnknown)
+        case .rejectedAuth:
+            failPoke(poke, AeroError.channelReset)
         }
     }
 
@@ -1122,15 +1133,11 @@ public actor AeroSession {
             live = nil
             if auth != nil {
                 for poke in Array(pokes.values) where !poke.finished && poke.attempt == .accepted && poke.bound?.0 === old {
-                    failPoke(poke, AeroError.outcomeUnknown)
+                    failPokeOnChannelReset(poke)
                 }
             } else {
                 for poke in Array(pokes.values) where !poke.finished && poke.bound?.0 === old {
-                    if poke.attempt == .accepted {
-                        failPoke(poke, AeroError.outcomeUnknown)
-                    } else if poke.attempt != .rejectedAuth {
-                        failPoke(poke, AeroError.channelReset)
-                    }
+                    failPokeOnChannelReset(poke)
                 }
             }
             scheduleDelete(old)
