@@ -361,6 +361,7 @@ public actor AeroSession {
         contentType: String?,
         redirects: Bool = true
     ) async throws -> HTTPResult {
+        try admit()
         guard case let .ready(auth) = phase else {
             throw AeroError.notAuthenticated
         }
@@ -375,6 +376,7 @@ public actor AeroSession {
     }
 
     private func withReauth<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
+        try admit()
         guard case let .ready(auth) = phase else { throw AeroError.notAuthenticated }
         let sent = auth.cookie
         do {

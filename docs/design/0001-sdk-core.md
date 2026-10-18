@@ -73,6 +73,8 @@ Cancel and a watch timeout both unsubscribe on the ship. If the subscribe PUT ha
 
 An event id at or below the last applied id is dropped. An ack for an older id is not sent. `close` on a closed session does nothing. A failed `login` leaves the previous cookie in place. A login that finishes after `close` sees `closed` and does not become the session.
 
+Requests admitted during or after close throw `closed`, including scry and thread. A signed-out session still throws `notAuthenticated`.
+
 The HTTP stack is created with no cookie storage. Only `login` reads `Set-Cookie`. Every other request copies the stored cookie into the `Cookie` header, and a missing cookie throws before the request is sent. Cleanup requests use a short resource timeout so a slow body cannot hold `close` open for days.
 
 ## Synthesis decision
