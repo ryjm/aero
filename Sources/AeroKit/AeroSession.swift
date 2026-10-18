@@ -455,6 +455,7 @@ public actor AeroSession {
         do {
             try admit()
             try await performLogin(code: flight.auth.code, refreshing: flight.auth)
+            finishRefresh(flight, result: .success(()))
         } catch {
             finishRefresh(flight, result: .failure(error))
         }
