@@ -195,7 +195,7 @@ final class SSEConnection: @unchecked Sendable {
         let (stream, continuation) = AsyncStream<SSESignal>.makeStream()
         signals = stream
         let finish = FinishBox()
-        let delegate = SSEDelegate(continuation: continuation, finish: finish)
+        let delegate = SSEDelegate(continuation: continuation, finish: finish, tracker: tracker)
         let config = session.configuration
         let owned = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         let task = owned.dataTask(with: request)
@@ -204,7 +204,6 @@ final class SSEConnection: @unchecked Sendable {
         finish.set { [owned, tracker] in
             tracker.closed()
             owned.finishTasksAndInvalidate()
-            tracker.didInvalidate()
         }
         tracker.opened()
         task.resume()
@@ -238,11 +237,17 @@ private final class FinishBox: @unchecked Sendable {
 private final class SSEDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     let continuation: AsyncStream<SSESignal>.Continuation
     let finish: FinishBox
+    let tracker: SSESessions
     private var sentStatus = false
 
-    init(continuation: AsyncStream<SSESignal>.Continuation, finish: FinishBox) {
+    init(continuation: AsyncStream<SSESignal>.Continuation, finish: FinishBox, tracker: SSESessions) {
         self.continuation = continuation
         self.finish = finish
+        self.tracker = tracker
+    }
+
+    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: (any Error)?) {
+        tracker.didInvalidate()
     }
 
     func urlSession(

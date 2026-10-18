@@ -142,3 +142,5 @@ A `URLSession` cookie jar was rejected. It would store the guest cookie under th
 ## Status
 
 The package follows this shape. `swift test` covers login, scry, threads, and the channel against a fake ship. The live test runs only when `AERO_SHIP_URL` and `AERO_SHIP_CODE` are set.
+
+The fake ship prunes acknowledged replay, targets facts by channel and subscription, and enforces authenticated channel ownership. DELETE silences SSE without closing it, including when deletion precedes stream registration. Socket shutdown and owner-close share a lock; registration and header gates expose protocol races deterministically.
