@@ -26,3 +26,53 @@ jobs:
           swift-version: "6.2.1"
       - run: swift build
       - run: swift test
+
+  ios:
+    name: iOS
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Test
+        run: |
+          set -euo pipefail
+          destination="$(python3 - << 'PY'
+          import re
+          import subprocess
+          import sys
+
+          show = subprocess.run(
+              ["xcodebuild", "-project", "App/Aero.xcodeproj", "-scheme", "Aero", "-showdestinations"],
+              text=True,
+              capture_output=True,
+          )
+          text = show.stdout + "\n" + show.stderr
+          rows = []
+          for line in text.splitlines():
+              if "platform:iOS Simulator" not in line:
+                  continue
+              name_match = re.search(r"name:([^,}]+)", line)
+              if not name_match:
+                  continue
+              name = name_match.group(1).strip()
+              if not name.startswith("iPhone"):
+                  continue
+              id_match = re.search(r"id:([^,}]+)", line)
+              ident = id_match.group(1).strip() if id_match else ""
+              rows.append((name, ident))
+          chosen = next((row for row in rows if row[0] == "iPhone 17"), None)
+          if chosen is None and rows:
+              chosen = rows[0]
+          if chosen is None:
+              print(text, file=sys.stderr)
+              sys.exit("No iPhone simulator destination")
+          name, ident = chosen
+          if ident:
+              print(f"platform=iOS Simulator,id={ident}")
+          else:
+              print(f"platform=iOS Simulator,name={name}")
+          PY
+          )"
+          echo "Using destination $destination"
+          xcodebuild test -project App/Aero.xcodeproj -scheme Aero -destination "$destination"

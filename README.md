@@ -37,6 +37,10 @@ struct SeerModule: NativeModule {
 }
 ```
 
+## App
+
+`App/` is the iPhone shell. It stores the +code in the Keychain, lists charges, and opens a native screen or a web view. `docs/design/0003-app-shell.md` is the shape. The iOS job in CI builds it for the simulator.
+
 ## Tests
 
 Run the tests with Swift 6.
