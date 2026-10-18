@@ -90,6 +90,9 @@ public actor AeroSession {
     var closeWaiterCount: Int { closeAttempt?.waiters.count ?? 0 }
     var queuedAuthRecovery: Bool { queuedFailure?.auth != nil }
     private(set) var pendingSubscribeAttempts = 0
+    var deferredUnsubscribes: Int {
+        watches.values.reduce(0) { $0 + $1.unsubscribeWaiters.count }
+    }
     var acceptedPokeCount: Int {
         pokes.values.lazy.filter { !$0.finished && $0.attempt == .accepted }.count
     }
@@ -222,6 +225,11 @@ public actor AeroSession {
         guard let (channel, id) = watch.bound else {
             finishWatch(watch)
             return
+        }
+        if !watch.subscribeSettled && watch.awaiting {
+            await withCheckedContinuation { continuation in
+                watch.unsubscribeWaiters.append((channel, id, continuation))
+            }
         }
         watch.unsubscribeSent = (channel, id)
         do {
@@ -617,7 +625,10 @@ public actor AeroSession {
         watch.bound = (channel, id)
         watch.subscribeSettled = false
         pendingSubscribeAttempts += 1
-        defer { pendingSubscribeAttempts -= 1 }
+        defer {
+            settleSubscribePUT(watch, channel: channel, id: id)
+            pendingSubscribeAttempts -= 1
+        }
         do {
             try await put(channel, [subscribeAction(watch, id: id)])
             await finishSubscribeAttempt(watch, channel: channel, id: id)
@@ -628,6 +639,7 @@ public actor AeroSession {
         } catch {
             guard let current = watches[token], current.bound?.0 === channel, !current.finished else {
                 if !channel.retired, !channel.deleteStarted,
+                   !watch.hasPendingUnsubscribe(channel: channel, id: id),
                    !(watch.unsubscribeSent?.0 === channel && watch.unsubscribeSent?.1 == id) {
                     try? await sendUnsubscribe(channel, subscription: id)
                 }
@@ -653,8 +665,20 @@ public actor AeroSession {
             return
         }
         if !channel.retired, !channel.deleteStarted,
+           !watch.hasPendingUnsubscribe(channel: channel, id: id),
            !(watch.unsubscribeSent?.0 === channel && watch.unsubscribeSent?.1 == id) {
             try? await sendUnsubscribe(channel, subscription: id)
+        }
+    }
+
+    private func settleSubscribePUT(_ watch: Watch, channel: Incarnation, id: Int) {
+        if watch.bound?.0 === channel, watch.bound?.1 == id {
+            watch.subscribeSettled = true
+        }
+        watch.unsubscribeWaiters.removeAll { bound, wire, continuation in
+            guard bound === channel, wire == id else { return false }
+            continuation.resume()
+            return true
         }
     }
 
@@ -1258,7 +1282,10 @@ public actor AeroSession {
             watch.bound = (channel, id)
             watch.awaiting = true
             pendingSubscribeAttempts += 1
-            defer { pendingSubscribeAttempts -= 1 }
+            defer {
+                settleSubscribePUT(watch, channel: channel, id: id)
+                pendingSubscribeAttempts -= 1
+            }
             if timers[watch.token] == nil {
                 watch.deadline = ContinuousClock.now + ackTimeout
                 armTimer(watch.token, deadline: watch.deadline, poke: false)
@@ -1479,6 +1506,11 @@ private final class Watch: @unchecked Sendable {
     var subscribeSettled = false
     var bound: (Incarnation, Int)?
     var unsubscribeSent: (Incarnation, Int)?
+    var unsubscribeWaiters: [(Incarnation, Int, CheckedContinuation<Void, Never>)] = []
+
+    func hasPendingUnsubscribe(channel: Incarnation, id: Int) -> Bool {
+        unsubscribeWaiters.contains { $0.0 === channel && $0.1 == id }
+    }
 
     init(
         token: UUID,
