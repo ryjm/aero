@@ -44,6 +44,7 @@ final class FakeEyre: @unchecked Sendable {
     private var delayNextAcceptedChannelPut = false
     private var subscribeErrors = 0
     private var holdLogin = false
+    private var loginFailures: [Int] = []
     private var putsToHold = 0
     private var acceptPutsBeforeHold = 0
     private var heldPuts: [HeldExchange] = []
@@ -201,6 +202,12 @@ final class FakeEyre: @unchecked Sendable {
     func setHoldLogin(_ value: Bool) {
         lock.lock()
         holdLogin = value
+        lock.unlock()
+    }
+
+    func failNextLogin(_ status: Int) {
+        lock.lock()
+        loginFailures.append(status)
         lock.unlock()
     }
 
@@ -472,6 +479,10 @@ final class FakeEyre: @unchecked Sendable {
             serial += 1
             guard request.body == "password=\(code)" else {
                 return .http(FakeResponse(status: 400, headers: [], body: "no"))
+            }
+            if !loginFailures.isEmpty {
+                let status = loginFailures.removeFirst()
+                return .http(FakeResponse(status: status, headers: [], body: "no"))
             }
             token = "0vsession.\(serial)"
             validSessions.insert(token)

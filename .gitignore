@@ -2,6 +2,7 @@
 .build/
 .swiftpm/
 Package.resolved
-*.xcodeproj
+*.xcodeproj/**
+!App/Aero.xcodeproj/**
 xcuserdata/
 DerivedData/

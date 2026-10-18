@@ -2,7 +2,13 @@ name: CI
 
 on:
   push:
+    branches:
+      - main
   pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   linux:
@@ -26,3 +32,132 @@ jobs:
           swift-version: "6.2.1"
       - run: swift build
       - run: swift test
+
+  ios:
+    name: iOS
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Test
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun simctl list runtimes
+          # -showdestinations on this image lists only the simulator placeholder.
+          # The iOS 26.5 runtime and its iPhone 17 are installed. simctl has the id.
+          destination="$(python3 - << 'PY'
+          import json
+          import subprocess
+          import sys
+
+          listed = subprocess.run(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"],
+              text=True,
+              capture_output=True,
+          )
+          if listed.returncode != 0:
+              sys.stderr.write(listed.stderr)
+              sys.exit(listed.returncode)
+
+          def ios_version(runtime):
+              marker = "iOS-"
+              if marker not in runtime:
+                  return ()
+              parts = []
+              for piece in runtime.split(marker, 1)[1].split("-"):
+                  if not piece.isdigit():
+                      break
+                  parts.append(int(piece))
+              return tuple(parts)
+
+          devices = json.loads(listed.stdout).get("devices", {})
+          candidates = []
+          for runtime, rows in devices.items():
+              if "SimRuntime.iOS-" not in runtime:
+                  continue
+              version = ios_version(runtime)
+              for device in rows:
+                  if not device.get("isAvailable", True):
+                      continue
+                  name = device.get("name", "")
+                  if not name.startswith("iPhone"):
+                      continue
+                  candidates.append((name == "iPhone 17", version, name, device["udid"], runtime))
+          if not candidates:
+              runtimes = subprocess.run(
+                  ["xcrun", "simctl", "list", "runtimes"],
+                  text=True,
+                  capture_output=True,
+              )
+              sys.stderr.write(runtimes.stdout)
+              sys.stderr.write(listed.stdout)
+              sys.exit("No available iPhone simulator")
+          candidates.sort(key=lambda row: (row[0], row[1]), reverse=True)
+          exact, version, name, udid, runtime = candidates[0]
+          sys.stderr.write(f"simctl chose {name} {udid} on {runtime}\n")
+          print(f"platform=iOS Simulator,id={udid}")
+          PY
+          )"
+          echo "Using destination $destination"
+          result="${RUNNER_TEMP:-/tmp}/Aero.xcresult"
+          rm -rf "$result"
+          xcodebuild test -project App/Aero.xcodeproj -scheme Aero -destination "$destination" -resultBundlePath "$result"
+          python3 - "$result" << 'PY'
+          import json
+          import subprocess
+          import sys
+
+          bundle = sys.argv[1]
+          listed = subprocess.run(
+              ["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", bundle, "--format", "json"],
+              text=True,
+              capture_output=True,
+          )
+          if listed.returncode != 0:
+              sys.stderr.write(listed.stderr)
+              sys.exit(listed.returncode or 1)
+          try:
+              payload = json.loads(listed.stdout)
+          except json.JSONDecodeError:
+              sys.stderr.write(listed.stdout)
+              sys.exit("xcresulttool did not return JSON")
+
+          counts = {"AeroTests": 0, "AeroUITests": 0}
+          outcomes = {"passed", "failed", "skipped", "success", "failure", "expected failure"}
+
+          def bundle_for(node, target):
+              node_type = str(node.get("nodeType") or "")
+              node_name = str(node.get("name") or "")
+              if node_name in counts and "bundle" in node_type.lower():
+                  return node_name
+              if target in counts:
+                  return target
+              url = str(node.get("nodeIdentifierURL") or "")
+              ident = str(node.get("nodeIdentifier") or node.get("identifier") or "")
+              for candidate in counts:
+                  if f"/{candidate}/" in url or ident.startswith(candidate + "/") or ident.startswith(candidate + "."):
+                      return candidate
+              return target
+
+          def walk(node, target):
+              if isinstance(node, dict):
+                  bundle = bundle_for(node, target)
+                  node_type = str(node.get("nodeType") or "")
+                  result = str(node.get("result") or node.get("testStatus") or "")
+                  if node_type == "Test Case" and bundle in counts and result.lower() in outcomes:
+                      counts[bundle] += 1
+                  for value in node.values():
+                      walk(value, bundle if bundle in counts else target)
+              elif isinstance(node, list):
+                  for value in node:
+                      walk(value, target)
+
+          walk(payload, None)
+          print(f"Executed AeroTests={counts['AeroTests']} AeroUITests={counts['AeroUITests']}")
+          missing = [name for name, count in counts.items() if count == 0]
+          if missing:
+              sys.stderr.write(listed.stdout)
+              sys.exit(f"No tests executed for {', '.join(missing)}")
+          PY

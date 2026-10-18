@@ -1,3 +1,5 @@
+import Foundation
+
 func charges(in json: JSONValue) throws -> [Charge] {
     guard case let .object(outer) = json,
           let inner = outer["initial"],
@@ -51,11 +53,21 @@ public struct Charge: Equatable, Sendable {
     }
 
     var manifestPath: String? {
+        served?.manifest
+    }
+
+    public func pageURL(on ship: URL) -> URL? {
+        guard let page = served?.page else { return nil }
+        return shipRequestURL(ship, path: page)
+    }
+
+    private var served: (manifest: String, page: String)? {
         switch (href, chad) {
         case let (.glob(base), .glob):
-            return "/apps/\(base.value)/aero.json"
+            let root = "/apps/\(base.value)/"
+            return (root + "aero.json", root)
         case let (.site(path), .site):
-            return "/" + (path.knots + ["aero.json"]).joined(separator: "/")
+            return ("/" + (path.knots + ["aero.json"]).joined(separator: "/"), path.wire)
         default:
             return nil
         }

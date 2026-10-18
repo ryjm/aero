@@ -37,6 +37,51 @@ import Testing
     #expect(scries.allSatisfy { $0.headers["cookie"] == cookie })
 }
 
+@Test func serverErrorDuringLoginIsNotARejectedCode() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    fake.failNextLogin(502)
+    let session = AeroSession(shipURL: fake.url)
+    await #expect(throws: AeroError.http(status: 502, body: "no")) {
+        try await session.login(code: "lidlut-tabwed-pillex-ridrup")
+    }
+    #expect(await session.ship == nil)
+    #expect(AeroError.loginRejected(status: 502).isCredentialRejection == false)
+    #expect(AeroError.loginRejected(status: 429).isCredentialRejection == false)
+    #expect(AeroError.invalidShip("urbauth-~sampel-palnet=guest").isCredentialRejection == false)
+}
+
+@Test func rateLimitDuringLoginIsNotARejectedCode() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    fake.failNextLogin(429)
+    let session = AeroSession(shipURL: fake.url)
+    await #expect(throws: AeroError.http(status: 429, body: "no")) {
+        try await session.login(code: "lidlut-tabwed-pillex-ridrup")
+    }
+    #expect(await session.ship == nil)
+}
+
+@Test func unauthorizedAndForbiddenLoginRejectTheCode() async throws {
+    let unauthorized = FakeEyre()
+    defer { unauthorized.stop() }
+    unauthorized.failNextLogin(401)
+    let first = AeroSession(shipURL: unauthorized.url)
+    await #expect(throws: AeroError.loginRejected(status: 401)) {
+        try await first.login(code: "lidlut-tabwed-pillex-ridrup")
+    }
+    #expect(AeroError.loginRejected(status: 401).isCredentialRejection)
+
+    let forbidden = FakeEyre()
+    defer { forbidden.stop() }
+    forbidden.failNextLogin(403)
+    let second = AeroSession(shipURL: forbidden.url)
+    await #expect(throws: AeroError.loginRejected(status: 403)) {
+        try await second.login(code: "lidlut-tabwed-pillex-ridrup")
+    }
+    #expect(AeroError.loginRejected(status: 403).isCredentialRejection)
+}
+
 @Test func wrongCodeIsRejected() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }

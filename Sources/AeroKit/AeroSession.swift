@@ -8,6 +8,24 @@ public struct Subscription: Sendable {
     fileprivate let token: UUID
 }
 
+public struct Urbauth: Equatable, Sendable, CustomStringConvertible, CustomReflectable {
+    public let name: String
+    public let value: String
+
+    init(name: String, value: String) {
+        self.name = name
+        self.value = value
+    }
+
+    public var description: String {
+        "Urbauth(\(name))"
+    }
+
+    public var customMirror: Mirror {
+        Mirror(self, children: ["name": name], displayStyle: .struct)
+    }
+}
+
 public actor AeroSession {
     private let transport: EyreTransport
     private let ackTimeout: Duration
@@ -49,6 +67,14 @@ public actor AeroSession {
     public var ship: Ship? {
         if case let .ready(auth) = phase { return auth.ship }
         return nil
+    }
+
+    public func urbauth() -> Urbauth? {
+        guard case let .ready(auth) = phase else { return nil }
+        guard let split = auth.cookie.firstIndex(of: "=") else { return nil }
+        let name = String(auth.cookie[..<split])
+        let value = String(auth.cookie[auth.cookie.index(after: split)...])
+        return Urbauth(name: name, value: value)
     }
 
     func settled() async {
@@ -253,7 +279,11 @@ public actor AeroSession {
             contentType: "application/x-www-form-urlencoded"
         )
         guard (200..<300).contains(response.status) else {
-            throw AeroError.loginRejected(status: response.status)
+            let rejected = AeroError.loginRejected(status: response.status)
+            if rejected.isCredentialRejection {
+                throw rejected
+            }
+            throw AeroError.http(status: response.status, body: Self.snippet(response.body))
         }
         guard let header = response.header("set-cookie"), let cookie = SessionCookie(setCookie: header) else {
             throw AeroError.invalidShip(response.header("set-cookie") ?? "")
