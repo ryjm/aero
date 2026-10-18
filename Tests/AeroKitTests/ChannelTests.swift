@@ -114,7 +114,8 @@ import Testing
     fake.pushFact(.string("replacement ready"))
     #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("replacement ready"), mark: nil))
     fake.releaseHeldPuts(status: 403)
-    await #expect(throws: AeroError.channelReset) { try await poke.value }
+    await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
+    #expect(fake.pokeExecutions().isEmpty)
     try await waitFor { await session.isSettled }
     try await waitFor { await session.pendingCleanups == 0 }
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
@@ -551,7 +552,9 @@ import Testing
         fake.requests().contains { $0.path == "/~/channel/\(oldUID)" && $0.body.contains("\"delete\"") }
     }
     try await waitFor { !fake.channelLive(oldUID) }
-    await #expect(throws: AeroError.channelReset) { try await poke.value }
+    await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
+    #expect(fake.pokeExecutions() == ["late"])
+    #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 1)
     try await session.close()
 }
 
