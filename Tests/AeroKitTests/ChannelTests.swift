@@ -225,6 +225,7 @@ import Testing
     try await waitFor { fake.subscriptionIDs().isEmpty }
     let recoveries = await session.recoveries
     fake.reap()
+    fake.dropStreams()
     #expect(fake.liveChannelCount() == 0)
     try await waitFor { await session.recoveries > recoveries }
     fake.failNextChannelPuts([403])
@@ -889,6 +890,91 @@ import Testing
     try await closed.value
     #expect(await events.value == nil)
     await #expect(throws: AeroError.closed) { try await poke.value }
+}
+
+@Test func silentDeleteOpensANewChannelWithoutLoggingIn() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(
+        shipURL: fake.url,
+        ackTimeout: .seconds(2),
+        reconnectBaseMS: 30,
+        ackEvery: 100,
+        idleLimit: .milliseconds(150)
+    )
+    try await session.login(code: "lidlut-tabwed-pillex-ridrup")
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let uid = try #require(channelUID(fake.requests()))
+    fake.setHoldPokeAck(true)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("accepted"))
+    }
+    try await waitFor { fake.pokeExecutions() == ["accepted"] }
+    let recoveries = await session.recoveries
+    fake.reap()
+    #expect(fake.requests().filter { $0.method == "GET" && $0.path == "/~/channel/\(uid)" }.count == 1)
+    try await waitFor { await session.recoveries > recoveries }
+    #expect(fake.requests().filter { $0.method == "GET" && $0.path == "/~/channel/\(uid)" }.count == 1)
+    try await waitFor { subscribeCount(fake) >= 2 }
+    let revived = try #require(fake.requests().last { $0.body.contains("\"action\":\"subscribe\"") })
+    #expect(revived.path != "/~/channel/\(uid)")
+    await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
+    #expect(fake.requests().filter { $0.body.contains("\"json\":\"accepted\"") }.count == 1)
+    fake.pushFact(.string("later"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("later"), mark: nil))
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
+    #expect(fake.channelLive(uid) == false)
+}
+
+@Test func heartbeatsHoldTheChannelUntilTheyStop() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let idle = Duration.milliseconds(150)
+    let session = AeroSession(
+        shipURL: fake.url,
+        ackTimeout: .seconds(2),
+        reconnectBaseMS: 30,
+        ackEvery: 100,
+        idleLimit: idle
+    )
+    try await session.login(code: "lidlut-tabwed-pillex-ridrup")
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let uid = try #require(channelUID(fake.requests()))
+    let recoveries = await session.recoveries
+    let clock = ContinuousClock()
+    let start = clock.now
+    while clock.now - start < idle * 3 {
+        fake.writeHeartbeat()
+        try await Task.sleep(for: .milliseconds(40))
+    }
+    #expect(await session.recoveries == recoveries)
+    #expect(channelUID(fake.requests()) == uid)
+    try await waitFor { subscribeCount(fake) >= 2 }
+    let revived = try #require(fake.requests().last { $0.body.contains("\"action\":\"subscribe\"") })
+    #expect(revived.path != "/~/channel/\(uid)")
+    #expect(await session.recoveries > recoveries)
+    _ = subscription
+}
+
+@Test func closeDoesNotRecoverAfterTheIdleWindow() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let idle = Duration.milliseconds(80)
+    let session = AeroSession(
+        shipURL: fake.url,
+        ackTimeout: .seconds(2),
+        reconnectBaseMS: 30,
+        ackEvery: 100,
+        idleLimit: idle
+    )
+    try await session.login(code: "lidlut-tabwed-pillex-ridrup")
+    _ = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    #expect(await session.openEventSessions == 1)
+    let recoveries = await session.recoveries
+    try await session.close()
+    try await Task.sleep(for: idle + .milliseconds(40))
+    #expect(await session.recoveries == recoveries)
+    #expect(await session.openEventSessions == 0)
 }
 
 private final class CloseFlag: @unchecked Sendable {

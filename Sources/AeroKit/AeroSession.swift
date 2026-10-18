@@ -31,6 +31,7 @@ public actor AeroSession {
     private let ackTimeout: Duration
     private let reconnectBaseMS: Int
     private let ackEvery: Int
+    private let idleLimit: Duration
     private var phase: Phase = .signedOut
     private var live: Incarnation?
     private var watches: [UUID: Watch] = [:]
@@ -52,11 +53,19 @@ public actor AeroSession {
         self.init(shipURL: shipURL, ackTimeout: .seconds(30), reconnectBaseMS: 750, ackEvery: 20)
     }
 
-    init(shipURL: URL, ackTimeout: Duration, reconnectBaseMS: Int, ackEvery: Int) {
+    init(
+        shipURL: URL,
+        ackTimeout: Duration,
+        reconnectBaseMS: Int,
+        ackEvery: Int,
+        idleLimit: Duration = .seconds(45)
+    ) {
+        precondition(idleLimit > .zero)
         transport = EyreTransport(shipURL: shipURL)
         self.ackTimeout = ackTimeout
         self.reconnectBaseMS = reconnectBaseMS
         self.ackEvery = ackEvery
+        self.idleLimit = idleLimit
     }
 
     var openEventSessions: Int { transport.sessions.open }

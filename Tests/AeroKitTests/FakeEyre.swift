@@ -26,7 +26,7 @@ final class FakeEyre: @unchecked Sendable {
     private var channels: [String: Channel] = [:]
     private var uidOrder: [String] = []
     private var latestSubscription = 0
-    private var streamFDs: [Int32] = []
+    private var openStreams: [OpenStream] = []
     private var heldWatches: [(uid: String, id: Int)] = []
     private var code: String
     private var scryBody = #"{"initial":{}}"#
@@ -95,7 +95,7 @@ final class FakeEyre: @unchecked Sendable {
         stopped = true
         let fd = listenFD
         listenFD = -1
-        let streams = streamFDs
+        let streams = openStreams.map(\.fd)
         lock.broadcast()
         lock.unlock()
         if fd >= 0 { close(fd) }
@@ -361,6 +361,16 @@ final class FakeEyre: @unchecked Sendable {
         lock.lock()
         for uid in channels.keys {
             channels[uid]?.deleted = true
+            silence(uid)
+        }
+        lock.broadcast()
+        lock.unlock()
+    }
+
+    func writeHeartbeat() {
+        lock.lock()
+        for index in openStreams.indices where !openStreams[index].silent {
+            openStreams[index].heartbeat = true
         }
         lock.broadcast()
         lock.unlock()
@@ -380,7 +390,9 @@ final class FakeEyre: @unchecked Sendable {
 
     func dropStreams() {
         lock.lock()
-        let streams = streamFDs
+        let streams = openStreams.map(\.fd)
+        openStreams.removeAll()
+        lock.broadcast()
         lock.unlock()
         for stream in streams { shutdownBoth(stream) }
     }
@@ -609,6 +621,7 @@ final class FakeEyre: @unchecked Sendable {
             case "delete":
                 channels[uid]?.deleted = true
                 channels[uid]?.subscriptions.removeAll()
+                silence(uid)
             default:
                 break
             }
@@ -628,13 +641,19 @@ final class FakeEyre: @unchecked Sendable {
         }
     }
 
+    private func silence(_ uid: String) {
+        for index in openStreams.indices where openStreams[index].uid == uid {
+            openStreams[index].silent = true
+        }
+    }
+
     private func streamChannel(_ fd: Int32, _ plan: StreamPlan) {
         lock.lock()
-        streamFDs.append(fd)
+        openStreams.append(OpenStream(fd: fd, uid: plan.uid, silent: false, heartbeat: false))
         lock.unlock()
         defer {
             lock.lock()
-            streamFDs.removeAll { $0 == fd }
+            openStreams.removeAll { $0.fd == fd }
             lock.unlock()
             close(fd)
         }
@@ -648,25 +667,39 @@ final class FakeEyre: @unchecked Sendable {
                 lock.unlock()
                 return
             }
-            guard let channel = channels[plan.uid], !channel.deleted else {
+            guard let index = openStreams.firstIndex(where: { $0.fd == fd }) else {
                 lock.unlock()
                 return
             }
+            if openStreams[index].silent {
+                openStreams[index].heartbeat = false
+                _ = lock.wait(until: Date().addingTimeInterval(0.2))
+                lock.unlock()
+                continue
+            }
+            let beat = openStreams[index].heartbeat
+            openStreams[index].heartbeat = false
+            let channel = channels[plan.uid]
             var outgoing: [String] = []
-            if needResend, let event = channel.events.first(where: { $0.id == cursor }) {
-                outgoing.append(frame(event))
+            if let channel {
+                if needResend, let event = channel.events.first(where: { $0.id == cursor }) {
+                    outgoing.append(frame(event))
+                }
+                needResend = false
+                for event in channel.events where event.id > cursor {
+                    outgoing.append(frame(event))
+                    cursor = event.id
+                }
+            } else {
+                needResend = false
             }
-            needResend = false
-            for event in channel.events where event.id > cursor {
-                outgoing.append(frame(event))
-                cursor = event.id
-            }
-            if outgoing.isEmpty {
+            if outgoing.isEmpty, !beat {
                 _ = lock.wait(until: Date().addingTimeInterval(0.2))
                 lock.unlock()
                 continue
             }
             lock.unlock()
+            if beat, !writeAll(fd, Data(":\n".utf8)) { return }
             for text in outgoing {
                 if !writeAll(fd, Data(text.utf8)) { return }
             }
@@ -774,6 +807,13 @@ final class FakeEyre: @unchecked Sendable {
         }
         return true
     }
+}
+
+private struct OpenStream {
+    var fd: Int32
+    var uid: String
+    var silent: Bool
+    var heartbeat: Bool
 }
 
 private struct Channel {
