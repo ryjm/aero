@@ -1031,6 +1031,27 @@ import Testing
     #expect(fake.liveChannelCount() == 0)
 }
 
+@Test(arguments: ["{}", #"{"id":999}"#])
+func unattributableMalformedEventFailsChannelConsumers(_ payload: String) async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 0)
+    defer { fake.stop() }
+    let first = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let second = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
+    try await waitFor { fake.ackedEvent() == 1 }
+    fake.setHoldPokeAck(true)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("pending"))
+    }
+    try await waitFor { fake.pokeExecutions() == ["pending"] }
+    let expected = AeroError.malformedEvent(payload == "{}" ? "id" : "response")
+    fake.pushRaw(payload)
+    await #expect(throws: expected) { try await firstEvent(first) }
+    await #expect(throws: expected) { try await firstEvent(second) }
+    await #expect(throws: expected) { try await poke.value }
+    try await waitFor { fake.ackedEvent() == 2 }
+    try await session.close()
+}
+
 private extension AeroSession {
     func pendingCleanupCount() -> Int? {
         let pending = Mirror(reflecting: self).children.first { $0.label == "pendingDeletes" }
