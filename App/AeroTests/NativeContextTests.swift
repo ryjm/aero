@@ -154,6 +154,22 @@ import Testing
     }
 }
 
+@Test @MainActor func pendingOpenWebCannotReplaceNewerNativeOpen() async throws {
+    let h = try await NativeHarness.ready()
+    let context = try await h.openNative()
+    await h.ship.holdAuth()
+    let fallback = Task { await context.openWeb() }
+    await h.ship.authEntered.wait()
+    await h.shell.open(h.charge)
+    let replacement = try h.context()
+    await h.ship.releaseAuth.open()
+    await fallback.value
+    _ = try h.context()
+    #expect(try await replacement.access.fetchJSON(path: ShipPath("/value")) == .null)
+    #expect(h.ship.accessCalls.value == 2)
+    await h.shell.closeOpened()
+}
+
 private struct AccessOnlyModule: NativeModule {
     let id: ModuleID
     let version: ModuleVersion
@@ -170,7 +186,8 @@ private struct AccessOnlyModule: NativeModule {
         let ship = ship
         shell = ShipShell(registry: try NativeRegistry([module ?? probe]), codes: ContextCodes(), addresses: ContextAddresses(), makeSession: { _ in ship })
         let raw = #"{"initial":{"probe":{"title":"Probe","info":"","color":"0x0","href":{"glob":{"base":"probe","glob-reference":{"hash":"0v1","location":{"http":"https://example.com"}}}},"image":null,"version":"1.0.0","license":"MIT","website":"https://example.com","chad":{"glob":null}}}}"#
-        charge = try #require(charges(in: JSONValue.parse(Data(raw.utf8))).first)
+        let parsed = try charges(in: JSONValue.parse(Data(raw.utf8)))
+        charge = try #require(parsed.first)
     }
 
     static func ready(module: (any NativeModule)? = nil, manifest: NativeManifest? = NativeManifest(module: try! ModuleID("probe"), minVersion: try! ModuleVersion("1.0.0"))) async throws -> Self {
@@ -229,9 +246,12 @@ actor ContextShip: ShipSession, ShipAccess {
     let releaseUnsubscribe = ContextGate()
     let manifestEntered = ContextGate()
     let releaseManifest = ContextGate()
+    let authEntered = ContextGate()
+    let releaseAuth = ContextGate()
     private let manifest: NativeManifest?
     private var blockUnsubscribe = false
     private var blockManifest = false
+    private var blockAuth = false
     private var streams: [UUID: AsyncThrowingStream<ChannelEvent, Error>.Continuation] = [:]
     private(set) var events: [String] = []
 
@@ -246,6 +266,7 @@ actor ContextShip: ShipSession, ShipAccess {
     func close() async throws { events.append("close") }
     func holdUnsubscribe() { blockUnsubscribe = true }
     func holdManifest() { blockManifest = true }
+    func holdAuth() { blockAuth = true }
     func nativeManifest(for charge: Charge) async throws -> NativeManifest? {
         if blockManifest {
             await manifestEntered.open()
@@ -255,6 +276,10 @@ actor ContextShip: ShipSession, ShipAccess {
     }
     func urbauth() async -> Urbauth? {
         events.append("auth")
+        if blockAuth {
+            await authEntered.open()
+            await releaseAuth.wait()
+        }
         return Urbauth(name: "urbauth-~sampel-palnet", value: "test-cookie")
     }
     func scry(app: Term, path: ShipPath) async throws -> JSONValue { .null }

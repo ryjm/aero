@@ -317,12 +317,11 @@ private final class ScriptedShip: ShipSession, @unchecked Sendable {
 
     func nativeManifest(for charge: Charge) async throws -> NativeManifest? {
         let key = charge.desk.value
-        let waiters = takeEnteredWaiters(key)
-        for waiter in waiters {
-            waiter.resume()
-        }
         return try await withCheckedThrowingContinuation { continuation in
-            self.enqueue(key, continuation)
+            let waiters = self.enqueue(key, continuation)
+            for waiter in waiters {
+                waiter.resume()
+            }
         }
     }
 
@@ -345,17 +344,12 @@ private final class ScriptedShip: ShipSession, @unchecked Sendable {
         }
     }
 
-    private func takeEnteredWaiters(_ key: String) -> [CheckedContinuation<Void, Never>] {
-        lock.lock()
-        defer { lock.unlock() }
-        started.insert(key)
-        return enteredWaiters.removeValue(forKey: key) ?? []
-    }
-
-    private func enqueue(_ key: String, _ continuation: CheckedContinuation<NativeManifest?, Error>) {
+    private func enqueue(_ key: String, _ continuation: CheckedContinuation<NativeManifest?, Error>) -> [CheckedContinuation<Void, Never>] {
         lock.lock()
         defer { lock.unlock() }
         pending[key, default: []].append(continuation)
+        started.insert(key)
+        return enteredWaiters.removeValue(forKey: key) ?? []
     }
 
     private func parkUntilEntered(_ desk: String, _ continuation: CheckedContinuation<Void, Never>) -> Bool {
