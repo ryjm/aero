@@ -57,7 +57,21 @@ The phase is an enum.
 
 `Ship` is a parsed `@p`. `ShipPath` is a parsed path. `JSONValue` is JSON decoded at the edge. `ChannelEvent` is a poke ack, a watch ack, a fact, or a kick. `AeroError` is the failure. Initializers reject bad names and bad JSON. After that the actor trusts the values.
 
-The public methods are `login`, `scry`, `thread`, `poke`, `subscribe`, `unsubscribe`, and `close`. The caller does not open the event stream, pick a channel uid, or send acks. The type owns the cookie, reconnect, dedupe, and the ack cadence.
+The session and channel methods are `login`, `scry`, `fetchJSON`, `thread`, `poke`, `subscribe`, `unsubscribe`, and `close`. The caller does not open the event stream, pick a channel uid, or send acks. The type owns the cookie, reconnect, dedupe, and the ack cadence.
+
+`fetchJSON(path:)` GETs a ship HTTP route with the session cookie and the same one-time 401/403 re-login as `scry`. It never follows redirects. A 3xx Location resolving to `/~/login` on the same scheme, host, and effective port is treated as `unauthorized` and uses that same single retry; another login redirect after refresh throws `unauthorized`. Other 3xx responses throw `http(status:body:)`. It returns `JSONValue.null` for an empty successful body. A non-empty body that is not JSON throws `AeroError.invalidJSON`; other HTTP failures retain their status and body. Calls after close throw `closed` without sending a request.
+
+Login redirect Locations may be relative, including `/~/login?redirect=/seer/stacks.json`, or absolute. The resolved path and origin determine whether they count as a 401; the query does not change that classification. A refused redirect's body may be empty on FoundationNetworking, so callers should use the HTTP status rather than rely on that body.
+
+`ShipAccess: Sendable` exposes only `scry(app:path:)`, `fetchJSON(path:)`, `subscribe(app:path:ship:)`, and `unsubscribe(_:)`. `AeroSession` conforms. It does not expose login, credentials, poke, or session shutdown to modules.
+
+`ModuleScope` is an actor implementing `ShipAccess`, initialized with any conforming access. Each subscription gets a forwarding task and a termination-aware consumer stream. The scope records the task by the internal stable token, never the consumer stream. Dropping the returned stream, cancelling its reader, or underlying stream termination removes the record and attempts unsubscribe before cancelling the forwarding task. Internal unsubscribe handles contain the token and an already-finished stream.
+
+`end()` rejects new operations with `closed`, takes the records, and attempts to unsubscribe each one. Successful unsubscribes also cancel their forwarding tasks, finishing the consumer streams. Cleanup is best effort: a failure does not stop other unsubscribes, and session close-time DELETE remains the backstop. A failed end unsubscribe can leave the watch and forwarding task alive until session cleanup. Repeated `end()` calls send nothing; they do not join cleanup already in progress.
+
+Events already buffered in the wrapper stream survive teardown. Iteration may still yield those events after `unsubscribe` or `end`. Consumers that need delivery to stop with the screen's lifetime must also cancel their reading task; finishing a stream does not discard its buffer.
+
+An in-flight subscribe is not awaited by `end()`. If it succeeds later, the scope attempts to unsubscribe it and throws `closed` to its caller. An underlying subscribe error passes through unchanged and records nothing. Reads admitted before end may finish. Explicit unsubscribe of an unowned subscription is a no-op while open; after end it still throws `closed`. For an owned watch, explicit unsubscribe removes the record before awaiting the request. Failure restores ownership only while the scope and consumer remain open. If end or consumer termination ran meanwhile, one best-effort cleanup attempt runs before the original error is rethrown. Ending a scope never closes the underlying session or ends another scope's watches.
 
 A 401 or a 403 on any request, including the event stream, logs in once and opens a new incarnation. A scry and the event stream that both see the same expired cookie share that login. A second failure of the cookie from that login fails every open subscription with `unauthorized` or `forbidden`. A 404 or a 500 opens a new incarnation without logging in. An open stream that receives no bytes for 45 seconds opens a new incarnation the same way, a closed socket still retries that uid, and a colon comment counts as a byte. A parked poke on that recovery throws `outcomeUnknown`. Any other non-transient status fails the open subscriptions and still deletes the channel.
 
@@ -89,6 +103,8 @@ When a decode error names a live watch, that watch ends with the decode error an
 
 Cancel and a watch timeout both unsubscribe on the ship. If the subscribe PUT has not returned yet, the unsubscribe is sent after that PUT, so it cannot arrive first and leave the watch installed.
 
+On an already-open channel, the watch ack can arrive before the subscribe PUT response. Explicit `unsubscribe` sends immediately only after that binding's ack or PUT settlement, recording its send against the channel and watch id. Otherwise it marks the watch dropping and waits for that exact PUT attempt to settle before sending. The pending caller owns cleanup, so subscribe completion does not also send an unsubscribe. Its failure remains visible to the caller and retryable on a live incarnation. Cancellation and stream termination without a pending explicit unsubscribe retain their deferred cleanup. A failed explicit unsubscribe clears its send record so later cleanup remains possible.
+
 If unsubscribe fails after its incarnation was retired, the watch finishes cleanly and unsubscribe succeeds: the retired incarnation's DELETE owns removal on the ship. Dropping watches are not resubscribed. A failure on a still-live incarnation leaves the watch active and reports the error so unsubscribe can be retried.
 
 `close` finishes each open subscription stream without an error. The caller asked to shut down, and a thrown `closed` on that stream would look like a failed subscription. A poke, or a subscribe that has not returned yet, still throws `closed`, because that call has no result. Cleanup then drains the incarnations' PUTs and deletes their uids. The delete treats a 2xx, a 401, a 403, or a 404 as done. A 401 or a 403 means this cookie can no longer see the channel, and Eyre reaps it. A 5xx is retried once. When every retired channel is done, the session reaches `closed`.
@@ -109,7 +125,7 @@ The HTTP stack is created with no cookie storage. Only `login` reads `Set-Cookie
 
 Two shapes were compared locally. Arena runners were not started. The Task tool refused to spawn them.
 
-The actor is the base because the public API stays the seven methods above.
+The actor is the base because session and channel lifecycle remain behind the methods above.
 
 The reducer sketch contributes the phase enum. Transitions are methods on the actor. A free function that returns a list of effects was not added. It would sit under the same API as a second model, and the tests drive the actor through a fake ship.
 

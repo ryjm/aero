@@ -5,7 +5,7 @@ import Foundation
 
 public struct Subscription: Sendable {
     public let events: AsyncThrowingStream<ChannelEvent, Error>
-    fileprivate let token: UUID
+    let token: UUID
 }
 
 public struct Urbauth: Equatable, Sendable, CustomStringConvertible, CustomReflectable {
@@ -89,6 +89,10 @@ public actor AeroSession {
     var receivedStreamBytes: Int { streamBytes }
     var closeWaiterCount: Int { closeAttempt?.waiters.count ?? 0 }
     var queuedAuthRecovery: Bool { queuedFailure?.auth != nil }
+    private(set) var pendingSubscribeAttempts = 0
+    var deferredUnsubscribes: Int {
+        watches.values.reduce(0) { $0 + $1.unsubscribeWaiters.count }
+    }
     var acceptedPokeCount: Int {
         pokes.values.lazy.filter { !$0.finished && $0.attempt == .accepted }.count
     }
@@ -118,6 +122,12 @@ public actor AeroSession {
         let wire = "/~/scry/\(app.value)\(path.wire).json"
         return try await withReauth { auth in
             try await self.requestJSON(path: wire, method: "GET", body: nil, auth: auth)
+        }
+    }
+
+    public func fetchJSON(path: ShipPath) async throws -> JSONValue {
+        return try await withReauth { auth in
+            try await self.requestJSON(path: path.wire, method: "GET", body: nil, redirects: false, auth: auth)
         }
     }
 
@@ -216,9 +226,18 @@ public actor AeroSession {
             finishWatch(watch)
             return
         }
+        if !watch.subscribeSettled && watch.awaiting {
+            await withCheckedContinuation { continuation in
+                watch.unsubscribeWaiters.append((channel, id, continuation))
+            }
+        }
+        watch.unsubscribeSent = (channel, id)
         do {
             try await sendUnsubscribe(channel, subscription: id)
         } catch {
+            if watch.unsubscribeSent?.0 === channel, watch.unsubscribeSent?.1 == id {
+                watch.unsubscribeSent = nil
+            }
             if channel.retired {
                 if let current = watches[token], current.bound?.0 === channel {
                     finishWatch(current)
@@ -362,12 +381,13 @@ public actor AeroSession {
         }
     }
 
-    private func requestJSON(path: String, method: String, body: JSONValue?, auth: Auth) async throws -> JSONValue {
+    private func requestJSON(path: String, method: String, body: JSONValue?, redirects: Bool = true, auth: Auth) async throws -> JSONValue {
         let response = try await authed(
             path: path,
             method: method,
             body: body?.utf8(),
             contentType: body == nil ? nil : "application/json",
+            redirects: redirects,
             auth: auth
         )
         if response.body.isEmpty { return .null }
@@ -402,9 +422,14 @@ public actor AeroSession {
         method: String,
         body: Data?,
         contentType: String?,
+        redirects: Bool = true,
         auth: Auth
     ) async throws -> HTTPResult {
-        let response = try await sendAuthed(path: path, method: method, body: body, contentType: contentType, auth: auth)
+        let response = try await sendAuthed(path: path, method: method, body: body, contentType: contentType, redirects: redirects, auth: auth)
+        if !redirects, (300..<400).contains(response.status),
+           let location = response.header("location"), isLoginRedirect(location, from: path) {
+            throw AeroError.unauthorized
+        }
         switch response.status {
         case 200..<300:
             return response
@@ -415,6 +440,19 @@ public actor AeroSession {
         default:
             throw AeroError.http(status: response.status, body: Self.snippet(response.body))
         }
+    }
+
+    private func isLoginRedirect(_ location: String, from path: String) -> Bool {
+        guard let origin = shipRequestURL(transport.shipURL, path: path),
+              let destination = URL(string: location, relativeTo: origin)?.absoluteURL
+        else { return false }
+        let originPort = origin.port ?? (origin.scheme == "https" ? 443 : 80)
+        let destinationPort = destination.port ?? (destination.scheme == "https" ? 443 : 80)
+        return destination.scheme?.lowercased() == origin.scheme?.lowercased()
+            && destination.host?.lowercased() == origin.host?.lowercased()
+            && destinationPort == originPort
+            && destination.user == nil && destination.password == nil
+            && destination.path == "/~/login"
     }
 
     private func sendAuthed(
@@ -586,6 +624,11 @@ public actor AeroSession {
         channel.wires[id] = token
         watch.bound = (channel, id)
         watch.subscribeSettled = false
+        pendingSubscribeAttempts += 1
+        defer {
+            settleSubscribePUT(watch, channel: channel, id: id)
+            pendingSubscribeAttempts -= 1
+        }
         do {
             try await put(channel, [subscribeAction(watch, id: id)])
             await finishSubscribeAttempt(watch, channel: channel, id: id)
@@ -595,7 +638,9 @@ public actor AeroSession {
             await recover(auth: channel.auth, failure: error)
         } catch {
             guard let current = watches[token], current.bound?.0 === channel, !current.finished else {
-                if !channel.retired, !channel.deleteStarted {
+                if !channel.retired, !channel.deleteStarted,
+                   !watch.hasPendingUnsubscribe(channel: channel, id: id),
+                   !(watch.unsubscribeSent?.0 === channel && watch.unsubscribeSent?.1 == id) {
                     try? await sendUnsubscribe(channel, subscription: id)
                 }
                 return
@@ -607,19 +652,33 @@ public actor AeroSession {
 
     private func finishSubscribeAttempt(_ watch: Watch, channel: Incarnation, id: Int) async {
         channel.creation = .confirmed
+        if watch.bound?.0 === channel, watch.bound?.1 == id {
+            watch.subscribeSettled = true
+        }
         let owns = watches[watch.token] === watch
             && watch.bound?.0 === channel
             && watch.bound?.1 == id
             && !watch.finished
             && !watch.dropping
         if owns {
-            watch.subscribeSettled = true
-            // The first successful PUT creates the channel. Later acks must not wait behind the rest.
             if !channel.retired { startStream(channel) }
             return
         }
-        if !channel.retired, !channel.deleteStarted {
+        if !channel.retired, !channel.deleteStarted,
+           !watch.hasPendingUnsubscribe(channel: channel, id: id),
+           !(watch.unsubscribeSent?.0 === channel && watch.unsubscribeSent?.1 == id) {
             try? await sendUnsubscribe(channel, subscription: id)
+        }
+    }
+
+    private func settleSubscribePUT(_ watch: Watch, channel: Incarnation, id: Int) {
+        if watch.bound?.0 === channel, watch.bound?.1 == id {
+            watch.subscribeSettled = true
+        }
+        watch.unsubscribeWaiters.removeAll { bound, wire, continuation in
+            guard bound === channel, wire == id else { return false }
+            continuation.resume()
+            return true
         }
     }
 
@@ -1222,6 +1281,11 @@ public actor AeroSession {
             watch.subscribeSettled = false
             watch.bound = (channel, id)
             watch.awaiting = true
+            pendingSubscribeAttempts += 1
+            defer {
+                settleSubscribePUT(watch, channel: channel, id: id)
+                pendingSubscribeAttempts -= 1
+            }
             if timers[watch.token] == nil {
                 watch.deadline = ContinuousClock.now + ackTimeout
                 armTimer(watch.token, deadline: watch.deadline, poke: false)
@@ -1441,6 +1505,12 @@ private final class Watch: @unchecked Sendable {
     var finished = false
     var subscribeSettled = false
     var bound: (Incarnation, Int)?
+    var unsubscribeSent: (Incarnation, Int)?
+    var unsubscribeWaiters: [(Incarnation, Int, CheckedContinuation<Void, Never>)] = []
+
+    func hasPendingUnsubscribe(channel: Incarnation, id: Int) -> Bool {
+        unsubscribeWaiters.contains { $0.0 === channel && $0.1 == id }
+    }
 
     init(
         token: UUID,

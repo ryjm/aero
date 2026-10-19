@@ -1,0 +1,8 @@
+public protocol ShipAccess: Sendable {
+    func scry(app: Term, path: ShipPath) async throws -> JSONValue
+    func fetchJSON(path: ShipPath) async throws -> JSONValue
+    func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription
+    func unsubscribe(_ subscription: Subscription) async throws
+}
+
+extension AeroSession: ShipAccess {}

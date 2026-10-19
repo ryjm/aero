@@ -616,6 +616,144 @@ func malformedFactUnsubscribesOnlyItsWatch(_ rejectUnsubscribe: Bool) async thro
     #expect(fake.subscriptionIDs().isEmpty)
 }
 
+@Test func cancelReturnedSubscriptionStreamUnsubscribesOnTheShip() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    #expect(fake.subscriptionIDs() == [1])
+    let reader = Task {
+        for try await _ in subscription.events {}
+    }
+    reader.cancel()
+    _ = await reader.result
+    try await waitFor { fake.subscriptionIDs().isEmpty }
+    #expect(fake.requests().contains {
+        $0.method == "PUT"
+            && $0.body.contains("\"action\":\"unsubscribe\"")
+            && $0.body.contains("\"subscription\":1")
+    })
+    try await session.close()
+}
+
+@Test func unsubscribeBeforeSubscribePUTSettlesSendsOnlyOnce() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100, ackTimeout: .seconds(10))
+    defer { fake.stop() }
+    let initial = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    try await session.unsubscribe(initial)
+    try await waitFor { await session.pendingSubscribeAttempts == 0 }
+    fake.holdNextSubscribeResponse()
+    let watch = try await session.subscribe(app: try Term("seer"), path: try ShipPath("/seertile"))
+    #expect(fake.heldSubscribeResponseCount() == 1)
+    #expect(await session.pendingSubscribeAttempts == 1)
+    let id = try #require(fake.subscriptionIDs().first)
+    try await session.unsubscribe(watch)
+    #expect(fake.subscriptionIDs().isEmpty)
+    fake.releaseSubscribeResponses()
+    try await waitFor { await session.pendingSubscribeAttempts == 0 }
+    let unsubscribes = fake.requests().filter {
+        $0.method == "PUT"
+            && $0.body.contains("\"action\":\"unsubscribe\"")
+            && $0.body.contains("\"subscription\":\(id)")
+    }
+    #expect(unsubscribes.count == 1)
+    #expect(fake.subscriptionIDs().isEmpty)
+    #expect(try await firstEvent(watch) == nil)
+    try await session.close()
+}
+
+@Test(arguments: [false, true])
+func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100, ackTimeout: .seconds(10))
+    defer { fake.stop() }
+    let first = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let scope = ModuleScope(session)
+    let access: any ShipAccess = throughScope ? scope : session
+    let second = try await access.subscribe(app: try Term("seer"), path: try ShipPath("/seertile"), ship: nil)
+    fake.holdThePutAfterNextAccepted()
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { fake.heldPutCount() == 1 }
+    let replacement = try #require(fake.requests().last { $0.body.contains("\"action\":\"subscribe\"") })
+    let finished = CloseFlag()
+    let cleanup = Task {
+        defer { finished.done = true }
+        if throughScope {
+            await scope.end()
+        } else {
+            try await session.unsubscribe(second)
+        }
+    }
+    try await waitFor { await session.deferredUnsubscribes == 1 || finished.done }
+    #expect(!fake.requests().contains {
+        $0.path == replacement.path && $0.body.contains("\"action\":\"unsubscribe\"")
+    })
+    #expect(fake.subscriptionIDs() == [1])
+    fake.releaseHeldPuts()
+    try await cleanup.value
+    try await waitFor { await session.pendingSubscribeAttempts == 0 }
+    try await waitFor { await session.isSettled }
+    #expect(fake.subscriptionIDs() == [1])
+    let unsubscribes = fake.requests().filter {
+        $0.path == replacement.path
+            && $0.body.contains("\"action\":\"unsubscribe\"")
+            && $0.body.contains("\"subscription\":2")
+    }
+    #expect(unsubscribes.count == 1)
+    #expect(try await firstEvent(second) == nil)
+    fake.pushFact(.string("still live"), uid: String(replacement.path.dropFirst("/~/channel/".count)), subscription: 1)
+    #expect(try await firstEvent(first) == .fact(id: 1, json: .string("still live"), mark: nil))
+    try await session.close()
+}
+
+@Test func initialSubscribeCancellationDefersUnsubscribeUntilPUTSettles() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100, ackTimeout: .seconds(10))
+    defer { fake.stop() }
+    fake.holdNextPuts(1)
+    let pending = Task {
+        try await session.subscribe(app: try Term("seer"), path: try ShipPath("/seertile"))
+    }
+    try await waitFor { fake.heldPutCount() == 1 }
+    pending.cancel()
+    await #expect(throws: CancellationError.self) { try await pending.value }
+    #expect(!fake.requests().contains { $0.body.contains("\"action\":\"unsubscribe\"") })
+    fake.releaseHeldPuts()
+    try await waitFor { await session.pendingSubscribeAttempts == 0 }
+    #expect(fake.subscriptionIDs().isEmpty)
+    #expect(fake.requests().filter {
+        $0.body.contains("\"action\":\"unsubscribe\"") && $0.body.contains("\"subscription\":1")
+    }.count == 1)
+    try await session.close()
+}
+
+@Test func deferredUnsubscribeFailureRemainsRetryable() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100, ackTimeout: .seconds(10))
+    defer { fake.stop() }
+    let first = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let second = try await session.subscribe(app: try Term("seer"), path: try ShipPath("/seertile"))
+    fake.holdThePutAfterNextAccepted()
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { fake.heldPutCount() == 1 }
+    let finished = CloseFlag()
+    let cleanup = Task {
+        defer { finished.done = true }
+        try await session.unsubscribe(second)
+    }
+    try await waitFor { await session.deferredUnsubscribes == 1 || finished.done }
+    #expect(await session.deferredUnsubscribes == 1)
+    fake.holdNextPuts(1)
+    fake.releaseHeldPuts()
+    try await waitFor { fake.heldPutCount() == 1 }
+    fake.releaseHeldPuts(status: 500)
+    await #expect(throws: AeroError.http(status: 500, body: "no")) { try await cleanup.value }
+    #expect(fake.subscriptionIDs() == [1, 2])
+    try await session.unsubscribe(second)
+    #expect(fake.subscriptionIDs() == [1])
+    #expect(try await firstEvent(second) == nil)
+    try await session.close()
+    #expect(try await firstEvent(first) == nil)
+}
+
 @Test func firstResubscribeAckIsNotStuckBehindTheNextPut() async throws {
     let (fake, session) = try await loggedIn(ackEvery: 100)
     defer { fake.stop() }
