@@ -91,20 +91,21 @@ struct SeerScreen: View {
                                 .minimumScaleFactor(0.5)
                                 .contentTransition(.numericText(value: Double(state.due)))
                                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: state.due)
-                            Text("due").font(.title2)
+                            Text("due").font(.title2.weight(.semibold))
                         }
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("\(state.due) due")
                         .accessibilityIdentifier("seer-due")
                         Text("across \(state.groups.count) stacks")
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.primary)
                     }
                     if state.groups.isEmpty {
                         ContentUnavailableView {
                             Label("All caught up", systemImage: "checkmark.circle")
                         } description: {
                             Text("There are no cards in your review queue. Open Seer on the web to manage your stacks.")
+                                .foregroundStyle(.primary)
                         } actions: {
                             SeerWebButton(openWeb: context.openWeb)
                         }
@@ -183,6 +184,10 @@ private struct SeerPalette {
         Color(hue: hue, saturation: scheme == .dark ? 0.48 : 0.25, brightness: scheme == .dark ? 0.32 : 0.94)
     }
 
+    func backing(_ scheme: ColorScheme) -> Color {
+        Color(hue: hue, saturation: scheme == .dark ? 0.48 : 0.25, brightness: scheme == .dark ? 0.22 : 0.76)
+    }
+
     func ink(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? .white : .black
     }
@@ -202,7 +207,7 @@ private struct SeerPileEdges: View {
                         RoundedRectangle(cornerRadius: 20).strokeBorder(ink.opacity(0.18), lineWidth: 1)
                     }
                     .padding(.horizontal, CGFloat(layer + 1) * 4)
-                    .offset(y: CGFloat(layer + 1) * 5)
+                    .offset(y: CGFloat(layer + 1) * 6)
             }
         }
         .accessibilityHidden(true)
@@ -231,9 +236,9 @@ private struct SeerStackPile: View {
         .padding(24)
         .background(palette.paper(scheme), in: RoundedRectangle(cornerRadius: 20))
         .background {
-            SeerPileEdges(count: group.cards.count, paper: palette.paper(scheme), ink: palette.ink(scheme))
+            SeerPileEdges(count: group.cards.count, paper: palette.backing(scheme), ink: palette.ink(scheme))
         }
-        .padding(.bottom, 15)
+        .padding(.bottom, 18)
         .contentShape(Rectangle())
     }
 }
@@ -259,6 +264,7 @@ private struct SeerDeckView: View {
     let namespace: Namespace.ID
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var deck = SeerDeckState()
     @State private var flipTrigger = 0
     @State private var travel = -1.0
@@ -274,26 +280,38 @@ private struct SeerDeckView: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
-            if cards.indices.contains(deck.index) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text("\(deck.index + 1) of \(cards.count)")
-                        .monospacedDigit()
-                    Spacer(minLength: 0)
-                    Text("\(due) due")
-                        .monospacedDigit()
-                        .accessibilityLabel("\(due) due")
-                        .accessibilityIdentifier("seer-due")
+        GeometryReader { geometry in
+            VStack(spacing: 12) {
+                if cards.indices.contains(deck.index) {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text("\(deck.index + 1) of \(cards.count)")
+                            .monospacedDigit()
+                        Spacer(minLength: 0)
+                        Text("\(due) due")
+                            .monospacedDigit()
+                            .accessibilityLabel("\(due) due")
+                            .accessibilityIdentifier("seer-due")
+                    }
+                    .font(typeSize.isAccessibilitySize ? .caption : .subheadline)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    cardTable
+                        .frame(minHeight: typeSize.isAccessibilitySize ? geometry.size.height * 0.6 + 18 : 0,
+                               maxHeight: .infinity)
+                    bottomBar
+                    if !typeSize.isAccessibilitySize {
+                        SeerBrowsingFooter()
+                    }
+                } else {
+                    ContentUnavailableView {
+                        Label("All caught up", systemImage: "checkmark.circle")
+                    } description: {
+                        Text("Return to Seer to choose another stack.")
+                            .foregroundStyle(.primary)
+                    }
                 }
-                .font(.subheadline)
-                cardTable
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                bottomBar
-                SeerBrowsingFooter()
-            } else {
-                ContentUnavailableView("All caught up", systemImage: "checkmark.circle",
-                    description: Text("Return to Seer to choose another stack."))
             }
+            .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)
@@ -306,15 +324,7 @@ private struct SeerDeckView: View {
         let entry = cards[deck.index]
         let palette = SeerPalette(name: entry.hueKey)
         return ZStack {
-            SeerPileEdges(count: cards.count - deck.index - 1, paper: palette.paper(scheme), ink: palette.ink(scheme))
-            if deck.index + 1 < cards.count {
-                let next = cards[deck.index + 1]
-                SeerCardFace(entry: next, isBack: false, showsStack: source == .all)
-                    .padding(.horizontal, 6)
-                    .offset(y: reduceMotion ? 0 : 10)
-                    .accessibilityHidden(true)
-                    .allowsHitTesting(false)
-            }
+            SeerPileEdges(count: cards.count - deck.index - 1, paper: palette.backing(scheme), ink: palette.ink(scheme))
             activeCard(entry)
                 .id(deck.index)
                 .offset(x: reduceMotion ? 0 : drag)
@@ -326,7 +336,7 @@ private struct SeerDeckView: View {
                 .zIndex(1)
         }
         .modifier(SeerPileMatch(name: matchName, namespace: namespace, enabled: !reduceMotion && source != .all))
-        .padding(.bottom, 15)
+        .padding(.bottom, 18)
     }
 
     private func activeCard(_ entry: SeerDeckCard) -> some View {
@@ -374,44 +384,42 @@ private struct SeerDeckView: View {
     }
 
     private var bottomBar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                previous.labelStyle(.titleAndIcon)
-                reveal
-                next.labelStyle(.titleAndIcon)
+        let palette = SeerPalette(name: cards[deck.index].hueKey)
+        return HStack(spacing: 12) {
+            Button { move(-1) } label: {
+                controlLabel("Previous", symbol: "chevron.backward")
             }
-            .fixedSize(horizontal: true, vertical: false)
-            HStack(spacing: 8) {
-                previous.labelStyle(.iconOnly)
-                reveal
-                next.labelStyle(.iconOnly)
+            .buttonStyle(.bordered)
+            .disabled(deck.index == 0)
+            Button { flip() } label: {
+                controlLabel(deck.isBack ? "Show question" : "Show answer", symbol: "rectangle.portrait.rotate")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(palette.ink(scheme))
+            .foregroundStyle(palette.paper(scheme))
+            Button { move(1) } label: {
+                controlLabel("Next", symbol: "chevron.forward")
+            }
+            .buttonStyle(.bordered)
+            .disabled(deck.index + 1 >= cards.count)
+        }
+        .tint(Color.primary)
+    }
+
+    private func controlLabel(_ title: String, symbol: String) -> some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                Image(systemName: symbol)
+                    .font(.title3)
+                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+            } else {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
             }
         }
-        .buttonStyle(.bordered)
-    }
-
-    private var previous: some View {
-        Button { move(-1) } label: {
-            Label("Previous", systemImage: "chevron.backward")
-                .frame(minWidth: 44, minHeight: 44)
-        }
-        .disabled(deck.index == 0)
-    }
-
-    private var reveal: some View {
-        Button { flip() } label: {
-            Text(deck.isBack ? "Show question" : "Show answer")
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, minHeight: 44)
-        }
-    }
-
-    private var next: some View {
-        Button { move(1) } label: {
-            Label("Next", systemImage: "chevron.forward")
-                .frame(minWidth: 44, minHeight: 44)
-        }
-        .disabled(deck.index + 1 >= cards.count)
+        .accessibilityLabel(title)
     }
 
     private func flip() {
@@ -439,8 +447,8 @@ private struct SeerCardFlip: View, Animatable {
     var body: some View {
         let isBack = angle >= 90
         SeerCardFace(entry: entry, isBack: isBack, showsStack: showsStack)
-            .rotation3DEffect(.degrees(isBack ? 180 : 0), axis: (x: 0, y: 1, z: 0))
-            .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.35)
+            .compositingGroup()
+            .rotation3DEffect(.degrees(angle - (isBack ? 180 : 0)), axis: (x: 0, y: 1, z: 0), perspective: 0.35)
     }
 }
 
@@ -457,9 +465,18 @@ private struct SeerCardFace: View {
             content.fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 content
+                    .padding(.bottom, 24)
             }
             .defaultScrollAnchor(.top)
             .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicatorsFlash(onAppear: true)
+            .mask {
+                VStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 24)
+                }
+            }
         }
         .id(isBack)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -481,9 +498,12 @@ private struct SeerCardFace: View {
                 Text(entry.srsLabel)
                     .font(.caption.weight(.medium))
                     .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(nil)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10).strokeBorder(lineWidth: 1)
+                    }
             }
             if showsStack {
                 Text(entry.stackTitle)
@@ -491,10 +511,12 @@ private struct SeerCardFace: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10).strokeBorder(lineWidth: 1)
+                    }
             }
             Text(entry.review.item.content.title)
-                .font(.headline)
+                .font(.title2.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
             Text(isBack ? entry.back.markdown : entry.front.markdown)
                 .font(.title3)
@@ -510,7 +532,7 @@ private struct SeerBrowsingFooter: View {
     var body: some View {
         Text("Browsing only. Your review schedule stays the same.")
             .font(.footnote)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.primary)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
