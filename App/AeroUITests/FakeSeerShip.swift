@@ -127,6 +127,11 @@ final class FakeSeerShip: @unchecked Sendable {
                 _ = condition.wait(until: Date().addingTimeInterval(0.02))
                 continue
             }
+            let flags = fcntl(fd, F_GETFL, 0)
+            guard flags >= 0, fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) == 0 else {
+                close(fd)
+                continue
+            }
             clients.insert(fd)
             Thread.detachNewThread { [self] in
                 defer {
