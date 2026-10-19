@@ -48,6 +48,7 @@ struct ShipWebView: UIViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = seed.store
         let view = WKWebView(frame: .zero, configuration: configuration)
+        view.accessibilityIdentifier = "ship-web"
         view.load(URLRequest(url: seed.url))
         return view
     }
