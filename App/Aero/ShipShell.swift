@@ -4,7 +4,22 @@ import Security
 import SwiftUI
 
 protocol NativeScreen: NativeModule {
-    @MainActor func makeView() -> AnyView
+    @MainActor func makeView(_ context: NativeContext) -> AnyView
+}
+
+@MainActor
+struct NativeContext {
+    let charge: Charge
+    let ship: Ship
+    let access: any ShipAccess
+    let openWeb: @MainActor () async -> Void
+
+    fileprivate init(charge: Charge, ship: Ship, access: any ShipAccess, openWeb: @escaping @MainActor () async -> Void) {
+        self.charge = charge
+        self.ship = ship
+        self.access = access
+        self.openWeb = openWeb
+    }
 }
 
 enum Destination {
@@ -22,7 +37,7 @@ enum Destination {
 
 @MainActor
 enum Opened {
-    case native(any NativeScreen)
+    case native(any NativeScreen, NativeContext)
     case web(WebSeed)
 }
 
@@ -32,6 +47,8 @@ protocol ShipSession: AnyObject, Sendable {
     func charges() async throws -> [Charge]
     func nativeManifest(for charge: Charge) async throws -> NativeManifest?
     func urbauth() async -> Urbauth?
+    func access() -> any ShipAccess
+    func close() async throws
 }
 
 private final class LiveShip: ShipSession, Sendable {
@@ -60,6 +77,14 @@ private final class LiveShip: ShipSession, Sendable {
     func urbauth() async -> Urbauth? {
         await session.urbauth()
     }
+
+    func access() -> any ShipAccess {
+        session
+    }
+
+    func close() async throws {
+        try await session.close()
+    }
 }
 
 protocol CodeStoring: Sendable {
@@ -86,6 +111,10 @@ final class ShipShell {
     private var session: (any ShipSession)?
     private var sessionAddress: ShipAddress?
     private var openToken: UUID?
+    private var displayedToken: UUID?
+    private var scope: ModuleScope?
+    private var teardown: Task<Void, Never>?
+    private var disconnecting = false
 
     init(
         registry: NativeRegistry,
@@ -100,6 +129,7 @@ final class ShipShell {
     }
 
     func connect(urlText: String, codeText: String) async {
+        guard !disconnecting else { return }
         guard let address = ShipAddress(urlText), let code = AccessCode(codeText) else { return }
         let next = transition(connection, .submit(address))
         guard next != connection else { return }
@@ -108,6 +138,7 @@ final class ShipShell {
     }
 
     func restore() async {
+        guard !disconnecting else { return }
         guard let address = addresses.load() else { return }
         guard let stored = codes.read(account: address.url.absoluteString) else { return }
         guard let code = AccessCode(stored) else { return }
@@ -118,33 +149,86 @@ final class ShipShell {
     }
 
     func open(_ charge: Charge) async {
-        guard case .ready = connection, let session else { return }
+        guard !disconnecting, case .ready = connection, let session else { return }
         let token = UUID()
         openToken = token
         let fetched: NativeManifest?? = try? await session.nativeManifest(for: charge)
-        guard openToken == token, self.session === session, case let .ready(address, _, _) = connection else { return }
+        guard openToken == token, self.session === session, case let .ready(address, ship, _) = connection else { return }
         let manifest: NativeManifest? = fetched ?? nil
         let module = registry.resolve(charge: charge, manifest: manifest)
         switch Destination.choose(charge: charge, module: module, ship: address.url) {
         case let .native(screen):
-            opened = .native(screen)
+            let ended = await endScope()
+            guard openToken == token, self.session === session, case .ready = connection else {
+                clearIfStillDisplayed(ended)
+                return
+            }
+            let scope = ModuleScope(session.access())
+            self.scope = scope
+            let context = NativeContext(charge: charge, ship: ship, access: scope) { [weak self] in
+                guard let self else { return }
+                guard self.openToken == token, self.scope === scope else { return }
+                let ended = await self.endScope()
+                defer { self.clearIfStillDisplayed(ended) }
+                guard self.openToken == token, self.session === session, case .ready = self.connection else { return }
+                guard case let .web(page) = Destination.choose(charge: charge, module: nil, ship: address.url) else { return }
+                await self.openWeb(page: page, session: session, token: token)
+            }
+            opened = .native(screen, context)
+            displayedToken = token
         case let .web(page):
-            guard let auth = await session.urbauth() else { return }
-            guard openToken == token, self.session === session, case .ready = connection else { return }
-            guard let seed = await WebSeed.make(url: page, auth: auth) else { return }
-            guard openToken == token, self.session === session, case .ready = connection else { return }
-            opened = .web(seed)
+            await openWeb(page: page, session: session, token: token)
         case nil:
             return
         }
     }
 
-    func disconnect() {
+    private func openWeb(page: URL, session: any ShipSession, token: UUID) async {
+        guard let auth = await session.urbauth() else { return }
+        guard openToken == token, self.session === session, case .ready = connection else { return }
+        guard let seed = await WebSeed.make(url: page, auth: auth) else { return }
+        guard openToken == token, self.session === session, case .ready = connection else { return }
+        let ended = await endScope()
+        guard openToken == token, self.session === session, case .ready = connection else {
+            clearIfStillDisplayed(ended)
+            return
+        }
+        opened = .web(seed)
+        displayedToken = seed.token
+    }
+
+    private func endScope() async -> UUID? {
+        let endedDisplay = scope == nil ? nil : displayedToken
+        if let scope {
+            self.scope = nil
+            let previous = teardown
+            teardown = Task {
+                await previous?.value
+                await scope.end()
+            }
+        }
+        await teardown?.value
+        return endedDisplay
+    }
+
+    private func clearIfStillDisplayed(_ ended: UUID?) {
+        guard let ended, displayedToken == ended else { return }
+        opened = nil
+        displayedToken = nil
+    }
+
+    func disconnect() async {
+        guard !disconnecting else { return }
         let next = transition(connection, .disconnect)
         guard next != connection else { return }
         let current = address(in: connection)
+        disconnecting = true
+        defer { disconnecting = false }
         openToken = nil
+        _ = await endScope()
+        try? await session?.close()
         opened = nil
+        displayedToken = nil
         session = nil
         sessionAddress = nil
         do {
@@ -165,9 +249,14 @@ final class ShipShell {
         }
     }
 
-    func closeOpened() {
+    func closeOpened() async {
+        let closingDisplay = displayedToken
         openToken = nil
+        let ended = await endScope()
+        clearIfStillDisplayed(ended)
+        guard displayedToken == closingDisplay else { return }
         opened = nil
+        displayedToken = nil
     }
 
     private func authenticate(address: ShipAddress, code: AccessCode, restoring: Bool) async {

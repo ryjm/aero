@@ -109,7 +109,7 @@ struct ChargeListView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("Disconnect") {
-                    shell.disconnect()
+                    Task { await shell.disconnect() }
                 }
             }
         }
@@ -125,7 +125,7 @@ struct ChargeListView: View {
             get: { shell.opened != nil },
             set: { presented in
                 if !presented {
-                    shell.closeOpened()
+                    Task { await shell.closeOpened() }
                 }
             }
         )
@@ -137,8 +137,8 @@ private struct OpenedView: View {
 
     var body: some View {
         switch opened {
-        case let .native(screen):
-            screen.makeView()
+        case let .native(screen, context):
+            screen.makeView(context)
         case let .web(seed):
             ShipWebView(seed: seed)
                 .id(seed.token)

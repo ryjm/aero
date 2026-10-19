@@ -2,10 +2,18 @@ import AeroKit
 import SwiftUI
 import Testing
 import UIKit
+@testable import Aero
 
-@Test @MainActor func probeScreenCanBeHosted() throws {
-    let screen = ProbeScreen(id: try ModuleID("example"), version: try ModuleVersion("1.0.0"))
-    let controller = UIHostingController(rootView: screen.makeView())
+@Test @MainActor func probeScreenCanBeHosted() async throws {
+    let harness = try await NativeHarness.ready()
+    let context = try await harness.openNative()
+    hostProbe(context)
+    await harness.shell.closeOpened()
+}
+
+@MainActor private func hostProbe(_ context: NativeContext) {
+    let screen = ProbeScreen(id: try! ModuleID("example"), version: try! ModuleVersion("1.0.0"))
+    let controller = UIHostingController(rootView: screen.makeView(context))
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 120, height: 120))
     window.rootViewController = controller
     window.makeKeyAndVisible()
