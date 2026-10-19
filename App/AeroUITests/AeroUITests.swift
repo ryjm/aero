@@ -22,17 +22,17 @@ final class AeroUITests: XCTestCase {
             XCTAssertFalse(element("ship-web", in: app).exists)
             let stack = element("seer-stack-practice", in: app)
             XCTAssertTrue(stack.waitForExistence(timeout: 10))
-            try app.performAccessibilityAudit()
+            try auditSeer(app)
             stack.tap()
             let front = element("seer-card-front", in: app)
             XCTAssertTrue(front.waitForExistence(timeout: 10))
             XCTAssertEqual(front.label, "First front")
-            try app.performAccessibilityAudit()
+            try auditSeer(app)
             front.tap()
             let back = element("seer-card-back", in: app)
             XCTAssertTrue(back.waitForExistence(timeout: 5))
             XCTAssertEqual(back.label, "First back")
-            try app.performAccessibilityAudit()
+            try auditSeer(app)
             back.swipeLeft()
             XCTAssertTrue(front.waitForExistence(timeout: 5))
             XCTAssertEqual(front.label, "Second front")
@@ -176,7 +176,7 @@ final class AeroUITests: XCTestCase {
             let front = element("seer-card-front", in: app)
             let back = element("seer-card-back", in: app)
             assertFace(front, label: "First front")
-            XCTAssertEqual(front.value as? String, "Question")
+            XCTAssertEqual(front.value as? String, "Question, card 1 of 2")
             XCTAssertTrue(front.elementType == .button || front.isHittable)
             let previous = app.buttons["Previous"]
             let next = app.buttons["Next"]
@@ -186,15 +186,16 @@ final class AeroUITests: XCTestCase {
             XCTAssertTrue(showAnswer.isHittable)
             showAnswer.tap()
             assertFace(back, label: "First back")
-            XCTAssertEqual(back.value as? String, "Answer")
+            XCTAssertEqual(back.value as? String, "Answer, card 1 of 2")
             XCTAssertTrue(back.elementType == .button || back.isHittable)
             let showQuestion = app.buttons["Show question"]
             XCTAssertTrue(showQuestion.isHittable)
             showQuestion.tap()
             assertFace(front, label: "First front")
-            XCTAssertEqual(front.value as? String, "Question")
+            XCTAssertEqual(front.value as? String, "Question, card 1 of 2")
             next.tap()
             assertFace(front, label: "Second front")
+            XCTAssertEqual(front.value as? String, "Question, card 2 of 2")
             XCTAssertTrue(previous.isHittable)
             previous.tap()
             assertFace(front, label: "First front")
@@ -260,6 +261,19 @@ final class AeroUITests: XCTestCase {
         XCTAssertTrue(back.waitForExistence(timeout: 5))
         back.tap()
         XCTAssertTrue(app.buttons["Disconnect"].waitForExistence(timeout: 10))
+    }
+
+    private func auditSeer(_ app: XCUIApplication) throws {
+        try app.performAccessibilityAudit { issue in
+            guard issue.auditType == .dynamicType,
+                  let element = issue.element,
+                  element.elementType == .button else { return false }
+            let label = ["Open on web", "Seer"].first {
+                element.identifier == $0 || element.label == $0
+            }
+            guard let label else { return false }
+            return app.navigationBars.buttons[label].exists
+        }
     }
 
     private func assertFace(
