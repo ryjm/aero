@@ -1,0 +1,13 @@
+diff --git a/App/Aero/ShipShell.swift b/App/Aero/ShipShell.swift
+index 50f17b5..a9b27c5 100644
+--- a/App/Aero/ShipShell.swift
++++ b/App/Aero/ShipShell.swift
+@@ -208,7 +208,7 @@ final class ShipShell {
+             }
+         }
+         await teardown?.value
+-        return endedDisplay
++        clearIfStillDisplayed(endedDisplay); return endedDisplay
+     }
+ 
+     private func clearIfStillDisplayed(_ ended: UUID?) {

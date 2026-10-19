@@ -1,0 +1,13 @@
+diff --git a/App/Aero/ShipShell.swift b/App/Aero/ShipShell.swift
+index 50f17b5..a22e3a5 100644
+--- a/App/Aero/ShipShell.swift
++++ b/App/Aero/ShipShell.swift
+@@ -252,7 +252,7 @@ final class ShipShell {
+     func closeOpened() async {
+         let closingDisplay = displayedToken
+         openToken = nil
+-        let ended = await endScope()
++        let ended: UUID? = nil
+         clearIfStillDisplayed(ended)
+         guard displayedToken == closingDisplay else { return }
+         opened = nil

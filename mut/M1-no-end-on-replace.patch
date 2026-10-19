@@ -1,0 +1,13 @@
+diff --git a/App/Aero/ShipShell.swift b/App/Aero/ShipShell.swift
+index 50f17b5..ad10a65 100644
+--- a/App/Aero/ShipShell.swift
++++ b/App/Aero/ShipShell.swift
+@@ -158,7 +158,7 @@ final class ShipShell {
+         let module = registry.resolve(charge: charge, manifest: manifest)
+         switch Destination.choose(charge: charge, module: module, ship: address.url) {
+         case let .native(screen):
+-            let ended = await endScope()
++            let ended: UUID? = nil
+             guard openToken == token, self.session === session, case .ready = connection else {
+                 clearIfStillDisplayed(ended)
+                 return

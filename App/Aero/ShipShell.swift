@@ -158,7 +158,7 @@ final class ShipShell {
         let module = registry.resolve(charge: charge, manifest: manifest)
         switch Destination.choose(charge: charge, module: module, ship: address.url) {
         case let .native(screen):
-            let ended: UUID? = nil
+            let ended = await endScope()
             guard openToken == token, self.session === session, case .ready = connection else {
                 clearIfStillDisplayed(ended)
                 return
