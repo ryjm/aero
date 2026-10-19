@@ -187,6 +187,43 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     withExtendedLifetime(watch) {}
 }
 
+@Test(.timeLimit(.minutes(1))) @MainActor func openWebKeepsNativeDisplayedWhileAuthIsPending() async throws {
+    let h = try await NativeHarness.ready()
+    try await h.withGates {
+        let context = try await h.openNative()
+        let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+        await h.ship.holdAuth()
+        let fallback = Task { await context.openWeb() }
+        try await h.ship.authEntered.wait()
+        #expect(h.shell.opened != nil)
+        let displayed = try h.context()
+        let displayedID = ObjectIdentifier(displayed.access as AnyObject)
+        let originalID = ObjectIdentifier(context.access as AnyObject)
+        #expect(displayedID == originalID)
+        #expect(await h.ship.events == ["unsubscribe", "auth"])
+        await expectEnded(context)
+        await h.ship.releaseAuth.open()
+        await fallback.value
+        #expect(try h.webSeed().url.absoluteString == "https://ship.example/apps/probe/")
+        withExtendedLifetime(watch) {}
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func openWebWithoutAuthClearsEndedNativeDisplay() async throws {
+    let h = try await NativeHarness.ready()
+    let context = try await h.openNative()
+    let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+    await h.ship.configureWeb(auth: false)
+    await context.openWeb()
+    #expect(h.shell.opened == nil)
+    #expect(await h.ship.events == ["unsubscribe", "auth"])
+    await expectEnded(context)
+    await context.openWeb()
+    #expect(h.shell.opened == nil)
+    #expect(await h.ship.events == ["unsubscribe", "auth"])
+    withExtendedLifetime(watch) {}
+}
+
 @Test(.timeLimit(.minutes(1))) @MainActor func openWebAfterEndDoesNothing() async throws {
     let h = try await NativeHarness.ready()
     let context = try await h.openNative()
