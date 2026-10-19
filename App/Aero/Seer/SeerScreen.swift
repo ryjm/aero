@@ -87,39 +87,44 @@ private struct SeerDeckView: View {
                     .font(.headline)
                     .padding(.horizontal)
                 ScrollView {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
-                            deck.flip()
-                        }
-                        flipTrigger += 1
-                    } label: {
-                        ZStack {
-                            face(card.front, back: false)
-                            face(card.back, back: true)
-                        }
-                        .padding(24)
-                        .frame(maxWidth: .infinity, minHeight: 280)
-                        .background(.background, in: RoundedRectangle(cornerRadius: 16))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 16).stroke(.secondary.opacity(0.3))
-                        }
-                        .rotation3DEffect(.degrees(reduceMotion ? 0 : (deck.isBack ? 180 : 0)), axis: (x: 0, y: 1, z: 0))
+                    ZStack {
+                        face(card.front, back: false)
+                        face(card.back, back: true)
                     }
-                    .buttonStyle(.plain)
+                    .padding(24)
+                    .frame(maxWidth: .infinity, minHeight: 280)
+                    .background(.background, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16).stroke(.secondary.opacity(0.3))
+                    }
+                    .rotation3DEffect(.degrees(reduceMotion ? 0 : (deck.isBack ? 180 : 0)), axis: (x: 0, y: 1, z: 0))
+                    .contentShape(RoundedRectangle(cornerRadius: 16))
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 30)
+                            .exclusively(before: TapGesture())
+                            .onEnded { value in
+                                switch value {
+                                case let .first(drag):
+                                    let horizontal = drag.translation.width
+                                    guard abs(horizontal) > 60, abs(horizontal) > abs(drag.translation.height) else { return }
+                                    move(horizontal < 0 ? 1 : -1)
+                                case .second:
+                                    flip()
+                                }
+                            }
+                    )
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isButton)
                     .accessibilityLabel(deck.isBack ? card.back : card.front)
                     .accessibilityHint("Tap to flip. Swipe left or right to browse without grading.")
                     .accessibilityIdentifier(deck.isBack ? "seer-card-back" : "seer-card-front")
+                    .accessibilityAction(.default) { flip() }
                     .accessibilityAction(named: "Next card") { move(1) }
                     .accessibilityAction(named: "Previous card") { move(-1) }
                     .id(deck.index)
                     .transition(reduceMotion ? .opacity : .slide)
                     .padding(.horizontal)
                 }
-                .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { value in
-                    let horizontal = value.translation.width
-                    guard abs(horizontal) > 60, abs(horizontal) > abs(value.translation.height) else { return }
-                    move(horizontal < 0 ? 1 : -1)
-                })
                 Text("\(deck.index + 1) of \(group.cards.count)")
                     .monospacedDigit()
                 Text("Tap to flip · Swipe to browse\nRead-only — no grades are sent.")
@@ -146,6 +151,13 @@ private struct SeerDeckView: View {
             .rotation3DEffect(.degrees(reduceMotion ? 0 : (back ? 180 : 0)), axis: (x: 0, y: 1, z: 0))
             .opacity(deck.isBack == back ? 1 : 0)
             .accessibilityHidden(true)
+    }
+
+    private func flip() {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+            deck.flip()
+        }
+        flipTrigger += 1
     }
 
     private func move(_ offset: Int) {
