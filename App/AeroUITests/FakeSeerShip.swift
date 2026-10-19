@@ -1,0 +1,368 @@
+import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
+
+final class FakeSeerShip: @unchecked Sendable {
+    struct ChannelAction: Sendable {
+        let name: String
+        let app: String?
+        let path: String?
+        let json: String
+    }
+
+    private struct Request {
+        let method: String
+        let path: String
+        let headers: [String: String]
+        let body: Data
+    }
+
+    private struct Event {
+        let id: Int
+        let body: String
+    }
+
+    private struct Channel {
+        var events: [Event] = []
+        var nextID = 0
+        var actions: Set<Int> = []
+        var deleted = false
+    }
+
+    let url: URL
+    let code = "lidlut-tabwed-pillex-ridrup"
+    let reviewCount: Int
+    private let minVersion: String
+    private let condition = NSCondition()
+    private var listener: Int32 = -1
+    private var stopped = false
+    private var acceptExited = false
+    private var clients: Set<Int32> = []
+    private var channels: [String: Channel] = [:]
+    private var recordedActions: [ChannelAction] = []
+    private let cookie = "urbauth-~zod=0vfake-seer"
+
+    init(minVersion: String = "1.0.0", reviewCount: Int = 7) throws {
+        self.minVersion = minVersion
+        self.reviewCount = reviewCount
+        #if canImport(Glibc)
+        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #else
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        #endif
+        guard fd >= 0 else { throw Self.socketError() }
+        do {
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = 0
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let bound = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard bound == 0, listen(fd, 16) == 0,
+                  fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw Self.socketError() }
+            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let named = withUnsafeMutablePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    getsockname(fd, $0, &length)
+                }
+            }
+            guard named == 0 else { throw Self.socketError() }
+            let port = UInt16(bigEndian: address.sin_port)
+            guard let addressURL = URL(string: "http://127.0.0.1:\(port)") else {
+                throw NSError(domain: "FakeSeerShip", code: 1)
+            }
+            url = addressURL
+            listener = fd
+        } catch {
+            close(fd)
+            throw error
+        }
+        Thread.detachNewThread { [self] in acceptLoop() }
+    }
+
+    var channelActions: [ChannelAction] {
+        condition.lock()
+        defer { condition.unlock() }
+        return recordedActions
+    }
+
+    var pokeCount: Int {
+        channelActions.filter { $0.name == "poke" }.count
+    }
+
+    func stop() {
+        condition.lock()
+        defer { condition.unlock() }
+        if !stopped {
+            stopped = true
+            close(listener)
+            listener = -1
+            for fd in clients {
+                #if canImport(Glibc)
+                _ = shutdown(fd, Int32(SHUT_RDWR))
+                #else
+                _ = shutdown(fd, SHUT_RDWR)
+                #endif
+            }
+            condition.broadcast()
+        }
+        while !acceptExited || !clients.isEmpty { condition.wait() }
+    }
+
+    private static func socketError() -> NSError {
+        NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+
+    private func acceptLoop() {
+        condition.lock()
+        while !stopped {
+            let fd = accept(listener, nil, nil)
+            if fd < 0 {
+                _ = condition.wait(until: Date().addingTimeInterval(0.02))
+                continue
+            }
+            clients.insert(fd)
+            Thread.detachNewThread { [self] in
+                defer {
+                    condition.lock()
+                    clients.remove(fd)
+                    close(fd)
+                    condition.broadcast()
+                    condition.unlock()
+                }
+                handle(fd)
+            }
+        }
+        acceptExited = true
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    private func handle(_ fd: Int32) {
+        var timeout = timeval(tv_sec: 2, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        #if canImport(Darwin)
+        var noPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noPipe, socklen_t(MemoryLayout<Int32>.size))
+        #endif
+        guard let request = readRequest(fd) else { return }
+        if request.method == "POST", request.path == "/~/login" {
+            guard String(decoding: request.body, as: UTF8.self) == "password=\(code)" else {
+                respond(fd, status: 403)
+                return
+            }
+            respond(fd, headers: "Set-Cookie: \(cookie); Path=/; Max-Age=3600\r\n")
+            return
+        }
+        let cookies = request.headers["cookie", default: ""].split(separator: ";")
+        guard cookies.contains(where: { $0.trimmingCharacters(in: .whitespaces) == cookie }) else {
+            respond(fd, status: 403)
+            return
+        }
+        if request.path.hasPrefix("/~/channel/") {
+            channelRequest(request, fd: fd)
+            return
+        }
+        guard request.method == "GET" else {
+            respond(fd, status: 404)
+            return
+        }
+        switch request.path {
+        case "/~/scry/docket/charges.json":
+            respond(fd, body: #"{"initial":{"seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}}}}"#)
+        case "/apps/seer/aero.json":
+            let manifest = ["module": "seer", "minVersion": minVersion]
+            guard let data = try? JSONSerialization.data(withJSONObject: manifest) else { return }
+            respond(fd, body: String(decoding: data, as: UTF8.self))
+        case "/seer/stacks.json":
+            respond(fd, body: Self.stacks)
+        case "/apps/seer", "/apps/seer/":
+            respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Fake Seer web</h1></body></html>")
+        default:
+            respond(fd, status: 404)
+        }
+    }
+
+    private func channelRequest(_ request: Request, fd: Int32) {
+        let uid = request.path
+        if request.method == "GET" {
+            stream(fd, uid: uid, cursor: Int(request.headers["last-event-id", default: ""]) ?? -1)
+            return
+        }
+        guard request.method == "PUT",
+              let actions = try? JSONSerialization.jsonObject(with: request.body) as? [[String: Any]] else {
+            respond(fd, status: 400)
+            return
+        }
+        condition.lock()
+        var channel = channels[uid] ?? Channel()
+        for action in actions {
+            guard let name = action["action"] as? String,
+                  let data = try? JSONSerialization.data(withJSONObject: action) else { continue }
+            recordedActions.append(ChannelAction(
+                name: name, app: action["app"] as? String, path: action["path"] as? String,
+                json: String(decoding: data, as: UTF8.self)
+            ))
+            let id = action["id"] as? Int
+            if let id, !channel.actions.insert(id).inserted { continue }
+            switch name {
+            case "subscribe":
+                guard let id else { continue }
+                if action["app"] as? String == "seer", action["path"] as? String == "/seertile" {
+                    enqueue(&channel, body: "{\"id\":\(id),\"response\":\"subscribe\",\"ok\":\"ok\"}")
+                    enqueue(&channel, body: "{\"id\":\(id),\"response\":\"diff\",\"json\":{\"review\":\(reviewCount)}}")
+                } else {
+                    enqueue(&channel, body: "{\"id\":\(id),\"response\":\"subscribe\",\"err\":\"unknown watch\"}")
+                }
+            case "poke":
+                guard let id else { continue }
+                enqueue(&channel, body: "{\"id\":\(id),\"response\":\"poke\",\"ok\":\"ok\"}")
+            case "ack":
+                if let eventID = action["event-id"] as? Int {
+                    channel.events.removeAll { $0.id <= eventID }
+                }
+            case "delete":
+                channel.deleted = true
+            default:
+                break
+            }
+        }
+        channels[uid] = channel
+        condition.broadcast()
+        condition.unlock()
+        respond(fd, status: 204)
+    }
+
+    private func enqueue(_ channel: inout Channel, body: String) {
+        channel.events.append(Event(id: channel.nextID, body: body))
+        channel.nextID += 1
+    }
+
+    private func stream(_ fd: Int32, uid: String, cursor initialCursor: Int) {
+        condition.lock()
+        let available = channels[uid]?.deleted == false && !stopped
+        condition.unlock()
+        guard available else {
+            respond(fd, status: 404)
+            return
+        }
+        guard sendAll(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: connected\n\n") else { return }
+        var cursor = initialCursor
+        while true {
+            condition.lock()
+            guard !stopped, let channel = channels[uid], !channel.deleted else {
+                condition.unlock()
+                return
+            }
+            let pending = channel.events.filter { $0.id > cursor }
+            if pending.isEmpty {
+                _ = condition.wait(until: Date().addingTimeInterval(1))
+            }
+            condition.unlock()
+            if pending.isEmpty {
+                guard sendAll(fd, ": keepalive\n\n") else { return }
+            } else {
+                for event in pending {
+                    guard sendAll(fd, "id: \(event.id)\ndata: \(event.body)\n\n") else { return }
+                    cursor = event.id
+                }
+            }
+        }
+    }
+
+    private func readRequest(_ fd: Int32) -> Request? {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let separator = Data("\r\n\r\n".utf8)
+        while data.range(of: separator) == nil {
+            let count = buffer.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
+            guard count > 0, data.count + count <= 1_048_576 else { return nil }
+            data.append(buffer, count: count)
+        }
+        guard let split = data.range(of: separator) else { return nil }
+        let lines = String(decoding: data[..<split.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
+        guard let start = lines.first else { return nil }
+        let parts = start.split(separator: " ")
+        guard parts.count == 3 else { return nil }
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            headers[String(line[..<colon]).lowercased()] = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+        }
+        let length = Int(headers["content-length", default: "0"]) ?? -1
+        guard length >= 0, length <= 1_048_576, headers["transfer-encoding"] == nil else { return nil }
+        var body = Data(data[split.upperBound...])
+        while body.count < length {
+            let count = buffer.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
+            guard count > 0 else { return nil }
+            body.append(buffer, count: count)
+        }
+        return Request(method: String(parts[0]), path: String(parts[1]), headers: headers, body: Data(body.prefix(length)))
+    }
+
+    private func respond(_ fd: Int32, status: Int = 200, contentType: String = "application/json", headers: String = "", body: String = "") {
+        let reason: String
+        switch status {
+        case 200: reason = "OK"
+        case 204: reason = "No Content"
+        case 400: reason = "Bad Request"
+        case 403: reason = "Forbidden"
+        default: reason = "Not Found"
+        }
+        _ = sendAll(fd, "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\(headers)\r\n\(body)")
+    }
+
+    private func sendAll(_ fd: Int32, _ text: String) -> Bool {
+        Data(text.utf8).withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return true }
+            var offset = 0
+            while offset < bytes.count {
+                #if canImport(Glibc)
+                let count = send(fd, base.advanced(by: offset), bytes.count - offset, Int32(MSG_NOSIGNAL))
+                #else
+                let count = send(fd, base.advanced(by: offset), bytes.count - offset, 0)
+                #endif
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { return false }
+                offset += count
+            }
+            return true
+        }
+    }
+
+    private static let stacks = #"""
+    {
+      "pubs": {
+        "practice": {
+          "info": {"owner":"~zod","title":"Practice"},
+          "items": {},
+          "review-items": {
+            "first": {
+              "name":"first",
+              "content":{"note-id":"first","author":"~zod","title":"First card","front":"First front","back":"First back"},
+              "learn":{"ease":".2.5","interval":"~s0","box":"0"},
+              "last-review":null
+            },
+            "second": {
+              "name":"second",
+              "content":{"note-id":"second","author":"~zod","title":"Second card","front":"Second front","back":"Second back"},
+              "learn":{"ease":".2.5","interval":"~s0","box":"0"},
+              "last-review":null
+            }
+          }
+        }
+      },
+      "review":[
+        {"who":"~zod","stack":"practice","item":"first"},
+        {"who":"~zod","stack":"practice","item":"second"}
+      ]
+    }
+    """#
+}
