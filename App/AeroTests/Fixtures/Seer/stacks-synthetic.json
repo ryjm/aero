@@ -1,0 +1,46 @@
+{
+  "pubs": {
+    "practice": {
+      "info": {"owner":"~zod","title":"Practice","allow-edit":"item","date-created":1700000000000,"last-modified":1700000001000,"filename":"practice"},
+      "items": {
+        "reviewed": {
+          "name":"reviewed",
+          "content":{"note-id":"reviewed","author":"~nec","title":"Stored card","date-created":1700000000000,"snippet":"Stored front","front":"Stored front","back":"Stored back","num-comments":0,"comments":[],"read":true,"pending":false},
+          "learn":{"ease":".2.36","interval":"~d1.h12","box":"3"},
+          "last-review":1700000000123
+        },
+        "new-card": {
+          "name":"new-card",
+          "content":{"note-id":"new-card","author":"~zod","title":"New card","date-created":1700000000000,"snippet":"New front","front":"New front","back":"New back","num-comments":0,"comments":[],"read":false,"pending":false},
+          "learn":{"ease":".2.5","interval":"~s0","box":"0"},
+          "last-review":null
+        }
+      },
+      "review-items": {
+        "reviewed": {
+          "name":"reviewed",
+          "content":{"note-id":"reviewed","author":"~nec","title":"Review snapshot","date-created":1700000000000,"snippet":"Review front","front":"Review front","back":"Review back","num-comments":0,"comments":[],"read":true,"pending":false},
+          "learn":{"ease":".2.36","interval":"~d1.h12","box":"3"},
+          "last-review":1700000000123
+        }
+      },
+      "contributors":{"mod":"white","who":["~nec"]},
+      "subscribers":["~bud"],
+      "last-update":1700000001000
+    },
+    "broken": {
+      "info":["build failed","missing source"],
+      "items":{},"review-items":{},
+      "contributors":{"mod":"black","who":[]},"subscribers":[],"last-update":1700000000000
+    }
+  },
+  "subs": {
+    "nec": {
+      "remote": {
+        "info":{"owner":"~nec","title":"Remote","allow-edit":"none","date-created":1700000000000,"last-modified":1700000000000,"filename":"remote"},
+        "items":{},"review-items":{},"contributors":{"mod":"black","who":[]},"subscribers":["~zod"],"last-update":1700000000000
+      }
+    }
+  },
+  "review":[{"who":"~nec","stack":"practice","item":"reviewed"}]
+}
