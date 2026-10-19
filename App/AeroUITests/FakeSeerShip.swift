@@ -30,12 +30,14 @@ final class FakeSeerShip: @unchecked Sendable {
         var nextID = 0
         var actions: Set<Int> = []
         var deleted = false
+        var seertileSubscriptions: Set<Int> = []
     }
 
     let url: URL
     let code = "lidlut-tabwed-pillex-ridrup"
     let reviewCount: Int
     private let minVersion: String
+    private let stacksJSON: String
     private let condition = NSCondition()
     private var listener: Int32 = -1
     private var stopped = false
@@ -43,11 +45,13 @@ final class FakeSeerShip: @unchecked Sendable {
     private var clients: Set<Int32> = []
     private var channels: [String: Channel] = [:]
     private var recordedActions: [ChannelAction] = []
+    private var recordedStacksRequests = 0
     private let cookie = "urbauth-~zod=0vfake-seer"
 
-    init(minVersion: String = "1.0.0", reviewCount: Int = 7) throws {
+    init(minVersion: String = "1.0.0", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks) throws {
         self.minVersion = minVersion
         self.reviewCount = reviewCount
+        self.stacksJSON = stacksJSON
         #if canImport(Glibc)
         let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
         #else
@@ -92,8 +96,27 @@ final class FakeSeerShip: @unchecked Sendable {
         return recordedActions
     }
 
+    var stacksRequestCount: Int {
+        condition.lock()
+        defer { condition.unlock() }
+        return recordedStacksRequests
+    }
+
     var pokeCount: Int {
         channelActions.filter { $0.name == "poke" }.count
+    }
+
+    func emitReview(_ count: Int) {
+        condition.lock()
+        defer { condition.unlock() }
+        for uid in Array(channels.keys) {
+            guard var channel = channels[uid], !channel.deleted else { continue }
+            for id in channel.seertileSubscriptions {
+                enqueue(&channel, body: "{\"id\":\(id),\"response\":\"diff\",\"json\":{\"review\":\(count)}}")
+            }
+            channels[uid] = channel
+        }
+        condition.broadcast()
     }
 
     func stop() {
@@ -187,7 +210,10 @@ final class FakeSeerShip: @unchecked Sendable {
             guard let data = try? JSONSerialization.data(withJSONObject: manifest) else { return }
             respond(fd, body: String(decoding: data, as: UTF8.self))
         case "/seer/stacks.json":
-            respond(fd, body: Self.stacks)
+            condition.lock()
+            recordedStacksRequests += 1
+            condition.unlock()
+            respond(fd, body: stacksJSON)
         case "/apps/seer", "/apps/seer/":
             respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Fake Seer web</h1></body></html>")
         default:
@@ -221,6 +247,7 @@ final class FakeSeerShip: @unchecked Sendable {
             case "subscribe":
                 guard let id else { continue }
                 if action["app"] as? String == "seer", action["path"] as? String == "/seertile" {
+                    channel.seertileSubscriptions.insert(id)
                     enqueue(&channel, body: "{\"id\":\(id),\"response\":\"subscribe\",\"ok\":\"ok\"}")
                     enqueue(&channel, body: "{\"id\":\(id),\"response\":\"diff\",\"json\":{\"review\":\(reviewCount)}}")
                 } else {
@@ -342,7 +369,7 @@ final class FakeSeerShip: @unchecked Sendable {
         }
     }
 
-    private static let stacks = #"""
+    static let stacks = #"""
     {
       "pubs": {
         "practice": {
@@ -362,11 +389,24 @@ final class FakeSeerShip: @unchecked Sendable {
               "last-review":null
             }
           }
+        },
+        "secondary": {
+          "info": {"owner":"~zod","title":"Second stack"},
+          "items": {},
+          "review-items": {
+            "third": {
+              "name":"third",
+              "content":{"note-id":"third","author":"~zod","title":"Third card","front":"Third front","back":"Third back"},
+              "learn":{"ease":".2.5","interval":"~s0","box":"0"},
+              "last-review":null
+            }
+          }
         }
       },
       "review":[
         {"who":"~zod","stack":"practice","item":"first"},
-        {"who":"~zod","stack":"practice","item":"second"}
+        {"who":"~zod","stack":"practice","item":"second"},
+        {"who":"~zod","stack":"secondary","item":"third"}
       ]
     }
     """#

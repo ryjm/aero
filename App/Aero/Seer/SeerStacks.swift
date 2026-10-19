@@ -16,7 +16,7 @@ struct SeerStacks: Equatable, Sendable {
         }
         var queue: [SeerReview] = []
         for row in try root.field("review").array() {
-            queue.append(try SeerReview(row, pubs: stacks))
+            queue.append(try SeerReview(row, pubs: stacks, queueIndex: queue.count))
         }
         pubs = stacks
         reviewQueue = queue
@@ -120,8 +120,9 @@ struct SeerReview: Equatable, Sendable {
     let who: Ship
     let stack: StackName
     let item: SeerItem
+    let queueIndex: Int
 
-    fileprivate init(_ cursor: SeerCursor, pubs: [StackName: SeerStack]) throws(SeerDecodeError) {
+    fileprivate init(_ cursor: SeerCursor, pubs: [StackName: SeerStack], queueIndex: Int) throws(SeerDecodeError) {
         let stackField = try cursor.field("stack")
         let stackName = try stackField.stackName()
         guard let resolvedStack = pubs[stackName] else {
@@ -140,5 +141,6 @@ struct SeerReview: Equatable, Sendable {
         who = author
         stack = stackName
         item = resolvedItem
+        self.queueIndex = queueIndex
     }
 }

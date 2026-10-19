@@ -7,12 +7,74 @@ struct SeerReviewGroup: Equatable, Sendable {
     var cards: [SeerReview]
 }
 
+enum SeerDeckSource: Hashable, Sendable {
+    case stack(StackName)
+    case all
+}
+
+struct SeerDeckCard {
+    let review: SeerReview
+    let stackTitle: String
+    let hueKey: String
+    let front: SeerNote
+    let back: SeerNote
+    let srsLabel: String
+
+    init(review: SeerReview, stackTitle: String) {
+        self.review = review
+        self.stackTitle = stackTitle
+        hueKey = review.stack.rawValue
+        front = SeerNote(review.item.content.front)
+        back = SeerNote(review.item.content.back)
+        srsLabel = Self.srsLabel(for: review.item)
+    }
+
+    private static func srsLabel(for item: SeerItem) -> String {
+        if item.learn.box == 0 && item.lastReviewMilliseconds == nil {
+            return "New"
+        }
+        let seconds = item.learn.intervalSeconds
+        let amount: Double
+        let unit: String
+        switch seconds {
+        case 86400...:
+            amount = seconds / 86400
+            unit = "day"
+        case 3600...:
+            amount = seconds / 3600
+            unit = "hour"
+        case 60...:
+            amount = seconds / 60
+            unit = "minute"
+        default:
+            amount = seconds
+            unit = "second"
+        }
+        let value = amount.formatted(.number.locale(Locale(identifier: "en_US_POSIX")).grouping(.never))
+        return "Box \(item.learn.box) · every \(value) \(unit)\(amount == 1 ? "" : "s")"
+    }
+}
+
 struct SeerScreenState: Equatable, Sendable {
     var isLoading = true
     var groups: [SeerReviewGroup] = []
     var liveDue: Int?
 
     var due: Int { liveDue ?? groups.reduce(0) { $0 + $1.cards.count } }
+
+    func cards(for source: SeerDeckSource) -> [SeerDeckCard] {
+        var cards: [SeerDeckCard] = []
+        for group in groups {
+            if case let .stack(name) = source, group.name != name { continue }
+            for review in group.cards {
+                cards.append(SeerDeckCard(review: review, stackTitle: group.title))
+            }
+        }
+        if case .all = source {
+            cards.sort { $0.review.queueIndex < $1.review.queueIndex }
+        }
+        return cards
+    }
 }
 
 struct SeerDeckState: Equatable, Sendable {
