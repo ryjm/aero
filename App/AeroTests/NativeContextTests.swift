@@ -107,14 +107,66 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
         await h.ship.holdUnsubscribe()
         let replacing = Task { await h.shell.open(h.charge) }
         try await h.ship.unsubscribeEntered.wait()
-        let disconnecting = Task { await h.shell.disconnect() }
+        let (entered, signal) = AsyncStream<Void>.makeStream()
+        let disconnecting = Task { @MainActor in
+            signal.yield(())
+            signal.finish()
+            await h.shell.disconnect()
+        }
+        var entry = entered.makeAsyncIterator()
+        _ = await entry.next()
+        try Task.checkCancellation()
         await context.openWeb()
         #expect(await h.ship.events == ["unsubscribe-start"])
         await h.ship.releaseUnsubscribe.open()
         await replacing.value
         await disconnecting.value
         #expect(await h.ship.events == ["unsubscribe-start", "unsubscribe", "close"])
+        #expect(await h.ship.cleanupCompletedBeforeClose == [true])
         #expect(h.shell.opened == nil)
+        withExtendedLifetime(watch) {}
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func closeInterruptedByUnservedOpenClearsEndedScreen() async throws {
+    let h = try await NativeHarness.ready()
+    try await h.withGates {
+        let context = try await h.openNative()
+        let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+        let unserved = try #require(Charge(desk: Term("unserved"), json: .object(["title": .string("Unserved")])))
+        await h.ship.holdUnsubscribe()
+        let closing = Task { await h.shell.closeOpened() }
+        try await h.ship.unsubscribeEntered.wait()
+        await h.shell.open(unserved)
+        await h.ship.releaseUnsubscribe.open()
+        await closing.value
+        #expect(h.shell.opened == nil)
+        await expectEnded(context)
+        await context.openWeb()
+        #expect(h.shell.opened == nil)
+        #expect(await h.ship.events == ["unsubscribe-start", "unsubscribe"])
+        withExtendedLifetime(watch) {}
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func replacementInterruptedByUnservedOpenClearsEndedScreen() async throws {
+    let h = try await NativeHarness.ready()
+    try await h.withGates {
+        let context = try await h.openNative()
+        let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+        let unserved = try #require(Charge(desk: Term("unserved"), json: .object(["title": .string("Unserved")])))
+        await h.ship.holdUnsubscribe()
+        let replacing = Task { await h.shell.open(h.charge) }
+        try await h.ship.unsubscribeEntered.wait()
+        await h.shell.open(unserved)
+        await h.ship.releaseUnsubscribe.open()
+        await replacing.value
+        #expect(h.shell.opened == nil)
+        await expectEnded(context)
+        await context.openWeb()
+        #expect(h.shell.opened == nil)
+        #expect(h.ship.accessCalls.value == 1)
+        #expect(await h.ship.events == ["unsubscribe-start", "unsubscribe"])
         withExtendedLifetime(watch) {}
     }
 }
@@ -132,6 +184,43 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     let cookies = await seed.store.httpCookieStore.allCookies()
     #expect(cookies.contains { $0.name == "urbauth-~sampel-palnet" && $0.value == "test-cookie" })
     await expectEnded(context)
+    withExtendedLifetime(watch) {}
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func openWebKeepsNativeDisplayedWhileAuthIsPending() async throws {
+    let h = try await NativeHarness.ready()
+    try await h.withGates {
+        let context = try await h.openNative()
+        let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+        await h.ship.holdAuth()
+        let fallback = Task { await context.openWeb() }
+        try await h.ship.authEntered.wait()
+        #expect(h.shell.opened != nil)
+        let displayed = try h.context()
+        let displayedID = ObjectIdentifier(displayed.access as AnyObject)
+        let originalID = ObjectIdentifier(context.access as AnyObject)
+        #expect(displayedID == originalID)
+        #expect(await h.ship.events == ["unsubscribe", "auth"])
+        await expectEnded(context)
+        await h.ship.releaseAuth.open()
+        await fallback.value
+        #expect(try h.webSeed().url.absoluteString == "https://ship.example/apps/probe/")
+        withExtendedLifetime(watch) {}
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func openWebWithoutAuthClearsEndedNativeDisplay() async throws {
+    let h = try await NativeHarness.ready()
+    let context = try await h.openNative()
+    let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+    await h.ship.configureWeb(auth: false)
+    await context.openWeb()
+    #expect(h.shell.opened == nil)
+    #expect(await h.ship.events == ["unsubscribe", "auth"])
+    await expectEnded(context)
+    await context.openWeb()
+    #expect(h.shell.opened == nil)
+    #expect(await h.ship.events == ["unsubscribe", "auth"])
     withExtendedLifetime(watch) {}
 }
 
@@ -259,7 +348,9 @@ func gateCancellationUnblocksWait(beforeRegistration: Bool) async throws {
     await h.ship.holdUnsubscribe()
     let replacing = Task {
         try await h.withGates {
-            await h.shell.open(h.charge)
+            let opening = Task { await h.shell.open(h.charge) }
+            defer { opening.cancel() }
+            await opening.value
         }
     }
     defer { replacing.cancel() }
@@ -398,6 +489,7 @@ actor ContextShip: ShipSession, ShipAccess {
     private var blockAuth = false
     private var streams: [UUID: AsyncThrowingStream<ChannelEvent, Error>.Continuation] = [:]
     private(set) var events: [String] = []
+    private(set) var cleanupCompletedBeforeClose: [Bool] = []
 
     init(manifest: NativeManifest?) { self.manifest = manifest }
     var ship: Ship? { Ship("~sampel-palnet") }
@@ -407,7 +499,11 @@ actor ContextShip: ShipSession, ShipAccess {
         accessCalls.increment()
         return self
     }
-    func close() async throws { events.append("close") }
+    func close() async throws {
+        cleanupCompletedBeforeClose.append(streams.isEmpty)
+        #expect(streams.isEmpty)
+        events.append("close")
+    }
     func holdUnsubscribe() { blockUnsubscribe = true }
     func holdManifest() { blockManifest = true }
     func holdAuth() { blockAuth = true }
