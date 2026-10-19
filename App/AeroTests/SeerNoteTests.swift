@@ -34,3 +34,34 @@ import Testing
     #expect(note.accessibilityLabel == "Run seer/read with care.\nKeep spacing.")
     #expect(note.markdown.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
 }
+
+@Test func seerNoteStylesHoonTokensWithoutChangingAccessibleText() {
+    let text = "Use %noun, %foo-bar2 and @ud with (@tas). Not 50%, x%hidden, name@example.com, _@hidden, 9%hidden or %Upper."
+    let note = SeerNote(text)
+    let code = note.markdown.runs.filter { $0.inlinePresentationIntent?.contains(.code) == true }
+        .map { String(note.markdown[$0.range].characters) }
+    #expect(code == ["%noun", "%foo-bar2", "@ud", "@tas"])
+    #expect(note.body == text)
+    #expect(note.accessibilityLabel == text)
+}
+
+@Test func seerNoteDoesNotRewrapBacktickSpans() {
+    let note = SeerNote("`%foo @bar` and ``%baz ` @qux`` then %outside.")
+    let code = note.markdown.runs.filter { $0.inlinePresentationIntent?.contains(.code) == true }
+        .map { String(note.markdown[$0.range].characters) }
+    #expect(code == ["%foo @bar", "%baz ` @qux", "%outside"])
+    #expect(note.accessibilityLabel == "%foo @bar and %baz ` @qux then %outside.")
+}
+
+@Test func seerMasterFacesNeverExposeFrontmatterToAccessibility() throws {
+    let stacks = try SeerStacks(seerFixture("stacks-master.json"))
+    for stack in stacks.pubs.values {
+        for item in Array(stack.items.values) + Array(stack.reviewItems.values) {
+            for face in [item.content.front, item.content.back] {
+                let note = SeerNote(face)
+                #expect(!note.accessibilityLabel.contains("[%author"))
+                #expect(!note.accessibilityLabel.contains(";>"))
+            }
+        }
+    }
+}
