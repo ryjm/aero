@@ -7,7 +7,7 @@ struct ProbeScreen: NativeScreen {
     let id: ModuleID
     let version: ModuleVersion
 
-    @MainActor func makeView() -> AnyView {
+    @MainActor func makeView(_ context: NativeContext) -> AnyView {
         AnyView(
             ProbeMarker()
                 .frame(width: 8, height: 8)

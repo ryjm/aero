@@ -67,7 +67,7 @@ import Testing
     await harness.ship.waitUntilEntered("fast")
     harness.ship.finish("fast", manifest: try manifest("fast"))
     await openingFast
-    harness.shell.closeOpened()
+    await harness.shell.closeOpened()
     harness.ship.finish("slow", manifest: try manifest("slow"))
     await openingSlow
     #expect(harness.shell.opened == nil)
@@ -83,7 +83,7 @@ import Testing
     let slow = try charge("slow")
     async let openingSlow: Void = harness.shell.open(slow)
     await harness.ship.waitUntilEntered("slow")
-    harness.shell.disconnect()
+    await harness.shell.disconnect()
     harness.ship.finish("slow", manifest: try manifest("slow"))
     await openingSlow
     #expect(harness.shell.opened == nil)
@@ -99,7 +99,7 @@ import Testing
     }
     let account = harness.address.url.absoluteString
     harness.codes.deleteError = KeychainCodeError(status: errSecAuthFailed)
-    harness.shell.disconnect()
+    await harness.shell.disconnect()
     #expect(harness.addresses.load() == harness.address)
     #expect(harness.codes.read(account: account) == "lidlut-tabwed-pillex-ridrup")
     #expect(harness.shell.opened == nil)
@@ -224,7 +224,7 @@ private func readyShell() throws -> (shell: ShipShell, ship: ScriptedShip, codes
 
 @MainActor
 private func openedID(_ shell: ShipShell) -> String? {
-    guard case let .native(screen) = shell.opened else { return nil }
+    guard case let .native(screen, _) = shell.opened else { return nil }
     return screen.id.value
 }
 
@@ -294,6 +294,10 @@ private final class MemoryAddresses: AddressStoring, @unchecked Sendable {
 private final class ScriptedShip: ShipSession, @unchecked Sendable {
     var loginError: Error?
     var shipValue: Ship?
+    private let scopedAccess = ContextShip(manifest: nil)
+
+    func access() -> any ShipAccess { scopedAccess }
+    func close() async throws { try await scopedAccess.close() }
     private let lock = NSLock()
     private var started: Set<String> = []
     private var enteredWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
