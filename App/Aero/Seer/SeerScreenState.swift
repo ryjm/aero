@@ -29,6 +29,10 @@ struct SeerDeckCard {
         srsLabel = Self.srsLabel(for: review.item)
     }
 
+    func face(isBack: Bool) -> SeerNote {
+        isBack ? back : front
+    }
+
     private static func srsLabel(for item: SeerItem) -> String {
         if item.learn.box == 0 && item.lastReviewMilliseconds == nil {
             return "New"
