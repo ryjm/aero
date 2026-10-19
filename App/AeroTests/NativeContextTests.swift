@@ -4,7 +4,7 @@ import Testing
 @testable import Aero
 @testable import AeroKit
 
-@Test @MainActor func nativeReplaceEndsPreviousScope() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func nativeReplaceEndsPreviousScope() async throws {
     let h = try await NativeHarness.ready()
     let first = try await h.openNative()
     let watch = try await first.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
@@ -18,7 +18,7 @@ import Testing
     await h.shell.closeOpened()
 }
 
-@Test(arguments: [false, true]) @MainActor
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
 func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     let h = try await NativeHarness.ready()
     let first = try await h.openNative()
@@ -37,29 +37,31 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     await h.shell.closeOpened()
 }
 
-@Test @MainActor func pendingManifestKeepsCurrentScope() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func pendingManifestKeepsCurrentScope() async throws {
     let h = try await NativeHarness.ready()
-    let first = try await h.openNative()
-    let watch = try await first.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
-    await h.ship.holdManifest()
-    let replacing = Task { await h.shell.open(h.charge) }
-    await h.ship.manifestEntered.wait()
-    let current = try h.context()
-    let currentID = ObjectIdentifier(current.access as AnyObject)
-    let firstID = ObjectIdentifier(first.access as AnyObject)
-    #expect(currentID == firstID)
-    #expect(await h.ship.events == [])
-    await #expect(throws: Never.self) {
-        _ = try await first.access.fetchJSON(path: ShipPath("/value"))
+    try await h.withGates {
+        let first = try await h.openNative()
+        let watch = try await first.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+        await h.ship.holdManifest()
+        let replacing = Task { await h.shell.open(h.charge) }
+        try await h.ship.manifestEntered.wait()
+        let current = try h.context()
+        let currentID = ObjectIdentifier(current.access as AnyObject)
+        let firstID = ObjectIdentifier(first.access as AnyObject)
+        #expect(currentID == firstID)
+        #expect(await h.ship.events == [])
+        await #expect(throws: Never.self) {
+            _ = try await first.access.fetchJSON(path: ShipPath("/value"))
+        }
+        await h.ship.releaseManifest.open()
+        await replacing.value
+        #expect(await h.ship.events == ["unsubscribe"])
+        withExtendedLifetime(watch) {}
+        await h.shell.closeOpened()
     }
-    await h.ship.releaseManifest.open()
-    await replacing.value
-    #expect(await h.ship.events == ["unsubscribe"])
-    withExtendedLifetime(watch) {}
-    await h.shell.closeOpened()
 }
 
-@Test @MainActor func webReplacementEndsScopeOnlyAfterPreparation() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func webReplacementEndsScopeOnlyAfterPreparation() async throws {
     let h = try await NativeHarness.ready()
     let first = try await h.openNative()
     let watch = try await first.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
@@ -72,7 +74,7 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     withExtendedLifetime(watch) {}
 }
 
-@Test @MainActor func closeOpenedEndsScope() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func closeOpenedEndsScope() async throws {
     let h = try await NativeHarness.ready()
     let context = try await h.openNative()
     let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
@@ -83,7 +85,7 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     withExtendedLifetime(watch) {}
 }
 
-@Test @MainActor func disconnectEndsScopeBeforeClosingSession() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func disconnectEndsScopeBeforeClosingSession() async throws {
     let h = try await NativeHarness.ready()
     let context = try await h.openNative()
     let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
@@ -97,25 +99,27 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     withExtendedLifetime(watch) {}
 }
 
-@Test @MainActor func disconnectJoinsReplacementTeardown() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func disconnectJoinsReplacementTeardown() async throws {
     let h = try await NativeHarness.ready()
-    let context = try await h.openNative()
-    let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
-    await h.ship.holdUnsubscribe()
-    let replacing = Task { await h.shell.open(h.charge) }
-    await h.ship.unsubscribeEntered.wait()
-    let disconnecting = Task { await h.shell.disconnect() }
-    await context.openWeb()
-    #expect(await h.ship.events == ["unsubscribe-start"])
-    await h.ship.releaseUnsubscribe.open()
-    await replacing.value
-    await disconnecting.value
-    #expect(await h.ship.events == ["unsubscribe-start", "unsubscribe", "close"])
-    #expect(h.shell.opened == nil)
-    withExtendedLifetime(watch) {}
+    try await h.withGates {
+        let context = try await h.openNative()
+        let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+        await h.ship.holdUnsubscribe()
+        let replacing = Task { await h.shell.open(h.charge) }
+        try await h.ship.unsubscribeEntered.wait()
+        let disconnecting = Task { await h.shell.disconnect() }
+        await context.openWeb()
+        #expect(await h.ship.events == ["unsubscribe-start"])
+        await h.ship.releaseUnsubscribe.open()
+        await replacing.value
+        await disconnecting.value
+        #expect(await h.ship.events == ["unsubscribe-start", "unsubscribe", "close"])
+        #expect(h.shell.opened == nil)
+        withExtendedLifetime(watch) {}
+    }
 }
 
-@Test @MainActor func openWebEndsScopeAndSeedsSameCharge() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func openWebEndsScopeAndSeedsSameCharge() async throws {
     let h = try await NativeHarness.ready()
     let context = try await h.openNative()
     #expect(context.charge == h.charge)
@@ -131,7 +135,7 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     withExtendedLifetime(watch) {}
 }
 
-@Test @MainActor func openWebAfterEndDoesNothing() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func openWebAfterEndDoesNothing() async throws {
     let h = try await NativeHarness.ready()
     let context = try await h.openNative()
     await context.openWeb()
@@ -141,24 +145,26 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     #expect(await h.ship.events == ["auth"])
 }
 
-@Test @MainActor func openWebAfterTokenMovesDoesNothing() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func openWebAfterTokenMovesDoesNothing() async throws {
     let h = try await NativeHarness.ready()
-    let context = try await h.openNative()
-    await h.ship.holdManifest()
-    let replacing = Task { await h.shell.open(h.charge) }
-    await h.ship.manifestEntered.wait()
-    await context.openWeb()
-    #expect(await h.ship.events == [])
-    await h.ship.releaseManifest.open()
-    await replacing.value
-    let replacement = try h.context()
-    await context.openWeb()
-    #expect(await h.ship.events == [])
-    #expect(try await replacement.access.fetchJSON(path: ShipPath("/value")) == .null)
-    await h.shell.closeOpened()
+    try await h.withGates {
+        let context = try await h.openNative()
+        await h.ship.holdManifest()
+        let replacing = Task { await h.shell.open(h.charge) }
+        try await h.ship.manifestEntered.wait()
+        await context.openWeb()
+        #expect(await h.ship.events == [])
+        await h.ship.releaseManifest.open()
+        await replacing.value
+        let replacement = try h.context()
+        await context.openWeb()
+        #expect(await h.ship.events == [])
+        #expect(try await replacement.access.fetchJSON(path: ShipPath("/value")) == .null)
+        await h.shell.closeOpened()
+    }
 }
 
-@Test @MainActor func openWebAfterCloseDoesNotReopen() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func openWebAfterCloseDoesNotReopen() async throws {
     let h = try await NativeHarness.ready()
     let context = try await h.openNative()
     await h.shell.closeOpened()
@@ -167,7 +173,7 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     #expect(await h.ship.events == [])
 }
 
-@Test @MainActor func webOpenBuildsNoScope() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func webOpenBuildsNoScope() async throws {
     let h = try await NativeHarness.ready(manifest: nil)
     await h.shell.open(h.charge)
     #expect(try h.webSeed().url == h.charge.pageURL(on: URL(string: "https://ship.example")!))
@@ -176,7 +182,7 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     #expect(await h.ship.events == ["auth", "close"])
 }
 
-@Test @MainActor func minimumVersionFailureOpensWeb() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func minimumVersionFailureOpensWeb() async throws {
     let manifest = NativeManifest(module: try ModuleID("probe"), minVersion: try ModuleVersion("2.0.0"))
     let h = try await NativeHarness.ready(manifest: manifest)
     await h.shell.open(h.charge)
@@ -184,7 +190,7 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     #expect(try h.webSeed().url.absoluteString == "https://ship.example/apps/probe/")
 }
 
-@Test @MainActor func nonScreenModuleOpensWeb() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func nonScreenModuleOpensWeb() async throws {
     let module = AccessOnlyModule(id: try ModuleID("probe"), version: try ModuleVersion("1.0.0"))
     let h = try await NativeHarness.ready(module: module)
     await h.shell.open(h.charge)
@@ -192,7 +198,7 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     #expect(h.ship.accessCalls.value == 0)
 }
 
-@Test @MainActor func nativeOpenRequiresReadySession() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func nativeOpenRequiresReadySession() async throws {
     let h = try NativeHarness()
     await h.shell.open(h.charge)
     #expect(h.shell.opened == nil)
@@ -208,19 +214,63 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     }
 }
 
-@Test @MainActor func pendingOpenWebCannotReplaceNewerNativeOpen() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func pendingOpenWebCannotReplaceNewerNativeOpen() async throws {
+    let h = try await NativeHarness.ready()
+    try await h.withGates {
+        let context = try await h.openNative()
+        await h.ship.holdAuth()
+        let fallback = Task { await context.openWeb() }
+        try await h.ship.authEntered.wait()
+        await h.shell.open(h.charge)
+        let replacement = try h.context()
+        await h.ship.releaseAuth.open()
+        await fallback.value
+        _ = try h.context()
+        #expect(try await replacement.access.fetchJSON(path: ShipPath("/value")) == .null)
+        #expect(h.ship.accessCalls.value == 2)
+        await h.shell.closeOpened()
+    }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func gateCancellationUnblocksWait(beforeRegistration: Bool) async throws {
+    let gate = ContextGate()
+    let waiting = Task { try await gate.wait() }
+    defer { waiting.cancel() }
+    if !beforeRegistration {
+        while await gate.waiterCount == 0 {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+    }
+    waiting.cancel()
+    await #expect(throws: CancellationError.self) {
+        try await waiting.value
+    }
+    #expect(await gate.waiterCount == 0)
+    await gate.open()
+    try await gate.wait()
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func cancellingGatedTestUnblocksShellTeardown() async throws {
     let h = try await NativeHarness.ready()
     let context = try await h.openNative()
-    await h.ship.holdAuth()
-    let fallback = Task { await context.openWeb() }
-    await h.ship.authEntered.wait()
-    await h.shell.open(h.charge)
-    let replacement = try h.context()
-    await h.ship.releaseAuth.open()
-    await fallback.value
-    _ = try h.context()
-    #expect(try await replacement.access.fetchJSON(path: ShipPath("/value")) == .null)
-    #expect(h.ship.accessCalls.value == 2)
+    let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+    await h.ship.holdUnsubscribe()
+    let replacing = Task {
+        try await h.withGates {
+            await h.shell.open(h.charge)
+        }
+    }
+    defer { replacing.cancel() }
+    try await h.ship.unsubscribeEntered.wait()
+    replacing.cancel()
+    await #expect(throws: CancellationError.self) {
+        try await replacing.value
+    }
+    #expect(await h.ship.releaseUnsubscribe.waiterCount == 0)
+    await expectEnded(context)
+    withExtendedLifetime(watch) {}
     await h.shell.closeOpened()
 }
 
@@ -266,24 +316,63 @@ private struct AccessOnlyModule: NativeModule {
         guard case let .web(seed) = shell.opened else { throw ContextTestError.notWeb }
         return seed
     }
+
+    func withGates(_ operation: @MainActor () async throws -> Void) async throws {
+        let ship = ship
+        defer { Task { await ship.cancelGates() } }
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await operation()
+            try Task.checkCancellation()
+        } onCancel: {
+            Task { await ship.cancelGates() }
+        }
+    }
 }
 
 private enum ContextTestError: Error { case notNative, notWeb }
 
 actor ContextGate {
     private var opened = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var cancelled = false
+    private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
 
-    func wait() async {
+    var waiterCount: Int { waiters.count }
+
+    func wait() async throws {
+        try Task.checkCancellation()
+        guard !cancelled else { throw CancellationError() }
         if opened { return }
-        await withCheckedContinuation { waiters.append($0) }
+        let token = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    waiters[token] = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(token) }
+        }
     }
 
     func open() {
         opened = true
         let pending = waiters
         waiters.removeAll()
-        for waiter in pending { waiter.resume() }
+        for waiter in pending.values { waiter.resume() }
+    }
+
+    func cancel() {
+        cancelled = true
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending.values { waiter.resume(throwing: CancellationError()) }
+    }
+
+    private func cancelWaiter(_ token: UUID) {
+        waiters.removeValue(forKey: token)?.resume(throwing: CancellationError())
     }
 }
 
@@ -326,10 +415,21 @@ actor ContextShip: ShipSession, ShipAccess {
         manifest = nil
         returnsAuth = auth
     }
+    func cancelGates() async {
+        await unsubscribeEntered.cancel()
+        await releaseUnsubscribe.cancel()
+        await manifestEntered.cancel()
+        await releaseManifest.cancel()
+        await authEntered.cancel()
+        await releaseAuth.cancel()
+        let pending = streams
+        streams.removeAll()
+        for continuation in pending.values { continuation.finish() }
+    }
     func nativeManifest(for charge: Charge) async throws -> NativeManifest? {
         if blockManifest {
             await manifestEntered.open()
-            await releaseManifest.wait()
+            try await releaseManifest.wait()
         }
         return manifest
     }
@@ -337,7 +437,11 @@ actor ContextShip: ShipSession, ShipAccess {
         events.append("auth")
         if blockAuth {
             await authEntered.open()
-            await releaseAuth.wait()
+            do {
+                try await releaseAuth.wait()
+            } catch {
+                return nil
+            }
         }
         guard returnsAuth else { return nil }
         return Urbauth(name: "urbauth-~sampel-palnet", value: "test-cookie")
@@ -354,7 +458,7 @@ actor ContextShip: ShipSession, ShipAccess {
         if blockUnsubscribe {
             events.append("unsubscribe-start")
             await unsubscribeEntered.open()
-            await releaseUnsubscribe.wait()
+            try await releaseUnsubscribe.wait()
         }
         events.append("unsubscribe")
         streams.removeValue(forKey: subscription.token)?.finish()
