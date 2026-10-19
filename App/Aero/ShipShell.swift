@@ -111,6 +111,7 @@ final class ShipShell {
     private var session: (any ShipSession)?
     private var sessionAddress: ShipAddress?
     private var openToken: UUID?
+    private var displayedToken: UUID?
     private var scope: ModuleScope?
     private var teardown: Task<Void, Never>?
     private var disconnecting = false
@@ -170,6 +171,7 @@ final class ShipShell {
                 await self.openWeb(page: page, session: session, token: token)
             }
             opened = .native(screen, context)
+            displayedToken = token
         case let .web(page):
             await openWeb(page: page, session: session, token: token)
         case nil:
@@ -185,9 +187,11 @@ final class ShipShell {
         await endScope()
         guard openToken == token, self.session === session, case .ready = connection else { return }
         opened = .web(seed)
+        displayedToken = seed.token
     }
 
     private func endScope() async {
+        let endedDisplay = scope == nil ? nil : displayedToken
         if let scope {
             self.scope = nil
             let previous = teardown
@@ -197,6 +201,10 @@ final class ShipShell {
             }
         }
         await teardown?.value
+        if let endedDisplay, displayedToken == endedDisplay {
+            opened = nil
+            displayedToken = nil
+        }
     }
 
     func disconnect() async {
@@ -210,6 +218,7 @@ final class ShipShell {
         await endScope()
         try? await session?.close()
         opened = nil
+        displayedToken = nil
         session = nil
         sessionAddress = nil
         do {
@@ -231,10 +240,12 @@ final class ShipShell {
     }
 
     func closeOpened() async {
+        let closingDisplay = displayedToken
         openToken = nil
         await endScope()
-        guard openToken == nil else { return }
+        guard displayedToken == closingDisplay else { return }
         opened = nil
+        displayedToken = nil
     }
 
     private func authenticate(address: ShipAddress, code: AccessCode, restoring: Bool) async {
