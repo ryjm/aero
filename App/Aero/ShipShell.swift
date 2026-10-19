@@ -160,13 +160,13 @@ final class ShipShell {
         case let .native(screen):
             let ended = await endScope()
             guard openToken == token, self.session === session, case .ready = connection else {
-                clearIfStillDisplayed(ended)
                 return
             }
             let scope = ModuleScope(session.access())
             self.scope = scope
             let context = NativeContext(charge: charge, ship: ship, access: scope) { [weak self] in
                 guard let self else { return }
+                guard self.openToken == token, self.scope === scope else { return }
                 let ended = await self.endScope()
                 defer { self.clearIfStillDisplayed(ended) }
                 guard self.openToken == token, self.session === session, case .ready = self.connection else { return }
