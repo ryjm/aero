@@ -18,6 +18,56 @@ import Testing
     await h.shell.closeOpened()
 }
 
+@Test(arguments: [false, true]) @MainActor
+func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
+    let h = try await NativeHarness.ready()
+    let first = try await h.openNative()
+    let watch = try await first.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+    await h.ship.configureWeb(auth: false)
+    let unserved = try #require(Charge(desk: Term("unserved"), json: .object(["title": .string("Unserved")])))
+    await h.shell.open(missingAuth ? h.charge : unserved)
+    let current = try h.context()
+    #expect((current.access as AnyObject) === (first.access as AnyObject))
+    #expect(await h.ship.events == (missingAuth ? ["auth"] : []))
+    #expect(try await first.access.fetchJSON(path: ShipPath("/value")) == .null)
+    #expect(h.ship.accessCalls.value == 1)
+    withExtendedLifetime(watch) {}
+    await h.shell.closeOpened()
+}
+
+@Test @MainActor func pendingManifestKeepsCurrentScope() async throws {
+    let h = try await NativeHarness.ready()
+    let first = try await h.openNative()
+    let watch = try await first.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+    await h.ship.holdManifest()
+    let replacing = Task { await h.shell.open(h.charge) }
+    await h.ship.manifestEntered.wait()
+    let current = try h.context()
+    #expect((current.access as AnyObject) === (first.access as AnyObject))
+    #expect(await h.ship.events == [])
+    await #expect(throws: Never.self) {
+        _ = try await first.access.fetchJSON(path: ShipPath("/value"))
+    }
+    await h.ship.releaseManifest.open()
+    await replacing.value
+    #expect(await h.ship.events == ["unsubscribe"])
+    withExtendedLifetime(watch) {}
+    await h.shell.closeOpened()
+}
+
+@Test @MainActor func webReplacementEndsScopeOnlyAfterPreparation() async throws {
+    let h = try await NativeHarness.ready()
+    let first = try await h.openNative()
+    let watch = try await first.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+    await h.ship.configureWeb(auth: true)
+    await h.shell.open(h.charge)
+    #expect(try h.webSeed().url.absoluteString == "https://ship.example/apps/probe/")
+    #expect(await h.ship.events == ["auth", "unsubscribe"])
+    await expectEnded(first)
+    #expect(h.ship.accessCalls.value == 1)
+    withExtendedLifetime(watch) {}
+}
+
 @Test @MainActor func closeOpenedEndsScope() async throws {
     let h = try await NativeHarness.ready()
     let context = try await h.openNative()
@@ -248,7 +298,8 @@ actor ContextShip: ShipSession, ShipAccess {
     let releaseManifest = ContextGate()
     let authEntered = ContextGate()
     let releaseAuth = ContextGate()
-    private let manifest: NativeManifest?
+    private var manifest: NativeManifest?
+    private var returnsAuth = true
     private var blockUnsubscribe = false
     private var blockManifest = false
     private var blockAuth = false
@@ -267,6 +318,10 @@ actor ContextShip: ShipSession, ShipAccess {
     func holdUnsubscribe() { blockUnsubscribe = true }
     func holdManifest() { blockManifest = true }
     func holdAuth() { blockAuth = true }
+    func configureWeb(auth: Bool) {
+        manifest = nil
+        returnsAuth = auth
+    }
     func nativeManifest(for charge: Charge) async throws -> NativeManifest? {
         if blockManifest {
             await manifestEntered.open()
@@ -280,6 +335,7 @@ actor ContextShip: ShipSession, ShipAccess {
             await authEntered.open()
             await releaseAuth.wait()
         }
+        guard returnsAuth else { return nil }
         return Urbauth(name: "urbauth-~sampel-palnet", value: "test-cookie")
     }
     func scry(app: Term, path: ShipPath) async throws -> JSONValue { .null }
