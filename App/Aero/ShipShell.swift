@@ -158,7 +158,7 @@ final class ShipShell {
         let module = registry.resolve(charge: charge, manifest: manifest)
         switch Destination.choose(charge: charge, module: module, ship: address.url) {
         case let .native(screen):
-            let ended = await endScope()
+            let ended: UUID? = nil
             guard openToken == token, self.session === session, case .ready = connection else {
                 clearIfStillDisplayed(ended)
                 return
@@ -169,6 +169,7 @@ final class ShipShell {
                 guard let self else { return }
                 guard self.openToken == token, self.scope === scope else { return }
                 let ended = await self.endScope()
+                defer { self.clearIfStillDisplayed(ended) }
                 guard self.openToken == token, self.session === session, case .ready = self.connection else { return }
                 guard case let .web(page) = Destination.choose(charge: charge, module: nil, ship: address.url) else { return }
                 await self.openWeb(page: page, session: session, token: token)
