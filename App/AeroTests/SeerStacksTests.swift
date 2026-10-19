@@ -194,7 +194,11 @@ private func seerReplacing(_ value: JSONValue, _ path: [String], with replacemen
     case var .array(values):
         let index = try #require(Int(first))
         try #require(values.indices.contains(index))
-        values[index] = rest.isEmpty ? try #require(replacement) : try seerReplacing(values[index], rest, with: replacement)
+        if rest.isEmpty {
+            values[index] = try #require(replacement)
+        } else {
+            values[index] = try seerReplacing(values[index], rest, with: replacement)
+        }
         return .array(values)
     default:
         throw SeerDecodeError(path: path.joined(separator: "."), reason: "invalid test mutation")
