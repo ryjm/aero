@@ -18,10 +18,14 @@ struct SeerModule: NativeScreen {
 struct SeerScreen: View {
     let context: NativeContext
     @State private var state = SeerScreenState()
+    @State private var selectedGroup: SeerReviewGroup?
 
     var body: some View {
         VStack {
-            if state.isLoading {
+            if let group = selectedGroup {
+                SeerDeckView(group: group)
+                    .id(group.name)
+            } else if state.isLoading {
                 ProgressView("Loading Seer")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -32,8 +36,8 @@ struct SeerScreen: View {
                                 description: Text("Open Seer on the web to manage your stacks."))
                         } else {
                             ForEach(state.groups, id: \.name) { group in
-                                NavigationLink {
-                                    SeerDeckView(group: group, openWeb: context.openWeb)
+                                Button {
+                                    selectedGroup = group
                                 } label: {
                                     HStack(alignment: .firstTextBaseline) {
                                         Text(group.title)
@@ -41,8 +45,14 @@ struct SeerScreen: View {
                                         Text("\(group.cards.count) due")
                                             .foregroundStyle(.secondary)
                                             .monospacedDigit()
+                                        Image(systemName: "chevron.forward")
+                                            .font(.footnote.weight(.semibold))
+                                            .foregroundStyle(.tertiary)
+                                            .accessibilityHidden(true)
                                     }
+                                    .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
                                 .accessibilityIdentifier("seer-stack-\(group.name.rawValue)")
                             }
                         }
@@ -60,8 +70,19 @@ struct SeerScreen: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-screen")
-        .navigationTitle("Seer")
+        .navigationTitle(selectedGroup?.title ?? "Seer")
+        .navigationBarTitleDisplayMode(selectedGroup == nil ? .automatic : .inline)
+        .navigationBarBackButtonHidden(selectedGroup != nil)
         .toolbar {
+            if selectedGroup != nil {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Seer", systemImage: "chevron.backward") {
+                        selectedGroup = nil
+                    }
+                    .labelStyle(.titleAndIcon)
+                    .accessibilityLabel("Seer")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 SeerWebButton(openWeb: context.openWeb)
             }
@@ -74,7 +95,6 @@ struct SeerScreen: View {
 
 private struct SeerDeckView: View {
     let group: SeerReviewGroup
-    let openWeb: @MainActor () async -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var deck = SeerDeckState()
     @State private var flipTrigger = 0
@@ -134,14 +154,7 @@ private struct SeerDeckView: View {
             }
         }
         .padding(.vertical)
-        .navigationTitle(group.title)
-        .navigationBarTitleDisplayMode(.inline)
         .sensoryFeedback(.impact(weight: .light), trigger: flipTrigger)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                SeerWebButton(openWeb: openWeb)
-            }
-        }
     }
 
     private func face(_ text: String, back: Bool) -> some View {
