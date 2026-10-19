@@ -81,3 +81,21 @@ private func seerReplacing(_ value: JSONValue, _ path: [String], with replacemen
     }
     return .object(fields)
 }
+
+@Test func seerDeckFacesShowMasterNoteBodiesWithoutFrontmatter() throws {
+    let stacks = try SeerStacks(seerFixture("stacks-master.json"))
+    let cards = seerPresentationState(stacks).cards(for: .all)
+    #expect(!cards.isEmpty)
+    for card in cards {
+        for isBack in [false, true] {
+            let face = card.face(isBack: isBack)
+            let raw = isBack ? card.review.item.content.back : card.review.item.content.front
+            #expect(face.body == SeerNote(raw).body)
+            let shown = String(face.markdown.characters)
+            #expect(!shown.contains("[%author"))
+            #expect(!shown.contains(";>"))
+            #expect(!shown.hasPrefix(":-"))
+            #expect(face.accessibilityLabel == shown)
+        }
+    }
+}

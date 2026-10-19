@@ -62,10 +62,12 @@ struct SeerScreen: View {
                     }
                     .labelStyle(.titleAndIcon)
                     .accessibilityLabel("Seer")
+                    .accessibilityIdentifier("seer-toolbar-back")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 SeerWebButton(openWeb: context.openWeb)
+                    .accessibilityIdentifier("seer-toolbar-web")
             }
         }
         .task {
@@ -80,22 +82,15 @@ struct SeerScreen: View {
                     loadingPiles
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
-                        let layout = typeSize.isAccessibilitySize
-                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-                            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
-                        layout {
-                            Text(state.due, format: .number)
-                                .font(.system(size: numeralSize, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.5)
-                                .contentTransition(.numericText(value: Double(state.due)))
-                                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: state.due)
-                            Text("due").font(.title2.weight(.semibold))
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(state.due) due")
-                        .accessibilityIdentifier("seer-due")
+                        let numeral = Text(state.due, format: .number)
+                            .font(.system(size: numeralSize, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                        Text("\(numeral) \(Text("due").font(.title2.weight(.semibold)))")
+                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                            .minimumScaleFactor(0.5)
+                            .contentTransition(.numericText(value: Double(state.due)))
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: state.due)
+                            .accessibilityIdentifier("seer-due")
                         Text("across \(state.groups.count) stacks")
                             .font(.subheadline)
                             .foregroundStyle(.primary)
@@ -278,13 +273,14 @@ private struct SeerDeckView: View {
         GeometryReader { geometry in
             VStack(spacing: 12) {
                 if cards.indices.contains(deck.index) {
-                    Text("\(due) due")
+                    let dueText = "\(due) due"
+                    Text(dueText)
                         .font(typeSize.isAccessibilitySize ? .body.weight(.semibold) : .subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(Color.primary)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel("\(due) due")
+                        .accessibilityLabel(dueText)
                         .accessibilityIdentifier("seer-due")
                     cardTable
                         .frame(minHeight: typeSize.isAccessibilitySize ? geometry.size.height * 0.6 + 18 : 0,
@@ -343,7 +339,7 @@ private struct SeerDeckView: View {
         .contentShape(RoundedRectangle(cornerRadius: 20))
         .simultaneousGesture(cardGesture)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(deck.isBack ? entry.back.accessibilityLabel : entry.front.accessibilityLabel)
+        .accessibilityLabel(entry.face(isBack: deck.isBack).accessibilityLabel)
         .accessibilityValue(
             "\(deck.isBack ? "Answer" : "Question"), card \(deck.index + 1) of \(cards.count)"
         )
@@ -381,8 +377,12 @@ private struct SeerDeckView: View {
         return HStack(spacing: 12) {
             navigationButton(-1, title: "Previous", symbol: "chevron.backward")
             Button { flip() } label: {
-                controlLabel(deck.isBack ? "Show question" : "Show answer", symbol: "rectangle.portrait.rotate")
+                flipLabel
             }
+            .layoutPriority(1)
+            .accessibilityInputLabels(deck.isBack
+                ? ["Show question", "Question", "Flip"]
+                : ["Show answer", "Answer", "Flip"])
             .buttonStyle(.borderedProminent)
             .tint(palette.ink(scheme))
             .foregroundStyle(Color(uiColor: .systemBackground))
@@ -397,6 +397,7 @@ private struct SeerDeckView: View {
                 controlLabel(title, symbol: symbol)
             }
             .buttonStyle(.bordered)
+            .accessibilityInputLabels([title, title == "Next" ? "Next card" : "Previous card"])
             .disabled(!cards.indices.contains(deck.index + offset))
         } else {
             Button { move(offset) } label: {
@@ -407,8 +408,19 @@ private struct SeerDeckView: View {
             .buttonStyle(.bordered)
             .buttonBorderShape(.circle)
             .accessibilityLabel(title)
+            .accessibilityInputLabels([title, title == "Next" ? "Next card" : "Previous card"])
             .disabled(!cards.indices.contains(deck.index + offset))
         }
+    }
+
+    private var flipLabel: some View {
+        let title = deck.isBack ? "Show question" : "Show answer"
+        return Text(typeSize.isAccessibilitySize ? (deck.isBack ? "Question" : "Answer") : title)
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+            .accessibilityLabel(title)
     }
 
     private func controlLabel(_ title: String, symbol: String) -> some View {
@@ -416,7 +428,7 @@ private struct SeerDeckView: View {
             if typeSize.isAccessibilitySize {
                 Image(systemName: symbol)
                     .font(.title3)
-                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 44)
             } else {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
@@ -463,6 +475,7 @@ private struct SeerCardFace: View {
     let showsStack: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var hasMore = false
 
     var body: some View {
         let palette = SeerPalette(name: entry.hueKey)
@@ -472,6 +485,7 @@ private struct SeerCardFace: View {
                     VStack(alignment: .leading, spacing: 18) {
                         header
                         noteBody
+                        srsChip
                     }
                 }
             } else {
@@ -501,16 +515,10 @@ private struct SeerCardFace: View {
             layout {
                 Text(isBack ? "Answer" : "Question")
                     .font(.subheadline.weight(.semibold))
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                Text(entry.srsLabel)
-                    .font(.caption.weight(.medium))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .lineLimit(nil)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 10).strokeBorder(lineWidth: 1)
-                    }
+                if !typeSize.isAccessibilitySize {
+                    Spacer(minLength: 0)
+                    srsChip
+                }
             }
             if showsStack {
                 Text(entry.stackTitle)
@@ -529,8 +537,20 @@ private struct SeerCardFace: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var srsChip: some View {
+        Text(entry.srsLabel)
+            .font(.caption.weight(.medium))
+            .fixedSize(horizontal: false, vertical: true)
+            .lineLimit(nil)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .overlay {
+                RoundedRectangle(cornerRadius: 10).strokeBorder(lineWidth: 1)
+            }
+    }
+
     private var noteBody: some View {
-        Text(isBack ? entry.back.markdown : entry.front.markdown)
+        Text(entry.face(isBack: isBack).markdown)
             .font(.title3)
             .lineSpacing(6)
             .fixedSize(horizontal: false, vertical: true)
@@ -540,17 +560,46 @@ private struct SeerCardFace: View {
     private func scrolling<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ScrollView {
             content()
-                .padding(.bottom, 24)
+                .padding(.bottom, 64)
         }
         .defaultScrollAnchor(.top)
         .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.visible)
         .scrollIndicatorsFlash(onAppear: true)
+        .modifier(SeerScrollRemaining(hasMore: $hasMore))
         .mask {
             VStack(spacing: 0) {
                 Rectangle()
-                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 24)
+                LinearGradient(colors: [.black, hasMore ? .clear : .black], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 56)
             }
+        }
+        .overlay(alignment: .bottom) {
+            if hasMore {
+                Image(systemName: "chevron.compact.down")
+                    .font(.title2.weight(.semibold))
+                    .padding(.bottom, 2)
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: hasMore)
+    }
+}
+
+private struct SeerScrollRemaining: ViewModifier {
+    @Binding var hasMore: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentOffset.y + geometry.containerSize.height < geometry.contentSize.height - 1
+            } action: { _, more in
+                hasMore = more
+            }
+        } else {
+            content.onAppear { hasMore = true }
         }
     }
 }

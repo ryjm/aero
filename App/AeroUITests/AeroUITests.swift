@@ -149,8 +149,13 @@ final class AeroUITests: XCTestCase {
             XCTAssertTrue(back.isHittable)
             let flip = app.buttons["Show question"]
             XCTAssertTrue(flip.isHittable)
+            _ = XCTWaiter.wait(for: [XCTestExpectation(description: "indicators settle")], timeout: 1.5)
+            let unscrolled = back.screenshot().pngRepresentation
             back.swipeUp()
+            assertFace(back, label: answer)
+            XCTAssertFalse(front.exists)
             XCTAssertTrue(flip.isHittable)
+            XCTAssertNotEqual(back.screenshot().pngRepresentation, unscrolled, "The long answer did not scroll")
             back.swipeLeft()
             assertFace(front, label: "Second front")
             let previous = app.buttons["Previous"]
@@ -161,6 +166,68 @@ final class AeroUITests: XCTestCase {
             XCTAssertTrue(next.isHittable)
             next.tap()
             assertFace(front, label: "Second front")
+            app.navigationBars.buttons["Seer"].tap()
+            returnToApps(app)
+        }
+    }
+
+    func testWrappedNoteFacesShowOnlyTheirBody() throws {
+        let stacksJSON = FakeSeerShip.stacks
+            .replacingOccurrences(
+                of: #""front":"First front""#,
+                with: #""front":":-  :~\n  [%author ~zod]\n  [%tags (silt ~[%aero])]\n    ==\n;>\n\nFirst front""#
+            )
+            .replacingOccurrences(
+                of: #""back":"First back""#,
+                with: #""back":":-  :~\n  [%author ~zod]\n    ==\n;>\n\nFirst `back`\n""#
+            )
+        try withShip(stacksJSON: stacksJSON) { app, ship in
+            connect(app, to: ship)
+            app.buttons["Seer"].tap()
+            let stack = element("seer-stack-practice", in: app)
+            XCTAssertTrue(stack.waitForExistence(timeout: 10))
+            stack.tap()
+            let front = element("seer-card-front", in: app)
+            let back = element("seer-card-back", in: app)
+            assertFace(front, label: "First front")
+            front.tap()
+            assertFace(back, label: "First back")
+            app.navigationBars.buttons["Seer"].tap()
+            returnToApps(app)
+        }
+    }
+
+    func testAccessibilitySizeDeckLabelsScrollingAndAudit() throws {
+        let answer = String(repeating: "A long answer needs room to scroll and remains readable. ", count: 40)
+        let stacksJSON = FakeSeerShip.stacks.replacingOccurrences(of: "First back", with: answer)
+        let largest = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        try withShip(stacksJSON: stacksJSON, arguments: largest) { app, ship in
+            connect(app, to: ship)
+            app.buttons["Seer"].tap()
+            let browseAll = element("seer-browse-all", in: app)
+            XCTAssertTrue(browseAll.waitForExistence(timeout: 10))
+            try auditSeer(app)
+            browseAll.tap()
+            let front = element("seer-card-front", in: app)
+            let back = element("seer-card-back", in: app)
+            assertFace(front, label: "First front")
+            try auditSeer(app)
+            let showAnswer = app.buttons["Show answer"]
+            XCTAssertTrue(showAnswer.isHittable)
+            XCTAssertEqual(showAnswer.label, "Show answer")
+            XCTAssertTrue(app.buttons["Next"].isHittable)
+            showAnswer.tap()
+            assertFace(back, label: answer)
+            try auditSeer(app)
+            _ = XCTWaiter.wait(for: [XCTestExpectation(description: "indicators settle")], timeout: 1.5)
+            let unscrolled = back.screenshot().pngRepresentation
+            let header = try XCTUnwrap(topBand(of: back))
+            back.swipeUp()
+            assertFace(back, label: answer)
+            XCTAssertNotEqual(back.screenshot().pngRepresentation, unscrolled, "The answer did not scroll at AX5")
+            let scrolledHeader = try XCTUnwrap(topBand(of: back))
+            XCTAssertNotEqual(scrolledHeader, header, "At AX5 the card header must scroll away with the body")
+            XCTAssertTrue(app.buttons["Show question"].isHittable)
             app.navigationBars.buttons["Seer"].tap()
             returnToApps(app)
         }
@@ -217,10 +284,10 @@ final class AeroUITests: XCTestCase {
         }
     }
 
-    private func launchIsolatedApp() -> XCUIApplication {
+    private func launchIsolatedApp(arguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-ryjm.aero.ship", ""]
+        app.launchArguments = ["-ryjm.aero.ship", ""] + arguments
         app.launch()
         return app
     }
@@ -228,10 +295,11 @@ final class AeroUITests: XCTestCase {
     private func withShip(
         minVersion: String = "1.0.0",
         stacksJSON: String = FakeSeerShip.stacks,
+        arguments: [String] = [],
         body: (XCUIApplication, FakeSeerShip) throws -> Void
     ) throws {
         let ship = try FakeSeerShip(minVersion: minVersion, stacksJSON: stacksJSON)
-        let app = launchIsolatedApp()
+        let app = launchIsolatedApp(arguments: arguments)
         defer {
             if app.buttons["Disconnect"].isHittable {
                 app.buttons["Disconnect"].tap()
@@ -268,12 +336,16 @@ final class AeroUITests: XCTestCase {
             guard issue.auditType == .dynamicType,
                   let element = issue.element,
                   element.elementType == .button else { return false }
-            let label = ["Open on web", "Seer"].first {
-                element.identifier == $0 || element.label == $0
-            }
-            guard let label else { return false }
-            return app.navigationBars.buttons[label].exists
+            return ["seer-toolbar-web", "seer-toolbar-back"].contains(element.identifier)
         }
+    }
+
+    private func topBand(of element: XCUIElement) -> Data? {
+        guard let image = element.screenshot().image.cgImage,
+              let band = image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: image.height / 4)) else {
+            return nil
+        }
+        return UIImage(cgImage: band).pngData()
     }
 
     private func assertFace(
