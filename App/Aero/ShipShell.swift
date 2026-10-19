@@ -151,14 +151,14 @@ final class ShipShell {
         guard !disconnecting, case .ready = connection, let session else { return }
         let token = UUID()
         openToken = token
-        await endScope()
-        guard openToken == token, self.session === session, case .ready = connection else { return }
         let fetched: NativeManifest?? = try? await session.nativeManifest(for: charge)
         guard openToken == token, self.session === session, case let .ready(address, ship, _) = connection else { return }
         let manifest: NativeManifest? = fetched ?? nil
         let module = registry.resolve(charge: charge, manifest: manifest)
         switch Destination.choose(charge: charge, module: module, ship: address.url) {
         case let .native(screen):
+            await endScope()
+            guard openToken == token, self.session === session, case .ready = connection else { return }
             let scope = ModuleScope(session.access())
             self.scope = scope
             let context = NativeContext(charge: charge, ship: ship, access: scope) { [weak self] in
@@ -181,6 +181,8 @@ final class ShipShell {
         guard let auth = await session.urbauth() else { return }
         guard openToken == token, self.session === session, case .ready = connection else { return }
         guard let seed = await WebSeed.make(url: page, auth: auth) else { return }
+        guard openToken == token, self.session === session, case .ready = connection else { return }
+        await endScope()
         guard openToken == token, self.session === session, case .ready = connection else { return }
         opened = .web(seed)
     }
