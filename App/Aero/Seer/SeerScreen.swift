@@ -134,22 +134,17 @@ struct SeerScreen: View {
         }
     }
 
-    @ViewBuilder private var browseAll: some View {
-        if #available(iOS 26, *) {
-            browseAllButton.buttonStyle(.glassProminent)
-        } else {
-            browseAllButton.buttonStyle(.borderedProminent)
-        }
-    }
-
-    private var browseAllButton: some View {
+    private var browseAll: some View {
         Button {
             withAnimation(motion) { source = .all }
         } label: {
             Label("Browse all", systemImage: "rectangle.stack")
-                .font(.headline)
+                .font(.headline.weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 44)
         }
+        .buttonStyle(.borderedProminent)
+        .tint(Color.primary)
+        .foregroundStyle(Color(uiColor: .systemBackground))
         .accessibilityIdentifier("seer-browse-all")
     }
 
@@ -283,18 +278,14 @@ private struct SeerDeckView: View {
         GeometryReader { geometry in
             VStack(spacing: 12) {
                 if cards.indices.contains(deck.index) {
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text("\(deck.index + 1) of \(cards.count)")
-                            .monospacedDigit()
-                        Spacer(minLength: 0)
-                        Text("\(due) due")
-                            .monospacedDigit()
-                            .accessibilityLabel("\(due) due")
-                            .accessibilityIdentifier("seer-due")
-                    }
-                    .font(typeSize.isAccessibilitySize ? .caption : .subheadline)
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    Text("\(due) due")
+                        .font(typeSize.isAccessibilitySize ? .body.weight(.semibold) : .subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.primary)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel("\(due) due")
+                        .accessibilityIdentifier("seer-due")
                     cardTable
                         .frame(minHeight: typeSize.isAccessibilitySize ? geometry.size.height * 0.6 + 18 : 0,
                                maxHeight: .infinity)
@@ -353,7 +344,9 @@ private struct SeerDeckView: View {
         .simultaneousGesture(cardGesture)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(deck.isBack ? entry.back.accessibilityLabel : entry.front.accessibilityLabel)
-        .accessibilityValue(deck.isBack ? "Answer" : "Question")
+        .accessibilityValue(
+            "\(deck.isBack ? "Answer" : "Question"), card \(deck.index + 1) of \(cards.count)"
+        )
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("Double tap to flip. Swipe left or right to browse.")
         .accessibilityIdentifier(deck.isBack ? "seer-card-back" : "seer-card-front")
@@ -386,24 +379,36 @@ private struct SeerDeckView: View {
     private var bottomBar: some View {
         let palette = SeerPalette(name: cards[deck.index].hueKey)
         return HStack(spacing: 12) {
-            Button { move(-1) } label: {
-                controlLabel("Previous", symbol: "chevron.backward")
-            }
-            .buttonStyle(.bordered)
-            .disabled(deck.index == 0)
+            navigationButton(-1, title: "Previous", symbol: "chevron.backward")
             Button { flip() } label: {
                 controlLabel(deck.isBack ? "Show question" : "Show answer", symbol: "rectangle.portrait.rotate")
             }
             .buttonStyle(.borderedProminent)
             .tint(palette.ink(scheme))
-            .foregroundStyle(palette.paper(scheme))
-            Button { move(1) } label: {
-                controlLabel("Next", symbol: "chevron.forward")
-            }
-            .buttonStyle(.bordered)
-            .disabled(deck.index + 1 >= cards.count)
+            .foregroundStyle(Color(uiColor: .systemBackground))
+            navigationButton(1, title: "Next", symbol: "chevron.forward")
         }
         .tint(Color.primary)
+    }
+
+    @ViewBuilder private func navigationButton(_ offset: Int, title: String, symbol: String) -> some View {
+        if typeSize.isAccessibilitySize {
+            Button { move(offset) } label: {
+                controlLabel(title, symbol: symbol)
+            }
+            .buttonStyle(.bordered)
+            .disabled(!cards.indices.contains(deck.index + offset))
+        } else {
+            Button { move(offset) } label: {
+                Image(systemName: symbol)
+                    .font(.body.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.circle)
+            .accessibilityLabel(title)
+            .disabled(!cards.indices.contains(deck.index + offset))
+        }
     }
 
     private func controlLabel(_ title: String, symbol: String) -> some View {
@@ -415,7 +420,7 @@ private struct SeerDeckView: View {
             } else {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
                     .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
             }
         }
@@ -461,20 +466,22 @@ private struct SeerCardFace: View {
 
     var body: some View {
         let palette = SeerPalette(name: entry.hueKey)
-        ViewThatFits(in: .vertical) {
-            content.fixedSize(horizontal: false, vertical: true)
-            ScrollView {
-                content
-                    .padding(.bottom, 24)
-            }
-            .defaultScrollAnchor(.top)
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollIndicatorsFlash(onAppear: true)
-            .mask {
-                VStack(spacing: 0) {
-                    Rectangle()
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 24)
+        Group {
+            if typeSize.isAccessibilitySize {
+                scrolling {
+                    VStack(alignment: .leading, spacing: 18) {
+                        header
+                        noteBody
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 18) {
+                    header
+                    ViewThatFits(in: .vertical) {
+                        noteBody
+                        scrolling { noteBody }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
         }
@@ -486,7 +493,7 @@ private struct SeerCardFace: View {
         .background(palette.paper(scheme), in: RoundedRectangle(cornerRadius: 20))
     }
 
-    private var content: some View {
+    private var header: some View {
         VStack(alignment: .leading, spacing: 18) {
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
@@ -518,13 +525,33 @@ private struct SeerCardFace: View {
             Text(entry.review.item.content.title)
                 .font(.title2.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
-            Text(isBack ? entry.back.markdown : entry.front.markdown)
-                .font(.title3)
-                .lineSpacing(6)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var noteBody: some View {
+        Text(isBack ? entry.back.markdown : entry.front.markdown)
+            .font(.title3)
+            .lineSpacing(6)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func scrolling<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            content()
+                .padding(.bottom, 24)
+        }
+        .defaultScrollAnchor(.top)
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicatorsFlash(onAppear: true)
+        .mask {
+            VStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 24)
+            }
+        }
     }
 }
 
