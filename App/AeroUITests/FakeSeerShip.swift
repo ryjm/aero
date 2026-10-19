@@ -45,9 +45,10 @@ final class FakeSeerShip: @unchecked Sendable {
     private var clients: Set<Int32> = []
     private var channels: [String: Channel] = [:]
     private var recordedActions: [ChannelAction] = []
+    private var recordedStacksRequests = 0
     private let cookie = "urbauth-~zod=0vfake-seer"
 
-    init(minVersion: String = "1.0.0", reviewCount: Int = 7, stacksJSON: String = FakeSeerShip.stacks) throws {
+    init(minVersion: String = "1.0.0", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks) throws {
         self.minVersion = minVersion
         self.reviewCount = reviewCount
         self.stacksJSON = stacksJSON
@@ -93,6 +94,12 @@ final class FakeSeerShip: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         return recordedActions
+    }
+
+    var stacksRequestCount: Int {
+        condition.lock()
+        defer { condition.unlock() }
+        return recordedStacksRequests
     }
 
     var pokeCount: Int {
@@ -203,6 +210,9 @@ final class FakeSeerShip: @unchecked Sendable {
             guard let data = try? JSONSerialization.data(withJSONObject: manifest) else { return }
             respond(fd, body: String(decoding: data, as: UTF8.self))
         case "/seer/stacks.json":
+            condition.lock()
+            recordedStacksRequests += 1
+            condition.unlock()
             respond(fd, body: stacksJSON)
         case "/apps/seer", "/apps/seer/":
             respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Fake Seer web</h1></body></html>")
@@ -379,11 +389,24 @@ final class FakeSeerShip: @unchecked Sendable {
               "last-review":null
             }
           }
+        },
+        "secondary": {
+          "info": {"owner":"~zod","title":"Second stack"},
+          "items": {},
+          "review-items": {
+            "third": {
+              "name":"third",
+              "content":{"note-id":"third","author":"~zod","title":"Third card","front":"Third front","back":"Third back"},
+              "learn":{"ease":".2.5","interval":"~s0","box":"0"},
+              "last-review":null
+            }
+          }
         }
       },
       "review":[
         {"who":"~zod","stack":"practice","item":"first"},
-        {"who":"~zod","stack":"practice","item":"second"}
+        {"who":"~zod","stack":"practice","item":"second"},
+        {"who":"~zod","stack":"secondary","item":"third"}
       ]
     }
     """#
