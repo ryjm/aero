@@ -27,7 +27,9 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     let unserved = try #require(Charge(desk: Term("unserved"), json: .object(["title": .string("Unserved")])))
     await h.shell.open(missingAuth ? h.charge : unserved)
     let current = try h.context()
-    #expect((current.access as AnyObject) === (first.access as AnyObject))
+    let currentID = ObjectIdentifier(current.access as AnyObject)
+    let firstID = ObjectIdentifier(first.access as AnyObject)
+    #expect(currentID == firstID)
     #expect(await h.ship.events == (missingAuth ? ["auth"] : []))
     #expect(try await first.access.fetchJSON(path: ShipPath("/value")) == .null)
     #expect(h.ship.accessCalls.value == 1)
@@ -43,7 +45,9 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     let replacing = Task { await h.shell.open(h.charge) }
     await h.ship.manifestEntered.wait()
     let current = try h.context()
-    #expect((current.access as AnyObject) === (first.access as AnyObject))
+    let currentID = ObjectIdentifier(current.access as AnyObject)
+    let firstID = ObjectIdentifier(first.access as AnyObject)
+    #expect(currentID == firstID)
     #expect(await h.ship.events == [])
     await #expect(throws: Never.self) {
         _ = try await first.access.fetchJSON(path: ShipPath("/value"))
