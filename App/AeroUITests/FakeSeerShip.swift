@@ -38,6 +38,7 @@ final class FakeSeerShip: @unchecked Sendable {
     let reviewCount: Int
     private let minVersion: String
     private let stacksJSON: String
+    private let chargesJSON: String
     private let condition = NSCondition()
     private var listener: Int32 = -1
     private var stopped = false
@@ -48,10 +49,11 @@ final class FakeSeerShip: @unchecked Sendable {
     private var recordedStacksRequests = 0
     private let cookie = "urbauth-~zod=0vfake-seer"
 
-    init(minVersion: String = "1.0.0", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks) throws {
+    init(minVersion: String = "1.0.0", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks, chargesJSON: String = FakeSeerShip.charges) throws {
         self.minVersion = minVersion
         self.reviewCount = reviewCount
         self.stacksJSON = stacksJSON
+        self.chargesJSON = chargesJSON
         #if canImport(Glibc)
         let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
         #else
@@ -204,7 +206,7 @@ final class FakeSeerShip: @unchecked Sendable {
         }
         switch request.path {
         case "/~/scry/docket/charges.json":
-            respond(fd, body: #"{"initial":{"seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}}}}"#)
+            respond(fd, body: chargesJSON)
         case "/apps/seer/aero.json":
             let manifest = ["module": "seer", "minVersion": minVersion]
             guard let data = try? JSONSerialization.data(withJSONObject: manifest) else { return }
@@ -368,6 +370,8 @@ final class FakeSeerShip: @unchecked Sendable {
             return true
         }
     }
+
+    static let charges = #"{"initial":{"seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}}}}"#
 
     static let stacks = #"""
     {
