@@ -103,7 +103,7 @@ jobs:
           echo "Using destination $destination"
           result="${RUNNER_TEMP:-/tmp}/Aero.xcresult"
           rm -rf "$result"
-          xcodebuild test -project App/Aero.xcodeproj -scheme Aero -destination "$destination" -resultBundlePath "$result"
+          xcodebuild test -project App/Aero.xcodeproj -scheme Aero -destination "$destination" -resultBundlePath "$result" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
           python3 - "$result" << 'PY'
           import json
           import subprocess
