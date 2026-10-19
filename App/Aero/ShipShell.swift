@@ -167,7 +167,6 @@ final class ShipShell {
             self.scope = scope
             let context = NativeContext(charge: charge, ship: ship, access: scope) { [weak self] in
                 guard let self else { return }
-                guard self.openToken == token, self.scope === scope else { return }
                 let ended = await self.endScope()
                 defer { self.clearIfStillDisplayed(ended) }
                 guard self.openToken == token, self.session === session, case .ready = self.connection else { return }
@@ -226,6 +225,7 @@ final class ShipShell {
         defer { disconnecting = false }
         openToken = nil
         _ = await endScope()
+        try? await session?.close()
         opened = nil
         displayedToken = nil
         session = nil
