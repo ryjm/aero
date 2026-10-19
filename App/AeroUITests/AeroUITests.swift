@@ -22,14 +22,17 @@ final class AeroUITests: XCTestCase {
             XCTAssertFalse(element("ship-web", in: app).exists)
             let stack = element("seer-stack-practice", in: app)
             XCTAssertTrue(stack.waitForExistence(timeout: 10))
+            try app.performAccessibilityAudit()
             stack.tap()
             let front = element("seer-card-front", in: app)
             XCTAssertTrue(front.waitForExistence(timeout: 10))
             XCTAssertEqual(front.label, "First front")
+            try app.performAccessibilityAudit()
             front.tap()
             let back = element("seer-card-back", in: app)
             XCTAssertTrue(back.waitForExistence(timeout: 5))
             XCTAssertEqual(back.label, "First back")
+            try app.performAccessibilityAudit()
             back.swipeLeft()
             XCTAssertTrue(front.waitForExistence(timeout: 5))
             XCTAssertEqual(front.label, "Second front")
@@ -59,6 +62,147 @@ final class AeroUITests: XCTestCase {
         }
     }
 
+    func testLiveCountUpdatesMidDeckWithoutReloadingOrResubscribing() throws {
+        try withShip { app, ship in
+            connect(app, to: ship)
+            app.buttons["Seer"].tap()
+            let stack = element("seer-stack-practice", in: app)
+            XCTAssertTrue(stack.waitForExistence(timeout: 10))
+            let due = element("seer-due", in: app)
+            expectation(for: NSPredicate(format: "label == %@", "\(ship.reviewCount) due"), evaluatedWith: due)
+            waitForExpectations(timeout: 10)
+            stack.tap()
+            let front = element("seer-card-front", in: app)
+            let back = element("seer-card-back", in: app)
+            assertFace(front, label: "First front")
+            front.tap()
+            assertFace(back, label: "First back")
+            back.swipeLeft()
+            assertFace(front, label: "Second front")
+            front.tap()
+            assertFace(back, label: "Second back")
+            let updatedCount = ship.reviewCount + 5
+            ship.emitReview(updatedCount)
+            expectation(for: NSPredicate(format: "label == %@", "\(updatedCount) due"), evaluatedWith: due)
+            waitForExpectations(timeout: 10)
+            assertFace(back, label: "Second back")
+            XCTAssertFalse(front.exists)
+            back.swipeRight()
+            assertFace(front, label: "First front")
+            app.buttons["Next"].tap()
+            assertFace(front, label: "Second front")
+            app.navigationBars.buttons["Seer"].tap()
+            XCTAssertTrue(stack.waitForExistence(timeout: 5))
+            expectation(for: NSPredicate(format: "label == %@", "\(updatedCount) due"), evaluatedWith: due)
+            waitForExpectations(timeout: 10)
+            XCTAssertEqual(ship.stacksRequestCount, 1)
+            XCTAssertEqual(ship.channelActions.filter {
+                $0.name == "subscribe" && $0.app == "seer" && $0.path == "/seertile"
+            }.count, 1)
+            returnToApps(app)
+        }
+    }
+
+    func testBrowseAllSwipesAcrossStacks() throws {
+        try withShip { app, ship in
+            connect(app, to: ship)
+            app.buttons["Seer"].tap()
+            let secondStack = element("seer-stack-secondary", in: app)
+            XCTAssertTrue(secondStack.waitForExistence(timeout: 10))
+            let browseAll = element("seer-browse-all", in: app)
+            XCTAssertTrue(browseAll.waitForExistence(timeout: 5))
+            browseAll.tap()
+            let front = element("seer-card-front", in: app)
+            let back = element("seer-card-back", in: app)
+            assertFace(front, label: "First front")
+            front.swipeLeft()
+            assertFace(front, label: "Second front")
+            front.swipeLeft()
+            assertFace(front, label: "Third front")
+            front.tap()
+            assertFace(back, label: "Third back")
+            back.swipeRight()
+            assertFace(front, label: "Second front")
+            app.navigationBars.buttons["Seer"].tap()
+            XCTAssertTrue(secondStack.waitForExistence(timeout: 5))
+            secondStack.tap()
+            assertFace(front, label: "Third front")
+            app.navigationBars.buttons["Seer"].tap()
+            returnToApps(app)
+        }
+    }
+
+    func testLongAnswerScrollStillAllowsSwipesAndNavigationButtons() throws {
+        let answer = String(repeating: "A long answer needs room to scroll and remains readable. ", count: 100)
+        let stacksJSON = FakeSeerShip.stacks.replacingOccurrences(of: "First back", with: answer)
+        try withShip(stacksJSON: stacksJSON) { app, ship in
+            connect(app, to: ship)
+            app.buttons["Seer"].tap()
+            let stack = element("seer-stack-practice", in: app)
+            XCTAssertTrue(stack.waitForExistence(timeout: 10))
+            stack.tap()
+            let front = element("seer-card-front", in: app)
+            let back = element("seer-card-back", in: app)
+            assertFace(front, label: "First front")
+            front.tap()
+            assertFace(back, label: answer)
+            XCTAssertTrue(back.isHittable)
+            let flip = app.buttons["Show question"]
+            XCTAssertTrue(flip.isHittable)
+            back.swipeUp()
+            XCTAssertTrue(flip.isHittable)
+            back.swipeLeft()
+            assertFace(front, label: "Second front")
+            let previous = app.buttons["Previous"]
+            XCTAssertTrue(previous.isHittable)
+            previous.tap()
+            assertFace(front, label: "First front")
+            let next = app.buttons["Next"]
+            XCTAssertTrue(next.isHittable)
+            next.tap()
+            assertFace(front, label: "Second front")
+            app.navigationBars.buttons["Seer"].tap()
+            returnToApps(app)
+        }
+    }
+
+    func testVoiceOverCardSurfaceAndExplicitNavigationControls() throws {
+        try withShip { app, ship in
+            connect(app, to: ship)
+            app.buttons["Seer"].tap()
+            let stack = element("seer-stack-practice", in: app)
+            XCTAssertTrue(stack.waitForExistence(timeout: 10))
+            stack.tap()
+            let front = element("seer-card-front", in: app)
+            let back = element("seer-card-back", in: app)
+            assertFace(front, label: "First front")
+            XCTAssertEqual(front.value as? String, "Question")
+            XCTAssertTrue(front.elementType == .button || front.isHittable)
+            let previous = app.buttons["Previous"]
+            let next = app.buttons["Next"]
+            let showAnswer = app.buttons["Show answer"]
+            XCTAssertTrue(previous.exists)
+            XCTAssertTrue(next.isHittable)
+            XCTAssertTrue(showAnswer.isHittable)
+            showAnswer.tap()
+            assertFace(back, label: "First back")
+            XCTAssertEqual(back.value as? String, "Answer")
+            XCTAssertTrue(back.elementType == .button || back.isHittable)
+            let showQuestion = app.buttons["Show question"]
+            XCTAssertTrue(showQuestion.isHittable)
+            showQuestion.tap()
+            assertFace(front, label: "First front")
+            XCTAssertEqual(front.value as? String, "Question")
+            next.tap()
+            assertFace(front, label: "Second front")
+            XCTAssertTrue(previous.isHittable)
+            previous.tap()
+            assertFace(front, label: "First front")
+            app.navigationBars.buttons["Seer"].tap()
+            returnToApps(app)
+        }
+    }
+
     func testNewerSeerManifestUsesWebWithoutPokes() throws {
         try withShip(minVersion: "2.0.0") { app, ship in
             connect(app, to: ship)
@@ -82,9 +226,10 @@ final class AeroUITests: XCTestCase {
 
     private func withShip(
         minVersion: String = "1.0.0",
+        stacksJSON: String = FakeSeerShip.stacks,
         body: (XCUIApplication, FakeSeerShip) throws -> Void
     ) throws {
-        let ship = try FakeSeerShip(minVersion: minVersion)
+        let ship = try FakeSeerShip(minVersion: minVersion, stacksJSON: stacksJSON)
         let app = launchIsolatedApp()
         defer {
             if app.buttons["Disconnect"].isHittable {
@@ -115,6 +260,21 @@ final class AeroUITests: XCTestCase {
         XCTAssertTrue(back.waitForExistence(timeout: 5))
         back.tap()
         XCTAssertTrue(app.buttons["Disconnect"].waitForExistence(timeout: 10))
+    }
+
+    private func assertFace(
+        _ face: XCUIElement,
+        label: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertTrue(face.waitForExistence(timeout: 5), file: file, line: line)
+        let matches = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", label),
+            object: face
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: 5), .completed, file: file, line: line)
+        XCTAssertEqual(face.label, label, file: file, line: line)
     }
 
     private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
