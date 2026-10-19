@@ -225,7 +225,7 @@ final class ShipShell {
         disconnecting = true
         defer { disconnecting = false }
         openToken = nil
-        try? await session?.close()
+        _ = await endScope()
         opened = nil
         displayedToken = nil
         session = nil
