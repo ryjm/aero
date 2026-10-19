@@ -1,0 +1,341 @@
+{
+ "pubs": {
+  "seer-arch-bridge": {
+   "contributors": {
+    "mod": "black",
+    "who": []
+   },
+   "info": {
+    "allow-edit": "all",
+    "date-created": 1789167355082,
+    "filename": "seer-arch-bridge",
+    "last-modified": 1789167355082,
+    "owner": "~master-littel-wolfur",
+    "title": "Seer architecture 8: The bridge process (bridge/seer-ai-bridge.mjs)"
+   },
+   "items": {
+    "canary": {
+     "content": {
+      "author": "~master-littel-wolfur",
+      "back": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.04..e2e4']\n  [%title 'Alignment canary']\n  [%date-created '~2026.09.11..22.56.04..e2e4']\n    ==\n;>\nRead-only release canary: all 48 entries of seer-tool-contract.json (names, exact schemas, no unknown seer/* tools), orientation (32 KiB), a library read (4 KiB), watermark resume, and an unknown-operation receipt.\nExit 0 aligned, 1 drift, 2 config/connectivity. ensureToolCoverage at startup checks only the 31 required names, not stale extras.",
+      "comments": [],
+      "date-created": 1789167364886,
+      "front": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.04..e2e4']\n  [%title 'Alignment canary']\n  [%date-created '~2026.09.11..22.56.04..e2e4']\n    ==\n;>\nWhat does check-ship-alignment.mjs verify?",
+      "note-id": "canary",
+      "num-comments": 0,
+      "pending": false,
+      "read": true,
+      "snippet": "What does check-ship-alignment.mjs verify?",
+      "title": "Alignment canary"
+     },
+     "last-review": null,
+     "learn": {
+      "box": "0",
+      "ease": ".2.5",
+      "interval": "~s0"
+     },
+     "name": "canary"
+    },
+    "catalog": {
+     "content": {
+      "author": "~master-littel-wolfur",
+      "back": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.04..ccf7']\n  [%title 'Model catalog']\n  [%date-created '~2026.09.11..22.56.04..ccf7']\n    ==\n;>\nrefreshCatalog resolves commands (CODEX_BIN/CLAUDE_BIN \u2192 config \u2192 PATH), keeps signed-in providers, discovers profiles (Codex `debug models`: newest gpt-X.Y luna/terra/sol \u2192 roles smol/default/slow; Claude static Haiku 4.5 / Sonnet 5 / Opus 5 / Fable 5), then one signed replace-assistant-models at attempt 0 / lease 0x0.\nA catalog entry proves sign-in, not executable support.",
+      "comments": [],
+      "date-created": 1789167364801,
+      "front": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.04..ccf7']\n  [%title 'Model catalog']\n  [%date-created '~2026.09.11..22.56.04..ccf7']\n    ==\n;>\nHow is the model catalog published?",
+      "note-id": "catalog",
+      "num-comments": 0,
+      "pending": false,
+      "read": true,
+      "snippet": "How is the model catalog published?",
+      "title": "Model catalog"
+     },
+     "last-review": null,
+     "learn": {
+      "box": "0",
+      "ease": ".2.5",
+      "interval": "~s0"
+     },
+     "name": "catalog"
+    },
+    "config": {
+     "content": {
+      "author": "~master-littel-wolfur",
+      "back": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.04..f967']\n  [%title 'Configuration']\n  [%date-created '~2026.09.11..22.56.04..f967']\n    ==\n;>\n~/.config/seer/ai-bridge.json (or --config PATH / SEER_BRIDGE_CONFIG): mcpUrl http://127.0.0.1:8080/mcp, pollIntervalMs 2000, catalogRefreshMs 300000, timeoutMs 180000, mcpTimeoutMs 30000, contextMaxBytes 131072, contextFetchTimeoutMs 20000, workerId hostname-pid, codex/claude {enabled, command}, cookie | cookieEnv, bridgeSecret (\u2265 32 bytes; SEER_BRIDGE_SECRET overrides), codexConfig ~/.codex/config.toml.",
+      "comments": [],
+      "date-created": 1789167364974,
+      "front": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.04..f967']\n  [%title 'Configuration']\n  [%date-created '~2026.09.11..22.56.04..f967']\n    ==\n;>\nWhat are the config keys and defaults?",
+      "note-id": "config",
+      "num-comments": 0,
+      "pending": false,
+      "read": true,
+      "snippet": "What are the config keys and defaults?",
+      "title": "Configuration"
+     },
+     "last-review": null,
+     "learn": {
+      "box": "0",
+      "ease": ".2.5",
+      "interval": "~s0"
+     },
+     "name": "config"
+    }
+   },
+   "last-update": 1789167355082,
+   "review-items": {
+    "canary": {
+     "content": {
+      "author": "~master-littel-wolfur",
+      "back": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.04..e2e4']\n  [%title 'Alignment canary']\n  [%date-created '~2026.09.11..22.56.04..e2e4']\n    ==\n;>\nRead-only release canary: all 48 entries of seer-tool-contract.json (names, exact schemas, no unknown seer/* tools), orientation (32 KiB), a library read (4 KiB), watermark resume, and an unknown-operation receipt.\nExit 0 aligned, 1 drift, 2 config/connectivity. ensureToolCoverage at startup checks only the 31 required names, not stale extras.",
+      "comments": [],
+      "date-created": 1789167364886,
+      "front": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.04..e2e4']\n  [%title 'Alignment canary']\n  [%date-created '~2026.09.11..22.56.04..e2e4']\n    ==\n;>\nWhat does check-ship-alignment.mjs verify?",
+      "note-id": "canary",
+      "num-comments": 0,
+      "pending": false,
+      "read": true,
+      "snippet": "What does check-ship-alignment.mjs verify?",
+      "title": "Alignment canary"
+     },
+     "last-review": null,
+     "learn": {
+      "box": "0",
+      "ease": ".2.5",
+      "interval": "~s0"
+     },
+     "name": "canary"
+    },
+    "catalog": {
+     "content": {
+      "author": "~master-littel-wolfur",
+      "back": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.04..ccf7']\n  [%title 'Model catalog']\n  [%date-created '~2026.09.11..22.56.04..ccf7']\n    ==\n;>\nrefreshCatalog resolves commands (CODEX_BIN/CLAUDE_BIN \u2192 config \u2192 PATH), keeps signed-in providers, discovers profiles (Codex `debug models`: newest gpt-X.Y luna/terra/sol \u2192 roles smol/default/slow; Claude static Haiku 4.5 / Sonnet 5 / Opus 5 / Fable 5), then one signed replace-assistant-models at attempt 0 / lease 0x0.\nA catalog entry proves sign-in, not executable support.",
+      "comments": [],
+      "date-created": 1789167364801,
+      "front": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.04..ccf7']\n  [%title 'Model catalog']\n  [%date-created '~2026.09.11..22.56.04..ccf7']\n    ==\n;>\nHow is the model catalog published?",
+      "note-id": "catalog",
+      "num-comments": 0,
+      "pending": false,
+      "read": true,
+      "snippet": "How is the model catalog published?",
+      "title": "Model catalog"
+     },
+     "last-review": null,
+     "learn": {
+      "box": "0",
+      "ease": ".2.5",
+      "interval": "~s0"
+     },
+     "name": "catalog"
+    },
+    "config": {
+     "content": {
+      "author": "~master-littel-wolfur",
+      "back": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.04..f967']\n  [%title 'Configuration']\n  [%date-created '~2026.09.11..22.56.04..f967']\n    ==\n;>\n~/.config/seer/ai-bridge.json (or --config PATH / SEER_BRIDGE_CONFIG): mcpUrl http://127.0.0.1:8080/mcp, pollIntervalMs 2000, catalogRefreshMs 300000, timeoutMs 180000, mcpTimeoutMs 30000, contextMaxBytes 131072, contextFetchTimeoutMs 20000, workerId hostname-pid, codex/claude {enabled, command}, cookie | cookieEnv, bridgeSecret (\u2265 32 bytes; SEER_BRIDGE_SECRET overrides), codexConfig ~/.codex/config.toml.",
+      "comments": [],
+      "date-created": 1789167364974,
+      "front": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.04..f967']\n  [%title 'Configuration']\n  [%date-created '~2026.09.11..22.56.04..f967']\n    ==\n;>\nWhat are the config keys and defaults?",
+      "note-id": "config",
+      "num-comments": 0,
+      "pending": false,
+      "read": true,
+      "snippet": "What are the config keys and defaults?",
+      "title": "Configuration"
+     },
+     "last-review": null,
+     "learn": {
+      "box": "0",
+      "ease": ".2.5",
+      "interval": "~s0"
+     },
+     "name": "config"
+    }
+   },
+   "subscribers": []
+  },
+  "seer-arch-commands": {
+   "contributors": {
+    "mod": "black",
+    "who": []
+   },
+   "info": {
+    "allow-edit": "all",
+    "date-created": 1789167354957,
+    "filename": "seer-arch-commands",
+    "last-modified": 1789167354957,
+    "owner": "~master-littel-wolfur",
+    "title": "Seer architecture 3: Commands, receipts, authority and epochs"
+   },
+   "items": {
+    "affected-limit": {
+     "content": {
+      "author": "~master-littel-wolfur",
+      "back": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.55.59..fa70']\n  [%title 'Affected-entity budget']\n  [%date-created '~2026.09.11..22.55.59..fa70']\n    ==\n;>\nMore than 256 changed entity keys restores the original state and returns %budget-exhausted / affected-limit.\nExempt: archive-orphan-contexts, collect-retained, purge-evidence, set-bridge-capability, retire-operation-epoch.",
+      "comments": [],
+      "date-created": 1789167359978,
+      "front": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.55.59..fa70']\n  [%title 'Affected-entity budget']\n  [%date-created '~2026.09.11..22.55.59..fa70']\n    ==\n;>\nWhat is the affected-entity budget per command?",
+      "note-id": "affected-limit",
+      "num-comments": 0,
+      "pending": false,
+      "read": true,
+      "snippet": "What is the affected-entity budget per command?",
+      "title": "Affected-entity budget"
+     },
+     "last-review": null,
+     "learn": {
+      "box": "0",
+      "ease": ".2.5",
+      "interval": "~s0"
+     },
+     "name": "affected-limit"
+    },
+    "authority": {
+     "content": {
+      "author": "~master-littel-wolfur",
+      "back": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.00..cfaf']\n  [%title 'The three authorities']\n  [%date-created '~2026.09.11..22.56.00..cfaf']\n    ==\n;>\n%operator \u2014 trusted local ingress: sap in /gall/hood, /gall/dojo, /gall/seer, /gall/seer-cli, /dill, or an authenticated browser request.\n%planner \u2014 owner-trusted MCP; limited to an allowlist of staging actions.\n%worker \u2014 a %bridge-action wrapper whose HMAC proof validates.\nCaller-supplied actor/role/worker strings grant nothing; scoped delegation does not exist.",
+      "comments": [],
+      "date-created": 1789167360811,
+      "front": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.00..cfaf']\n  [%title 'The three authorities']\n  [%date-created '~2026.09.11..22.56.00..cfaf']\n    ==\n;>\nWhat are %operator, %planner and %worker, and how is each derived?",
+      "note-id": "authority",
+      "num-comments": 0,
+      "pending": false,
+      "read": true,
+      "snippet": "What are %operator, %planner and %worker, and how is each derived?",
+      "title": "The three authorities"
+     },
+     "last-review": null,
+     "learn": {
+      "box": "0",
+      "ease": ".2.5",
+      "interval": "~s0"
+     },
+     "name": "authority"
+    },
+    "command-shape": {
+     "content": {
+      "author": "~master-littel-wolfur",
+      "back": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.55.59..dbd7']\n  [%title 'The command envelope']\n  [%date-created '~2026.09.11..22.55.59..dbd7']\n    ==\n;>\n[schema=@ud epoch=@da operation=@t digest=@ux submission=@ux payload=action]\nmake-command (lib/seer.hoon): schema 2, digest = shax(jam action), submission = shax(jam [epoch operation action]).",
+      "comments": [],
+      "date-created": 1789167359859,
+      "front": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.55.59..dbd7']\n  [%title 'The command envelope']\n  [%date-created '~2026.09.11..22.55.59..dbd7']\n    ==\n;>\nWhat is the shape of a command and how is it built?",
+      "note-id": "command-shape",
+      "num-comments": 0,
+      "pending": false,
+      "read": true,
+      "snippet": "What is the shape of a command and how is it built?",
+      "title": "The command envelope"
+     },
+     "last-review": null,
+     "learn": {
+      "box": "0",
+      "ease": ".2.5",
+      "interval": "~s0"
+     },
+     "name": "command-shape"
+    }
+   },
+   "last-update": 1789167354957,
+   "review-items": {
+    "affected-limit": {
+     "content": {
+      "author": "~master-littel-wolfur",
+      "back": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.55.59..fa70']\n  [%title 'Affected-entity budget']\n  [%date-created '~2026.09.11..22.55.59..fa70']\n    ==\n;>\nMore than 256 changed entity keys restores the original state and returns %budget-exhausted / affected-limit.\nExempt: archive-orphan-contexts, collect-retained, purge-evidence, set-bridge-capability, retire-operation-epoch.",
+      "comments": [],
+      "date-created": 1789167359978,
+      "front": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.55.59..fa70']\n  [%title 'Affected-entity budget']\n  [%date-created '~2026.09.11..22.55.59..fa70']\n    ==\n;>\nWhat is the affected-entity budget per command?",
+      "note-id": "affected-limit",
+      "num-comments": 0,
+      "pending": false,
+      "read": true,
+      "snippet": "What is the affected-entity budget per command?",
+      "title": "Affected-entity budget"
+     },
+     "last-review": null,
+     "learn": {
+      "box": "0",
+      "ease": ".2.5",
+      "interval": "~s0"
+     },
+     "name": "affected-limit"
+    },
+    "authority": {
+     "content": {
+      "author": "~master-littel-wolfur",
+      "back": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.00..cfaf']\n  [%title 'The three authorities']\n  [%date-created '~2026.09.11..22.56.00..cfaf']\n    ==\n;>\n%operator \u2014 trusted local ingress: sap in /gall/hood, /gall/dojo, /gall/seer, /gall/seer-cli, /dill, or an authenticated browser request.\n%planner \u2014 owner-trusted MCP; limited to an allowlist of staging actions.\n%worker \u2014 a %bridge-action wrapper whose HMAC proof validates.\nCaller-supplied actor/role/worker strings grant nothing; scoped delegation does not exist.",
+      "comments": [],
+      "date-created": 1789167360811,
+      "front": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.56.00..cfaf']\n  [%title 'The three authorities']\n  [%date-created '~2026.09.11..22.56.00..cfaf']\n    ==\n;>\nWhat are %operator, %planner and %worker, and how is each derived?",
+      "note-id": "authority",
+      "num-comments": 0,
+      "pending": false,
+      "read": true,
+      "snippet": "What are %operator, %planner and %worker, and how is each derived?",
+      "title": "The three authorities"
+     },
+     "last-review": null,
+     "learn": {
+      "box": "0",
+      "ease": ".2.5",
+      "interval": "~s0"
+     },
+     "name": "authority"
+    },
+    "command-shape": {
+     "content": {
+      "author": "~master-littel-wolfur",
+      "back": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.55.59..dbd7']\n  [%title 'The command envelope']\n  [%date-created '~2026.09.11..22.55.59..dbd7']\n    ==\n;>\n[schema=@ud epoch=@da operation=@t digest=@ux submission=@ux payload=action]\nmake-command (lib/seer.hoon): schema 2, digest = shax(jam action), submission = shax(jam [epoch operation action]).",
+      "comments": [],
+      "date-created": 1789167359859,
+      "front": ":-  :~\n  [%author '~master-littel-wolfur']\n  [%last-modified '~2026.09.11..22.55.59..dbd7']\n  [%title 'The command envelope']\n  [%date-created '~2026.09.11..22.55.59..dbd7']\n    ==\n;>\nWhat is the shape of a command and how is it built?",
+      "note-id": "command-shape",
+      "num-comments": 0,
+      "pending": false,
+      "read": true,
+      "snippet": "What is the shape of a command and how is it built?",
+      "title": "The command envelope"
+     },
+     "last-review": null,
+     "learn": {
+      "box": "0",
+      "ease": ".2.5",
+      "interval": "~s0"
+     },
+     "name": "command-shape"
+    }
+   },
+   "subscribers": []
+  }
+ },
+ "review": [
+  {
+   "item": "catalog",
+   "stack": "seer-arch-bridge",
+   "who": "~master-littel-wolfur"
+  },
+  {
+   "item": "canary",
+   "stack": "seer-arch-bridge",
+   "who": "~master-littel-wolfur"
+  },
+  {
+   "item": "config",
+   "stack": "seer-arch-bridge",
+   "who": "~master-littel-wolfur"
+  },
+  {
+   "item": "command-shape",
+   "stack": "seer-arch-commands",
+   "who": "~master-littel-wolfur"
+  },
+  {
+   "item": "affected-limit",
+   "stack": "seer-arch-commands",
+   "who": "~master-littel-wolfur"
+  },
+  {
+   "item": "authority",
+   "stack": "seer-arch-commands",
+   "who": "~master-littel-wolfur"
+  }
+ ],
+ "subs": {}
+}
