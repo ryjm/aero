@@ -49,20 +49,24 @@ struct SeerDeckState: Equatable, Sendable {
             try Task.checkCancellation()
             update(state)
             try Task.checkCancellation()
-            let subscription = try await access.subscribe(app: Term("seer"), path: ShipPath("/seertile"), ship: nil)
-            try Task.checkCancellation()
-            for try await event in subscription.events {
+            do {
+                let subscription = try await access.subscribe(app: Term("seer"), path: ShipPath("/seertile"), ship: nil)
                 try Task.checkCancellation()
-                switch event {
-                case .watchAck(_, .ok), .pokeAck:
-                    continue
-                case .watchAck(_, .err), .kick:
-                    return
-                case .fact:
-                    state.liveDue = try SeerTile(event).review
+                for try await event in subscription.events {
                     try Task.checkCancellation()
-                    update(state)
+                    switch event {
+                    case .watchAck(_, .ok), .pokeAck:
+                        continue
+                    case .watchAck(_, .err), .kick:
+                        return
+                    case .fact:
+                        state.liveDue = try SeerTile(event).review
+                        try Task.checkCancellation()
+                        update(state)
+                    }
                 }
+            } catch AeroError.subscribeRejected {
+                return
             }
         } catch {
             guard !Task.isCancelled else { return }
