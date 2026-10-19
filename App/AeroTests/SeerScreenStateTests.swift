@@ -199,6 +199,77 @@ func seerScreenWatchTerminationKeepsListAndStopsUpdates(termination: ChannelEven
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
+func seerScreenSubscribeRejectionKeepsQueueWithoutOpeningWeb() async throws {
+    let access = SeerScreenTestAccess(
+        json: try seerFixture("stacks-synthetic.json"),
+        failure: .subscribe, error: AeroError.subscribeRejected("denied")
+    )
+    let recorder = SeerScreenRecording()
+
+    await recorder.run(access)
+
+    let state = try #require(recorder.loaded.first)
+    #expect(recorder.loaded.count == 1)
+    #expect(state.groups.map { $0.name.rawValue } == ["practice"])
+    #expect(state.groups.first?.cards.first?.item.content.front == "Review front")
+    #expect(state.due == 1)
+    #expect(state.liveDue == nil)
+    #expect(recorder.webCount == 0)
+    #expect(access.calls == seerScreenExpectedCalls)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func seerScreenStreamRejectionKeepsLastCountWithoutOpeningWeb(receivedFact: Bool) async throws {
+    let access = SeerScreenTestAccess(
+        json: try seerFixture("stacks-synthetic.json"),
+        events: receivedFact ? [seerScreenFact(8)] : [],
+        failure: .stream, error: AeroError.subscribeRejected("denied")
+    )
+    let recorder = SeerScreenRecording()
+
+    await recorder.run(access)
+
+    let state = try #require(recorder.loaded.last)
+    #expect(recorder.loaded.map(\.due) == (receivedFact ? [1, 8] : [1]))
+    #expect(state.groups == recorder.loaded.first?.groups)
+    #expect(state.groups.map { $0.name.rawValue } == ["practice"])
+    #expect(state.groups.first?.cards.first?.item.content.front == "Review front")
+    #expect(state.liveDue == (receivedFact ? 8 : nil))
+    #expect(recorder.webCount == 0)
+    #expect(access.calls == seerScreenExpectedCalls)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerScreenFetchRejectionStillOpensWeb() async throws {
+    let access = SeerScreenTestAccess(
+        json: try seerFixture("stacks-synthetic.json"),
+        failure: .fetch, error: AeroError.subscribeRejected("not a watch")
+    )
+    let recorder = SeerScreenRecording()
+
+    await recorder.run(access)
+
+    #expect(recorder.loaded.isEmpty)
+    #expect(recorder.webCount == 1)
+    #expect(access.calls == [.fetchJSON("/seer/stacks.json")])
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [SeerScreenFailure.subscribe, .stream]) @MainActor
+func seerScreenOtherWatchErrorsStillOpenWeb(failure: SeerScreenFailure) async throws {
+    let access = SeerScreenTestAccess(
+        json: try seerFixture("stacks-synthetic.json"),
+        failure: failure, error: AeroError.forbidden
+    )
+    let recorder = SeerScreenRecording()
+
+    await recorder.run(access)
+
+    #expect(recorder.loaded.map(\.due) == [1])
+    #expect(recorder.webCount == 1)
+    #expect(access.calls == seerScreenExpectedCalls)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
 func seerScreenMalformedFactOpensWebExactlyOnceAndStopsUpdates() async throws {
     let access = SeerScreenTestAccess(json: try seerFixture("stacks-synthetic.json"), events: [
         seerScreenFact(8), seerScreenMalformedFact, seerScreenMalformedFact, seerScreenFact(99)
@@ -433,6 +504,7 @@ enum SeerScreenFailure: CaseIterable, Equatable, Sendable {
     private(set) var calls: [SeerScreenCall] = []
     private let json: JSONValue
     private let failure: SeerScreenFailure?
+    private let error: any Error
     private let pause: SeerScreenFailure?
     private let stream: AsyncThrowingStream<ChannelEvent, Error>
     private let continuation: AsyncThrowingStream<ChannelEvent, Error>.Continuation
@@ -441,16 +513,18 @@ enum SeerScreenFailure: CaseIterable, Equatable, Sendable {
         json: JSONValue,
         events: [ChannelEvent] = [],
         failure: SeerScreenFailure? = nil,
+        error: any Error = SeerScreenTestError.request,
         pause: SeerScreenFailure? = nil,
         finishes: Bool = true
     ) {
         self.json = json
         self.failure = failure
+        self.error = error
         self.pause = pause
         (stream, continuation) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
         for event in events { continuation.yield(event) }
         if finishes {
-            continuation.finish(throwing: failure == .stream ? SeerScreenTestError.request : nil)
+            continuation.finish(throwing: failure == .stream ? error : nil)
         }
     }
 
@@ -460,7 +534,7 @@ enum SeerScreenFailure: CaseIterable, Equatable, Sendable {
             entered.open()
             await release.wait(ignoringCancellation: true)
         }
-        if failure == .fetch { throw SeerScreenTestError.request }
+        if failure == .fetch { throw error }
         return json
     }
 
@@ -470,7 +544,7 @@ enum SeerScreenFailure: CaseIterable, Equatable, Sendable {
             entered.open()
             await release.wait(ignoringCancellation: true)
         }
-        if failure == .subscribe { throw SeerScreenTestError.request }
+        if failure == .subscribe { throw error }
         return Subscription(events: stream, token: UUID())
     }
 
