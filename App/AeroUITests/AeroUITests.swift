@@ -284,6 +284,77 @@ final class AeroUITests: XCTestCase {
         }
     }
 
+    func testHomeLeadsWithTheShipAndListsEveryAppAsAButton() throws {
+        try withShip(chargesJSON: Self.harbor) { app, ship in
+            connect(app, to: ship)
+            XCTAssertTrue(app.staticTexts["~zod"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts["~zod"].isHittable)
+            for title in ["Groups", "Seer", "Talk", "Terminal"] {
+                XCTAssertTrue(app.buttons[title].exists, "\(title) is not a button")
+            }
+            XCTAssertLessThan(app.buttons["Groups"].frame.minY, app.buttons["Seer"].frame.minY)
+            XCTAssertLessThan(app.buttons["Seer"].frame.minY, app.buttons["Talk"].frame.minY)
+            XCTAssertTrue(app.buttons["Disconnect"].isHittable)
+            app.buttons["Talk"].tap()
+            XCTAssertTrue(element("ship-web", in: app).waitForExistence(timeout: 10))
+            returnToApps(app)
+            XCTAssertTrue(app.staticTexts["~zod"].waitForExistence(timeout: 5))
+        }
+    }
+
+    func testRejectedCodeShowsTheReasonAndKeepsTheAddress() throws {
+        try withShip { app, ship in
+            let address = element("ship-url", in: app)
+            XCTAssertTrue(address.waitForExistence(timeout: 10))
+            address.tap()
+            address.typeText(ship.url.absoluteString)
+            let code = element("access-code", in: app)
+            code.tap()
+            code.typeText("wrong-code")
+            app.buttons["Connect"].tap()
+            let reason = app.staticTexts["That code was rejected."]
+            XCTAssertTrue(reason.waitForExistence(timeout: 10))
+            XCTAssertEqual(address.value as? String, ship.url.absoluteString)
+            if app.keyboards.firstMatch.exists {
+                app.typeText("\n")
+            }
+            let keyboardGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
+            XCTAssertEqual(XCTWaiter().wait(for: [keyboardGone], timeout: 5), .completed)
+            try waitForSettledFrame(of: reason)
+            try app.performAccessibilityAudit()
+        }
+    }
+
+    func testConnectAndHomePassTheAuditInLightDarkAndLargestText() throws {
+        let largest = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        for (appearance, arguments) in [(XCUIDevice.Appearance.light, []), (.dark, []), (.light, largest)] {
+            XCUIDevice.shared.appearance = appearance
+            defer { XCUIDevice.shared.appearance = .light }
+            try withShip(chargesJSON: Self.harbor, arguments: arguments) { app, ship in
+                XCTAssertTrue(element("ship-url", in: app).waitForExistence(timeout: 10))
+                try app.performAccessibilityAudit()
+                connect(app, to: ship)
+                XCTAssertTrue(app.staticTexts["~zod"].waitForExistence(timeout: 10))
+                try app.performAccessibilityAudit { issue in
+                    issue.auditType == .dynamicType && issue.element?.identifier == "home-disconnect"
+                }
+                if !arguments.isEmpty {
+                    let terminal = app.buttons["Terminal"]
+                    for _ in 0..<6 where !terminal.isHittable {
+                        app.swipeUp()
+                    }
+                    XCTAssertTrue(terminal.isHittable, "The last app is unreachable at the largest text size")
+                }
+            }
+        }
+    }
+
+    private static let harbor = #"{"initial":{"#
+        + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
+        + #""groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}},"#
+        + #""talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}},"#
+        + #""terminal":{"title":"Terminal","color":"0x1a.1a.1a","href":{"site":"/apps/terminal"},"chad":{"site":null}}}}"#
+
     private func launchIsolatedApp(arguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -295,10 +366,11 @@ final class AeroUITests: XCTestCase {
     private func withShip(
         minVersion: String = "1.0.0",
         stacksJSON: String = FakeSeerShip.stacks,
+        chargesJSON: String = FakeSeerShip.charges,
         arguments: [String] = [],
         body: (XCUIApplication, FakeSeerShip) throws -> Void
     ) throws {
-        let ship = try FakeSeerShip(minVersion: minVersion, stacksJSON: stacksJSON)
+        let ship = try FakeSeerShip(minVersion: minVersion, stacksJSON: stacksJSON, chargesJSON: chargesJSON)
         let app = launchIsolatedApp(arguments: arguments)
         defer {
             if app.buttons["Disconnect"].isHittable {
@@ -322,6 +394,17 @@ final class AeroUITests: XCTestCase {
         code.typeText(ship.code)
         app.buttons["Connect"].tap()
         XCTAssertTrue(app.buttons["Seer"].waitForExistence(timeout: 15))
+    }
+
+    private func waitForSettledFrame(of element: XCUIElement) throws {
+        var last = element.frame
+        for _ in 0..<20 {
+            Thread.sleep(forTimeInterval: 0.25)
+            let next = element.frame
+            if next == last, element.isHittable { return }
+            last = next
+        }
+        XCTFail("\(element) never settled")
     }
 
     private func returnToApps(_ app: XCUIApplication) {
