@@ -65,6 +65,7 @@ private struct ConnectForm: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                     .symbolRenderingMode(.multicolor)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Field(title: "Ship URL") {
                 TextField("Ship URL", text: $urlText, prompt: Text(verbatim: "https://sampel-palnet.arvo.network"))

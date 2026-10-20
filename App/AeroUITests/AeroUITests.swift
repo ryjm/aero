@@ -312,8 +312,15 @@ final class AeroUITests: XCTestCase {
             code.tap()
             code.typeText("wrong-code")
             app.buttons["Connect"].tap()
-            XCTAssertTrue(app.staticTexts["That code was rejected."].waitForExistence(timeout: 10))
+            let reason = app.staticTexts["That code was rejected."]
+            XCTAssertTrue(reason.waitForExistence(timeout: 10))
             XCTAssertEqual(address.value as? String, ship.url.absoluteString)
+            if app.keyboards.firstMatch.exists {
+                app.typeText("\n")
+            }
+            let keyboardGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
+            XCTAssertEqual(XCTWaiter().wait(for: [keyboardGone], timeout: 5), .completed)
+            try waitForSettledFrame(of: reason)
             try app.performAccessibilityAudit()
         }
     }
@@ -387,6 +394,17 @@ final class AeroUITests: XCTestCase {
         code.typeText(ship.code)
         app.buttons["Connect"].tap()
         XCTAssertTrue(app.buttons["Seer"].waitForExistence(timeout: 15))
+    }
+
+    private func waitForSettledFrame(of element: XCUIElement) throws {
+        var last = element.frame
+        for _ in 0..<20 {
+            Thread.sleep(forTimeInterval: 0.25)
+            let next = element.frame
+            if next == last, element.isHittable { return }
+            last = next
+        }
+        XCTFail("\(element) never settled")
     }
 
     private func returnToApps(_ app: XCUIApplication) {
