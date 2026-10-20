@@ -43,12 +43,13 @@ final class AeroUITests: XCTestCase {
             back.swipeRight()
             XCTAssertTrue(front.waitForExistence(timeout: 5))
             XCTAssertEqual(front.label, "First front")
-            app.navigationBars.buttons["Seer"].tap()
+            backInSeer(app)
             XCTAssertTrue(stack.waitForExistence(timeout: 5))
             expectation(for: liveCount, evaluatedWith: due)
             waitForExpectations(timeout: 10)
             stack.tap()
             XCTAssertTrue(front.waitForExistence(timeout: 5))
+            openIsland(app)
             app.buttons["Open on web"].tap()
             XCTAssertTrue(element("ship-web", in: app).waitForExistence(timeout: 10))
             XCTAssertTrue(app.webViews.staticTexts["Fake Seer web"].waitForExistence(timeout: 10))
@@ -91,7 +92,7 @@ final class AeroUITests: XCTestCase {
             assertFace(front, label: "First front")
             app.buttons["Next"].tap()
             assertFace(front, label: "Second front")
-            app.navigationBars.buttons["Seer"].tap()
+            backInSeer(app)
             XCTAssertTrue(stack.waitForExistence(timeout: 5))
             expectation(for: NSPredicate(format: "label == %@", "\(updatedCount) due"), evaluatedWith: due)
             waitForExpectations(timeout: 10)
@@ -123,11 +124,11 @@ final class AeroUITests: XCTestCase {
             assertFace(back, label: "Third back")
             back.swipeRight()
             assertFace(front, label: "Second front")
-            app.navigationBars.buttons["Seer"].tap()
+            backInSeer(app)
             XCTAssertTrue(secondStack.waitForExistence(timeout: 5))
             secondStack.tap()
             assertFace(front, label: "Third front")
-            app.navigationBars.buttons["Seer"].tap()
+            backInSeer(app)
             returnToApps(app)
         }
     }
@@ -166,7 +167,7 @@ final class AeroUITests: XCTestCase {
             XCTAssertTrue(next.isHittable)
             next.tap()
             assertFace(front, label: "Second front")
-            app.navigationBars.buttons["Seer"].tap()
+            backInSeer(app)
             returnToApps(app)
         }
     }
@@ -192,7 +193,7 @@ final class AeroUITests: XCTestCase {
             assertFace(front, label: "First front")
             front.tap()
             assertFace(back, label: "First back")
-            app.navigationBars.buttons["Seer"].tap()
+            backInSeer(app)
             returnToApps(app)
         }
     }
@@ -228,7 +229,7 @@ final class AeroUITests: XCTestCase {
             let scrolledHeader = try XCTUnwrap(topBand(of: back))
             XCTAssertNotEqual(scrolledHeader, header, "At AX5 the card header must scroll away with the body")
             XCTAssertTrue(app.buttons["Show question"].isHittable)
-            app.navigationBars.buttons["Seer"].tap()
+            backInSeer(app)
             returnToApps(app)
         }
     }
@@ -266,7 +267,7 @@ final class AeroUITests: XCTestCase {
             XCTAssertTrue(previous.isHittable)
             previous.tap()
             assertFace(front, label: "First front")
-            app.navigationBars.buttons["Seer"].tap()
+            backInSeer(app)
             returnToApps(app)
         }
     }
@@ -284,21 +285,80 @@ final class AeroUITests: XCTestCase {
         }
     }
 
-    func testHomeLeadsWithTheShipAndListsEveryAppAsAButton() throws {
+    func testHomeLeadsWithTheShipAndDocksEveryAppAsAButton() throws {
         try withShip(chargesJSON: Self.harbor) { app, ship in
             connect(app, to: ship)
             XCTAssertTrue(app.staticTexts["~zod"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.staticTexts["~zod"].isHittable)
-            for title in ["Groups", "Seer", "Talk", "Terminal"] {
-                XCTAssertTrue(app.buttons[title].exists, "\(title) is not a button")
+            let titles = ["Groups", "Seer", "Talk", "Terminal"]
+            for title in titles {
+                XCTAssertTrue(app.buttons[title].isHittable, "\(title) is not a docked button")
             }
-            XCTAssertLessThan(app.buttons["Groups"].frame.minY, app.buttons["Seer"].frame.minY)
-            XCTAssertLessThan(app.buttons["Seer"].frame.minY, app.buttons["Talk"].frame.minY)
+            for (left, right) in zip(titles, titles.dropFirst()) {
+                XCTAssertLessThan(app.buttons[left].frame.minX, app.buttons[right].frame.minX)
+                XCTAssertEqual(app.buttons[left].frame.midY, app.buttons[right].frame.midY, accuracy: 1)
+            }
+            XCTAssertGreaterThan(app.buttons["Groups"].frame.minY, app.staticTexts["~zod"].frame.maxY)
             XCTAssertTrue(app.buttons["Disconnect"].isHittable)
+            let all = app.buttons["All apps"]
+            XCTAssertTrue(all.isHittable)
+            all.tap()
+            let close = app.buttons["Close apps"]
+            XCTAssertTrue(close.waitForExistence(timeout: 5))
+            for (upper, lower) in zip(titles, titles.dropFirst()) {
+                XCTAssertLessThan(app.buttons[upper].frame.minY, app.buttons[lower].frame.minY)
+            }
             app.buttons["Talk"].tap()
             XCTAssertTrue(element("ship-web", in: app).waitForExistence(timeout: 10))
             returnToApps(app)
             XCTAssertTrue(app.staticTexts["~zod"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Close apps"].exists || app.buttons["All apps"].exists)
+        }
+    }
+
+    func testOpenedAppsWearTheIslandInsteadOfANavigationBar() throws {
+        try withShip(chargesJSON: Self.harbor, reviewCount: 165) { app, ship in
+            connect(app, to: ship)
+            app.buttons["Talk"].tap()
+            XCTAssertTrue(element("ship-web", in: app).waitForExistence(timeout: 10))
+            let heading = app.webViews.staticTexts["Fake Talk"]
+            XCTAssertTrue(heading.waitForExistence(timeout: 10))
+            let island = element("chrome-island", in: app)
+            XCTAssertTrue(island.waitForExistence(timeout: 5))
+            XCTAssertEqual(island.label, "Talk")
+            XCTAssertFalse(app.navigationBars.firstMatch.exists, "An opened app must not sit under a navigation bar")
+            let back = element("chrome-back", in: app)
+            XCTAssertEqual(back.label, "Apps")
+            XCTAssertLessThanOrEqual(island.frame.height, 60)
+            let web = element("ship-web", in: app)
+            XCTAssertGreaterThanOrEqual(web.frame.minY, island.frame.maxY - 0.5, "Web content starts under the island")
+            XCTAssertGreaterThanOrEqual(heading.frame.minY, island.frame.maxY - 0.5, "The page header sits under the island")
+            XCTAssertGreaterThanOrEqual(heading.frame.minY, app.statusBars.firstMatch.frame.maxY)
+            openIsland(app)
+            XCTAssertTrue(app.buttons["Reload"].isHittable)
+            XCTAssertFalse(app.buttons["Open on web"].exists)
+            XCTAssertFalse(app.buttons["Switch to Talk"].exists)
+            app.buttons["Switch to Seer"].tap()
+            let due = element("seer-due", in: app)
+            XCTAssertTrue(due.waitForExistence(timeout: 10))
+            expectation(for: NSPredicate(format: "label == %@", "165 due"), evaluatedWith: due)
+            waitForExpectations(timeout: 10)
+            XCTAssertEqual(island.label, "Seer")
+            XCTAssertFalse(app.navigationBars.firstMatch.exists)
+            XCTAssertGreaterThanOrEqual(due.frame.minY, island.frame.maxY, "The island covers Seer's count")
+            XCTAssertGreaterThanOrEqual(due.frame.minY, back.frame.maxY)
+            element("seer-stack-practice", in: app).tap()
+            XCTAssertTrue(element("seer-card-front", in: app).waitForExistence(timeout: 5))
+            XCTAssertEqual(back.label, "Back to Seer")
+            back.tap()
+            XCTAssertTrue(element("seer-stack-practice", in: app).waitForExistence(timeout: 5))
+            XCTAssertEqual(back.label, "Apps")
+            openIsland(app)
+            XCTAssertTrue(app.buttons["Open on web"].isHittable)
+            XCTAssertFalse(app.buttons["Reload"].exists)
+            element("chrome-island-dismiss", in: app).tap()
+            XCTAssertFalse(app.buttons["Open on web"].waitForExistence(timeout: 1))
+            returnToApps(app)
         }
     }
 
@@ -325,7 +385,7 @@ final class AeroUITests: XCTestCase {
         }
     }
 
-    func testConnectAndHomePassTheAuditInLightDarkAndLargestText() throws {
+    func testConnectHomeAndOpenedAppsPassTheAuditInLightDarkAndLargestText() throws {
         let largest = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         for (appearance, arguments) in [(XCUIDevice.Appearance.light, []), (.dark, []), (.light, largest)] {
             XCUIDevice.shared.appearance = appearance
@@ -335,16 +395,42 @@ final class AeroUITests: XCTestCase {
                 try app.performAccessibilityAudit()
                 connect(app, to: ship)
                 XCTAssertTrue(app.staticTexts["~zod"].waitForExistence(timeout: 10))
-                try app.performAccessibilityAudit { issue in
-                    issue.auditType == .dynamicType && issue.element?.identifier == "home-disconnect"
-                }
-                if !arguments.isEmpty {
-                    let terminal = app.buttons["Terminal"]
+                try auditHome(app)
+                let terminal = app.buttons["Terminal"]
+                if arguments.isEmpty {
+                    app.buttons["All apps"].tap()
+                    XCTAssertTrue(app.buttons["Close apps"].waitForExistence(timeout: 5))
+                    try auditHome(app)
+                    app.buttons["Close apps"].tap()
+                    XCTAssertTrue(app.buttons["All apps"].waitForExistence(timeout: 5))
+                } else {
+                    XCTAssertFalse(app.buttons["All apps"].exists, "The largest text sizes list every app by name")
                     for _ in 0..<6 where !terminal.isHittable {
                         app.swipeUp()
                     }
                     XCTAssertTrue(terminal.isHittable, "The last app is unreachable at the largest text size")
                 }
+                for _ in 0..<6 where !app.buttons["Talk"].isHittable {
+                    app.swipeDown()
+                }
+                app.buttons["Talk"].tap()
+                XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 10))
+                try waitForSettledFrame(of: element("chrome-island", in: app))
+                try app.performAccessibilityAudit()
+                openIsland(app)
+                try waitForSettledFrame(of: app.buttons["Reload"])
+                try app.performAccessibilityAudit()
+                element("chrome-island-dismiss", in: app).tap()
+                XCTAssertFalse(app.buttons["Reload"].waitForExistence(timeout: 1))
+                returnToApps(app)
+                for _ in 0..<6 where !app.buttons["Seer"].isHittable {
+                    app.swipeDown()
+                }
+                app.buttons["Seer"].tap()
+                XCTAssertTrue(element("seer-stack-practice", in: app).waitForExistence(timeout: 10))
+                try waitForSettledFrame(of: element("chrome-island", in: app))
+                try auditSeer(app)
+                returnToApps(app)
             }
         }
     }
@@ -365,12 +451,13 @@ final class AeroUITests: XCTestCase {
 
     private func withShip(
         minVersion: String = "1.0.0",
+        reviewCount: Int = 3,
         stacksJSON: String = FakeSeerShip.stacks,
         chargesJSON: String = FakeSeerShip.charges,
         arguments: [String] = [],
         body: (XCUIApplication, FakeSeerShip) throws -> Void
     ) throws {
-        let ship = try FakeSeerShip(minVersion: minVersion, stacksJSON: stacksJSON, chargesJSON: chargesJSON)
+        let ship = try FakeSeerShip(minVersion: minVersion, reviewCount: reviewCount, stacksJSON: stacksJSON, chargesJSON: chargesJSON)
         let app = launchIsolatedApp(arguments: arguments)
         defer {
             if app.buttons["Disconnect"].isHittable {
@@ -408,19 +495,35 @@ final class AeroUITests: XCTestCase {
     }
 
     private func returnToApps(_ app: XCUIApplication) {
-        let back = app.navigationBars.buttons["Apps"]
+        let back = element("chrome-back", in: app)
         XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertEqual(back.label, "Apps")
         back.tap()
         XCTAssertTrue(app.buttons["Disconnect"].waitForExistence(timeout: 10))
     }
 
-    private func auditSeer(_ app: XCUIApplication) throws {
+    private func backInSeer(_ app: XCUIApplication) {
+        let back = element("chrome-back", in: app)
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertEqual(back.label, "Back to Seer")
+        back.tap()
+    }
+
+    private func openIsland(_ app: XCUIApplication) {
+        let island = element("chrome-island", in: app)
+        XCTAssertTrue(island.waitForExistence(timeout: 5))
+        island.tap()
+        XCTAssertTrue(element("chrome-island-dismiss", in: app).waitForExistence(timeout: 5))
+    }
+
+    private func auditHome(_ app: XCUIApplication) throws {
         try app.performAccessibilityAudit { issue in
-            guard issue.auditType == .dynamicType,
-                  let element = issue.element,
-                  element.elementType == .button else { return false }
-            return ["seer-toolbar-web", "seer-toolbar-back"].contains(element.identifier)
+            issue.auditType == .dynamicType && issue.element?.identifier == "home-disconnect"
         }
+    }
+
+    private func auditSeer(_ app: XCUIApplication) throws {
+        try app.performAccessibilityAudit()
     }
 
     private func topBand(of element: XCUIElement) -> Data? {
