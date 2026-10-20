@@ -55,17 +55,24 @@ struct OceanBackground: View {
 
     @ViewBuilder
     private var water: some View {
-        switch motion {
-        case .still:
-            Color.clear.overlay {
-                Image("Ocean").resizable().scaledToFill()
+        ZStack {
+            still
+            switch motion {
+            case .still:
+                EmptyView()
+            case .paused:
+                SpriteView(scene: stage.scene, isPaused: true, preferredFramesPerSecond: motion.framesPerSecond, options: [.allowsTransparency, .shouldCullNonVisibleNodes])
+            case .live:
+                SpriteView(scene: stage.scene, preferredFramesPerSecond: motion.framesPerSecond, options: [.allowsTransparency, .shouldCullNonVisibleNodes])
             }
-            .clipped()
-        case .paused:
-            SpriteView(scene: stage.scene, isPaused: true, preferredFramesPerSecond: motion.framesPerSecond, options: [.shouldCullNonVisibleNodes])
-        case .live:
-            SpriteView(scene: stage.scene, preferredFramesPerSecond: motion.framesPerSecond, options: [.shouldCullNonVisibleNodes])
         }
+    }
+
+    private var still: some View {
+        Color.clear.overlay {
+            Image("Ocean").resizable().scaledToFill()
+        }
+        .clipped()
     }
 }
 
@@ -84,7 +91,7 @@ final class OceanScene: SKScene {
         super.init(size: CGSize(width: 1, height: 1))
         scaleMode = .resizeFill
         anchorPoint = CGPoint(x: 0.5, y: 0.5)
-        backgroundColor = .black
+        backgroundColor = .clear
         let shader = SKShader(source: Self.source, uniforms: [shaderSize, clock])
         water.shader = shader
         addChild(water)

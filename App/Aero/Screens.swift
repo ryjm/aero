@@ -8,15 +8,10 @@ struct ShellView: View {
 
     var body: some View {
         NavigationStack {
-            switch shell.connection {
-            case .signedOut:
-                connectForm(failure: nil, busy: false)
-            case .connecting:
-                connectForm(failure: nil, busy: true)
-            case let .failed(_, failure):
-                connectForm(failure: failure, busy: false)
-            case let .ready(address, ship, list):
+            if case let .ready(address, ship, list) = shell.connection {
                 ChargeListView(shell: shell, address: address, ship: ship, list: list)
+            } else {
+                connectForm(failure: failure, busy: busy)
             }
         }
         .onChange(of: shell.connection) { _, next in
@@ -24,6 +19,16 @@ struct ShellView: View {
                 urlText = address.url.absoluteString
             }
         }
+    }
+
+    private var failure: ConnectionFailure? {
+        if case let .failed(_, failure) = shell.connection { return failure }
+        return nil
+    }
+
+    private var busy: Bool {
+        if case .connecting = shell.connection { return true }
+        return false
     }
 
     private func connectForm(failure: ConnectionFailure?, busy: Bool) -> some View {
