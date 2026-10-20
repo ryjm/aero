@@ -187,6 +187,20 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     withExtendedLifetime(watch) {}
 }
 
+@Test(.timeLimit(.minutes(1))) @MainActor func openWebStillWorksAfterALaterOpenFails() async throws {
+    let h = try await NativeHarness.ready()
+    let context = try await h.openNative()
+    await h.ship.configureWeb(auth: false)
+    await h.shell.open(h.charge)
+    #expect(ObjectIdentifier(try h.context().access as AnyObject) == ObjectIdentifier(context.access as AnyObject))
+    await h.ship.configureWeb(auth: true)
+    await context.openWeb()
+    let seed = try h.webSeed()
+    #expect(seed.url.absoluteString == "https://ship.example/apps/probe/")
+    #expect(h.shell.openedCharge == h.charge)
+    await expectEnded(context)
+}
+
 @Test(.timeLimit(.minutes(1))) @MainActor func openWebKeepsNativeDisplayedWhileAuthIsPending() async throws {
     let h = try await NativeHarness.ready()
     try await h.withGates {

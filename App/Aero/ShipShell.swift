@@ -104,6 +104,7 @@ protocol AddressStoring: Sendable {
 final class ShipShell {
     private(set) var connection = Connection.signedOut
     private(set) var opened: Opened?
+    private(set) var openedCharge: Charge?
     private let registry: NativeRegistry
     private let codes: any CodeStoring
     private let addresses: any AddressStoring
@@ -151,7 +152,11 @@ final class ShipShell {
     func open(_ charge: Charge) async {
         guard !disconnecting, case .ready = connection, let session else { return }
         let token = UUID()
+        let shown = displayedToken
         openToken = token
+        defer {
+            if openToken == token, displayedToken == shown { openToken = shown }
+        }
         let fetched: NativeManifest?? = try? await session.nativeManifest(for: charge)
         guard openToken == token, self.session === session, case let .ready(address, ship, _) = connection else { return }
         let manifest: NativeManifest? = fetched ?? nil
@@ -172,18 +177,19 @@ final class ShipShell {
                 defer { self.clearIfStillDisplayed(ended) }
                 guard self.openToken == token, self.session === session, case .ready = self.connection else { return }
                 guard case let .web(page) = Destination.choose(charge: charge, module: nil, ship: address.url) else { return }
-                await self.openWeb(page: page, session: session, token: token)
+                await self.openWeb(page: page, charge: charge, session: session, token: token)
             }
             opened = .native(screen, context)
+            openedCharge = charge
             displayedToken = token
         case let .web(page):
-            await openWeb(page: page, session: session, token: token)
+            await openWeb(page: page, charge: charge, session: session, token: token)
         case nil:
             return
         }
     }
 
-    private func openWeb(page: URL, session: any ShipSession, token: UUID) async {
+    private func openWeb(page: URL, charge: Charge, session: any ShipSession, token: UUID) async {
         guard let auth = await session.urbauth() else { return }
         guard openToken == token, self.session === session, case .ready = connection else { return }
         guard let seed = await WebSeed.make(url: page, auth: auth) else { return }
@@ -194,6 +200,7 @@ final class ShipShell {
             return
         }
         opened = .web(seed)
+        openedCharge = charge
         displayedToken = seed.token
     }
 
@@ -214,6 +221,7 @@ final class ShipShell {
     private func clearIfStillDisplayed(_ ended: UUID?) {
         guard let ended, displayedToken == ended else { return }
         opened = nil
+        openedCharge = nil
         displayedToken = nil
     }
 
@@ -228,6 +236,7 @@ final class ShipShell {
         _ = await endScope()
         try? await session?.close()
         opened = nil
+        openedCharge = nil
         displayedToken = nil
         session = nil
         sessionAddress = nil
@@ -256,6 +265,7 @@ final class ShipShell {
         clearIfStillDisplayed(ended)
         guard displayedToken == closingDisplay else { return }
         opened = nil
+        openedCharge = nil
         displayedToken = nil
     }
 

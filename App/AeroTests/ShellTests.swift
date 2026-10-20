@@ -52,6 +52,30 @@ import Testing
     #expect(openedID(harness.shell) == "fast")
 }
 
+@Test @MainActor func aFailedSwitchKeepsTheDisplayedAppAndItsCharge() async throws {
+    let harness = try readyShell()
+    await harness.shell.connect(urlText: "https://ship.example/ignored?x=1", codeText: "lidlut-tabwed-pillex-ridrup")
+    guard case .ready = harness.shell.connection else {
+        Issue.record("connect did not reach ready")
+        return
+    }
+    let shown = try charge("fast")
+    async let opening: Void = harness.shell.open(shown)
+    await harness.ship.waitUntilEntered("fast")
+    harness.ship.finish("fast", manifest: try manifest("fast"))
+    await opening
+    #expect(harness.shell.openedCharge == shown)
+    let web = try charge("web")
+    async let switching: Void = harness.shell.open(web)
+    await harness.ship.waitUntilEntered("web")
+    harness.ship.finish("web", manifest: nil)
+    await switching
+    #expect(openedID(harness.shell) == "fast")
+    #expect(harness.shell.openedCharge == shown)
+    await harness.shell.closeOpened()
+    #expect(harness.shell.openedCharge == nil)
+}
+
 @Test @MainActor func closingDropsAPendingOpen() async throws {
     let harness = try readyShell()
     await harness.shell.connect(urlText: "https://ship.example/ignored?x=1", codeText: "lidlut-tabwed-pillex-ridrup")
