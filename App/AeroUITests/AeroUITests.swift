@@ -418,7 +418,8 @@ final class AeroUITests: XCTestCase {
             defer { XCUIDevice.shared.appearance = .light }
             try withShip(chargesJSON: Self.harbor, arguments: arguments) { app, ship in
                 XCTAssertTrue(element("ship-url", in: app).waitForExistence(timeout: 10))
-                try app.performAccessibilityAudit()
+                try waitForSettledFrame(of: app.buttons["Connect"])
+                try auditOverMovingWater(app)
                 connect(app, to: ship)
                 XCTAssertTrue(app.staticTexts["~zod"].waitForExistence(timeout: 10))
                 try auditHome(app)
@@ -507,6 +508,18 @@ final class AeroUITests: XCTestCase {
         code.typeText(ship.code)
         app.buttons["Connect"].tap()
         XCTAssertTrue(app.buttons["Seer"].waitForExistence(timeout: 15))
+    }
+
+    private func auditOverMovingWater(_ app: XCUIApplication) throws {
+        var flagged = false
+        try app.performAccessibilityAudit { issue in
+            guard issue.element == nil else { return false }
+            flagged = true
+            return true
+        }
+        guard flagged else { return }
+        Thread.sleep(forTimeInterval: 1)
+        try app.performAccessibilityAudit()
     }
 
     private func waitForSettledFrame(of element: XCUIElement) throws {
