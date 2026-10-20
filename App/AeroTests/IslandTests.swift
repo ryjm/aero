@@ -1,0 +1,62 @@
+import AeroKit
+import Foundation
+import Testing
+@testable import Aero
+@testable import AeroKit
+
+@Test func dockHoldsTheFirstFourAppsInListOrder() throws {
+    let charges = try ["groups", "grove", "landscape", "pals", "seer", "talk", "terminal"].map(charge)
+    let plan = DockPlan(charges: charges, accessibilitySize: false)
+    #expect(plan.docked.map(\.desk.value) == ["groups", "grove", "landscape", "pals"])
+    #expect(plan.showsDock)
+    let few = DockPlan(charges: Array(charges.prefix(2)), accessibilitySize: false)
+    #expect(few.docked.map(\.desk.value) == ["groups", "grove"])
+    #expect(few.showsDock)
+}
+
+@Test func largestTextSizesListAppsByNameInsteadOfDocking() throws {
+    let charges = try ["groups", "seer"].map(charge)
+    let plan = DockPlan(charges: charges, accessibilitySize: true)
+    #expect(!plan.showsDock)
+    #expect(plan.docked.map(\.desk.value) == ["groups", "seer"])
+}
+
+@Test func nativeIslandOffersTheWebAndWebIslandOffersReload() throws {
+    let charges = try ["groups", "seer", "talk"].map(charge)
+    let native = IslandMenu(current: try Term("seer"), kind: .native, charges: charges)
+    #expect(native.items == [.apps, .openWeb])
+    #expect(native.others.map(\.desk.value) == ["groups", "talk"])
+    let web = IslandMenu(current: try Term("talk"), kind: .web, charges: charges)
+    #expect(web.items == [.apps, .reload])
+    #expect(web.others.map(\.desk.value) == ["groups", "seer"])
+}
+
+@Test @MainActor func backGoesUpInsideTheAppBeforeLeavingIt() {
+    let chrome = AppChrome()
+    var steps: [String] = []
+    #expect(chrome.backLabel == "Apps")
+    chrome.inner = InnerBack(title: "Seer") { steps.append("inner") }
+    #expect(chrome.backLabel == "Back to Seer")
+    chrome.goBack { steps.append("apps") }
+    #expect(steps == ["inner"])
+    chrome.inner = nil
+    #expect(chrome.backLabel == "Apps")
+    chrome.goBack { steps.append("apps") }
+    #expect(steps == ["inner", "apps"])
+}
+
+@Test @MainActor func switchingAppsDropsTheOldAppsInnerBack() {
+    let chrome = AppChrome()
+    chrome.inner = InnerBack(title: "Seer") {}
+    chrome.switched()
+    #expect(chrome.inner == nil)
+    #expect(chrome.backLabel == "Apps")
+}
+
+private func charge(_ desk: String) throws -> Charge {
+    let raw = """
+    {"initial":{"\(desk)":{"title":"\(desk)","color":"0x35.5f.8a","href":{"site":"/apps/\(desk)"},"chad":{"site":null}}}}
+    """
+    let parsed = try charges(in: try JSONValue.parse(Data(raw.utf8)))
+    return try #require(parsed.first)
+}

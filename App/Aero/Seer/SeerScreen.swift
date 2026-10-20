@@ -17,6 +17,7 @@ struct SeerModule: NativeScreen {
 
 struct SeerScreen: View {
     let context: NativeContext
+    @Environment(AppChrome.self) private var chrome: AppChrome?
     @State private var state = SeerScreenState()
     @State private var source: SeerDeckSource?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -55,7 +56,7 @@ struct SeerScreen: View {
         .navigationBarTitleDisplayMode(source == nil ? .large : .inline)
         .navigationBarBackButtonHidden(source != nil)
         .toolbar {
-            if source != nil {
+            if chrome == nil, source != nil {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Seer", systemImage: "chevron.backward") {
                         withAnimation(motion) { source = nil }
@@ -65,11 +66,19 @@ struct SeerScreen: View {
                     .accessibilityIdentifier("seer-toolbar-back")
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                SeerWebButton(openWeb: context.openWeb)
-                    .accessibilityIdentifier("seer-toolbar-web")
+            if chrome == nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    SeerWebButton(openWeb: context.openWeb)
+                        .accessibilityIdentifier("seer-toolbar-web")
+                }
             }
         }
+        .onChange(of: source, initial: true) {
+            chrome?.inner = source == nil ? nil : InnerBack(title: "Seer") {
+                withAnimation(motion) { source = nil }
+            }
+        }
+        .onDisappear { chrome?.inner = nil }
         .task {
             await SeerScreenLoader.run(access: context.access, update: { state = $0 }, openWeb: context.openWeb)
         }

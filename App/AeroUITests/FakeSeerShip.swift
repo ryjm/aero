@@ -216,6 +216,8 @@ final class FakeSeerShip: @unchecked Sendable {
             recordedStacksRequests += 1
             condition.unlock()
             respond(fd, body: stacksJSON)
+        case "/apps/talk", "/apps/talk/":
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.talkPage)
         case "/apps/seer", "/apps/seer/":
             respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Fake Seer web</h1></body></html>")
         default:
@@ -370,6 +372,14 @@ final class FakeSeerShip: @unchecked Sendable {
             return true
         }
     }
+
+    static let talkPage: String = {
+        let lines = (1...40).map { "<p>Message \($0) in the Aero channel.</p>" }.joined()
+        return "<!doctype html><html><head><meta name=viewport content='width=device-width, initial-scale=1'>"
+            + "<style>body{margin:0;font:17px -apple-system}header{padding:12px 16px;background:#0d4f5c;color:#fff}"
+            + "header h1{margin:0;font-size:24px}main{padding:8px 16px}</style></head>"
+            + "<body><header><h1>Fake Talk</h1></header><main>\(lines)</main></body></html>"
+    }()
 
     static let charges = #"{"initial":{"seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}}}}"#
 

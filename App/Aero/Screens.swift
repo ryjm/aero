@@ -258,16 +258,15 @@ struct ChargeListView: View {
     let address: ShipAddress
     let ship: Ship
     let list: ChargeList
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var opening = 0
+    @State private var chrome = AppChrome()
 
     var body: some View {
         OceanPage {
             let host = address.url.host() ?? address.url.absoluteString
             Headline(text: ship.name, detail: "Connected at \(host)")
         } content: {
-            rows
-                .glassPanel()
+            apps
         }
         .navigationTitle("Apps")
         .hiddenTitle()
@@ -291,40 +290,52 @@ struct ChargeListView: View {
         }
         .sensoryFeedback(.impact(weight: .light), trigger: opening)
         .sensoryFeedback(.success, trigger: loaded)
+        .onChange(of: shell.openedCharge?.desk) { chrome.switched() }
         .navigationDestination(isPresented: showingOpened) {
             if let opened = shell.opened {
                 OpenedView(opened: opened)
+                    .modifier(IslandChrome(chrome: chrome, actions: actions(for: opened)))
             }
         }
     }
 
     @ViewBuilder
-    private var rows: some View {
+    private var apps: some View {
         switch list {
         case .loading:
             ProgressView("Loading apps")
                 .frame(maxWidth: .infinity, minHeight: 120)
+                .glassPanel()
         case let .loaded(charges):
-            VStack(spacing: 0) {
-                ForEach(Array(charges.enumerated()), id: \.element.desk) { index, charge in
-                    if index > 0 {
-                        Divider().padding(.leading, typeSize.isAccessibilitySize ? 16 : 76)
-                    }
-                    Button {
-                        opening += 1
-                        Task { await shell.open(charge) }
-                    } label: {
-                        ChargeRow(charge: charge, ship: address.url)
-                    }
-                    .buttonStyle(TactilePress())
-                    .modifier(SweepIn(index: index))
-                }
-            }
-            .padding(.vertical, 6)
+            DockAppList(charges: charges, ship: address.url, open: launch)
         case .failed:
             Label("The app list could not be loaded.", systemImage: "exclamationmark.triangle")
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .glassPanel()
+        }
+    }
+
+    private func launch(_ charge: Charge) {
+        opening += 1
+        Task { await shell.open(charge) }
+    }
+
+    private func actions(for opened: Opened) -> IslandActions {
+        let charges: [Charge]
+        if case let .loaded(loaded) = list { charges = loaded } else { charges = [] }
+        let apps: () -> Void = { Task { await shell.closeOpened() } }
+        switch opened {
+        case let .native(_, context):
+            return IslandActions(
+                charge: context.charge, ship: address.url, charges: charges, kind: .native,
+                apps: apps, openWeb: { Task { await context.openWeb() } }, reload: nil, switchTo: launch
+            )
+        case .web:
+            return IslandActions(
+                charge: shell.openedCharge, ship: address.url, charges: charges, kind: .web,
+                apps: apps, openWeb: nil, reload: { chrome.web?.reload() }, switchTo: launch
+            )
         }
     }
 
@@ -347,44 +358,16 @@ struct ChargeListView: View {
 
 private struct OpenedView: View {
     let opened: Opened
+    @Environment(AppChrome.self) private var chrome: AppChrome?
 
     var body: some View {
         switch opened {
         case let .native(screen, context):
             screen.makeView(context)
         case let .web(seed):
-            ShipWebView(seed: seed)
+            ShipWebView(seed: seed, chrome: chrome)
                 .id(seed.token)
         }
-    }
-}
-
-struct ChargeRow: View {
-    let charge: Charge
-    let ship: URL
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 44
-
-    var body: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
-            : AnyLayout(HStackLayout(spacing: 16))
-        layout {
-            DocketTile(charge: charge, ship: ship, size: min(tile, 64))
-            Text(charge.title)
-                .font(.body.weight(.medium))
-                .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if !typeSize.isAccessibilitySize {
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .frame(minHeight: 64)
     }
 }
 
