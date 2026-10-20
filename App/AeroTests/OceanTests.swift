@@ -61,6 +61,22 @@ func oceanSceneMovesTheWaterOverTime() throws {
 }
 
 @MainActor
+@Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "needs a Metal device"))
+func stillOceanHoldsOneFrame() throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let queue = try #require(device.makeCommandQueue())
+    let scene = OceanScene(still: true)
+    scene.size = CGSize(width: 120, height: 240)
+    let renderer = SKRenderer(device: device)
+    renderer.scene = scene
+    _ = try oceanFrame(renderer, at: 0.5, device: device, queue: queue)
+    let first = try oceanFrame(renderer, at: 1, device: device, queue: queue)
+    let later = try oceanFrame(renderer, at: 4, device: device, queue: queue)
+    #expect(first.enumerated().contains { $0.offset % 4 != 3 && $0.element > 40 })
+    #expect(first == later)
+}
+
+@MainActor
 private func oceanFrame(_ renderer: SKRenderer, at time: TimeInterval, device: any MTLDevice, queue: any MTLCommandQueue) throws -> [UInt8] {
     let width = 120
     let height = 240
