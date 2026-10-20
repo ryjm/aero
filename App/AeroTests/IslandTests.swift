@@ -2,6 +2,7 @@ import AeroKit
 import Foundation
 import Testing
 @testable import Aero
+@testable import AeroKit
 
 @Test func dockHoldsTheFirstFourAppsInListOrder() throws {
     let charges = try ["groups", "grove", "landscape", "pals", "seer", "talk", "terminal"].map(charge)

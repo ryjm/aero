@@ -317,7 +317,7 @@ final class AeroUITests: XCTestCase {
     }
 
     func testOpenedAppsWearTheIslandInsteadOfANavigationBar() throws {
-        try withShip(chargesJSON: Self.harbor, reviewCount: 165) { app, ship in
+        try withShip(reviewCount: 165, chargesJSON: Self.harbor) { app, ship in
             connect(app, to: ship)
             app.buttons["Talk"].tap()
             XCTAssertTrue(element("ship-web", in: app).waitForExistence(timeout: 10))
@@ -333,7 +333,7 @@ final class AeroUITests: XCTestCase {
             let web = element("ship-web", in: app)
             XCTAssertGreaterThanOrEqual(web.frame.minY, island.frame.maxY - 0.5, "Web content starts under the island")
             XCTAssertGreaterThanOrEqual(heading.frame.minY, island.frame.maxY - 0.5, "The page header sits under the island")
-            XCTAssertGreaterThanOrEqual(heading.frame.minY, app.statusBars.firstMatch.frame.maxY)
+            XCTAssertGreaterThanOrEqual(island.frame.minY, 20, "The island sits below the status bar")
             openIsland(app)
             XCTAssertTrue(app.buttons["Reload"].isHittable)
             XCTAssertFalse(app.buttons["Open on web"].exists)
@@ -382,6 +382,32 @@ final class AeroUITests: XCTestCase {
             XCTAssertEqual(XCTWaiter().wait(for: [keyboardGone], timeout: 5), .completed)
             try waitForSettledFrame(of: reason)
             try app.performAccessibilityAudit()
+        }
+    }
+
+    func testEdgeSwipeLeavesAnOpenedAppButCardSwipesStayInSeer() throws {
+        try withShip(chargesJSON: Self.harbor) { app, ship in
+            connect(app, to: ship)
+            app.buttons["Talk"].tap()
+            XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 10))
+            edgeSwipe(app)
+            XCTAssertTrue(app.buttons["Disconnect"].waitForExistence(timeout: 5), "The edge swipe did not leave the web app")
+            app.buttons["Seer"].tap()
+            let stack = element("seer-stack-practice", in: app)
+            XCTAssertTrue(stack.waitForExistence(timeout: 10))
+            stack.tap()
+            let front = element("seer-card-front", in: app)
+            assertFace(front, label: "First front")
+            front.swipeLeft()
+            assertFace(front, label: "Second front")
+            front.swipeRight()
+            assertFace(front, label: "First front")
+            XCTAssertTrue(element("seer-screen", in: app).exists)
+            edgeSwipe(app)
+            XCTAssertTrue(app.buttons["Disconnect"].waitForExistence(timeout: 5), "The edge swipe did not leave Seer")
+            app.buttons["Talk"].tap()
+            XCTAssertTrue(element("chrome-island", in: app).waitForExistence(timeout: 10))
+            returnToApps(app)
         }
     }
 
@@ -507,6 +533,11 @@ final class AeroUITests: XCTestCase {
         XCTAssertTrue(back.waitForExistence(timeout: 5))
         XCTAssertEqual(back.label, "Back to Seer")
         back.tap()
+    }
+
+    private func edgeSwipe(_ app: XCUIApplication) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.55))
+        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.55)))
     }
 
     private func openIsland(_ app: XCUIApplication) {

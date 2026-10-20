@@ -39,16 +39,31 @@ struct WebSeed {
 @MainActor
 struct ShipWebView: UIViewRepresentable {
     let seed: WebSeed
+    let chrome: AppChrome?
 
-    init(seed: WebSeed) {
+    init(seed: WebSeed, chrome: AppChrome? = nil) {
         self.seed = seed
+        self.chrome = chrome
     }
+
+    final class Coordinator {
+        var backgroundObservation: NSKeyValueObservation?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = seed.store
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.accessibilityIdentifier = "ship-web"
+        chrome?.web = view
+        context.coordinator.backgroundObservation = view.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak chrome] view, _ in
+            Task { @MainActor [weak chrome, weak view] in
+                guard let chrome, let view, chrome.web === view else { return }
+                chrome.pageBackground = Color(uiColor: view.underPageBackgroundColor)
+            }
+        }
         view.load(URLRequest(url: seed.url))
         return view
     }
