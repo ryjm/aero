@@ -41,3 +41,10 @@ import Testing
     #expect(grey.red == grey.green && grey.green == grey.blue)
     #expect(grey.luminance < DocketColor("0xee.ee.ee")!.luminance)
 }
+
+@Test func headlineScrimKeepsWhiteTextLegibleOverTheBrightestFoam() {
+    let white = DocketColor(red: 1, green: 1, blue: 1)
+    for veil in [OceanScrim.lightVeil, OceanScrim.darkVeil] {
+        #expect(white.contrast(with: OceanScrim.backdrop(over: white, veil: veil)) >= 4.5)
+    }
+}

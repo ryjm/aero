@@ -34,7 +34,7 @@ struct OceanBackground: View {
 
     var body: some View {
         water
-            .overlay(Color.black.opacity(colorScheme == .dark ? 0.4 : 0.06))
+            .overlay(Color.black.opacity(colorScheme == .dark ? OceanScrim.darkVeil : OceanScrim.lightVeil))
             .ignoresSafeArea()
             .accessibilityHidden(true)
             .onAppear { visible = true }

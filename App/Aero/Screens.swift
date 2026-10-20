@@ -161,6 +161,27 @@ private struct Headline: View {
         .foregroundStyle(.white)
         .shadow(color: .black.opacity(0.35), radius: 12, y: 2)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: OceanScrim.spread, style: .continuous)
+                .fill(Color.black.opacity(OceanScrim.opacity))
+                .padding(-OceanScrim.spread)
+                .blur(radius: OceanScrim.blur)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+enum OceanScrim {
+    static let opacity = 0.58
+    static let blur: CGFloat = 16
+    static let spread: CGFloat = 32
+    static let lightVeil = 0.06
+    static let darkVeil = 0.4
+    static let coverage = 0.977
+
+    static func backdrop(over water: DocketColor, veil: Double) -> DocketColor {
+        let keep = (1 - veil) * (1 - opacity * coverage)
+        return DocketColor(red: water.red * keep, green: water.green * keep, blue: water.blue * keep)
     }
 }
 
