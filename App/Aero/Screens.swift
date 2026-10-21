@@ -8,17 +8,35 @@ struct ShellView: View {
 
     var body: some View {
         NavigationStack {
-            if case let .ready(address, ship, list) = shell.connection {
-                ChargeListView(shell: shell, address: address, ship: ship, list: list)
-            } else {
+            if showForm {
                 connectForm(failure: failure, busy: busy)
+                    .toolbar {
+                        if !shell.fleet.ships.isEmpty {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Cancel") {
+                                    Task { await shell.cancelAdding() }
+                                }
+                                .accessibilityIdentifier("connect-cancel")
+                            }
+                        }
+                    }
+            } else if let entry = shell.fleet.activeShip {
+                ChargeListView(shell: shell, entry: entry) {
+                    urlText = ""
+                    codeText = ""
+                    shell.beginAdding()
+                }
             }
         }
         .onChange(of: shell.connection) { _, next in
-            if case let .failed(address, _) = next, urlText.isEmpty {
-                urlText = address.url.absoluteString
-            }
+            if case let .failed(address, _) = next { urlText = address.url.absoluteString }
         }
+    }
+
+    private var showForm: Bool {
+        if shell.fleet.ships.isEmpty || shell.adding { return true }
+        if case let .failed(_, reason) = shell.connection { return reason == .rejected || reason == .storage }
+        return false
     }
 
     private var failure: ConnectionFailure? {
@@ -185,7 +203,7 @@ enum OceanScrim {
     }
 }
 
-private struct OceanPage<Header: View, Content: View>: View {
+struct OceanPage<Header: View, Content: View>: View {
     @ViewBuilder let header: Header
     @ViewBuilder let content: Content
 
@@ -255,64 +273,76 @@ extension Color {
 
 struct ChargeListView: View {
     let shell: ShipShell
-    let address: ShipAddress
-    let ship: Ship
-    let list: ChargeList
+    let entry: SavedShip
+    let add: () -> Void
     @State private var opening = 0
     @State private var chrome = AppChrome()
+    @State private var expanded = false
+    @Namespace private var island
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var address: ShipAddress { entry.address }
+    private var list: ChargeList {
+        if case let .ready(_, _, list) = shell.connection { return list }
+        return .loading
+    }
 
     var body: some View {
         OceanPage {
-            let host = address.url.host() ?? address.url.absoluteString
-            Headline(text: ship.name, detail: "Connected at \(host)")
-        } content: {
-            apps
-        }
-        .navigationTitle("Apps")
-        .hiddenTitle()
-        .toolbarColorScheme(.dark, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    Task { await shell.disconnect() }
-                } label: {
-                    Text("Disconnect")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(Color.black.opacity(0.55), in: Capsule())
+            if expanded {
+                ShipPanel(shell: shell, namespace: island, close: { setExpanded(false) }, add: add)
+            } else {
+                VStack(spacing: 32) {
+                    ShipPill(entry: entry, connection: shell.connection, namespace: island) { setExpanded(true) }
+                    ShipLogbook(entry: entry, connection: shell.connection, seerDue: shell.seerDue) {
+                        Task { await shell.board(entry.id) }
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Disconnect")
-                .accessibilityIdentifier("home-disconnect")
             }
+        } content: {
+            if !expanded { apps }
         }
+        .toolbar(.hidden, for: .navigationBar)
         .sensoryFeedback(.impact(weight: .light), trigger: opening)
         .sensoryFeedback(.success, trigger: loaded)
         .onChange(of: shell.openedCharge?.desk) { chrome.switched() }
+        .onChange(of: entry.id) { expanded = false }
+        .accessibilityAction(.escape) { setExpanded(false) }
         .navigationDestination(isPresented: showingOpened) {
             if let opened = shell.opened {
                 OpenedView(opened: opened)
+                    .equatable()
                     .modifier(IslandChrome(chrome: chrome, actions: actions(for: opened)))
             }
         }
     }
 
+    private func setExpanded(_ value: Bool) {
+        withAnimation(reduceMotion ? OceanSpring.fade : ChromeMotion.morph) { expanded = value }
+    }
+
     @ViewBuilder
     private var apps: some View {
-        switch list {
-        case .loading:
-            ProgressView("Loading apps")
-                .frame(maxWidth: .infinity, minHeight: 120)
-                .glassPanel()
-        case let .loaded(charges):
-            DockAppList(charges: charges, ship: address.url, open: launch)
-        case .failed:
-            Label("The app list could not be loaded.", systemImage: "exclamationmark.triangle")
+        if case .failed(_, .unreachable) = shell.connection {
+            Label("The ship could not be reached.", systemImage: "exclamationmark.triangle")
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .glassPanel()
+                .background(Color.shore, in: RoundedRectangle(cornerRadius: 28))
+        } else {
+            switch list {
+            case .loading:
+                ProgressView("Loading apps")
+                    .frame(maxWidth: .infinity, minHeight: 120)
+                    .background(Color.shore, in: RoundedRectangle(cornerRadius: 28))
+            case let .loaded(charges):
+                DockAppList(charges: charges, ship: address.url, open: launch)
+                    .id(entry.id)
+            case .failed:
+                Label("The app list could not be loaded.", systemImage: "exclamationmark.triangle")
+                    .padding(20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.shore, in: RoundedRectangle(cornerRadius: 28))
+            }
         }
     }
 
@@ -356,7 +386,15 @@ struct ChargeListView: View {
     }
 }
 
-private struct OpenedView: View {
+private struct OpenedView: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs.opened, rhs.opened) {
+        case let (.native(_, left), .native(_, right)): left.id == right.id
+        case let (.web(left), .web(right)): left.token == right.token
+        default: false
+        }
+    }
+
     let opened: Opened
     @Environment(AppChrome.self) private var chrome: AppChrome?
 

@@ -6,7 +6,7 @@ struct AeroApp: App {
     @State private var shell = ShipShell(
         registry: try! NativeRegistry([try! SeerModule()]),
         codes: KeychainCodeStore(),
-        addresses: DefaultsAddressStore()
+        fleet: DefaultsFleetStore()
     )
 
     var body: some Scene {
