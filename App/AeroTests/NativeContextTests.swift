@@ -393,7 +393,7 @@ private struct AccessOnlyModule: NativeModule {
         let probe = ProbeScreen(id: try ModuleID("probe"), version: try ModuleVersion("1.0.0"))
         ship = ContextShip(manifest: manifest)
         let ship = ship
-        shell = ShipShell(registry: try NativeRegistry([module ?? probe]), codes: ContextCodes(), addresses: ContextAddresses(), makeSession: { _ in ship })
+        shell = ShipShell(registry: try NativeRegistry([module ?? probe]), codes: ContextCodes(), fleet: ContextFleet(), makeSession: { _ in ship })
         let raw = #"{"initial":{"probe":{"title":"Probe","info":"","color":"0x0","href":{"glob":{"base":"probe","glob-reference":{"hash":"0v1","location":{"http":"https://example.com"}}}},"image":null,"version":"1.0.0","license":"MIT","website":"https://example.com","chad":{"glob":null}}}}"#
         let parsed = try charges(in: JSONValue.parse(Data(raw.utf8)))
         charge = try #require(parsed.first)
@@ -490,6 +490,8 @@ final class AccessCounter: @unchecked Sendable {
 
 actor ContextShip: ShipSession, ShipAccess {
     nonisolated let accessCalls = AccessCounter()
+    let subscriptionEntered = ContextGate()
+    private(set) var subscriptions: [String] = []
     let unsubscribeEntered = ContextGate()
     let releaseUnsubscribe = ContextGate()
     let manifestEntered = ContextGate()
@@ -559,11 +561,17 @@ actor ContextShip: ShipSession, ShipAccess {
     func scry(app: Term, path: ShipPath) async throws -> JSONValue { .null }
     func fetchJSON(path: ShipPath) async throws -> JSONValue { .null }
     func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription {
+        subscriptions.append("\(app.value) \(path.wire)")
+        await subscriptionEntered.open()
         let token = UUID()
         let (stream, continuation) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
         streams[token] = continuation
         return Subscription(events: stream, token: token)
     }
+    func emit(_ event: ChannelEvent) {
+        for continuation in streams.values { continuation.yield(event) }
+    }
+
     func unsubscribe(_ subscription: Subscription) async throws {
         if blockUnsubscribe {
             events.append("unsubscribe-start")
@@ -581,8 +589,7 @@ private struct ContextCodes: CodeStoring {
     func delete(account: String) throws {}
 }
 
-private struct ContextAddresses: AddressStoring {
-    func load() -> ShipAddress? { nil }
-    func save(_ address: ShipAddress) {}
-    func delete() {}
+private struct ContextFleet: FleetStoring {
+    func load() -> Fleet { .empty }
+    func save(_ fleet: Fleet) {}
 }

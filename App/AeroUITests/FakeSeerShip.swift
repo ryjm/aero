@@ -35,6 +35,7 @@ final class FakeSeerShip: @unchecked Sendable {
 
     let url: URL
     let code = "lidlut-tabwed-pillex-ridrup"
+    let shipName: String
     let reviewCount: Int
     private let minVersion: String
     private let stacksJSON: String
@@ -47,9 +48,11 @@ final class FakeSeerShip: @unchecked Sendable {
     private var channels: [String: Channel] = [:]
     private var recordedActions: [ChannelAction] = []
     private var recordedStacksRequests = 0
-    private let cookie = "urbauth-~zod=0vfake-seer"
+    private let cookie: String
 
-    init(minVersion: String = "1.0.0", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks, chargesJSON: String = FakeSeerShip.charges) throws {
+    init(minVersion: String = "1.0.0", shipName: String = "~zod", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks, chargesJSON: String = FakeSeerShip.charges) throws {
+        self.shipName = shipName
+        self.cookie = "urbauth-\(shipName)=0vfake-seer"
         self.minVersion = minVersion
         self.reviewCount = reviewCount
         self.stacksJSON = stacksJSON
@@ -96,6 +99,12 @@ final class FakeSeerShip: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         return recordedActions
+    }
+
+    var seertileSubscriptionCount: Int {
+        condition.lock()
+        defer { condition.unlock() }
+        return channels.values.filter { !$0.deleted }.reduce(0) { $0 + $1.seertileSubscriptions.count }
     }
 
     var stacksRequestCount: Int {
@@ -256,6 +265,10 @@ final class FakeSeerShip: @unchecked Sendable {
                     enqueue(&channel, body: "{\"id\":\(id),\"response\":\"diff\",\"json\":{\"review\":\(reviewCount)}}")
                 } else {
                     enqueue(&channel, body: "{\"id\":\(id),\"response\":\"subscribe\",\"err\":\"unknown watch\"}")
+                }
+            case "unsubscribe":
+                if let subscription = action["subscription"] as? Int {
+                    channel.seertileSubscriptions.remove(subscription)
                 }
             case "poke":
                 guard let id else { continue }
