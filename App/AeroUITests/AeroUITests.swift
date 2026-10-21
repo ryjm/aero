@@ -294,11 +294,11 @@ final class AeroUITests: XCTestCase {
         }
     }
 
-    func testHomeLeadsWithTheShipAndDocksEveryAppAsAButton() throws {
+    func testHomeNamesTheShipOnlyInTheIslandAndDocksEveryAppAsAButton() throws {
         try withShip(chargesJSON: Self.harbor) { app, ship in
             connect(app, to: ship)
-            XCTAssertTrue(element("ship-title", in: app).waitForExistence(timeout: 10))
-            XCTAssertTrue(element("ship-title", in: app).isHittable)
+            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
+            XCTAssertTrue(element("ship-switcher", in: app).isHittable)
             let titles = ["Groups", "Seer", "Talk", "Terminal"]
             for title in titles {
                 XCTAssertTrue(app.buttons[title].isHittable, "\(title) is not a docked button")
@@ -307,9 +307,11 @@ final class AeroUITests: XCTestCase {
                 XCTAssertLessThan(app.buttons[left].frame.minX, app.buttons[right].frame.minX)
                 XCTAssertEqual(app.buttons[left].frame.midY, app.buttons[right].frame.midY, accuracy: 1)
             }
-            XCTAssertGreaterThan(app.buttons["Groups"].frame.minY, element("ship-title", in: app).frame.maxY)
+            XCTAssertGreaterThan(app.buttons["Groups"].frame.minY, element("ship-switcher", in: app).frame.maxY)
             XCTAssertEqual(element("ship-switcher", in: app).label, "~zod")
-            XCTAssertEqual(element("ship-title", in: app).label, "~zod")
+            XCTAssertFalse(element("ship-title", in: app).exists)
+            let named = NSPredicate(format: "label == %@", "~zod")
+            XCTAssertEqual(app.staticTexts.matching(named).count, element("ship-switcher", in: app).staticTexts.matching(named).count, "The ship name shows outside the island")
             XCTAssertFalse(app.buttons["Disconnect"].exists)
             let all = app.buttons["All apps"]
             XCTAssertTrue(all.isHittable)
@@ -322,7 +324,7 @@ final class AeroUITests: XCTestCase {
             app.buttons["Talk"].tap()
             XCTAssertTrue(element("ship-web", in: app).waitForExistence(timeout: 10))
             returnToApps(app)
-            XCTAssertTrue(element("ship-title", in: app).waitForExistence(timeout: 5))
+            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 5))
             XCTAssertTrue(app.buttons["Close apps"].exists || app.buttons["All apps"].exists)
         }
     }
@@ -432,7 +434,7 @@ final class AeroUITests: XCTestCase {
                 try waitForSettledFrame(of: app.buttons["Connect"])
                 try auditOverMovingWater(app)
                 connect(app, to: ship)
-                XCTAssertTrue(element("ship-title", in: app).waitForExistence(timeout: 10))
+                XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
                 try auditHome(app)
                 openShipPanel(app)
                 try waitForSettledFrame(of: element("ship-switcher-dismiss", in: app))

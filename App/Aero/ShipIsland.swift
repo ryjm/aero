@@ -132,14 +132,9 @@ struct ShipLogbook: View {
     let connection: Connection
     let seerDue: Int?
     let retry: () -> Void
-    @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 46
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            RevealText(text: entry.displayName)
-                .font(.system(size: size, design: .serif))
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("ship-title")
             line("\(entry.glance?.apps ?? 0) apps aboard", symbol: "square.grid.2x2")
             if let due = seerDue ?? entry.glance?.seerDue {
                 line("\(due) cards due in Seer", symbol: "rectangle.stack")
