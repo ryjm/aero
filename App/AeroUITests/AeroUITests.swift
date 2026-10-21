@@ -518,6 +518,58 @@ final class AeroUITests: XCTestCase {
         }
     }
 
+    func testPillSettlesOnTheExactNameSwitchingBothWays() throws {
+        let short = try FakeSeerShip(shipName: "~sampel-palnet")
+        defer { short.stop() }
+        let long = try FakeSeerShip(shipName: "~mister-dozzod-sampel-palnet")
+        defer { long.stop() }
+        let app = launchIsolatedApp()
+        defer {
+            app.terminate()
+            XCTAssertEqual(short.pokeCount, 0)
+            XCTAssertEqual(long.pokeCount, 0)
+        }
+        let pill = app.descendants(matching: .any)["ship-switcher"].firstMatch
+        connect(app, to: short)
+        let w1 = settledWidth(pill)
+        openShipPanel(app)
+        element("ship-add", in: app).tap()
+        connect(app, to: long)
+        let w2 = settledWidth(pill)
+        XCTAssertGreaterThan(w2, w1)
+
+        openShipPanel(app)
+        let shortRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(short.shipName),")).firstMatch
+        XCTAssertTrue(shortRow.waitForExistence(timeout: 5))
+        shortRow.tap()
+        assertFace(pill, label: short.shipName)
+        XCTAssertEqual(settledWidth(pill), w1, accuracy: 1)
+        XCTAssertEqual(pill.label, "~sampel-palnet")
+
+        openShipPanel(app)
+        let longRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(long.shipName),")).firstMatch
+        XCTAssertTrue(longRow.waitForExistence(timeout: 5))
+        longRow.tap()
+        assertFace(pill, label: long.shipName)
+        XCTAssertEqual(settledWidth(pill), w2, accuracy: 1)
+        XCTAssertEqual(pill.label, "~mister-dozzod-sampel-palnet")
+    }
+
+    private func settledWidth(_ element: XCUIElement, timeout: TimeInterval = 6) -> CGFloat {
+        let deadline = Date().addingTimeInterval(timeout)
+        var last = element.frame.width
+        var steady = 0
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.2)
+            let width = element.frame.width
+            steady = abs(width - last) < 0.5 ? steady + 1 : 0
+            last = width
+            if steady >= 3 { return width }
+        }
+        XCTFail("pill width never settled")
+        return last
+    }
+
     func testSignOutBoardsTheOtherSavedShip() throws {
         try withTwoShips { app, zod, nec in
             connect(app, to: zod)

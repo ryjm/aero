@@ -271,6 +271,87 @@ extension Color {
     })
 }
 
+struct HomeStage: Equatable {
+    enum Phase: Equatable {
+        case boarding
+        case live([Charge])
+        case failed(Failure)
+    }
+
+    enum Failure: Equatable {
+        case connection(ConnectionFailure)
+        case apps
+
+        var message: String {
+            switch self {
+            case .connection(.unreachable): "The ship could not be reached."
+            case .connection(.rejected): "Needs a new code"
+            case .connection(.storage): "The saved code could not be removed."
+            case .apps: "The app list could not be loaded."
+            }
+        }
+    }
+
+    let entry: SavedShip
+    let phase: Phase
+    let seerDue: Int?
+    let sessionReady: Bool
+
+    init(entry: SavedShip, connection: Connection, seerDue: Int?) {
+        self.entry = entry
+        switch connection {
+        case let .ready(address, _, .loaded(charges)) where address == entry.address:
+            phase = .live(charges)
+        case let .ready(address, _, .failed) where address == entry.address:
+            phase = .failed(.apps)
+        case let .failed(address, failure) where address == entry.address:
+            phase = .failed(.connection(failure))
+        default:
+            phase = .boarding
+        }
+        if case let .ready(address, _, _) = connection, address == entry.address {
+            sessionReady = true
+            self.seerDue = seerDue ?? entry.glance?.seerDue
+        } else {
+            sessionReady = false
+            self.seerDue = entry.glance?.seerDue
+        }
+    }
+
+    var charges: [Charge] {
+        if case let .live(charges) = phase { return charges }
+        return []
+    }
+
+    var isLive: Bool {
+        if case .live = phase { return true }
+        return false
+    }
+
+    var isBoarding: Bool { phase == .boarding }
+
+    var failure: Failure? {
+        if case let .failed(failure) = phase { return failure }
+        return nil
+    }
+
+    var apps: Int { isLive ? charges.count : entry.glance?.apps ?? 0 }
+
+    var sentence: String {
+        switch phase {
+        case .boarding where !sessionReady: "Boarding…"
+        case .boarding, .live: "Live via \(entry.address.url.host() ?? entry.address.url.absoluteString)"
+        case .failed(.connection(.unreachable)): "Can't reach · seen \(entry.seen)"
+        case let .failed(failure): failure.message
+        }
+    }
+}
+
+private struct HomeUpdate: Equatable {
+    let stage: HomeStage
+    let closing: Bool
+}
+
 struct ChargeListView: View {
     let shell: ShipShell
     let entry: SavedShip
@@ -278,10 +359,31 @@ struct ChargeListView: View {
     @State private var opening = 0
     @State private var chrome = AppChrome()
     @State private var expanded = false
+    @State private var presented: HomeStage?
+    @State private var requested: SavedShip?
+    @State private var closing = false
+    @State private var boardingStarted: Date?
+    @State private var showBoarding = false
+    @State private var cachedSentence: String?
+    @State private var pillRoom: CGFloat = .infinity
+    @State private var boarding = 0
     @Namespace private var island
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var address: ShipAddress { entry.address }
+    private var stage: HomeStage {
+        let target = requested.map { shell.fleet.ship($0.id) ?? $0 } ?? entry
+        return HomeStage(entry: target, connection: shell.connection, seerDue: shell.seerDue)
+    }
+
+    private var visibleStage: HomeStage { presented ?? stage }
+    private var statusSentence: String {
+        if !closing, stage.sessionReady || !stage.isBoarding { return stage.sentence }
+        if visibleStage.isBoarding, !showBoarding {
+            return cachedSentence ?? "Saved · seen \(visibleStage.entry.seen)"
+        }
+        return visibleStage.sentence
+    }
     private var list: ChargeList {
         if case let .ready(_, _, list) = shell.connection { return list }
         return .loading
@@ -289,25 +391,70 @@ struct ChargeListView: View {
 
     var body: some View {
         OceanPage {
-            if expanded {
-                ShipPanel(shell: shell, namespace: island, close: { setExpanded(false) }, add: add)
-            } else {
+            ZStack(alignment: .topLeading) {
                 VStack(spacing: 32) {
-                    ShipPill(entry: entry, connection: shell.connection, namespace: island) { setExpanded(true) }
-                    ShipLogbook(entry: entry, connection: shell.connection, seerDue: shell.seerDue) {
+                    ShipPill(entry: visibleStage.entry, namespace: island, expanded: expanded, concealed: expanded || closing, room: pillRoom) {
+                        if requested == nil { setExpanded(true) }
+                    }
+                    .allowsHitTesting(requested == nil)
+                    .frame(maxWidth: .infinity)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pillRoom = $0 }
+                    ShipLogbook(stage: visibleStage, sentence: statusSentence, concealed: expanded || closing) {
                         Task { await shell.board(entry.id) }
                     }
+                    .mask {
+                        Rectangle().padding(-2 * OceanScrim.spread).opacity(expanded ? 0 : 1).accessibilityHidden(true)
+                    }
+                    .animation(reduceMotion ? LogbookMotion.fade : LogbookMotion.roll.delay(LogbookMotion.collapse), value: expanded)
+                }
+                .allowsHitTesting(!expanded)
+                if expanded {
+                    ShipPanel(shell: shell, namespace: island, close: { setExpanded(false) }, add: add, board: board)
+                        .transition(reduceMotion ? .opacity.animation(LogbookMotion.fade) : .identity)
                 }
             }
         } content: {
-            if !expanded { apps }
+            DockAppList(stage: visibleStage, open: launch)
+                .mask {
+                    Rectangle().padding(-2 * OceanScrim.spread).opacity(expanded ? 0 : 1).accessibilityHidden(true)
+                }
+                .animation(reduceMotion ? LogbookMotion.fade : LogbookMotion.roll.delay(LogbookMotion.collapse), value: expanded)
+                .allowsHitTesting(!expanded && !closing)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Apps")
+                .accessibilityHidden(expanded || closing)
         }
         .toolbar(.hidden, for: .navigationBar)
         .sensoryFeedback(.impact(weight: .light), trigger: opening)
-        .sensoryFeedback(.success, trigger: loaded)
+        .sensoryFeedback(.success, trigger: visibleStage.isLive)
         .onChange(of: shell.openedCharge?.desk) { chrome.switched() }
-        .onChange(of: entry.id) { expanded = false }
-        .accessibilityAction(.escape) { setExpanded(false) }
+        .onChange(of: entry.id) {
+            if expanded { setExpanded(false) }
+        }
+        .task(id: HomeUpdate(stage: stage, closing: closing)) {
+            guard !closing else { return }
+            let next = stage
+            presented = next
+            if requested != nil, !next.isBoarding { requested = nil }
+            guard next.isBoarding, !next.sessionReady else {
+                cachedSentence = next.sentence
+                boardingStarted = nil
+                showBoarding = false
+                return
+            }
+            if boardingStarted == nil {
+                boardingStarted = Date()
+                showBoarding = false
+            }
+            let remaining = LogbookMotion.boardingGrace + (boardingStarted?.timeIntervalSinceNow ?? 0)
+            if remaining > 0 {
+                do {
+                    try await Task.sleep(for: .seconds(remaining))
+                } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            showBoarding = true
+        }
         .navigationDestination(isPresented: showingOpened) {
             if let opened = shell.opened {
                 OpenedView(opened: opened)
@@ -318,31 +465,29 @@ struct ChargeListView: View {
     }
 
     private func setExpanded(_ value: Bool) {
-        withAnimation(reduceMotion ? OceanSpring.fade : ChromeMotion.morph) { expanded = value }
+        if reduceMotion {
+            expanded = value
+        } else {
+            withAnimation(LogbookMotion.island) { expanded = value }
+        }
     }
 
-    @ViewBuilder
-    private var apps: some View {
-        if case .failed(_, .unreachable) = shell.connection {
-            Label("The ship could not be reached.", systemImage: "exclamationmark.triangle")
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.shore, in: RoundedRectangle(cornerRadius: 28))
-        } else {
-            switch list {
-            case .loading:
-                ProgressView("Loading apps")
-                    .frame(maxWidth: .infinity, minHeight: 120)
-                    .background(Color.shore, in: RoundedRectangle(cornerRadius: 28))
-            case let .loaded(charges):
-                DockAppList(charges: charges, ship: address.url, open: launch)
-                    .id(entry.id)
-            case .failed:
-                Label("The app list could not be loaded.", systemImage: "exclamationmark.triangle")
-                    .padding(20)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.shore, in: RoundedRectangle(cornerRadius: 28))
-            }
+    private func board(_ target: SavedShip) {
+        guard requested == nil else { return }
+        cachedSentence = statusSentence
+        boardingStarted = Date()
+        showBoarding = false
+        closing = true
+        requested = target
+        boarding += 1
+        let request = boarding
+        setExpanded(false)
+        Task {
+            try? await Task.sleep(for: .seconds(reduceMotion ? LogbookMotion.fadeDuration : LogbookMotion.collapse))
+            presented = HomeStage(entry: target, connection: .signedOut, seerDue: nil)
+            closing = false
+            await shell.board(target.id)
+            if boarding == request { requested = nil }
         }
     }
 
@@ -367,11 +512,6 @@ struct ChargeListView: View {
                 apps: apps, openWeb: nil, reload: { chrome.web?.reload() }, switchTo: launch
             )
         }
-    }
-
-    private var loaded: Bool {
-        if case .loaded = list { return true }
-        return false
     }
 
     private var showingOpened: Binding<Bool> {

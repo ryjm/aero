@@ -96,17 +96,19 @@ private struct StatusDot: View {
 
 struct ShipPill: View {
     let entry: SavedShip
-    let connection: Connection
     let namespace: Namespace.ID
+    let expanded: Bool
+    let concealed: Bool
+    var room: CGFloat = .infinity
     let open: () -> Void
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .caption) private var chevron: CGFloat = 12
 
     var body: some View {
         Button(action: open) {
             HStack(spacing: 8) {
-                Text(entry.displayName)
+                ShipNameRoll(text: entry.displayName, room: room - 28 - 8 - chevron)
                     .font(.subheadline.weight(.semibold))
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 Image(systemName: "chevron.down")
                     .font(.caption.weight(.bold))
                     .accessibilityHidden(true)
@@ -114,33 +116,55 @@ struct ShipPill: View {
             .padding(.horizontal, 14)
             .frame(minHeight: 44)
             .background {
-                Capsule().fill(Color(white: 0.97))
-                    .overlay(Capsule().stroke(Color.black.opacity(0.12), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
+                if !expanded {
+                    if reduceMotion {
+                        surface
+                    } else {
+                        surface.matchedGeometryEffect(id: "ship-island", in: namespace, anchor: .topLeading)
+                    }
+                }
             }
         }
         .accessibilityLabel(entry.displayName)
+        .accessibilityHidden(concealed)
         .accessibilityHint("Shows your ships")
         .accessibilityIdentifier("ship-switcher")
         .foregroundStyle(Color.black)
         .buttonStyle(.plain)
     }
+
+    private var surface: some View {
+        Capsule().fill(Color(white: 0.97))
+            .overlay(Capsule().stroke(Color.black.opacity(0.12), lineWidth: 1))
+            .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
+            .accessibilityHidden(true)
+    }
 }
 
 struct ShipLogbook: View {
-    let entry: SavedShip
-    let connection: Connection
-    let seerDue: Int?
+    let stage: HomeStage
+    let sentence: String
+    let concealed: Bool
     let retry: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            line("\(entry.glance?.apps ?? 0) apps aboard", symbol: "square.grid.2x2")
-            if let due = seerDue ?? entry.glance?.seerDue {
-                line("\(due) cards due in Seer", symbol: "rectangle.stack")
+            number(stage.apps, text: "apps aboard", symbol: "square.grid.2x2", index: 0)
+            if let due = stage.seerDue {
+                number(due, text: "cards due in Seer", symbol: "rectangle.stack", index: 1)
             }
-            line(ShipStatus(entry: entry, connection: connection).sentence(entry), symbol: "antenna.radiowaves.left.and.right")
-            if case .unreachable = ShipStatus(entry: entry, connection: connection) {
+            Label {
+                LogbookRoll(text: sentence, immediateBoarding: true)
+            } icon: {
+                Image(systemName: "antenna.radiowaves.left.and.right").accessibilityHidden(true)
+            }
+            .clipped()
+            .animation(reduceMotion ? LogbookMotion.fade : LogbookMotion.roll.delay(0.10), value: sentence)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(sentence)
+            .accessibilityHidden(concealed)
+            if stage.failure == .connection(.unreachable) {
                 Button("Try again", action: retry)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.primary)
@@ -148,8 +172,10 @@ struct ShipLogbook: View {
                     .frame(minHeight: 44)
                     .background(Color.shore, in: Capsule())
                     .accessibilityIdentifier("ship-retry")
+                    .accessibilityHidden(concealed)
             }
         }
+        .font(.system(.title3, design: .serif))
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
@@ -161,12 +187,22 @@ struct ShipLogbook: View {
         }
     }
 
-    private func line(_ title: String, symbol: String) -> some View {
-        Label { Text(title).fixedSize(horizontal: false, vertical: true) } icon: {
+    private func number(_ value: Int, text: String, symbol: String, index: Int) -> some View {
+        Label {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(value, format: .number)
+                    .monospacedDigit()
+                    .contentTransition(reduceMotion ? .opacity : .numericText(value: Double(value)))
+                LogbookRoll(text: text)
+            }
+        } icon: {
             Image(systemName: symbol).accessibilityHidden(true)
         }
-        .font(.system(.title3, design: .serif))
-        .accessibilityElement(children: .combine)
+        .clipped()
+        .animation(reduceMotion ? LogbookMotion.fade : LogbookMotion.roll.delay(0.05 * Double(index)), value: stage)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(value) \(text)")
+        .accessibilityHidden(concealed)
     }
 }
 
@@ -175,7 +211,23 @@ struct ShipPanel: View {
     let namespace: Namespace.ID
     let close: () -> Void
     let add: () -> Void
+    let board: (SavedShip) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var rows: [SavedShip]
+    @State private var active: ShipKey?
+    @State private var connection: Connection
+
+    init(shell: ShipShell, namespace: Namespace.ID, close: @escaping () -> Void, add: @escaping () -> Void, board: @escaping (SavedShip) -> Void) {
+        self.shell = shell
+        self.namespace = namespace
+        self.close = close
+        self.add = add
+        self.board = board
+        _rows = State(initialValue: shell.fleet.ships)
+        _active = State(initialValue: shell.fleet.active)
+        _connection = State(initialValue: shell.connection)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -188,7 +240,7 @@ struct ShipPanel: View {
                 .accessibilityLabel("Close ships")
                 .accessibilityIdentifier("ship-switcher-dismiss")
             }
-            ForEach(Array(shell.fleet.ships.enumerated()), id: \.element.id) { index, entry in
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, entry in
                 row(entry, index: index)
                     .modifier(ShipRowIn(index: index))
             }
@@ -206,25 +258,36 @@ struct ShipPanel: View {
         .foregroundStyle(.primary)
         .buttonStyle(TactilePress())
         .background {
-            RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Color.shore)
-                .overlay(RoundedRectangle(cornerRadius: 30).stroke(Color.primary.opacity(0.12), lineWidth: 1))
-                .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
-                .matchedGeometryEffect(id: "ship-island", in: namespace)
-                .accessibilityHidden(true)
+            if reduceMotion {
+                surface
+            } else {
+                surface.matchedGeometryEffect(id: "ship-island", in: namespace, anchor: .topLeading)
+            }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Ships")
         .accessibilityAction(.escape, close)
+        .onChange(of: shell.fleet.ships) { _, ships in rows = ships }
+        .onChange(of: shell.fleet.active) { _, key in active = key }
+        .onChange(of: shell.connection) { _, next in connection = next }
+    }
+
+    private var surface: some View {
+        RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Color.shore)
+            .overlay(RoundedRectangle(cornerRadius: 30).stroke(Color.primary.opacity(0.12), lineWidth: 1))
+            .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder
     private func row(_ entry: SavedShip, index: Int) -> some View {
-        let selected = entry.id == shell.fleet.active
-        let status = ShipStatus(entry: entry, connection: shell.connection)
+        let selected = entry.id == active
+        let status = ShipStatus(entry: entry, connection: connection)
         let label = [entry.displayName, status.sentence(entry), "\(entry.glance?.apps ?? 0) apps"]
             + ((entry.glance?.seerDue).map { ["\($0) due in Seer"] } ?? [])
             + ["\(entry.seen) seen"]
         let button = Button {
-            close()
-            if !selected { Task { await shell.board(entry.id) } }
+            if selected { close() } else { board(entry) }
         } label: {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
@@ -285,7 +348,10 @@ private struct ShipRowIn: ViewModifier {
     @State private var shown = false
 
     func body(content: Content) -> some View {
-        content.opacity(shown ? 1 : 0)
+        content
+            .mask {
+                Rectangle().opacity(shown ? 1 : 0).accessibilityHidden(true)
+            }
             .offset(y: shown || reduceMotion ? 0 : 8)
             .onAppear {
                 withAnimation(reduceMotion ? OceanSpring.fade : ChromeMotion.morph.delay(0.06 + 0.02 * Double(index))) {

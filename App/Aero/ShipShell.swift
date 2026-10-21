@@ -422,7 +422,7 @@ final class ShipShell {
     private func recordGlance() {
         guard case let .ready(address, ship, .loaded(rows)) = connection,
               fleet.active == ShipKey(address) else { return }
-        fleet.record(ShipKey(address), name: ship.name, glance: ShipGlance(apps: rows.count, seerDue: seerDue), at: Date())
+        fleet.record(ShipKey(address), name: ship.name, glance: ShipGlance(apps: rows.count, seerDue: seerDue ?? (rows.contains { $0.desk.value == "seer" } ? fleet.ship(ShipKey(address))?.glance?.seerDue : nil)), at: Date())
         fleetStore.save(fleet)
     }
 
