@@ -26,7 +26,8 @@ import Testing
     for status in [400, 401, 403] {
         let outcome = try await restore(loginError: AeroError.loginRejected(status: status))
         #expect(outcome.code == nil)
-        #expect(outcome.address == nil)
+        #expect(outcome.address == outcome.expectedAddress)
+        #expect(outcome.credential == .needsCode)
         #expect(outcome.connection == .failed(outcome.expectedAddress, .rejected))
     }
 }
@@ -124,7 +125,7 @@ import Testing
     let account = harness.address.url.absoluteString
     harness.codes.deleteError = KeychainCodeError(status: errSecAuthFailed)
     await harness.shell.disconnect()
-    #expect(harness.addresses.load() == harness.address)
+    #expect(harness.fleet.load().activeShip?.address == harness.address)
     #expect(harness.codes.read(account: account) == "lidlut-tabwed-pillex-ridrup")
     #expect(harness.shell.opened == nil)
     #expect(harness.shell.connection == .failed(harness.address, .storage))
@@ -196,9 +197,408 @@ private func protectionStatus(account: String, accessible: CFString) -> OSStatus
     #expect(mirrored.allSatisfy { !$0.contains(secret) })
 }
 
+@Test @MainActor func connectingAnotherShipKeepsBothCodesAndMakesItActive() async throws {
+    let h = try fleetShell()
+    await h.connectBoth()
+    #expect(h.codes.read(account: h.first.url.absoluteString) == "first-code")
+    #expect(h.codes.read(account: h.second.url.absoluteString) == "second-code")
+    #expect(h.shell.fleet.ships.map(\.id) == [ShipKey(h.second), ShipKey(h.first)])
+    #expect(h.shell.fleet.active == ShipKey(h.second))
+    #expect(h.store.load() == h.shell.fleet)
+}
+
+@Test @MainActor func boardingEndsNativeScopeAndClosesOldSessionBeforeLogin() async throws {
+    let h = try fleetShell()
+    await h.connectBoth()
+    let fast = try charge("fast")
+    async let opening: Void = h.shell.open(fast)
+    await h.secondShip.waitUntilEntered("fast")
+    h.secondShip.finish("fast", manifest: try manifest("fast"))
+    await opening
+    guard case let .native(_, context) = h.shell.opened else {
+        Issue.record("expected native app")
+        return
+    }
+    _ = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+    h.firstShip.beforeLogin = { @MainActor in
+        do {
+            _ = try await context.access.fetchJSON(path: ShipPath("/value"))
+            Issue.record("old native scope remained open at the next login")
+        } catch {
+            #expect(error as? AeroError == .closed)
+        }
+        #expect(await h.secondShip.scopedAccess.cleanupCompletedBeforeClose == [true])
+    }
+    await h.shell.board(ShipKey(h.first))
+    #expect(h.events.recorded == ["first.login", "first.close", "second.login", "second.close", "first.login"])
+    #expect(h.shell.connection == .ready(h.first, try #require(h.firstShip.shipValue), .loaded(h.firstShip.rows)))
+    #expect(h.shell.opened == nil)
+    #expect(h.shell.openedCharge == nil)
+}
+
+@Test @MainActor func lateChargesFromOldShipDoNotLandAfterBoarding() async throws {
+    let h = try fleetShell()
+    await h.shell.connect(urlText: h.first.url.absoluteString, codeText: "first-code")
+    h.secondShip.holdCharges = true
+    async let connecting: Void = h.shell.connect(urlText: h.second.url.absoluteString, codeText: "second-code")
+    try await h.secondShip.chargesEntered.wait()
+    await h.shell.board(ShipKey(h.first))
+    let ready = h.shell.connection
+    let glance = h.shell.fleet.ship(ShipKey(h.first))
+    await h.secondShip.releaseCharges.open()
+    await connecting
+    #expect(h.shell.connection == ready)
+    #expect(h.shell.connection == .ready(h.first, try #require(h.firstShip.shipValue), .loaded(h.firstShip.rows)))
+    #expect(h.shell.fleet.ship(ShipKey(h.first)) == glance)
+}
+
+@Test @MainActor func forgettingAnotherShipDeletesOnlyItsCodeAndEntry() async throws {
+    let h = try fleetShell()
+    await h.connectBoth()
+    await h.shell.board(ShipKey(h.first))
+    let ready = h.shell.connection
+    let events = h.events.recorded
+    await h.shell.forget(ShipKey(h.second))
+    #expect(h.shell.connection == ready)
+    #expect(h.events.recorded == events)
+    #expect(h.codes.read(account: h.first.url.absoluteString) == "first-code")
+    #expect(h.codes.read(account: h.second.url.absoluteString) == nil)
+    #expect(h.shell.fleet.ships.map(\.address) == [h.first])
+    #expect(h.store.load() == h.shell.fleet)
+}
+
+@Test @MainActor func disconnectRemovesOnlyActiveShipAndBoardsRemainingShip() async throws {
+    let h = try fleetShell()
+    await h.connectBoth()
+    await h.shell.disconnect()
+    #expect(h.codes.read(account: h.second.url.absoluteString) == nil)
+    #expect(h.codes.read(account: h.first.url.absoluteString) == "first-code")
+    #expect(h.shell.fleet.ships.map(\.address) == [h.first])
+    #expect(h.shell.fleet.active == ShipKey(h.first))
+    #expect(h.shell.connection == .ready(h.first, try #require(h.firstShip.shipValue), .loaded(h.firstShip.rows)))
+    #expect(h.store.load() == h.shell.fleet)
+}
+
+@Test @MainActor func disconnectLastShipLeavesSignedOutAndEmptyFleet() async throws {
+    let h = try fleetShell()
+    await h.shell.connect(urlText: h.first.url.absoluteString, codeText: "first-code")
+    await h.shell.disconnect()
+    #expect(h.shell.connection == .signedOut)
+    #expect(h.shell.fleet == .empty)
+    #expect(h.store.load() == .empty)
+    #expect(h.codes.read(account: h.first.url.absoluteString) == nil)
+}
+
+@Test @MainActor func loadedChargesRecordGlanceForActiveShipOnly() async throws {
+    let h = try fleetShell()
+    await h.shell.connect(urlText: h.first.url.absoluteString, codeText: "first-code")
+    let first = try #require(h.shell.fleet.ship(ShipKey(h.first)))
+    let before = Date()
+    await h.shell.connect(urlText: h.second.url.absoluteString, codeText: "second-code")
+    let second = try #require(h.shell.fleet.ship(ShipKey(h.second)))
+    #expect(second.name == h.secondShip.shipValue?.name)
+    #expect(second.glance == ShipGlance(apps: h.secondShip.rows.count, seerDue: nil))
+    let seen = try #require(second.lastSeen)
+    #expect(seen >= before && seen <= Date())
+    #expect(h.shell.fleet.ship(ShipKey(h.first)) == first)
+    #expect(h.store.load() == h.shell.fleet)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func homeSeerSubscribesOnlyForACompatibleNativeManifest() async throws {
+    for minimum in ["1.0.0", "2.0.0", nil] as [String?] {
+        let ship = ScriptedShip()
+        ship.shipValue = try planet()
+        ship.rows = [try charge("seer")]
+        let address = try shipAddress()
+        let screen = ProbeScreen(id: try ModuleID("seer"), version: try ModuleVersion("1.0.0"))
+        let shell = ShipShell(
+            registry: try NativeRegistry([screen]), codes: MemoryCodes(), fleet: MemoryFleet(),
+            makeSession: { _ in ship }
+        )
+        async let connecting: Void = shell.connect(urlText: address.url.absoluteString, codeText: "test-code")
+        await ship.waitUntilEntered("seer")
+        let manifest = try minimum.map { NativeManifest(module: try ModuleID("seer"), minVersion: try ModuleVersion($0)) }
+        ship.finish("seer", manifest: manifest)
+        await connecting
+        if minimum == "1.0.0" {
+            try await ship.scopedAccess.subscriptionEntered.wait()
+            #expect(await ship.scopedAccess.subscriptions == ["seer /seertile"])
+        } else {
+            #expect(await ship.scopedAccess.subscriptions.isEmpty)
+            #expect(shell.seerDue == nil)
+            let returning = Task { await shell.closeOpened() }
+            await ship.waitUntilEntered("seer")
+            ship.finish("seer", manifest: manifest)
+            await returning.value
+            #expect(await ship.scopedAccess.subscriptions.isEmpty)
+        }
+        await shell.disconnect()
+        #expect(await ship.scopedAccess.subscriptions.count == (minimum == "1.0.0" ? 1 : 0))
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func addingSurvivesActiveShipChargesAndEndsWhenSubmittedLoginIsAccepted() async throws {
+    let h = try fleetShell()
+    h.firstShip.holdCharges = true
+    async let connecting: Void = h.shell.connect(urlText: h.first.url.absoluteString, codeText: "first-code")
+    try await h.firstShip.chargesEntered.wait()
+    h.shell.beginAdding()
+    await h.firstShip.releaseCharges.open()
+    await connecting
+    #expect(h.shell.adding)
+    await h.shell.connect(urlText: h.second.url.absoluteString, codeText: "second-code")
+    #expect(!h.shell.adding)
+    #expect(h.shell.fleet.active == ShipKey(h.second))
+    #expect(h.shell.connection == .ready(h.second, try #require(h.secondShip.shipValue), .loaded(h.secondShip.rows)))
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func cancellingSubmittedShipDuringTeardownRestoresActiveShip() async throws {
+    let h = try fleetShell()
+    await h.shell.connect(urlText: h.first.url.absoluteString, codeText: "first-code")
+    let fast = try charge("fast")
+    let opening = Task { await h.shell.open(fast) }
+    await h.firstShip.waitUntilEntered("fast")
+    h.firstShip.finish("fast", manifest: try manifest("fast"))
+    await opening.value
+    guard case let .native(_, context) = h.shell.opened else {
+        Issue.record("expected native app")
+        return
+    }
+    let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+    await h.firstShip.scopedAccess.holdUnsubscribe()
+    h.shell.beginAdding()
+    let connecting = Task { await h.shell.connect(urlText: h.second.url.absoluteString, codeText: "second-code") }
+    try await h.firstShip.scopedAccess.unsubscribeEntered.wait()
+    await h.shell.cancelAdding()
+    #expect(!h.shell.adding)
+    await h.firstShip.scopedAccess.releaseUnsubscribe.open()
+    await connecting.value
+    #expect(h.codes.read(account: h.second.url.absoluteString) == nil)
+    #expect(!h.codes.writtenAccounts.contains(h.second.url.absoluteString))
+    #expect(h.store.saves.allSatisfy { $0.ship(ShipKey(h.second)) == nil })
+    #expect(h.shell.fleet.active == ShipKey(h.first))
+    #expect(h.shell.connection == .ready(h.first, try #require(h.firstShip.shipValue), .loaded(h.firstShip.rows)))
+    #expect(h.events.recorded == ["first.login", "first.close", "first.login"])
+    withExtendedLifetime(watch) {}
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func unsuccessfulOpenKeepsHomeSeerFactsLive(missingAuth: Bool) async throws {
+    let ship = ScriptedShip()
+    ship.shipValue = try planet()
+    ship.rows = [try charge("seer")]
+    let address = try shipAddress()
+    let screen = ProbeScreen(id: try ModuleID("seer"), version: try ModuleVersion("1.0.0"))
+    let shell = ShipShell(registry: try NativeRegistry([screen]), codes: MemoryCodes(), fleet: MemoryFleet(), makeSession: { _ in ship })
+    let connecting = Task { await shell.connect(urlText: address.url.absoluteString, codeText: "test-code") }
+    await ship.waitUntilEntered("seer")
+    ship.finish("seer", manifest: try manifest("seer"))
+    await connecting.value
+    try await ship.scopedAccess.subscriptionEntered.wait()
+    let target: Charge
+    if missingAuth {
+        target = try charge("web")
+    } else {
+        target = try #require(Charge(desk: Term("unserved"), json: .object(["title": .string("Unserved")])))
+    }
+    let opening = Task { await shell.open(target) }
+    await ship.waitUntilEntered(target.desk.value)
+    ship.finish(target.desk.value, manifest: nil)
+    await opening.value
+    #expect(shell.opened == nil)
+    #expect(await ship.scopedAccess.events.isEmpty)
+    #expect(await ship.scopedAccess.subscriptions.count == 1)
+    await ship.scopedAccess.emit(.fact(id: 1, json: .object(["review": .int(17)]), mark: nil))
+    while shell.seerDue != 17 {
+        try Task.checkCancellation()
+        await Task.yield()
+    }
+    #expect(shell.fleet.activeShip?.glance?.seerDue == 17)
+    await shell.disconnect()
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func homeSeerScopeEndsForAppAndResumesOnReturn(web: Bool) async throws {
+    let ship = ScriptedShip()
+    ship.shipValue = try planet()
+    let seer = try charge("seer")
+    ship.rows = [seer]
+    let address = try shipAddress()
+    let screen = ProbeScreen(id: try ModuleID("seer"), version: try ModuleVersion("1.0.0"))
+    let shell = ShipShell(registry: try NativeRegistry([screen]), codes: MemoryCodes(), fleet: MemoryFleet(), makeSession: { _ in ship })
+    let connecting = Task { await shell.connect(urlText: address.url.absoluteString, codeText: "test-code") }
+    await ship.waitUntilEntered("seer")
+    ship.finish("seer", manifest: try manifest("seer"))
+    await connecting.value
+    try await ship.scopedAccess.subscriptionEntered.wait()
+    ship.returnsAuth = web
+    let opening = Task { await shell.open(seer) }
+    await ship.waitUntilEntered("seer")
+    ship.finish("seer", manifest: web ? nil : try manifest("seer"))
+    await opening.value
+    #expect(await ship.scopedAccess.events == ["unsubscribe"])
+    var watch: Subscription?
+    if web {
+        guard case .web = shell.opened else {
+            Issue.record("expected web Seer")
+            return
+        }
+    } else {
+        guard case let .native(_, context) = shell.opened else {
+            Issue.record("expected native Seer")
+            return
+        }
+        watch = try await context.access.subscribe(app: Term("seer"), path: ShipPath("/seertile"), ship: nil)
+    }
+    let expectedSubscriptions = web ? 2 : 3
+    let closing = Task { await shell.closeOpened() }
+    await ship.waitUntilEntered("seer")
+    ship.finish("seer", manifest: try manifest("seer"))
+    await closing.value
+    while await ship.scopedAccess.subscriptions.count < expectedSubscriptions {
+        try Task.checkCancellation()
+        await Task.yield()
+    }
+    await shell.disconnect()
+    #expect(await ship.scopedAccess.events.filter { $0 == "unsubscribe" }.count == expectedSubscriptions)
+    #expect(await ship.scopedAccess.subscriptions.count == expectedSubscriptions)
+    #expect(shell.opened == nil)
+    withExtendedLifetime(watch) {}
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ["board", "disconnect", "native"]) @MainActor
+func homeSeerScopeEndsWhenLeavingHome(path: String) async throws {
+    func waitUntil(_ condition: @MainActor () async -> Bool) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        while !(await condition()) {
+            try #require(clock.now < deadline, "Timed out leaving home via \(path)")
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func run(_ operation: @escaping @MainActor () async -> Void) async throws {
+        var completed = false
+        let task = Task {
+            await operation()
+            completed = true
+        }
+        defer { task.cancel() }
+        try await waitUntil { completed }
+    }
+
+    let ship = ScriptedShip()
+    ship.shipValue = try planet()
+    ship.rows = [try charge("seer")]
+    let address = try shipAddress()
+    let otherAddress = try #require(ShipAddress("https://other.example"))
+    let otherShip = ScriptedShip()
+    otherShip.shipValue = try #require(Ship("~zod"))
+    let codes = MemoryCodes()
+    codes.seed(otherAddress.url.absoluteString, "other-code")
+    let fleet = MemoryFleet()
+    fleet.seed(otherAddress)
+    let seer = ProbeScreen(id: try ModuleID("seer"), version: try ModuleVersion("1.0.0"))
+    let fast = ProbeScreen(id: try ModuleID("fast"), version: try ModuleVersion("1.0.0"))
+    let sessions = [address.url: ship, otherAddress.url: otherShip]
+    let shell = ShipShell(
+        registry: try NativeRegistry([seer, fast]), codes: codes, fleet: fleet,
+        makeSession: { sessions[$0]! }
+    )
+    var connected = false
+    let connecting = Task {
+        await shell.connect(urlText: address.url.absoluteString, codeText: "test-code")
+        connected = true
+    }
+    defer { connecting.cancel() }
+    try await waitUntil { ship.hasEntered("seer") }
+    ship.finish("seer", manifest: try manifest("seer"))
+    try await waitUntil { connected }
+    try await waitUntil { await ship.scopedAccess.subscriptions == ["seer /seertile"] }
+    try await waitUntil {
+        await ship.scopedAccess.emit(.fact(id: 1, json: .object(["review": .int(17)]), mark: nil))
+        return shell.seerDue == 17
+    }
+    #expect(await ship.scopedAccess.subscriptions == ["seer /seertile"])
+    #expect(await ship.scopedAccess.events.isEmpty)
+
+    switch path {
+    case "board":
+        try await run { await shell.board(ShipKey(otherAddress)) }
+        #expect(shell.fleet.active == ShipKey(otherAddress))
+    case "disconnect":
+        try await run { await shell.disconnect() }
+        #expect(shell.fleet.active == ShipKey(otherAddress))
+    case "native":
+        let target = try charge("fast")
+        var opened = false
+        let opening = Task {
+            await shell.open(target)
+            opened = true
+        }
+        defer { opening.cancel() }
+        try await waitUntil { ship.hasEntered("fast") }
+        ship.finish("fast", manifest: try manifest("fast"))
+        try await waitUntil { opened }
+        #expect(openedID(shell) == "fast")
+    default:
+        Issue.record("unknown home exit path")
+        return
+    }
+
+    try await waitUntil { await ship.scopedAccess.events.contains("unsubscribe") }
+    #expect(await ship.scopedAccess.events.filter { $0 == "unsubscribe" } == ["unsubscribe"])
+    #expect(await ship.scopedAccess.subscriptions == ["seer /seertile"])
+    if shell.fleet.active != ShipKey(address) {
+        try await run { await shell.forget(ShipKey(address)) }
+    }
+    try await run { await shell.disconnect() }
+}
+
+@MainActor
+private struct FleetHarness {
+    let shell: ShipShell
+    let first: ShipAddress
+    let second: ShipAddress
+    let firstShip: ScriptedShip
+    let secondShip: ScriptedShip
+    let codes: MemoryCodes
+    let store: MemoryFleet
+    let events: ShipEvents
+
+    func connectBoth() async {
+        await shell.connect(urlText: first.url.absoluteString, codeText: "first-code")
+        await shell.connect(urlText: second.url.absoluteString, codeText: "second-code")
+    }
+}
+
+@MainActor
+private func fleetShell() throws -> FleetHarness {
+    let first = try #require(ShipAddress("https://first.example"))
+    let second = try #require(ShipAddress("https://second.example"))
+    let firstShip = ScriptedShip()
+    let secondShip = ScriptedShip()
+    firstShip.shipValue = try #require(Ship("~zod"))
+    secondShip.shipValue = try #require(Ship("~nec"))
+    firstShip.rows = [try charge("groups")]
+    secondShip.rows = [try charge("pals"), try charge("terminal")]
+    let events = ShipEvents()
+    firstShip.events = events
+    secondShip.events = events
+    firstShip.eventName = "first"
+    secondShip.eventName = "second"
+    let codes = MemoryCodes()
+    let store = MemoryFleet()
+    let sessions = [first.url: firstShip, second.url: secondShip]
+    let screen = ProbeScreen(id: try ModuleID("fast"), version: try ModuleVersion("1.0.0"))
+    let shell = ShipShell(registry: try NativeRegistry([screen]), codes: codes, fleet: store, makeSession: { sessions[$0]! })
+    return FleetHarness(shell: shell, first: first, second: second, firstShip: firstShip, secondShip: secondShip, codes: codes, store: store, events: events)
+}
+
 private struct RestoreOutcome {
     var code: String?
     var address: ShipAddress?
+    var credential: CredentialState?
     var expectedAddress: ShipAddress
     var connection: Connection
 }
@@ -206,32 +606,33 @@ private struct RestoreOutcome {
 @MainActor
 private func restore(loginError: Error) async throws -> RestoreOutcome {
     let codes = MemoryCodes()
-    let addresses = MemoryAddresses()
+    let fleet = MemoryFleet()
     let address = try shipAddress()
     let account = address.url.absoluteString
     codes.seed(account, "lidlut-tabwed-pillex-ridrup")
-    addresses.seed(address)
+    fleet.seed(address)
     let ship = ScriptedShip()
     ship.loginError = loginError
     let shell = ShipShell(
         registry: try NativeRegistry([]),
         codes: codes,
-        addresses: addresses,
-        makeSession: { _ in ship }
+        fleet: fleet,
+        makeSession: { [sessions = [address.url: ship]] in sessions[$0]! }
     )
     await shell.restore()
     return RestoreOutcome(
         code: codes.read(account: account),
-        address: addresses.load(),
+        address: fleet.load().activeShip?.address,
+        credential: fleet.load().activeShip?.credential,
         expectedAddress: address,
         connection: shell.connection
     )
 }
 
 @MainActor
-private func readyShell() throws -> (shell: ShipShell, ship: ScriptedShip, codes: MemoryCodes, addresses: MemoryAddresses, address: ShipAddress) {
+private func readyShell() throws -> (shell: ShipShell, ship: ScriptedShip, codes: MemoryCodes, fleet: MemoryFleet, address: ShipAddress) {
     let codes = MemoryCodes()
-    let addresses = MemoryAddresses()
+    let fleet = MemoryFleet()
     let address = try shipAddress()
     let ship = ScriptedShip()
     ship.shipValue = try planet()
@@ -240,10 +641,10 @@ private func readyShell() throws -> (shell: ShipShell, ship: ScriptedShip, codes
     let shell = ShipShell(
         registry: try NativeRegistry([slow, fast]),
         codes: codes,
-        addresses: addresses,
-        makeSession: { _ in ship }
+        fleet: fleet,
+        makeSession: { [sessions = [address.url: ship]] in sessions[$0]! }
     )
-    return (shell, ship, codes, addresses, address)
+    return (shell, ship, codes, fleet, address)
 }
 
 @MainActor
@@ -276,6 +677,7 @@ private func planet() throws -> Ship {
 private final class MemoryCodes: CodeStoring, @unchecked Sendable {
     private var saved: [String: String] = [:]
     var deleteError: Error?
+    private(set) var writtenAccounts: [String] = []
 
     func seed(_ account: String, _ code: String) {
         saved[account] = code
@@ -286,6 +688,7 @@ private final class MemoryCodes: CodeStoring, @unchecked Sendable {
     }
 
     func write(account: String, code: String) throws {
+        writtenAccounts.append(account)
         saved[account] = code
     }
 
@@ -295,39 +698,44 @@ private final class MemoryCodes: CodeStoring, @unchecked Sendable {
     }
 }
 
-private final class MemoryAddresses: AddressStoring, @unchecked Sendable {
-    private var saved: ShipAddress?
+private final class MemoryFleet: FleetStoring, @unchecked Sendable {
+    private var saved = Fleet.empty
+    private(set) var saves: [Fleet] = []
 
-    func seed(_ address: ShipAddress) {
-        saved = address
-    }
-
-    func load() -> ShipAddress? {
-        saved
-    }
-
-    func save(_ address: ShipAddress) {
-        saved = address
-    }
-
-    func delete() {
-        saved = nil
+    func seed(_ address: ShipAddress) { saved.board(address) }
+    func load() -> Fleet { saved }
+    func save(_ fleet: Fleet) {
+        saves.append(fleet)
+        saved = fleet
     }
 }
 
 private final class ScriptedShip: ShipSession, @unchecked Sendable {
+    var returnsAuth = false
     var loginError: Error?
     var shipValue: Ship?
-    private let scopedAccess = ContextShip(manifest: nil)
+    let scopedAccess = ContextShip(manifest: nil)
+    var rows: [Charge] = []
+    var holdCharges = false
+    let chargesEntered = ContextGate()
+    let releaseCharges = ContextGate()
+    var eventName = "ship"
+    var events = ShipEvents()
+    var beforeLogin: (@MainActor @Sendable () async -> Void)?
 
     func access() -> any ShipAccess { scopedAccess }
-    func close() async throws { try await scopedAccess.close() }
+    func close() async throws {
+        try await scopedAccess.close()
+        events.append("\(eventName).close")
+    }
     private let lock = NSLock()
     private var started: Set<String> = []
     private var enteredWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
     private var pending: [String: [CheckedContinuation<NativeManifest?, Error>]] = [:]
 
     func login(code: String) async throws {
+        await beforeLogin?()
+        events.append("\(eventName).login")
         if let loginError { throw loginError }
     }
 
@@ -336,7 +744,11 @@ private final class ScriptedShip: ShipSession, @unchecked Sendable {
     }
 
     func charges() async throws -> [Charge] {
-        []
+        if holdCharges {
+            await chargesEntered.open()
+            try await releaseCharges.wait()
+        }
+        return rows
     }
 
     func nativeManifest(for charge: Charge) async throws -> NativeManifest? {
@@ -350,7 +762,11 @@ private final class ScriptedShip: ShipSession, @unchecked Sendable {
     }
 
     func urbauth() async -> Urbauth? {
-        nil
+        returnsAuth ? Urbauth(name: "urbauth-~sampel-palnet", value: "test-cookie") : nil
+    }
+
+    func hasEntered(_ desk: String) -> Bool {
+        lock.withLock { started.contains(desk) }
     }
 
     func waitUntilEntered(_ desk: String) async {
@@ -389,6 +805,15 @@ private final class ScriptedShip: ShipSession, @unchecked Sendable {
     private func takePending(_ desk: String) -> [CheckedContinuation<NativeManifest?, Error>] {
         lock.lock()
         defer { lock.unlock() }
+        started.remove(desk)
         return pending.removeValue(forKey: desk) ?? []
     }
+}
+
+private final class ShipEvents: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String] = []
+
+    func append(_ event: String) { lock.withLock { values.append(event) } }
+    var recorded: [String] { lock.withLock { values } }
 }

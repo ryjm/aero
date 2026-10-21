@@ -66,6 +66,12 @@ final class AeroUITests: XCTestCase {
     func testLiveCountUpdatesMidDeckWithoutReloadingOrResubscribing() throws {
         try withShip { app, ship in
             connect(app, to: ship)
+            let homeSubscription = NSPredicate { _, _ in ship.seertileSubscriptionCount == 1 }
+            expectation(for: homeSubscription, evaluatedWith: nil)
+            waitForExpectations(timeout: 10)
+            let baseline = ship.channelActions.filter {
+                $0.name == "subscribe" && $0.app == "seer" && $0.path == "/seertile"
+            }.count
             app.buttons["Seer"].tap()
             let stack = element("seer-stack-practice", in: app)
             XCTAssertTrue(stack.waitForExistence(timeout: 10))
@@ -96,11 +102,14 @@ final class AeroUITests: XCTestCase {
             XCTAssertTrue(stack.waitForExistence(timeout: 5))
             expectation(for: NSPredicate(format: "label == %@", "\(updatedCount) due"), evaluatedWith: due)
             waitForExpectations(timeout: 10)
+            XCTAssertEqual(ship.seertileSubscriptionCount, 1)
             XCTAssertEqual(ship.stacksRequestCount, 1)
             XCTAssertEqual(ship.channelActions.filter {
                 $0.name == "subscribe" && $0.app == "seer" && $0.path == "/seertile"
-            }.count, 1)
+            }.count, baseline + 1)
             returnToApps(app)
+            expectation(for: homeSubscription, evaluatedWith: nil)
+            waitForExpectations(timeout: 10)
         }
     }
 
@@ -288,8 +297,8 @@ final class AeroUITests: XCTestCase {
     func testHomeLeadsWithTheShipAndDocksEveryAppAsAButton() throws {
         try withShip(chargesJSON: Self.harbor) { app, ship in
             connect(app, to: ship)
-            XCTAssertTrue(app.staticTexts["~zod"].waitForExistence(timeout: 10))
-            XCTAssertTrue(app.staticTexts["~zod"].isHittable)
+            XCTAssertTrue(element("ship-title", in: app).waitForExistence(timeout: 10))
+            XCTAssertTrue(element("ship-title", in: app).isHittable)
             let titles = ["Groups", "Seer", "Talk", "Terminal"]
             for title in titles {
                 XCTAssertTrue(app.buttons[title].isHittable, "\(title) is not a docked button")
@@ -298,8 +307,10 @@ final class AeroUITests: XCTestCase {
                 XCTAssertLessThan(app.buttons[left].frame.minX, app.buttons[right].frame.minX)
                 XCTAssertEqual(app.buttons[left].frame.midY, app.buttons[right].frame.midY, accuracy: 1)
             }
-            XCTAssertGreaterThan(app.buttons["Groups"].frame.minY, app.staticTexts["~zod"].frame.maxY)
-            XCTAssertTrue(app.buttons["Disconnect"].isHittable)
+            XCTAssertGreaterThan(app.buttons["Groups"].frame.minY, element("ship-title", in: app).frame.maxY)
+            XCTAssertEqual(element("ship-switcher", in: app).label, "~zod")
+            XCTAssertEqual(element("ship-title", in: app).label, "~zod")
+            XCTAssertFalse(app.buttons["Disconnect"].exists)
             let all = app.buttons["All apps"]
             XCTAssertTrue(all.isHittable)
             all.tap()
@@ -311,7 +322,7 @@ final class AeroUITests: XCTestCase {
             app.buttons["Talk"].tap()
             XCTAssertTrue(element("ship-web", in: app).waitForExistence(timeout: 10))
             returnToApps(app)
-            XCTAssertTrue(app.staticTexts["~zod"].waitForExistence(timeout: 5))
+            XCTAssertTrue(element("ship-title", in: app).waitForExistence(timeout: 5))
             XCTAssertTrue(app.buttons["Close apps"].exists || app.buttons["All apps"].exists)
         }
     }
@@ -381,7 +392,7 @@ final class AeroUITests: XCTestCase {
             let keyboardGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
             XCTAssertEqual(XCTWaiter().wait(for: [keyboardGone], timeout: 5), .completed)
             try waitForSettledFrame(of: reason)
-            try app.performAccessibilityAudit()
+            try auditOverMovingWater(app)
         }
     }
 
@@ -391,7 +402,7 @@ final class AeroUITests: XCTestCase {
             app.buttons["Talk"].tap()
             XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 10))
             edgeSwipe(app)
-            XCTAssertTrue(app.buttons["Disconnect"].waitForExistence(timeout: 5), "The edge swipe did not leave the web app")
+            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 5), "The edge swipe did not leave the web app")
             app.buttons["Seer"].tap()
             let stack = element("seer-stack-practice", in: app)
             XCTAssertTrue(stack.waitForExistence(timeout: 10))
@@ -404,7 +415,7 @@ final class AeroUITests: XCTestCase {
             assertFace(front, label: "First front")
             XCTAssertTrue(element("seer-screen", in: app).exists)
             edgeSwipe(app)
-            XCTAssertTrue(app.buttons["Disconnect"].waitForExistence(timeout: 5), "The edge swipe did not leave Seer")
+            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 5), "The edge swipe did not leave Seer")
             app.buttons["Talk"].tap()
             XCTAssertTrue(element("chrome-island", in: app).waitForExistence(timeout: 10))
             returnToApps(app)
@@ -421,8 +432,13 @@ final class AeroUITests: XCTestCase {
                 try waitForSettledFrame(of: app.buttons["Connect"])
                 try auditOverMovingWater(app)
                 connect(app, to: ship)
-                XCTAssertTrue(app.staticTexts["~zod"].waitForExistence(timeout: 10))
+                XCTAssertTrue(element("ship-title", in: app).waitForExistence(timeout: 10))
                 try auditHome(app)
+                openShipPanel(app)
+                try waitForSettledFrame(of: element("ship-switcher-dismiss", in: app))
+                try auditHome(app)
+                element("ship-switcher-dismiss", in: app).tap()
+                XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 5))
                 let terminal = app.buttons["Terminal"]
                 if arguments.isEmpty {
                     app.buttons["All apps"].tap()
@@ -443,10 +459,16 @@ final class AeroUITests: XCTestCase {
                 app.buttons["Talk"].tap()
                 XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 10))
                 try waitForSettledFrame(of: element("chrome-island", in: app))
-                try app.performAccessibilityAudit()
+                try app.performAccessibilityAudit { issue in
+                    print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
+                    return false
+                }
                 openIsland(app)
                 try waitForSettledFrame(of: app.buttons["Reload"])
-                try app.performAccessibilityAudit()
+                try app.performAccessibilityAudit { issue in
+                    print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
+                    return false
+                }
                 element("chrome-island-dismiss", in: app).tap()
                 XCTAssertFalse(app.buttons["Reload"].waitForExistence(timeout: 1))
                 returnToApps(app)
@@ -462,6 +484,73 @@ final class AeroUITests: XCTestCase {
         }
     }
 
+    func testIslandSwitchesShipsAndRedealsTheDock() throws {
+        try withTwoShips { app, zod, nec in
+            connect(app, to: zod)
+            openShipPanel(app)
+            element("ship-add", in: app).tap()
+            connect(app, to: nec)
+            assertFace(element("ship-switcher", in: app), label: "~nec")
+            XCTAssertTrue(app.buttons["Pals"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["Terminal"].exists)
+            XCTAssertFalse(app.buttons["Groups"].exists)
+            openShipPanel(app)
+            XCTAssertEqual(shipRows(in: app).count, 2)
+            XCTAssertTrue(element("ship-row-0", in: app).label.hasPrefix("~nec"))
+            XCTAssertTrue(element("ship-row-1", in: app).label.hasPrefix("~zod"))
+            XCTAssertTrue(app.staticTexts["apps"].firstMatch.exists)
+            element("ship-row-1", in: app).tap()
+            assertFace(element("ship-switcher", in: app), label: "~zod")
+            XCTAssertTrue(app.buttons["Groups"].waitForExistence(timeout: 10))
+            XCTAssertFalse(app.buttons["Pals"].exists)
+            try auditHome(app)
+            openShipPanel(app)
+            XCTAssertTrue(element("ship-row-1", in: app).label.hasPrefix("~nec"))
+            element("ship-row-1", in: app).press(forDuration: 1.0)
+            app.buttons["Remove"].tap()
+            let oneRow = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 1"), object: shipRows(in: app))
+            XCTAssertEqual(XCTWaiter.wait(for: [oneRow], timeout: 5), .completed)
+            XCTAssertTrue(element("ship-row-0", in: app).label.hasPrefix("~zod"))
+            element("home-disconnect", in: app).tap()
+            XCTAssertTrue(element("ship-url", in: app).waitForExistence(timeout: 10))
+        }
+    }
+
+    func testSignOutBoardsTheOtherSavedShip() throws {
+        try withTwoShips { app, zod, nec in
+            connect(app, to: zod)
+            openShipPanel(app)
+            element("ship-add", in: app).tap()
+            connect(app, to: nec)
+            openShipPanel(app)
+            element("home-disconnect", in: app).tap()
+            assertFace(element("ship-switcher", in: app), label: "~zod")
+            XCTAssertTrue(app.buttons["Groups"].waitForExistence(timeout: 10))
+            XCTAssertFalse(app.buttons["Pals"].exists)
+            XCTAssertFalse(element("ship-url", in: app).exists)
+        }
+    }
+
+    private func shipRows(in app: XCUIApplication) -> XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "ship-row-"))
+    }
+
+    private func withTwoShips(body: (XCUIApplication, FakeSeerShip, FakeSeerShip) throws -> Void) throws {
+        let zodCharges = #"{"initial":{"groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}},"seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}}}}"#
+        let necCharges = #"{"initial":{"pals":{"title":"Pals","color":"0x35.5f.8a","href":{"site":"/apps/pals"},"chad":{"site":null}},"terminal":{"title":"Terminal","color":"0x1a.1a.1a","href":{"site":"/apps/terminal"},"chad":{"site":null}}}}"#
+        let zod = try FakeSeerShip(shipName: "~zod", chargesJSON: zodCharges)
+        defer { zod.stop() }
+        let nec = try FakeSeerShip(shipName: "~nec", chargesJSON: necCharges)
+        defer { nec.stop() }
+        let app = launchIsolatedApp()
+        defer {
+            app.terminate()
+            XCTAssertEqual(zod.pokeCount, 0)
+            XCTAssertEqual(nec.pokeCount, 0)
+        }
+        try body(app, zod, nec)
+    }
+
     private static let harbor = #"{"initial":{"#
         + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
         + #""groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}},"#
@@ -471,7 +560,7 @@ final class AeroUITests: XCTestCase {
     private func launchIsolatedApp(arguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-ryjm.aero.ship", ""] + arguments
+        app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", ""] + arguments
         app.launch()
         return app
     }
@@ -487,8 +576,9 @@ final class AeroUITests: XCTestCase {
         let ship = try FakeSeerShip(minVersion: minVersion, reviewCount: reviewCount, stacksJSON: stacksJSON, chargesJSON: chargesJSON)
         let app = launchIsolatedApp(arguments: arguments)
         defer {
-            if app.buttons["Disconnect"].isHittable {
-                app.buttons["Disconnect"].tap()
+            if element("ship-switcher", in: app).isHittable {
+                openShipPanel(app)
+                element("home-disconnect", in: app).tap()
                 XCTAssertTrue(element("ship-url", in: app).waitForExistence(timeout: 10))
             }
             app.terminate()
@@ -502,24 +592,33 @@ final class AeroUITests: XCTestCase {
         let address = element("ship-url", in: app)
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         address.tap()
+        if let current = address.value as? String, current.hasPrefix("http"), !current.isEmpty {
+            address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        }
         address.typeText(ship.url.absoluteString)
         let code = element("access-code", in: app)
         code.tap()
         code.typeText(ship.code)
         app.buttons["Connect"].tap()
-        XCTAssertTrue(app.buttons["Seer"].waitForExistence(timeout: 15))
+        XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 15))
+        assertFace(element("ship-switcher", in: app), label: ship.shipName)
+        XCTAssertTrue(app.buttons[ship.shipName == "~nec" ? "Pals" : "Seer"].waitForExistence(timeout: 15))
     }
 
     private func auditOverMovingWater(_ app: XCUIApplication) throws {
         var flagged = false
         try app.performAccessibilityAudit { issue in
+            print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
             guard issue.element == nil else { return false }
             flagged = true
             return true
         }
         guard flagged else { return }
         Thread.sleep(forTimeInterval: 1)
-        try app.performAccessibilityAudit()
+        try app.performAccessibilityAudit { issue in
+            print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
+            return false
+        }
     }
 
     private func waitForSettledFrame(of element: XCUIElement) throws {
@@ -538,7 +637,7 @@ final class AeroUITests: XCTestCase {
         XCTAssertTrue(back.waitForExistence(timeout: 5))
         XCTAssertEqual(back.label, "Apps")
         back.tap()
-        XCTAssertTrue(app.buttons["Disconnect"].waitForExistence(timeout: 10))
+        XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
     }
 
     private func backInSeer(_ app: XCUIApplication) {
@@ -553,6 +652,13 @@ final class AeroUITests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.55)))
     }
 
+    private func openShipPanel(_ app: XCUIApplication) {
+        let pill = element("ship-switcher", in: app)
+        XCTAssertTrue(pill.waitForExistence(timeout: 5))
+        pill.tap()
+        XCTAssertTrue(element("ship-switcher-dismiss", in: app).waitForExistence(timeout: 5))
+    }
+
     private func openIsland(_ app: XCUIApplication) {
         let island = element("chrome-island", in: app)
         XCTAssertTrue(island.waitForExistence(timeout: 5))
@@ -561,13 +667,26 @@ final class AeroUITests: XCTestCase {
     }
 
     private func auditHome(_ app: XCUIApplication) throws {
+        var flagged = false
         try app.performAccessibilityAudit { issue in
-            issue.auditType == .dynamicType && issue.element?.identifier == "home-disconnect"
+            print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
+            guard issue.element == nil else { return false }
+            flagged = true
+            return true
+        }
+        guard flagged else { return }
+        Thread.sleep(forTimeInterval: 1)
+        try app.performAccessibilityAudit { issue in
+            print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
+            return false
         }
     }
 
     private func auditSeer(_ app: XCUIApplication) throws {
-        try app.performAccessibilityAudit()
+        try app.performAccessibilityAudit { issue in
+            print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
+            return false
+        }
     }
 
     private func topBand(of element: XCUIElement) -> Data? {

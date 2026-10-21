@@ -1,8 +1,22 @@
 import AeroKit
 import Foundation
 
-struct ShipAddress: Equatable, Sendable {
+struct ShipAddress: Codable, Equatable, Sendable {
     let url: URL
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let address = ShipAddress(raw) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ship address")
+        }
+        self = address
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(url.absoluteString)
+    }
 
     init?(_ raw: String) {
         guard let parsed = URL(string: raw),

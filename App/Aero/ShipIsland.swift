@@ -1,0 +1,301 @@
+import SwiftUI
+import UIKit
+
+extension SavedShip {
+    var displayName: String { name ?? address.url.host() ?? address.url.absoluteString }
+    var seen: String {
+        guard let lastSeen else { return "now" }
+        if abs(lastSeen.timeIntervalSinceNow) < 60 { return "now" }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: lastSeen, relativeTo: Date())
+    }
+}
+
+enum ShipStatus {
+    case live, boarding, unreachable, saved, needsCode
+
+    init(entry: SavedShip, connection: Connection) {
+        switch connection {
+        case let .ready(address, _, _) where address == entry.address: self = .live
+        case let .connecting(address) where address == entry.address: self = .boarding
+        case let .failed(address, failure) where address == entry.address:
+            self = failure == .unreachable ? .unreachable : .needsCode
+        default: self = entry.credential == .needsCode ? .needsCode : .saved
+        }
+    }
+
+    func sentence(_ entry: SavedShip) -> String {
+        switch self {
+        case .live: "Live via \(entry.address.url.host() ?? entry.address.url.absoluteString)"
+        case .boarding: "Boarding…"
+        case .unreachable: "Can't reach · seen \(entry.seen)"
+        case .saved: "Saved · seen \(entry.seen)"
+        case .needsCode: "Needs a new code"
+        }
+    }
+
+    var color: Color {
+        Color(UIColor { traits in
+            let dark = traits.userInterfaceStyle == .dark
+            let rgb: (Int, Int, Int)
+            switch self {
+            case .live: rgb = dark ? (0x4C, 0xD9, 0x64) : (0x1E, 0x7A, 0x34)
+            case .boarding: rgb = dark ? (0xFF, 0x9F, 0x0A) : (0xA3, 0x52, 0x00)
+            case .unreachable, .needsCode: rgb = dark ? (0xFF, 0x69, 0x61) : (0xB3, 0x26, 0x1E)
+            case .saved: rgb = dark ? (0xAE, 0xAE, 0xB2) : (0x5F, 0x63, 0x68)
+            }
+            return UIColor(red: CGFloat(rgb.0) / 255, green: CGFloat(rgb.1) / 255, blue: CGFloat(rgb.2) / 255, alpha: 1)
+        })
+    }
+}
+
+struct ShipMark: View {
+    let name: String
+    let size: CGFloat
+
+    @Environment(\.displayScale) private var scale
+    @Environment(\.colorScheme) private var colorScheme
+    private static let images = NSCache<NSString, UIImage>()
+
+    private var image: UIImage {
+        let key = "\(name)|\(size)|\(scale)|\(colorScheme)" as NSString
+        if let cached = Self.images.object(forKey: key) { return cached }
+        let hash = name.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        let image = UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format).image { renderer in
+            UIColor(hue: Double(hash % 360) / 360, saturation: colorScheme == .dark ? 0.45 : 0.30, brightness: colorScheme == .dark ? 0.40 : 0.92, alpha: 1).setFill()
+            renderer.cgContext.fillEllipse(in: CGRect(x: 0, y: 0, width: size, height: size))
+            let base = UIFont.systemFont(ofSize: size * 0.48, weight: .semibold)
+            let font = base.fontDescriptor.withDesign(.serif).map { UIFont(descriptor: $0, size: size * 0.48) } ?? base
+            let letter = NSAttributedString(
+                string: name.replacingOccurrences(of: "~", with: "").prefix(1).uppercased(),
+                attributes: [.font: font, .foregroundColor: colorScheme == .dark ? UIColor.white : UIColor.black]
+            )
+            let bounds = letter.size()
+            letter.draw(at: CGPoint(x: (size - bounds.width) / 2, y: (size - bounds.height) / 2))
+        }
+        Self.images.setObject(image, forKey: key)
+        return image
+    }
+
+    var body: some View {
+        Image(uiImage: image)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct StatusDot: View {
+    let status: ShipStatus
+    var body: some View {
+        Circle().fill(status.color).frame(width: 8, height: 8).accessibilityHidden(true)
+    }
+}
+
+struct ShipPill: View {
+    let entry: SavedShip
+    let connection: Connection
+    let namespace: Namespace.ID
+    let open: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 8) {
+                Text(entry.displayName)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.bold))
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 44)
+            .background {
+                Capsule().fill(Color(white: 0.97))
+                    .overlay(Capsule().stroke(Color.black.opacity(0.12), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
+            }
+        }
+        .accessibilityLabel(entry.displayName)
+        .accessibilityHint("Shows your ships")
+        .accessibilityIdentifier("ship-switcher")
+        .foregroundStyle(Color.black)
+        .buttonStyle(.plain)
+    }
+}
+
+struct ShipLogbook: View {
+    let entry: SavedShip
+    let connection: Connection
+    let seerDue: Int?
+    let retry: () -> Void
+    @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 46
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            RevealText(text: entry.displayName)
+                .font(.system(size: size, design: .serif))
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("ship-title")
+            line("\(entry.glance?.apps ?? 0) apps aboard", symbol: "square.grid.2x2")
+            if let due = seerDue ?? entry.glance?.seerDue {
+                line("\(due) cards due in Seer", symbol: "rectangle.stack")
+            }
+            line(ShipStatus(entry: entry, connection: connection).sentence(entry), symbol: "antenna.radiowaves.left.and.right")
+            if case .unreachable = ShipStatus(entry: entry, connection: connection) {
+                Button("Try again", action: retry)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 20)
+                    .frame(minHeight: 44)
+                    .background(Color.shore, in: Capsule())
+                    .accessibilityIdentifier("ship-retry")
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: OceanScrim.spread, style: .continuous)
+                .fill(Color.black.opacity(OceanScrim.opacity))
+                .padding(-OceanScrim.spread)
+                .blur(radius: OceanScrim.blur)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func line(_ title: String, symbol: String) -> some View {
+        Label { Text(title).fixedSize(horizontal: false, vertical: true) } icon: {
+            Image(systemName: symbol).accessibilityHidden(true)
+        }
+        .font(.system(.title3, design: .serif))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct ShipPanel: View {
+    let shell: ShipShell
+    let namespace: Namespace.ID
+    let close: () -> Void
+    let add: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("Ships").font(.system(.title3, design: .serif)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button(action: close) {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Close ships")
+                .accessibilityIdentifier("ship-switcher-dismiss")
+            }
+            ForEach(Array(shell.fleet.ships.enumerated()), id: \.element.id) { index, entry in
+                row(entry, index: index)
+                    .modifier(ShipRowIn(index: index))
+            }
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                capsule("Add a ship", id: "ship-add") { close(); add() }
+                capsule("Sign out", id: "home-disconnect") {
+                    close()
+                    Task { await shell.disconnect() }
+                }
+                .accessibilityLabel("Sign out of \(shell.fleet.activeShip?.displayName ?? "ship")")
+            }
+        }
+        .padding(16)
+        .foregroundStyle(.primary)
+        .buttonStyle(TactilePress())
+        .background {
+            RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Color.shore)
+                .overlay(RoundedRectangle(cornerRadius: 30).stroke(Color.primary.opacity(0.12), lineWidth: 1))
+                .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
+                .matchedGeometryEffect(id: "ship-island", in: namespace)
+                .accessibilityHidden(true)
+        }
+        .accessibilityAction(.escape, close)
+    }
+
+    @ViewBuilder
+    private func row(_ entry: SavedShip, index: Int) -> some View {
+        let selected = entry.id == shell.fleet.active
+        let status = ShipStatus(entry: entry, connection: shell.connection)
+        let label = [entry.displayName, status.sentence(entry), "\(entry.glance?.apps ?? 0) apps"]
+            + ((entry.glance?.seerDue).map { ["\($0) due in Seer"] } ?? [])
+            + ["\(entry.seen) seen"]
+        let button = Button {
+            close()
+            if !selected { Task { await shell.board(entry.id) } }
+        } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    ShipMark(name: entry.displayName, size: 36)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(entry.displayName).font(.headline).fixedSize(horizontal: false, vertical: true)
+                        Text(status.sentence(entry)).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                    }
+                    StatusDot(status: status)
+                }
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+                layout {
+                    statistic("\(entry.glance?.apps ?? 0)", label: "apps")
+                    if let due = entry.glance?.seerDue { statistic("\(due)", label: "due in Seer") }
+                    statistic(entry.seen, label: "seen")
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("ship-row-\(index)")
+        .accessibilityLabel(label.joined(separator: ", "))
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
+        if selected {
+            button
+        } else {
+            button.contextMenu {
+                Button("Remove", role: .destructive) { Task { await shell.forget(entry.id) } }
+            }
+            .accessibilityAction(named: Text("Remove")) { Task { await shell.forget(entry.id) } }
+        }
+    }
+
+    private func statistic(_ value: String, label: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(value).font(.title3.monospacedDigit()).fixedSize(horizontal: false, vertical: true)
+            Text(label).font(.caption).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func capsule(_ title: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Color(.tertiarySystemFill), in: Capsule())
+        }
+        .accessibilityIdentifier(id)
+    }
+}
+
+private struct ShipRowIn: ViewModifier {
+    let index: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false
+
+    func body(content: Content) -> some View {
+        content.opacity(shown ? 1 : 0)
+            .offset(y: shown || reduceMotion ? 0 : 8)
+            .onAppear {
+                withAnimation(reduceMotion ? OceanSpring.fade : ChromeMotion.morph.delay(0.06 + 0.02 * Double(index))) {
+                    shown = true
+                }
+            }
+    }
+}
