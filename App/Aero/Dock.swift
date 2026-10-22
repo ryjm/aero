@@ -24,6 +24,7 @@ private enum DockMotion {
 private struct DockLift: Equatable {
     var token: Int
     var index: Int
+    var horizontal: Bool
     var translation: CGSize
     var destination: Int
     var settling: Bool
@@ -43,6 +44,8 @@ struct DockAppList: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.layoutDirection) private var layoutDirection
+    @GestureState private var pressing = false
     @State private var expanded = false
     @State private var charges: [Charge] = []
     @State private var ship: URL?
@@ -64,6 +67,7 @@ struct DockAppList: View {
         DockOrder.displayed(saved: preview ?? stage.entry.dockOrder, current: charges, id: { $0.desk.value })
     }
     private var motion: Animation { reduceMotion ? DockMotion.move : DockMotion.spring }
+    private var reach: Int { min(count, ordered.count) }
     private var annotation: String? {
         if stage.isBoarding { return "Boarding \(stage.entry.displayName)" }
         return stage.failure?.message
@@ -105,6 +109,8 @@ struct DockAppList: View {
         .sensoryFeedback(.selection, trigger: expanded)
         .sensoryFeedback(.impact(weight: .medium), trigger: liftTick)
         .sensoryFeedback(.impact(weight: .light), trigger: dropTick)
+        .sensoryFeedback(.selection, trigger: lift?.destination, condition: Self.crossed)
+        .onChange(of: pressing, released)
         .onChange(of: stage.entry.id) { _, _ in
             preview = nil
             lift = nil
@@ -115,6 +121,16 @@ struct DockAppList: View {
         }
         .preference(key: DockScrollLock.self, value: lift != nil)
         .task(id: stage) { await update() }
+    }
+
+    private static func crossed(_ old: Int?, _ new: Int?) -> Bool {
+        guard let old, let new else { return false }
+        return old != new
+    }
+
+    private func released(_ was: Bool, _ held: Bool) {
+        guard !held, let lift, !lift.settling else { return }
+        finishLift()
     }
 
     private func update() async {
@@ -290,11 +306,10 @@ struct DockAppList: View {
         .accessibilityHidden(charge == nil)
         .modifier(DockAppID(identifier: charge.map { "dock-app-\($0.desk.value)" }))
         .accessibilityActions {
-            if charge != nil, index > 0 {
-                Button("Move left/up") { shift(index, by: -1) }
-            }
-            if charge != nil, index + 1 < ordered.count {
-                Button("Move right/down") { shift(index, by: 1) }
+            if charge != nil {
+                ForEach(moves(index, horizontal: horizontal), id: \.delta) { move in
+                    Button(move.label) { shift(index, by: move.delta) }
+                }
             }
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("dock-reorder")) } action: { frame in
@@ -325,20 +340,23 @@ struct DockAppList: View {
         .frame(minHeight: 60)
     }
 
+    private func moves(_ index: Int, horizontal: Bool) -> [DockMove] {
+        DockOrder.steps(from: index, within: reach).map { delta in
+            DockMove(delta: delta, label: DockOrder.moveLabel(delta: delta, horizontal: horizontal, rightToLeft: layoutDirection == .rightToLeft))
+        }
+    }
+
     @ViewBuilder
     private var moveControls: some View {
+        #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-ryjm.aero.dock-moves") {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(ordered.indices, id: \.self) { index in
+                ForEach(0..<reach, id: \.self) { index in
                     let desk = ordered[index].desk.value
                     HStack(spacing: 8) {
-                        if index > 0 {
-                            Button("Move left/up") { shift(index, by: -1) }
-                                .accessibilityIdentifier("dock-move-back-\(desk)")
-                        }
-                        if index + 1 < ordered.count {
-                            Button("Move right/down") { shift(index, by: 1) }
-                                .accessibilityIdentifier("dock-move-forward-\(desk)")
+                        ForEach(moves(index, horizontal: !isExpanded), id: \.delta) { move in
+                            Button(move.label) { shift(index, by: move.delta) }
+                                .accessibilityIdentifier("dock-move-\(move.delta < 0 ? "back" : "forward")-\(desk)")
                         }
                     }
                     .font(.subheadline.weight(.semibold))
@@ -348,55 +366,57 @@ struct DockAppList: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
         }
+        #endif
     }
 
     private func reorderGesture(index: Int, horizontal: Bool) -> some Gesture {
         LongPressGesture(minimumDuration: 0.4, maximumDistance: 24)
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("dock-reorder")))
+            .updating($pressing) { value, state, _ in
+                if case .second(true, _) = value { state = true }
+            }
             .onChanged { value in
                 guard charge(at: index) != nil else { return }
-                switch value {
-                case .first(true):
-                    beginLift(index)
-                case .second(true, let drag):
-                    beginLift(index)
-                    if let drag { updateLift(index, translation: drag.translation, horizontal: horizontal) }
-                default:
-                    break
-                }
+                guard case .second(true, let drag) = value else { return }
+                beginLift(index, horizontal: horizontal)
+                if let drag { updateLift(index, translation: drag.translation) }
             }
             .onEnded { _ in
                 guard lift?.index == index, lift?.settling != true else { return }
-                finishLift(horizontal: horizontal)
+                finishLift()
             }
     }
 
-    private func beginLift(_ index: Int) {
-        guard lift == nil, charge(at: index) != nil else { return }
+    private func beginLift(_ index: Int, horizontal: Bool) {
+        guard lift == nil, index < reach, charge(at: index) != nil else { return }
         suppressOpen = true
         liftTick += 1
-        lift = DockLift(token: liftTick, index: index, translation: .zero, destination: index, settling: false)
+        lift = DockLift(token: liftTick, index: index, horizontal: horizontal, translation: .zero, destination: index, settling: false)
     }
 
-    private func updateLift(_ index: Int, translation: CGSize, horizontal: Bool) {
+    private func updateLift(_ index: Int, translation: CGSize) {
         guard var lift, lift.index == index, !lift.settling else { return }
-        lift.translation = translation
-        lift.destination = proposed(index, translation: translation, horizontal: horizontal)
+        let side = lift.horizontal ? translation.height : translation.width
+        let tether = DockOrder.tethered(side, limit: min(tile, 54) * 0.6)
+        lift.translation = lift.horizontal
+            ? CGSize(width: translation.width, height: tether)
+            : CGSize(width: tether, height: translation.height)
+        lift.destination = proposed(index, translation: translation, horizontal: lift.horizontal)
         self.lift = lift
     }
 
-    private func finishLift(horizontal: Bool) {
+    private func finishLift() {
         guard let current = lift else { return }
+        let horizontal = current.horizontal
         let token = current.token
         let ship = stage.entry.id
         let origin = current.index
         let destination = current.destination
-        let span = stride(horizontal: horizontal, index: origin)
-        let delta = CGFloat(destination - origin) * span
-        let settled = horizontal ? CGSize(width: delta, height: 0) : CGSize(width: 0, height: delta)
+        let delta = settled(origin, at: destination, horizontal: horizontal)
+        let resting = horizontal ? CGSize(width: delta, height: 0) : CGSize(width: 0, height: delta)
         let next = origin == destination ? nil : DockOrder.moved(ordered, from: origin, to: destination).map(\.desk.value)
         var settling = current
-        settling.translation = settled
+        settling.translation = resting
         settling.settling = true
         withAnimation(motion) {
             lift = settling
@@ -420,9 +440,8 @@ struct DockAppList: View {
     }
 
     private func shift(_ index: Int, by delta: Int) {
-        let target = index + delta
-        guard ordered.indices.contains(index), ordered.indices.contains(target), charge(at: index) != nil else { return }
-        let next = DockOrder.moved(ordered, from: index, to: target).map(\.desk.value)
+        guard lift == nil, DockOrder.steps(from: index, within: reach).contains(delta), charge(at: index) != nil else { return }
+        let next = DockOrder.moved(ordered, from: index, to: index + delta).map(\.desk.value)
         withAnimation(motion) { preview = next }
         reorder(next)
         dropTick += 1
@@ -430,29 +449,53 @@ struct DockAppList: View {
 
     private func proposed(_ index: Int, translation: CGSize, horizontal: Bool) -> Int {
         let axis = horizontal ? translation.width : translation.height
-        let span = stride(horizontal: horizontal, index: index)
-        let shift = Int((axis / max(span, 1)).rounded())
-        let limit = max(0, min(count, ordered.count) - 1)
-        return min(max(0, index + shift), limit)
+        let limit = max(0, reach - 1)
+        guard let origin = frames[index] else {
+            let step = (horizontal ? 62 : 68) * (ascending(horizontal) ? 1.0 : -1.0)
+            return min(max(0, index + Int((axis / step).rounded())), limit)
+        }
+        let center = mid(origin, horizontal) + axis
+        let nearest = (0...limit)
+            .compactMap { slot in frames[slot].map { (slot, abs(mid($0, horizontal) - center)) } }
+            .min { $0.1 < $1.1 }
+        return nearest?.0 ?? index
     }
 
-    private func stride(horizontal: Bool, index: Int) -> CGFloat {
+    private func ascending(_ horizontal: Bool) -> Bool {
+        guard reach > 1, let first = frames[0], let second = frames[1] else {
+            return !(horizontal && layoutDirection == .rightToLeft)
+        }
+        return mid(second, horizontal) >= mid(first, horizontal)
+    }
+
+    private func low(_ frame: CGRect, _ horizontal: Bool) -> CGFloat { horizontal ? frame.minX : frame.minY }
+    private func high(_ frame: CGRect, _ horizontal: Bool) -> CGFloat { horizontal ? frame.maxX : frame.maxY }
+    private func mid(_ frame: CGRect, _ horizontal: Bool) -> CGFloat { horizontal ? frame.midX : frame.midY }
+
+    private func extent(_ index: Int, horizontal: Bool) -> CGFloat {
         guard let origin = frames[index] else { return horizontal ? 62 : 68 }
-        if let next = frames[index + 1] {
-            let raw = horizontal ? next.minX - origin.minX : next.minY - origin.minY
-            if raw > 1 { return raw }
+        let size = high(origin, horizontal) - low(origin, horizontal)
+        let neighbor = [index + 1, index - 1].first { $0 >= 0 && $0 < reach && frames[$0] != nil }
+        guard let neighbor, let other = frames[neighbor] else { return size + (horizontal ? 8 : 0) }
+        let gap = max(low(other, horizontal), low(origin, horizontal)) - min(high(other, horizontal), high(origin, horizontal))
+        return size + max(0, gap)
+    }
+
+    private func settled(_ origin: Int, at destination: Int, horizontal: Bool) -> CGFloat {
+        guard origin != destination else { return 0 }
+        let sign: CGFloat = ascending(horizontal) ? 1 : -1
+        guard let from = frames[origin], let to = frames[destination] else {
+            return sign * CGFloat(destination - origin) * extent(origin, horizontal: horizontal)
         }
-        if index > 0, let previous = frames[index - 1] {
-            let raw = horizontal ? origin.minX - previous.minX : origin.minY - previous.minY
-            if raw > 1 { return raw }
-        }
-        return horizontal ? origin.width + 8 : max(origin.height, 60)
+        return (destination > origin) == ascending(horizontal)
+            ? high(to, horizontal) - high(from, horizontal)
+            : low(to, horizontal) - low(from, horizontal)
     }
 
     private func slide(_ index: Int, horizontal: Bool) -> CGSize {
         guard let lift else { return .zero }
         if index == lift.index { return lift.translation }
-        let span = stride(horizontal: horizontal, index: lift.index)
+        let span = extent(lift.index, horizontal: horizontal) * (ascending(horizontal) ? 1 : -1)
         let origin = lift.index
         let destination = lift.destination
         let delta: CGFloat
@@ -465,6 +508,11 @@ struct DockAppList: View {
         }
         return horizontal ? CGSize(width: delta, height: 0) : CGSize(width: 0, height: delta)
     }
+}
+
+private struct DockMove {
+    let delta: Int
+    let label: String
 }
 
 private struct DockAppID: ViewModifier {
