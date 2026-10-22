@@ -16,12 +16,36 @@ enum AppListMotion {
     static let morph = Animation.interpolatingSpring(mass: 0.8, stiffness: 380, damping: 34)
 }
 
+private enum DockMotion {
+    static let spring = Animation.interpolatingSpring(mass: 0.45, stiffness: 420, damping: 30)
+    static let move = Animation.easeInOut(duration: 0.2)
+}
+
+private struct DockLift: Equatable {
+    var token: Int
+    var index: Int
+    var horizontal: Bool
+    var translation: CGSize
+    var destination: Int
+    var settling: Bool
+}
+
+struct DockScrollLock: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 struct DockAppList: View {
     let stage: HomeStage
     let open: (Charge) -> Void
+    let reorder: ([String]) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.layoutDirection) private var layoutDirection
+    @GestureState private var pressing = false
     @State private var expanded = false
     @State private var charges: [Charge] = []
     @State private var ship: URL?
@@ -29,10 +53,21 @@ struct DockAppList: View {
     @State private var slots = DockPlan.capacity
     @State private var rippleStart = Date()
     @State private var backsAt = Date.distantPast
+    @State private var preview: [String]?
+    @State private var lift: DockLift?
+    @State private var suppressOpen = false
+    @State private var liftTick = 0
+    @State private var dropTick = 0
+    @State private var frames: [Int: CGRect] = [:]
     @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 54
 
     private var isExpanded: Bool { expanded || !DockPlan(charges: charges, accessibilitySize: typeSize.isAccessibilitySize).showsDock }
     private var count: Int { isExpanded ? slots : min(slots, DockPlan.capacity) }
+    private var ordered: [Charge] {
+        DockOrder.displayed(saved: preview ?? stage.entry.dockOrder, current: charges, id: { $0.desk.value })
+    }
+    private var motion: Animation { reduceMotion ? DockMotion.move : DockMotion.spring }
+    private var reach: Int { min(count, ordered.count) }
     private var annotation: String? {
         if stage.isBoarding { return "Boarding \(stage.entry.displayName)" }
         return stage.failure?.message
@@ -61,6 +96,7 @@ struct DockAppList: View {
                 }
             }
         }
+        .coordinateSpace(name: "dock-reorder")
         .background {
             RoundedRectangle(cornerRadius: isExpanded ? 28 : 34, style: .continuous)
                 .fill(Color.shore)
@@ -71,17 +107,50 @@ struct DockAppList: View {
         .disabled(!stage.isLive || !facesUp)
         .modifier(DockAnnouncement(label: annotation))
         .sensoryFeedback(.selection, trigger: expanded)
+        .sensoryFeedback(.impact(weight: .medium), trigger: liftTick)
+        .sensoryFeedback(.impact(weight: .light), trigger: dropTick)
+        .sensoryFeedback(.selection, trigger: lift?.destination, condition: Self.crossed)
+        .onChange(of: pressing, released)
+        .onChange(of: stage.entry.id) { _, _ in
+            preview = nil
+            lift = nil
+            suppressOpen = false
+        }
+        .onChange(of: stage.entry.dockOrder) { _, next in
+            if next == preview { preview = nil }
+        }
+        .preference(key: DockScrollLock.self, value: lift != nil)
         .task(id: stage) { await update() }
+    }
+
+    private static func crossed(_ old: Int?, _ new: Int?) -> Bool {
+        guard let old, let new else { return false }
+        return old != new
+    }
+
+    private func released(_ was: Bool, _ held: Bool) {
+        guard !held, let lift, !lift.settling else { return }
+        finishLift()
     }
 
     private func update() async {
         if !stage.isLive {
+            preview = nil
+            lift = nil
+            suppressOpen = false
             if ship == nil {
                 slots = max(1, stage.entry.glance?.apps ?? DockPlan.capacity)
             }
             rippleStart = Date()
             backsAt = Date().addingTimeInterval(reduceMotion ? LogbookMotion.fadeDuration : 0.26)
             withAnimation(reduceMotion ? LogbookMotion.fade : LogbookMotion.flipOut) { facesUp = false }
+            return
+        }
+        if ship == stage.entry.address.url, facesUp {
+            charges = stage.charges
+            if slots != stage.charges.count {
+                withAnimation(reduceMotion ? LogbookMotion.fade : .easeInOut(duration: 0.12)) { slots = stage.charges.count }
+            }
             return
         }
         if !facesUp, backsAt > Date() {
@@ -106,6 +175,8 @@ struct DockAppList: View {
     }
 
     private func toggle() {
+        lift = nil
+        suppressOpen = false
         if reduceMotion {
             expanded.toggle()
         } else {
@@ -114,7 +185,7 @@ struct DockAppList: View {
     }
 
     private func charge(at index: Int) -> Charge? {
-        charges.indices.contains(index) ? charges[index] : nil
+        ordered.indices.contains(index) ? ordered[index] : nil
     }
 
     private func tilt(at date: Date, index: Int) -> Double {
@@ -135,41 +206,39 @@ struct DockAppList: View {
     }
 
     private func dock(at date: Date) -> some View {
-        GeometryReader { proxy in
-            let side = min(tile, 54, max(44, (proxy.size.width - 65) / 5))
-            HStack(spacing: 8) {
-                ForEach(0..<count, id: \.self) { index in
-                    Button {
-                        if let charge = charge(at: index) { open(charge) }
-                    } label: {
-                        turningTile(index: index, size: side, date: date)
-                            .frame(minWidth: 44, minHeight: 44)
+        VStack(alignment: .leading, spacing: 0) {
+            GeometryReader { proxy in
+                let side = min(tile, 54, max(44, (proxy.size.width - 65) / 5))
+                HStack(spacing: 8) {
+                    ForEach(0..<count, id: \.self) { index in
+                        tileControl(index: index, horizontal: true) {
+                            turningTile(index: index, size: side, date: date)
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
+                        .zIndex(lift?.index == index ? 2 : 0)
+                    }
+                    Rectangle()
+                        .fill(Color(.separator))
+                        .frame(width: 1, height: 34)
+                        .accessibilityHidden(true)
+                    Button(action: toggle) {
+                        Image(systemName: "square.grid.2x2.fill")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(Color.tide)
+                            .frame(width: side, height: side)
+                            .background(Color(.tertiarySystemFill), in: Circle())
                     }
                     .buttonStyle(TactilePress())
-                    .disabled(charge(at: index) == nil)
-                    .accessibilityLabel(charge(at: index)?.title ?? "")
-                    .accessibilityHidden(charge(at: index) == nil)
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
+                    .accessibilityLabel("All apps")
+                    .accessibilityIdentifier("dock-toggle")
                 }
-                Rectangle()
-                    .fill(Color(.separator))
-                    .frame(width: 1, height: 34)
-                    .accessibilityHidden(true)
-                Button(action: toggle) {
-                    Image(systemName: "square.grid.2x2.fill")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(Color.tide)
-                        .frame(width: side, height: side)
-                        .background(Color(.tertiarySystemFill), in: Circle())
-                }
-                .buttonStyle(TactilePress())
-                .accessibilityLabel("All apps")
-                .accessibilityIdentifier("dock-toggle")
+                .padding(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .frame(height: min(tile, 54) + 24)
+            moveControls
         }
-        .frame(height: min(tile, 54) + 24)
     }
 
     private func panel(at date: Date) -> some View {
@@ -205,19 +274,55 @@ struct DockAppList: View {
             .padding(.top, 12)
             .padding(.bottom, 4)
             ForEach(0..<count, id: \.self) { index in
-                Button {
-                    if let charge = charge(at: index) { open(charge) }
-                } label: {
+                tileControl(index: index, horizontal: false) {
                     panelRow(index: index, date: date)
                 }
-                .buttonStyle(TactilePress())
-                .disabled(charge(at: index) == nil)
-                .accessibilityLabel(charge(at: index)?.title ?? "")
-                .accessibilityHidden(charge(at: index) == nil)
                 .transition(.opacity)
+                .zIndex(lift?.index == index ? 2 : 0)
             }
+            moveControls
         }
         .padding(.bottom, 8)
+    }
+
+    private func tileControl<Label: View>(index: Int, horizontal: Bool, @ViewBuilder label: () -> Label) -> some View {
+        let charge = charge(at: index)
+        let lifted = lift?.index == index
+        let raised = lifted && lift?.settling != true && !reduceMotion
+        return Button {
+            guard !suppressOpen, let charge else { return }
+            open(charge)
+        } label: {
+            label()
+        }
+        .buttonStyle(DockPress(lifted: lifted))
+        .disabled(charge == nil)
+        .background {
+            if lifted && !horizontal {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color.shore)
+                    .accessibilityHidden(true)
+            }
+        }
+        .scaleEffect(raised ? (horizontal ? 1.12 : 1.03) : 1)
+        .shadow(color: raised ? .black.opacity(0.34) : .clear, radius: raised ? 16 : 0, y: raised ? 8 : 0)
+        .offset(slide(index, horizontal: horizontal))
+        .animation(reduceMotion ? nil : DockMotion.spring, value: raised)
+        .animation(lifted ? nil : motion, value: lift?.destination)
+        .simultaneousGesture(reorderGesture(index: index, horizontal: horizontal))
+        .accessibilityLabel(charge?.title ?? "")
+        .accessibilityHidden(charge == nil)
+        .modifier(DockAppID(identifier: charge.map { "dock-app-\($0.desk.value)" }))
+        .accessibilityActions {
+            if charge != nil {
+                ForEach(moves(index, horizontal: horizontal), id: \.delta) { move in
+                    Button(move.label) { shift(index, by: move.delta) }
+                }
+            }
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("dock-reorder")) } action: { frame in
+            if lift == nil, frames[index] != frame { frames[index] = frame }
+        }
     }
 
     private func panelRow(index: Int, date: Date) -> some View {
@@ -241,6 +346,207 @@ struct DockAppList: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .frame(minHeight: 60)
+    }
+
+    private func moves(_ index: Int, horizontal: Bool) -> [DockMove] {
+        DockOrder.steps(from: index, within: reach).map { delta in
+            DockMove(delta: delta, label: DockOrder.moveLabel(delta: delta, horizontal: horizontal, rightToLeft: layoutDirection == .rightToLeft))
+        }
+    }
+
+    @ViewBuilder
+    private var moveControls: some View {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-ryjm.aero.dock-moves") {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(0..<reach, id: \.self) { index in
+                    let desk = ordered[index].desk.value
+                    HStack(spacing: 8) {
+                        ForEach(moves(index, horizontal: !isExpanded), id: \.delta) { move in
+                            Button(move.label) { shift(index, by: move.delta) }
+                                .accessibilityIdentifier("dock-move-\(move.delta < 0 ? "back" : "forward")-\(desk)")
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                }
+            }
+            .buttonStyle(TactilePress())
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+        }
+        #endif
+    }
+
+    private func reorderGesture(index: Int, horizontal: Bool) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.4, maximumDistance: 24)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("dock-reorder")))
+            .updating($pressing) { value, state, _ in
+                if case .second(true, _) = value { state = true }
+            }
+            .onChanged { value in
+                guard charge(at: index) != nil else { return }
+                guard case .second(true, let drag) = value else { return }
+                beginLift(index, horizontal: horizontal)
+                if let drag { updateLift(index, translation: drag.translation) }
+            }
+            .onEnded { _ in
+                guard lift?.index == index, lift?.settling != true else { return }
+                finishLift()
+            }
+    }
+
+    private func beginLift(_ index: Int, horizontal: Bool) {
+        guard lift == nil, index < reach, charge(at: index) != nil else { return }
+        suppressOpen = true
+        liftTick += 1
+        lift = DockLift(token: liftTick, index: index, horizontal: horizontal, translation: .zero, destination: index, settling: false)
+    }
+
+    private func updateLift(_ index: Int, translation: CGSize) {
+        guard var lift, lift.index == index, !lift.settling else { return }
+        let side = lift.horizontal ? translation.height : translation.width
+        let tether = DockOrder.tethered(side, limit: min(tile, 54) * 0.6)
+        lift.translation = lift.horizontal
+            ? CGSize(width: translation.width, height: tether)
+            : CGSize(width: tether, height: translation.height)
+        lift.destination = proposed(index, translation: translation, horizontal: lift.horizontal)
+        self.lift = lift
+    }
+
+    private func finishLift() {
+        guard let current = lift else { return }
+        let horizontal = current.horizontal
+        let token = current.token
+        let ship = stage.entry.id
+        let origin = current.index
+        let destination = current.destination
+        let delta = settled(origin, at: destination, horizontal: horizontal)
+        let resting = horizontal ? CGSize(width: delta, height: 0) : CGSize(width: 0, height: delta)
+        let next = origin == destination ? nil : DockOrder.moved(ordered, from: origin, to: destination).map(\.desk.value)
+        var settling = current
+        settling.translation = resting
+        settling.settling = true
+        withAnimation(motion) {
+            lift = settling
+        } completion: {
+            Task { @MainActor in
+                guard lift?.token == token, stage.entry.id == ship else { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    if let next {
+                        preview = next
+                        reorder(next)
+                    }
+                    lift = nil
+                }
+                dropTick += 1
+                try? await Task.sleep(for: .milliseconds(300))
+                if lift == nil { suppressOpen = false }
+            }
+        }
+    }
+
+    private func shift(_ index: Int, by delta: Int) {
+        guard lift == nil, DockOrder.steps(from: index, within: reach).contains(delta), charge(at: index) != nil else { return }
+        let next = DockOrder.moved(ordered, from: index, to: index + delta).map(\.desk.value)
+        withAnimation(motion) { preview = next }
+        reorder(next)
+        dropTick += 1
+    }
+
+    private func proposed(_ index: Int, translation: CGSize, horizontal: Bool) -> Int {
+        let axis = horizontal ? translation.width : translation.height
+        let limit = max(0, reach - 1)
+        guard let origin = frames[index] else {
+            let step = (horizontal ? 62 : 68) * (ascending(horizontal) ? 1.0 : -1.0)
+            return min(max(0, index + Int((axis / step).rounded())), limit)
+        }
+        let center = mid(origin, horizontal) + axis
+        let nearest = (0...limit)
+            .compactMap { slot in frames[slot].map { (slot, abs(mid($0, horizontal) - center)) } }
+            .min { $0.1 < $1.1 }
+        return nearest?.0 ?? index
+    }
+
+    private func ascending(_ horizontal: Bool) -> Bool {
+        guard reach > 1, let first = frames[0], let second = frames[1] else {
+            return !(horizontal && layoutDirection == .rightToLeft)
+        }
+        return mid(second, horizontal) >= mid(first, horizontal)
+    }
+
+    private func low(_ frame: CGRect, _ horizontal: Bool) -> CGFloat { horizontal ? frame.minX : frame.minY }
+    private func high(_ frame: CGRect, _ horizontal: Bool) -> CGFloat { horizontal ? frame.maxX : frame.maxY }
+    private func mid(_ frame: CGRect, _ horizontal: Bool) -> CGFloat { horizontal ? frame.midX : frame.midY }
+
+    private func extent(_ index: Int, horizontal: Bool) -> CGFloat {
+        guard let origin = frames[index] else { return horizontal ? 62 : 68 }
+        let size = high(origin, horizontal) - low(origin, horizontal)
+        let neighbor = [index + 1, index - 1].first { $0 >= 0 && $0 < reach && frames[$0] != nil }
+        guard let neighbor, let other = frames[neighbor] else { return size + (horizontal ? 8 : 0) }
+        let gap = max(low(other, horizontal), low(origin, horizontal)) - min(high(other, horizontal), high(origin, horizontal))
+        return size + max(0, gap)
+    }
+
+    private func settled(_ origin: Int, at destination: Int, horizontal: Bool) -> CGFloat {
+        guard origin != destination else { return 0 }
+        let sign: CGFloat = ascending(horizontal) ? 1 : -1
+        guard let from = frames[origin], let to = frames[destination] else {
+            return sign * CGFloat(destination - origin) * extent(origin, horizontal: horizontal)
+        }
+        return (destination > origin) == ascending(horizontal)
+            ? high(to, horizontal) - high(from, horizontal)
+            : low(to, horizontal) - low(from, horizontal)
+    }
+
+    private func slide(_ index: Int, horizontal: Bool) -> CGSize {
+        guard let lift else { return .zero }
+        if index == lift.index { return lift.translation }
+        let span = extent(lift.index, horizontal: horizontal) * (ascending(horizontal) ? 1 : -1)
+        let origin = lift.index
+        let destination = lift.destination
+        let delta: CGFloat
+        if origin < destination, index > origin, index <= destination {
+            delta = -span
+        } else if destination < origin, index >= destination, index < origin {
+            delta = span
+        } else {
+            delta = 0
+        }
+        return horizontal ? CGSize(width: delta, height: 0) : CGSize(width: 0, height: delta)
+    }
+}
+
+private struct DockPress: ButtonStyle {
+    let lifted: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed && !lifted
+        configuration.label
+            .contentShape(Rectangle())
+            .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
+            .offset(y: pressed && !reduceMotion ? 1 : 0)
+            .opacity(pressed ? 0.75 : 1)
+            .animation(reduceMotion ? OceanSpring.fade : OceanSpring.press, value: pressed)
+    }
+}
+
+private struct DockMove {
+    let delta: Int
+    let label: String
+}
+
+private struct DockAppID: ViewModifier {
+    let identifier: String?
+
+    func body(content: Content) -> some View {
+        if let identifier {
+            content.accessibilityIdentifier(identifier)
+        } else {
+            content
+        }
     }
 }
 

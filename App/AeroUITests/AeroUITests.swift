@@ -635,6 +635,154 @@ final class AeroUITests: XCTestCase {
         return last
     }
 
+    func testDockReorderPersistsAcrossRelaunchAndVoiceOverCanMoveTiles() throws {
+        try withShip(chargesJSON: Self.harbor, arguments: ["-ryjm.aero.dock-moves"]) { app, ship in
+            connect(app, to: ship)
+            let groups = app.buttons["Groups"]
+            XCTAssertTrue(groups.waitForExistence(timeout: 15))
+            expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: groups)
+            waitForExpectations(timeout: 5)
+            assertDockOrder(["Groups", "Seer", "Talk", "Terminal"], in: app)
+            drag(groups, onto: app.buttons["Seer"])
+            assertDockOrder(["Seer", "Groups", "Talk", "Terminal"], in: app)
+            drag(app.buttons["Terminal"], by: CGVector(dx: -600, dy: -40))
+            assertDockOrder(["Terminal", "Seer", "Groups", "Talk"], in: app)
+            let moveTalk = element("dock-move-back-talk", in: app)
+            XCTAssertTrue(moveTalk.waitForExistence(timeout: 5), "VoiceOver move action was not available\n\(app.debugDescription)")
+            XCTAssertEqual(moveTalk.label, "Move left")
+            XCTAssertEqual(element("dock-move-forward-terminal", in: app).label, "Move right")
+            XCTAssertFalse(element("dock-move-back-terminal", in: app).exists)
+            XCTAssertFalse(element("dock-move-forward-talk", in: app).exists)
+            moveTalk.tap()
+            assertDockOrder(["Terminal", "Seer", "Talk", "Groups"], in: app)
+            app.terminate()
+            let again = XCUIApplication()
+            again.launchArguments = ["-ryjm.aero.dock-moves"]
+            again.launch()
+            XCTAssertTrue(again.buttons["Seer"].waitForExistence(timeout: 15))
+            assertDockOrder(["Terminal", "Seer", "Talk", "Groups"], in: again)
+            XCTAssertEqual(element("dock-move-forward-talk", in: again).label, "Move right")
+            element("dock-move-forward-talk", in: again).tap()
+            assertDockOrder(["Terminal", "Seer", "Groups", "Talk"], in: again)
+            if element("ship-switcher", in: again).isHittable {
+                openShipPanel(again)
+                element("home-disconnect", in: again).tap()
+                XCTAssertTrue(element("ship-url", in: again).waitForExistence(timeout: 10))
+            }
+            again.terminate()
+        }
+    }
+
+    func testDockMovesStayOnTheDockWhileTheAppListReordersEveryApp() throws {
+        try withShip(chargesJSON: Self.marina, arguments: ["-ryjm.aero.dock-moves"]) { app, ship in
+            connect(app, to: ship)
+            let groups = app.buttons["Groups"]
+            XCTAssertTrue(groups.waitForExistence(timeout: 15))
+            expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: groups)
+            waitForExpectations(timeout: 5)
+            assertDockOrder(["Groups", "Landscape", "Pals", "Seer"], in: app)
+            XCTAssertTrue(element("dock-move-back-seer", in: app).exists)
+            XCTAssertFalse(element("dock-move-forward-seer", in: app).exists, "The last dock tile must not trade places with an app that is off the dock")
+            XCTAssertFalse(element("dock-move-back-talk", in: app).exists)
+            drag(groups, by: CGVector(dx: 600, dy: 0))
+            assertDockOrder(["Landscape", "Pals", "Seer", "Groups"], in: app)
+            element("dock-toggle", in: app).tap()
+            let talk = app.buttons["Talk"]
+            XCTAssertTrue(talk.waitForExistence(timeout: 5))
+            reveal(talk, in: app)
+            assertListOrder(["Landscape", "Pals", "Seer", "Groups", "Talk"], in: app)
+            XCTAssertEqual(element("dock-move-forward-groups", in: app).label, "Move down")
+            XCTAssertEqual(element("dock-move-back-talk", in: app).label, "Move up")
+            drag(talk, onto: app.buttons["Pals"])
+            assertListOrder(["Landscape", "Talk", "Pals", "Seer", "Groups"], in: app)
+            element("dock-move-back-talk", in: app).tap()
+            assertListOrder(["Talk", "Landscape", "Pals", "Seer", "Groups"], in: app)
+            app.swipeDown()
+            let close = element("dock-toggle", in: app)
+            XCTAssertTrue(close.waitForExistence(timeout: 5))
+            close.tap()
+            assertDockOrder(["Talk", "Landscape", "Pals", "Seer"], in: app)
+        }
+    }
+
+    func testDockDragFollowsTheFingerRightToLeft() throws {
+        try withShip(chargesJSON: Self.harbor, arguments: ["-AppleTextDirection", "YES", "-NSForceRightToLeftWritingDirection", "YES"]) { app, ship in
+            connect(app, to: ship)
+            let groups = app.buttons["Groups"]
+            XCTAssertTrue(groups.waitForExistence(timeout: 15))
+            expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: groups)
+            waitForExpectations(timeout: 5)
+            assertDockOrder(["Groups", "Seer", "Talk", "Terminal"], in: app, rightToLeft: true)
+            drag(groups, onto: app.buttons["Talk"])
+            assertDockOrder(["Seer", "Talk", "Groups", "Terminal"], in: app, rightToLeft: true)
+        }
+    }
+
+    private func drag(_ tile: XCUIElement, onto target: XCUIElement) {
+        let start = tile.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.9, thenDragTo: end, withVelocity: 240, thenHoldForDuration: 0.3)
+    }
+
+    private func drag(_ tile: XCUIElement, by offset: CGVector) {
+        let start = tile.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.9, thenDragTo: start.withOffset(offset), withVelocity: 400, thenHoldForDuration: 0.3)
+    }
+
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        var tries = 0
+        while !element.isHittable, tries < 3 {
+            app.swipeUp(velocity: .slow)
+            tries += 1
+        }
+        XCTAssertTrue(element.isHittable, "\(element) stayed off screen")
+    }
+
+    private func assertDockOrder(
+        _ titles: [String],
+        in app: XCUIApplication,
+        rightToLeft: Bool = false,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        assertOrder(titles, in: app, file: file, line: line) { first, second in
+            rightToLeft ? first.frame.maxX > second.frame.maxX + 1 : first.frame.minX + 1 < second.frame.minX
+        }
+    }
+
+    private func assertListOrder(
+        _ titles: [String],
+        in app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        assertOrder(titles, in: app, file: file, line: line) { first, second in
+            first.frame.minY + 1 < second.frame.minY
+        }
+    }
+
+    private func assertOrder(
+        _ titles: [String],
+        in app: XCUIApplication,
+        file: StaticString,
+        line: UInt,
+        precedes: (XCUIElement, XCUIElement) -> Bool
+    ) {
+        let deadline = Date().addingTimeInterval(8)
+        var matched = false
+        while Date() < deadline {
+            let buttons = titles.map { app.buttons[$0] }
+            let bounds = app.frame
+            let ready = buttons.allSatisfy { $0.exists && !$0.frame.isEmpty && bounds.contains($0.frame) }
+            if ready, zip(buttons, buttons.dropFirst()).allSatisfy(precedes) {
+                matched = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        XCTAssertTrue(matched, "Order \(titles) was \(titles.map { "\($0) \(app.buttons[$0].frame)" })", file: file, line: line)
+    }
+
     func testSignOutBoardsTheOtherSavedShip() throws {
         try withTwoShips { app, zod, nec in
             connect(app, to: zod)
@@ -678,6 +826,14 @@ final class AeroUITests: XCTestCase {
     private static let harbor = #"{"initial":{"#
         + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
         + #""groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}},"#
+        + #""talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}},"#
+        + #""terminal":{"title":"Terminal","color":"0x1a.1a.1a","href":{"site":"/apps/terminal"},"chad":{"site":null}}}}"#
+
+    private static let marina = #"{"initial":{"#
+        + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
+        + #""groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}},"#
+        + #""landscape":{"title":"Landscape","color":"0xd6.e4.d1","href":{"site":"/apps/landscape"},"chad":{"site":null}},"#
+        + #""pals":{"title":"Pals","color":"0xf2.c1.4e","href":{"site":"/apps/pals"},"chad":{"site":null}},"#
         + #""talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}},"#
         + #""terminal":{"title":"Terminal","color":"0x1a.1a.1a","href":{"site":"/apps/terminal"},"chad":{"site":null}}}}"#
 

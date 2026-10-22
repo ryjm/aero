@@ -158,6 +158,12 @@ final class ShipShell {
         await restore()
     }
 
+    func reorderDock(_ desks: [String], on key: ShipKey) {
+        guard fleet.ship(key) != nil else { return }
+        fleet.setDockOrder(desks, for: key)
+        fleetStore.save(fleet)
+    }
+
     func forget(_ key: ShipKey) async {
         if fleet.active == key { await disconnect(); return }
         guard !disconnecting, fleet.ship(key) != nil else { return }

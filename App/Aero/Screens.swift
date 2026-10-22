@@ -206,6 +206,7 @@ enum OceanScrim {
 struct OceanPage<Header: View, Content: View>: View {
     @ViewBuilder let header: Header
     @ViewBuilder let content: Content
+    @State private var scrollLocked = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -222,6 +223,8 @@ struct OceanPage<Header: View, Content: View>: View {
                 .frame(minHeight: proxy.size.height, alignment: .top)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .scrollDisabled(scrollLocked)
+            .onPreferenceChange(DockScrollLock.self) { scrollLocked = $0 }
         }
         .background {
             ZStack(alignment: .top) {
@@ -414,7 +417,9 @@ struct ChargeListView: View {
                 }
             }
         } content: {
-            DockAppList(stage: visibleStage, open: launch)
+            DockAppList(stage: visibleStage, open: launch) { desks in
+                shell.reorderDock(desks, on: visibleStage.entry.id)
+            }
                 .mask {
                     Rectangle().padding(-2 * OceanScrim.spread).opacity(expanded ? 0 : 1).accessibilityHidden(true)
                 }
@@ -498,7 +503,11 @@ struct ChargeListView: View {
 
     private func actions(for opened: Opened) -> IslandActions {
         let charges: [Charge]
-        if case let .loaded(loaded) = list { charges = loaded } else { charges = [] }
+        if case let .loaded(loaded) = list {
+            charges = DockOrder.displayed(saved: shell.fleet.activeShip?.dockOrder ?? [], current: loaded, id: { $0.desk.value })
+        } else {
+            charges = []
+        }
         let apps: () -> Void = { Task { await shell.closeOpened() } }
         switch opened {
         case let .native(_, context):
