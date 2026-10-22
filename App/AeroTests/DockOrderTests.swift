@@ -89,3 +89,30 @@ import Testing
     #expect(loaded.ship(ShipKey(first))?.dockOrder == ["groups", "talk"])
     #expect(loaded.ship(ShipKey(second))?.dockOrder == ["pals", "terminal"])
 }
+
+@Test func movesStayInsideTheTilesTheyCanReach() {
+    #expect(DockOrder.steps(from: 0, within: 4) == [1])
+    #expect(DockOrder.steps(from: 2, within: 4) == [-1, 1])
+    #expect(DockOrder.steps(from: 3, within: 4) == [-1])
+    #expect(DockOrder.steps(from: 4, within: 4) == [])
+    #expect(DockOrder.steps(from: 0, within: 1) == [])
+    #expect(DockOrder.steps(from: -1, within: 4) == [])
+}
+
+@Test func moveLabelsFollowTheLayout() {
+    #expect(DockOrder.moveLabel(delta: -1, horizontal: true, rightToLeft: false) == "Move left")
+    #expect(DockOrder.moveLabel(delta: 1, horizontal: true, rightToLeft: false) == "Move right")
+    #expect(DockOrder.moveLabel(delta: -1, horizontal: true, rightToLeft: true) == "Move right")
+    #expect(DockOrder.moveLabel(delta: 1, horizontal: true, rightToLeft: true) == "Move left")
+    #expect(DockOrder.moveLabel(delta: -1, horizontal: false, rightToLeft: true) == "Move up")
+    #expect(DockOrder.moveLabel(delta: 1, horizontal: false, rightToLeft: false) == "Move down")
+}
+
+@Test func aLiftedTileStretchesOffTheDockWithoutLeavingIt() {
+    #expect(DockOrder.tethered(0, limit: 30) == 0)
+    #expect(DockOrder.tethered(30, limit: 30) == 15)
+    #expect(DockOrder.tethered(-30, limit: 30) == -15)
+    #expect(DockOrder.tethered(10_000, limit: 30) < 30)
+    #expect(DockOrder.tethered(10_000, limit: 30) > 29)
+    #expect(DockOrder.tethered(12, limit: 0) == 0)
+}

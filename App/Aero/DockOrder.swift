@@ -1,3 +1,5 @@
+import CoreGraphics
+
 enum DockOrder {
     static func displayed<Item>(saved: [String], current: [Item], id: (Item) -> String) -> [Item] {
         var indexByID: [String: Int] = [:]
@@ -23,5 +25,21 @@ enum DockOrder {
         let item = items.remove(at: from)
         items.insert(item, at: to)
         return items
+    }
+
+    static func steps(from index: Int, within reach: Int) -> [Int] {
+        guard index >= 0, index < reach else { return [] }
+        return [-1, 1].filter { (0..<reach).contains(index + $0) }
+    }
+
+    static func tethered(_ offset: CGFloat, limit: CGFloat) -> CGFloat {
+        guard limit > 0 else { return 0 }
+        let pull = abs(offset)
+        return (offset < 0 ? -1 : 1) * limit * pull / (pull + limit)
+    }
+
+    static func moveLabel(delta: Int, horizontal: Bool, rightToLeft: Bool) -> String {
+        guard horizontal else { return delta < 0 ? "Move up" : "Move down" }
+        return (delta < 0) != rightToLeft ? "Move left" : "Move right"
     }
 }
