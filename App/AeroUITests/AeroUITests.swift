@@ -644,7 +644,9 @@ final class AeroUITests: XCTestCase {
             expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: groups)
             waitForExpectations(timeout: 5)
             assertDockOrder(["Groups", "Seer", "Talk", "Terminal"], in: app)
-            groups.press(forDuration: 0.9, thenDragTo: seer)
+            let start = groups.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let past = seer.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+            start.press(forDuration: 0.9, thenDragTo: past)
             assertDockOrder(["Seer", "Groups", "Talk", "Terminal"], in: app)
             let moveTalk = element("dock-move-back-talk", in: app)
             XCTAssertTrue(moveTalk.waitForExistence(timeout: 5), "VoiceOver move action was not available\n\(app.debugDescription)")
@@ -682,15 +684,24 @@ final class AeroUITests: XCTestCase {
     ) {
         let deadline = Date().addingTimeInterval(8)
         var matched = false
+        var stable = 0
+        var last = ""
         while Date() < deadline {
             let buttons = titles.map { app.buttons[$0] }
             let ready = buttons.allSatisfy { $0.exists && $0.isHittable }
             let ordered = zip(buttons, buttons.dropFirst()).allSatisfy { $0.0.frame.minX + 1 < $0.1.frame.minX }
-            if ready, ordered {
-                matched = true
-                break
+            let signature = buttons.map { "\(Int($0.frame.minX))" }.joined(separator: ",")
+            if ready, ordered, signature == last {
+                stable += 1
+                if stable >= 3 {
+                    matched = true
+                    break
+                }
+            } else {
+                stable = ready && ordered ? 1 : 0
             }
-            Thread.sleep(forTimeInterval: 0.15)
+            last = signature
+            Thread.sleep(forTimeInterval: 0.2)
         }
         XCTAssertTrue(matched, "Dock order \(titles) was \(titles.map { "\($0) \(app.buttons[$0].frame.minX)" })", file: file, line: line)
     }
