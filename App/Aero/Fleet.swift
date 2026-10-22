@@ -24,6 +24,43 @@ struct SavedShip: Identifiable, Codable, Equatable, Sendable {
     var lastSeen: Date?
     var glance: ShipGlance?
     var credential: CredentialState
+    var dockOrder: [String]
+
+    init(id: ShipKey, address: ShipAddress, name: String? = nil, lastSeen: Date? = nil, glance: ShipGlance? = nil, credential: CredentialState, dockOrder: [String] = []) {
+        self.id = id
+        self.address = address
+        self.name = name
+        self.lastSeen = lastSeen
+        self.glance = glance
+        self.credential = credential
+        self.dockOrder = dockOrder
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(ShipKey.self, forKey: .id)
+        address = try container.decode(ShipAddress.self, forKey: .address)
+        name = try container.decodeIfPresent(String.self, forKey: .name)
+        lastSeen = try container.decodeIfPresent(Date.self, forKey: .lastSeen)
+        glance = try container.decodeIfPresent(ShipGlance.self, forKey: .glance)
+        credential = try container.decode(CredentialState.self, forKey: .credential)
+        dockOrder = try container.decodeIfPresent([String].self, forKey: .dockOrder) ?? []
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(address, forKey: .address)
+        try container.encodeIfPresent(name, forKey: .name)
+        try container.encodeIfPresent(lastSeen, forKey: .lastSeen)
+        try container.encodeIfPresent(glance, forKey: .glance)
+        try container.encode(credential, forKey: .credential)
+        try container.encode(dockOrder, forKey: .dockOrder)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, address, name, lastSeen, glance, credential, dockOrder
+    }
 }
 
 struct Fleet: Codable, Equatable, Sendable {
@@ -58,6 +95,11 @@ struct Fleet: Codable, Equatable, Sendable {
     mutating func markNeedsCode(_ key: ShipKey) {
         guard let index = ships.firstIndex(where: { $0.id == key }) else { return }
         ships[index].credential = .needsCode
+    }
+
+    mutating func setDockOrder(_ desks: [String], for key: ShipKey) {
+        guard let index = ships.firstIndex(where: { $0.id == key }) else { return }
+        ships[index].dockOrder = desks
     }
 }
 

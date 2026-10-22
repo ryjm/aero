@@ -635,6 +635,66 @@ final class AeroUITests: XCTestCase {
         return last
     }
 
+    func testDockReorderPersistsAcrossRelaunchAndVoiceOverCanMoveTiles() throws {
+        try withShip(chargesJSON: Self.harbor, arguments: ["-ryjm.aero.dock-moves"]) { app, ship in
+            connect(app, to: ship)
+            let groups = app.buttons["Groups"]
+            let seer = app.buttons["Seer"]
+            XCTAssertTrue(groups.waitForExistence(timeout: 15))
+            expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: groups)
+            waitForExpectations(timeout: 5)
+            assertDockOrder(["Groups", "Seer", "Talk", "Terminal"], in: app)
+            groups.press(forDuration: 0.9, thenDragTo: seer)
+            assertDockOrder(["Seer", "Groups", "Talk", "Terminal"], in: app)
+            let moveTalk = element("dock-move-back-talk", in: app)
+            XCTAssertTrue(moveTalk.waitForExistence(timeout: 5), "VoiceOver move action was not available\n\(app.debugDescription)")
+            XCTAssertEqual(moveTalk.label, "Move left/up")
+            XCTAssertTrue(element("dock-move-forward-seer", in: app).exists)
+            XCTAssertFalse(element("dock-move-back-seer", in: app).exists)
+            XCTAssertTrue(element("dock-move-back-terminal", in: app).exists)
+            XCTAssertFalse(element("dock-move-forward-terminal", in: app).exists)
+            XCTAssertTrue(element("dock-move-forward-groups", in: app).exists)
+            moveTalk.tap()
+            assertDockOrder(["Seer", "Talk", "Groups", "Terminal"], in: app)
+            app.terminate()
+            let again = XCUIApplication()
+            again.launchArguments = ["-ryjm.aero.dock-moves"]
+            again.launch()
+            XCTAssertTrue(again.buttons["Seer"].waitForExistence(timeout: 15))
+            assertDockOrder(["Seer", "Talk", "Groups", "Terminal"], in: again)
+            XCTAssertEqual(element("dock-move-forward-talk", in: again).label, "Move right/down")
+            element("dock-move-forward-talk", in: again).tap()
+            assertDockOrder(["Seer", "Groups", "Talk", "Terminal"], in: again)
+            if element("ship-switcher", in: again).isHittable {
+                openShipPanel(again)
+                element("home-disconnect", in: again).tap()
+                XCTAssertTrue(element("ship-url", in: again).waitForExistence(timeout: 10))
+            }
+            again.terminate()
+        }
+    }
+
+    private func assertDockOrder(
+        _ titles: [String],
+        in app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let deadline = Date().addingTimeInterval(8)
+        var matched = false
+        while Date() < deadline {
+            let buttons = titles.map { app.buttons[$0] }
+            let ready = buttons.allSatisfy { $0.exists && $0.isHittable }
+            let ordered = zip(buttons, buttons.dropFirst()).allSatisfy { $0.0.frame.minX + 1 < $0.1.frame.minX }
+            if ready, ordered {
+                matched = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        XCTAssertTrue(matched, "Dock order \(titles) was \(titles.map { "\($0) \(app.buttons[$0].frame.minX)" })", file: file, line: line)
+    }
+
     func testSignOutBoardsTheOtherSavedShip() throws {
         try withTwoShips { app, zod, nec in
             connect(app, to: zod)
