@@ -216,6 +216,7 @@ struct DockAppList: View {
                                 .frame(minWidth: 44, minHeight: 44)
                         }
                         .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
+                        .zIndex(lift?.index == index ? 2 : 0)
                     }
                     Rectangle()
                         .fill(Color(.separator))
@@ -277,6 +278,7 @@ struct DockAppList: View {
                     panelRow(index: index, date: date)
                 }
                 .transition(.opacity)
+                .zIndex(lift?.index == index ? 2 : 0)
             }
             moveControls
         }
@@ -293,12 +295,18 @@ struct DockAppList: View {
         } label: {
             label()
         }
-        .buttonStyle(TactilePress())
+        .buttonStyle(DockPress(lifted: lifted))
         .disabled(charge == nil)
-        .scaleEffect(raised ? 1.08 : 1)
+        .background {
+            if lifted && !horizontal {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color.shore)
+                    .accessibilityHidden(true)
+            }
+        }
+        .scaleEffect(raised ? (horizontal ? 1.12 : 1.03) : 1)
         .shadow(color: raised ? .black.opacity(0.34) : .clear, radius: raised ? 16 : 0, y: raised ? 8 : 0)
         .offset(slide(index, horizontal: horizontal))
-        .zIndex(lifted ? 2 : 0)
         .animation(reduceMotion ? nil : DockMotion.spring, value: raised)
         .animation(lifted ? nil : motion, value: lift?.destination)
         .simultaneousGesture(reorderGesture(index: index, horizontal: horizontal))
@@ -507,6 +515,21 @@ struct DockAppList: View {
             delta = 0
         }
         return horizontal ? CGSize(width: delta, height: 0) : CGSize(width: 0, height: delta)
+    }
+}
+
+private struct DockPress: ButtonStyle {
+    let lifted: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed && !lifted
+        configuration.label
+            .contentShape(Rectangle())
+            .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
+            .offset(y: pressed && !reduceMotion ? 1 : 0)
+            .opacity(pressed ? 0.75 : 1)
+            .animation(reduceMotion ? OceanSpring.fade : OceanSpring.press, value: pressed)
     }
 }
 
