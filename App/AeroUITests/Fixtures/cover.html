@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+  html, body { margin: 0; height: 100%; background: #08343a; }
+  button.mark {
+    position: fixed;
+    left: 12px;
+    height: 44px;
+    margin: 0;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 0;
+    background: #f4d35e;
+    color: #111;
+    font: 17px -apple-system, sans-serif;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  #cover-top { top: env(safe-area-inset-top, 0px); }
+  #cover-bottom { bottom: env(safe-area-inset-bottom, 0px); }
+  .probe { position: absolute; visibility: hidden; }
+</style>
+</head>
+<body>
+  <div id="cover-top-probe" class="probe"></div>
+  <div id="cover-bottom-probe" class="probe"></div>
+  <button id="cover-top" class="mark" type="button">Cover top</button>
+  <button id="cover-bottom" class="mark" type="button">Cover bottom</button>
+  <script>
+    (function () {
+      var topProbe = document.getElementById("cover-top-probe");
+      var bottomProbe = document.getElementById("cover-bottom-probe");
+      var last = "";
+      function read(probe, edge) {
+        probe.style.setProperty(edge, "env(safe-area-inset-" + (edge == "padding-top" ? "top" : "bottom") + ")");
+        return getComputedStyle(probe).getPropertyValue(edge).trim() || "0px";
+      }
+      function publish() {
+        var top = read(topProbe, "padding-top");
+        var bottom = read(bottomProbe, "padding-bottom");
+        var next = top + "|" + bottom;
+        if (next === last) return;
+        last = next;
+        document.getElementById("cover-top").textContent = "Cover top " + top;
+        document.getElementById("cover-bottom").textContent = "Cover bottom " + bottom;
+      }
+      publish();
+      setInterval(publish, 200);
+    })();
+  </script>
+</body>
+</html>
