@@ -344,8 +344,21 @@ final class AeroUITests: XCTestCase {
             XCTAssertEqual(back.label, "Apps")
             XCTAssertLessThanOrEqual(island.frame.height, 60)
             let web = element("ship-web", in: app)
-            XCTAssertGreaterThanOrEqual(web.frame.minY, island.frame.maxY - 0.5, "Web content starts under the island")
-            XCTAssertGreaterThanOrEqual(heading.frame.minY, island.frame.maxY - 0.5, "The page header sits under the island")
+            let placed = Date().addingTimeInterval(5)
+            var headerClear = false
+            while Date() < placed {
+                if web.frame.minY < island.frame.minY,
+                   web.frame.maxY >= app.frame.maxY - 1,
+                   heading.frame.minY >= island.frame.maxY - 0.5 {
+                    headerClear = true
+                    break
+                }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            XCTAssertTrue(headerClear, "web \(web.frame) heading \(heading.frame) island \(island.frame)")
+            XCTAssertLessThan(web.frame.minY, island.frame.minY, "The page background extends above the island")
+            XCTAssertGreaterThanOrEqual(web.frame.maxY, app.frame.maxY - 1, "The page background reaches the bottom edge")
+            XCTAssertGreaterThanOrEqual(heading.frame.minY, island.frame.maxY - 0.5, "The page header sits below the island")
             XCTAssertGreaterThanOrEqual(island.frame.minY, 20, "The island sits below the status bar")
             openIsland(app)
             XCTAssertTrue(app.buttons["Reload"].isHittable)
@@ -372,6 +385,58 @@ final class AeroUITests: XCTestCase {
             element("chrome-island-dismiss", in: app).tap()
             XCTAssertFalse(app.buttons["Open on web"].waitForExistence(timeout: 1))
             returnToApps(app)
+        }
+    }
+
+    func testWebPagesKeepEdgeMarkersClearOfTheIslandAndHomeIndicator() throws {
+        try withShip(chargesJSON: Self.viewportPages) { app, ship in
+            let address = element("ship-url", in: app)
+            XCTAssertTrue(address.waitForExistence(timeout: 10))
+            address.tap()
+            address.typeText(ship.url.absoluteString)
+            let code = element("access-code", in: app)
+            code.tap()
+            code.typeText(ship.code)
+            app.buttons["Connect"].tap()
+            XCTAssertTrue(app.buttons["Cover"].waitForExistence(timeout: 15))
+            app.buttons["Cover"].tap()
+            assertViewportEdges(app, top: "Cover top", bottom: "Cover bottom", insetsFollowTheObstruction: true)
+            returnToApps(app)
+            app.buttons["Plain"].tap()
+            assertViewportEdges(app, top: "Plain top", bottom: "Plain bottom", insetsFollowTheObstruction: false)
+            returnToApps(app)
+        }
+    }
+
+    func testTheKeyboardKeepsABottomComposerInView() throws {
+        try withShip(chargesJSON: Self.viewportPages) { app, ship in
+            let address = element("ship-url", in: app)
+            XCTAssertTrue(address.waitForExistence(timeout: 10))
+            address.tap()
+            address.typeText(ship.url.absoluteString)
+            let code = element("access-code", in: app)
+            code.tap()
+            code.typeText(ship.code)
+            app.buttons["Connect"].tap()
+            XCTAssertTrue(app.buttons["Form"].waitForExistence(timeout: 15))
+            app.buttons["Form"].tap()
+            let composer = app.webViews.textFields["Message"]
+            XCTAssertTrue(composer.waitForExistence(timeout: 10))
+            let island = element("chrome-island", in: app)
+            XCTAssertTrue(island.waitForExistence(timeout: 10))
+            let clearance = island.frame.minY > 40 ? CGFloat(20) : 0
+            XCTAssertLessThanOrEqual(composer.frame.maxY, app.frame.maxY - clearance, "The composer clears the home indicator")
+            composer.tap()
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline, composer.frame.maxY > keyboard.frame.minY + 1 {
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            XCTAssertLessThanOrEqual(composer.frame.maxY, keyboard.frame.minY + 1, "composer \(composer.frame) keyboard \(keyboard.frame)")
+            XCTAssertGreaterThanOrEqual(composer.frame.minY, island.frame.maxY, "composer \(composer.frame) island \(island.frame)")
+            composer.typeText("ahoy")
+            XCTAssertEqual(composer.value as? String, "ahoy")
         }
     }
 
@@ -605,6 +670,11 @@ final class AeroUITests: XCTestCase {
         try body(app, zod, nec)
     }
 
+    private static let viewportPages = #"{"initial":{"#
+        + #""cover":{"title":"Cover","color":"0x08.34.3a","href":{"site":"/apps/cover"},"chad":{"site":null}},"#
+        + #""plain":{"title":"Plain","color":"0xf4.f1.ea","href":{"site":"/apps/plain"},"chad":{"site":null}},"#
+        + #""form":{"title":"Form","color":"0xff.ff.ff","href":{"site":"/apps/form"},"chad":{"site":null}}}}"#
+
     private static let harbor = #"{"initial":{"#
         + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
         + #""groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}},"#
@@ -711,6 +781,86 @@ final class AeroUITests: XCTestCase {
         XCTAssertTrue(pill.waitForExistence(timeout: 5))
         pill.tap()
         XCTAssertTrue(element("ship-switcher-dismiss", in: app).waitForExistence(timeout: 5))
+    }
+
+    private func assertViewportEdges(
+        _ app: XCUIApplication,
+        top topPrefix: String,
+        bottom bottomPrefix: String,
+        insetsFollowTheObstruction: Bool,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let island = element("chrome-island", in: app)
+        XCTAssertTrue(island.waitForExistence(timeout: 10), file: file, line: line)
+        let web = element("ship-web", in: app)
+        XCTAssertTrue(web.waitForExistence(timeout: 10), file: file, line: line)
+        let top = waitForWebMarker(topPrefix, in: app, file: file, line: line)
+        let bottom = waitForWebMarker(bottomPrefix, in: app, file: file, line: line)
+        let clearance = island.frame.minY > 40 ? CGFloat(20) : 0
+        let deadline = Date().addingTimeInterval(10)
+        var settled = false
+        while Date() < deadline {
+            if viewportSettled(app, web: web, island: island, top: top, bottom: bottom, clearance: clearance, insetsFollowTheObstruction: insetsFollowTheObstruction) {
+                settled = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTAssertTrue(settled, "\(top.label) \(top.frame) / \(bottom.label) \(bottom.frame) island \(island.frame) web \(web.frame)", file: file, line: line)
+        XCTAssertTrue(top.isHittable, file: file, line: line)
+        XCTAssertTrue(bottom.isHittable, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(top.frame.minX, -0.5, file: file, line: line)
+        XCTAssertLessThanOrEqual(top.frame.maxX, app.frame.maxX + 0.5, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(bottom.frame.minX, -0.5, file: file, line: line)
+        XCTAssertLessThanOrEqual(bottom.frame.maxX, app.frame.maxX + 0.5, file: file, line: line)
+    }
+
+    private func viewportSettled(
+        _ app: XCUIApplication,
+        web: XCUIElement,
+        island: XCUIElement,
+        top: XCUIElement,
+        bottom: XCUIElement,
+        clearance: CGFloat,
+        insetsFollowTheObstruction: Bool
+    ) -> Bool {
+        guard web.frame.minY < island.frame.minY, web.frame.maxY >= app.frame.maxY - 1 else { return false }
+        guard top.isHittable, bottom.isHittable else { return false }
+        guard top.frame.minY >= island.frame.maxY - 0.5, top.frame.minY <= island.frame.maxY + 36 else { return false }
+        guard bottom.frame.maxY <= app.frame.maxY - clearance, bottom.frame.minY >= island.frame.maxY else { return false }
+        guard let reportedTop = Self.points(in: top.label), let reportedBottom = Self.points(in: bottom.label) else { return false }
+        if insetsFollowTheObstruction {
+            let expectedTop = island.frame.maxY - web.frame.minY
+            return abs(reportedTop - expectedTop) <= 16 && reportedBottom >= clearance
+        }
+        return reportedTop == 0 && reportedBottom == 0
+    }
+
+    private func waitForWebMarker(
+        _ prefix: String,
+        in app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> XCUIElement {
+        let deadline = Date().addingTimeInterval(10)
+        let query = NSPredicate(format: "label BEGINSWITH %@", prefix)
+        while Date() < deadline {
+            for kind in [app.webViews.buttons, app.webViews.staticTexts] {
+                let marker = kind.matching(query).firstMatch
+                if marker.exists, marker.label.contains("px") { return marker }
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        let marker = app.webViews.descendants(matching: .any).matching(query).firstMatch
+        XCTAssertTrue(marker.exists, "No web marker beginning with \(prefix)", file: file, line: line)
+        return marker
+    }
+
+    private static func points(in label: String) -> CGFloat? {
+        guard let token = label.split(separator: " ").last else { return nil }
+        let number = token.hasSuffix("px") ? token.dropLast(2) : token[...]
+        return Double(number).map { CGFloat($0) }
     }
 
     private func openIsland(_ app: XCUIApplication) {

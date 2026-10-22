@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; background: #f4f1ea; }
+  button.mark {
+    height: 44px;
+    margin: 0;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 0;
+    background: #0d4f5c;
+    color: #fff;
+    font: 17px -apple-system, sans-serif;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  #plain-top { margin-left: 12px; }
+  #plain-bottom { position: fixed; left: 12px; bottom: 0; }
+  .probe { position: absolute; visibility: hidden; }
+</style>
+</head>
+<body>
+  <div id="plain-top-probe" class="probe"></div>
+  <div id="plain-bottom-probe" class="probe"></div>
+  <button id="plain-top" class="mark" type="button">Plain top</button>
+  <button id="plain-bottom" class="mark" type="button">Plain bottom</button>
+  <script>
+    (function () {
+      var topProbe = document.getElementById("plain-top-probe");
+      var bottomProbe = document.getElementById("plain-bottom-probe");
+      var last = "";
+      function read(probe, edge) {
+        probe.style.setProperty(edge, "env(safe-area-inset-" + (edge == "padding-top" ? "top" : "bottom") + ")");
+        return getComputedStyle(probe).getPropertyValue(edge).trim() || "0px";
+      }
+      function publish() {
+        var top = read(topProbe, "padding-top");
+        var bottom = read(bottomProbe, "padding-bottom");
+        var next = top + "|" + bottom;
+        if (next === last) return;
+        last = next;
+        document.getElementById("plain-top").textContent = "Plain top " + top;
+        document.getElementById("plain-bottom").textContent = "Plain bottom " + bottom;
+      }
+      publish();
+      setInterval(publish, 200);
+    })();
+  </script>
+</body>
+</html>

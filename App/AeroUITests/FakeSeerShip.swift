@@ -229,6 +229,12 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.talkPage)
         case "/apps/seer", "/apps/seer/":
             respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Fake Seer web</h1></body></html>")
+        case "/apps/cover", "/apps/cover/":
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.page("cover"))
+        case "/apps/plain", "/apps/plain/":
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.page("plain"))
+        case "/apps/form", "/apps/form/":
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.page("form"))
         default:
             respond(fd, status: 404)
         }
@@ -384,6 +390,16 @@ final class FakeSeerShip: @unchecked Sendable {
             }
             return true
         }
+    }
+
+    private static func page(_ name: String) -> String {
+        let bundle = Bundle(for: FakeSeerShip.self)
+        let url = bundle.url(forResource: name, withExtension: "html", subdirectory: "Fixtures")
+            ?? bundle.url(forResource: name, withExtension: "html")
+        guard let url, let html = try? String(contentsOf: url, encoding: .utf8), html.contains("viewport") else {
+            return "<!doctype html><html><body><p>Missing \(name) fixture</p></body></html>"
+        }
+        return html
     }
 
     static let talkPage: String = {

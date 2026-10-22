@@ -263,7 +263,9 @@ struct IslandChrome: ViewModifier {
                 }
                 .frame(maxWidth: .infinity)
                 .background(alignment: .top) {
-                    (actions.kind == .web ? chrome.pageBackground ?? .clear : .clear).ignoresSafeArea(edges: .top)
+                    if actions.kind == .web, let page = chrome.pageBackground {
+                        StatusBacking(color: page)
+                    }
                 }
             }
             .overlay(alignment: .top) {
@@ -328,5 +330,25 @@ private struct EdgeSwipeBack: UIViewControllerRepresentable {
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             (navigationController?.viewControllers.count ?? 0) > 1
         }
+    }
+}
+
+private struct StatusBacking: View {
+    let color: Color
+
+    var body: some View {
+        GeometryReader { bar in
+            GeometryReader { full in
+                VStack(spacing: 0) {
+                    color.frame(height: max(0, full.size.height - bar.size.height))
+                    LinearGradient(colors: [color, color.opacity(0)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 8)
+                    Spacer(minLength: 0)
+                }
+            }
+            .ignoresSafeArea(edges: .top)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
