@@ -318,6 +318,8 @@ final class AeroUITests: XCTestCase {
             all.tap()
             let close = app.buttons["Close apps"]
             XCTAssertTrue(close.waitForExistence(timeout: 5))
+            XCTAssertTrue(element("dock-section-dock", in: app).exists)
+            XCTAssertFalse(element("dock-section-more", in: app).exists)
             for (upper, lower) in zip(titles, titles.dropFirst()) {
                 XCTAssertLessThan(app.buttons[upper].frame.minY, app.buttons[lower].frame.minY)
             }
@@ -636,34 +638,34 @@ final class AeroUITests: XCTestCase {
     }
 
     func testDockReorderPersistsAcrossRelaunchAndVoiceOverCanMoveTiles() throws {
-        try withShip(chargesJSON: Self.harbor, arguments: ["-ryjm.aero.dock-moves"]) { app, ship in
+        try withShip(chargesJSON: Self.marina, arguments: ["-ryjm.aero.dock-moves"]) { app, ship in
             connect(app, to: ship)
             let groups = app.buttons["Groups"]
             XCTAssertTrue(groups.waitForExistence(timeout: 15))
             expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: groups)
             waitForExpectations(timeout: 5)
-            assertDockOrder(["Groups", "Seer", "Talk", "Terminal"], in: app)
-            drag(groups, onto: app.buttons["Seer"])
-            assertDockOrder(["Seer", "Groups", "Talk", "Terminal"], in: app)
-            drag(app.buttons["Terminal"], by: CGVector(dx: -600, dy: -40))
-            assertDockOrder(["Terminal", "Seer", "Groups", "Talk"], in: app)
-            let moveTalk = element("dock-move-back-talk", in: app)
-            XCTAssertTrue(moveTalk.waitForExistence(timeout: 5), "VoiceOver move action was not available\n\(app.debugDescription)")
-            XCTAssertEqual(moveTalk.label, "Move left")
-            XCTAssertEqual(element("dock-move-forward-terminal", in: app).label, "Move right")
-            XCTAssertFalse(element("dock-move-back-terminal", in: app).exists)
-            XCTAssertFalse(element("dock-move-forward-talk", in: app).exists)
-            moveTalk.tap()
-            assertDockOrder(["Terminal", "Seer", "Talk", "Groups"], in: app)
+            assertDockOrder(["Groups", "Landscape", "Pals", "Seer", "Talk"], in: app)
+            drag(groups, onto: app.buttons["Landscape"])
+            assertDockOrder(["Landscape", "Groups", "Pals", "Seer", "Talk"], in: app)
+            drag(app.buttons["Talk"], by: CGVector(dx: -600, dy: -40))
+            assertDockOrder(["Talk", "Landscape", "Groups", "Pals", "Seer"], in: app)
+            let moveSeer = element("dock-move-back-seer", in: app)
+            XCTAssertTrue(moveSeer.waitForExistence(timeout: 5), "VoiceOver move action was not available\n\(app.debugDescription)")
+            XCTAssertEqual(moveSeer.label, "Move left")
+            XCTAssertEqual(element("dock-move-forward-talk", in: app).label, "Move right")
+            XCTAssertFalse(element("dock-move-back-talk", in: app).exists)
+            XCTAssertFalse(element("dock-move-forward-seer", in: app).exists)
+            moveSeer.tap()
+            assertDockOrder(["Talk", "Landscape", "Groups", "Seer", "Pals"], in: app)
             app.terminate()
             let again = XCUIApplication()
             again.launchArguments = ["-ryjm.aero.dock-moves"]
             again.launch()
             XCTAssertTrue(again.buttons["Seer"].waitForExistence(timeout: 15))
-            assertDockOrder(["Terminal", "Seer", "Talk", "Groups"], in: again)
-            XCTAssertEqual(element("dock-move-forward-talk", in: again).label, "Move right")
-            element("dock-move-forward-talk", in: again).tap()
-            assertDockOrder(["Terminal", "Seer", "Groups", "Talk"], in: again)
+            assertDockOrder(["Talk", "Landscape", "Groups", "Seer", "Pals"], in: again)
+            XCTAssertEqual(element("dock-move-forward-seer", in: again).label, "Move right")
+            element("dock-move-forward-seer", in: again).tap()
+            assertDockOrder(["Talk", "Landscape", "Groups", "Pals", "Seer"], in: again)
             if element("ship-switcher", in: again).isHittable {
                 openShipPanel(again)
                 element("home-disconnect", in: again).tap()
@@ -680,42 +682,204 @@ final class AeroUITests: XCTestCase {
             XCTAssertTrue(groups.waitForExistence(timeout: 15))
             expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: groups)
             waitForExpectations(timeout: 5)
-            assertDockOrder(["Groups", "Landscape", "Pals", "Seer"], in: app)
-            XCTAssertTrue(element("dock-move-back-seer", in: app).exists)
-            XCTAssertFalse(element("dock-move-forward-seer", in: app).exists, "The last dock tile must not trade places with an app that is off the dock")
-            XCTAssertFalse(element("dock-move-back-talk", in: app).exists)
+            assertDockOrder(["Groups", "Landscape", "Pals", "Seer", "Talk"], in: app)
+            XCTAssertTrue(element("dock-move-back-talk", in: app).exists)
+            XCTAssertFalse(element("dock-move-forward-talk", in: app).exists, "The last dock tile must not trade places with an app that is off the dock")
+            XCTAssertFalse(element("dock-move-back-terminal", in: app).exists)
             drag(groups, by: CGVector(dx: 600, dy: 0))
-            assertDockOrder(["Landscape", "Pals", "Seer", "Groups"], in: app)
+            assertDockOrder(["Landscape", "Pals", "Seer", "Talk", "Groups"], in: app)
             element("dock-toggle", in: app).tap()
+            let terminal = app.buttons["Terminal"]
+            XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+            reveal(terminal, in: app)
             let talk = app.buttons["Talk"]
-            XCTAssertTrue(talk.waitForExistence(timeout: 5))
-            reveal(talk, in: app)
-            assertListOrder(["Landscape", "Pals", "Seer", "Groups", "Talk"], in: app)
             XCTAssertEqual(element("dock-move-forward-groups", in: app).label, "Move down")
-            XCTAssertEqual(element("dock-move-back-talk", in: app).label, "Move up")
-            drag(talk, onto: app.buttons["Pals"])
-            assertListOrder(["Landscape", "Talk", "Pals", "Seer", "Groups"], in: app)
-            element("dock-move-back-talk", in: app).tap()
-            assertListOrder(["Talk", "Landscape", "Pals", "Seer", "Groups"], in: app)
-            app.swipeDown()
-            let close = element("dock-toggle", in: app)
-            XCTAssertTrue(close.waitForExistence(timeout: 5))
-            close.tap()
-            assertDockOrder(["Talk", "Landscape", "Pals", "Seer"], in: app)
+            XCTAssertEqual(element("dock-move-back-terminal", in: app).label, "Move up")
+            drag(terminal, onto: talk)
+            revealAbove(app.buttons["Landscape"], in: app)
+            assertListOrder(["Landscape", "Pals", "Seer", "Terminal", "Talk"], in: app)
+            let move = element("dock-move-back-terminal", in: app)
+            reveal(move, in: app)
+            move.tap()
+            revealAbove(app.buttons["Landscape"], in: app)
+            assertListOrder(["Landscape", "Pals", "Terminal", "Seer", "Talk"], in: app)
+            closeApps(in: app)
+            assertDockOrder(["Landscape", "Pals", "Terminal", "Seer", "Talk"], in: app)
         }
     }
 
     func testDockDragFollowsTheFingerRightToLeft() throws {
-        try withShip(chargesJSON: Self.harbor, arguments: ["-AppleTextDirection", "YES", "-NSForceRightToLeftWritingDirection", "YES"]) { app, ship in
+        try withShip(chargesJSON: Self.marina, arguments: ["-AppleTextDirection", "YES", "-NSForceRightToLeftWritingDirection", "YES"]) { app, ship in
             connect(app, to: ship)
             let groups = app.buttons["Groups"]
             XCTAssertTrue(groups.waitForExistence(timeout: 15))
             expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: groups)
             waitForExpectations(timeout: 5)
-            assertDockOrder(["Groups", "Seer", "Talk", "Terminal"], in: app, rightToLeft: true)
-            drag(groups, onto: app.buttons["Talk"])
-            assertDockOrder(["Seer", "Talk", "Groups", "Terminal"], in: app, rightToLeft: true)
+            assertDockOrder(["Groups", "Landscape", "Pals", "Seer", "Talk"], in: app, rightToLeft: true)
+            drag(groups, onto: app.buttons["Pals"])
+            assertDockOrder(["Landscape", "Pals", "Groups", "Seer", "Talk"], in: app, rightToLeft: true)
         }
+    }
+
+    func testDraggingARowIntoTheDockSectionPutsItOnTheDock() throws {
+        try withShip(chargesJSON: Self.marina, arguments: ["-ryjm.aero.dock-moves"]) { app, ship in
+            connect(app, to: ship)
+            XCTAssertTrue(app.buttons["Groups"].waitForExistence(timeout: 15))
+            assertDockOrder(["Groups", "Landscape", "Pals", "Seer", "Talk"], in: app)
+            element("dock-toggle", in: app).tap()
+            XCTAssertTrue(element("dock-section-dock", in: app).waitForExistence(timeout: 5))
+            XCTAssertTrue(element("dock-section-more", in: app).exists)
+            let terminal = element("dock-app-terminal", in: app)
+            let seer = element("dock-app-seer", in: app)
+            try arrangePanelDrag(terminal, onto: seer, in: app)
+            let viewport = app.scrollViews.firstMatch.frame.intersection(app.frame)
+            for row in [terminal, seer] {
+                XCTAssertTrue(row.isHittable)
+                XCTAssertGreaterThan(row.frame.midY, viewport.minY + 70)
+                XCTAssertLessThan(row.frame.midY, viewport.maxY - 70)
+            }
+            drag(terminal, onto: seer)
+            closeApps(in: app)
+            assertDockOrder(["Groups", "Landscape", "Pals", "Terminal", "Seer"], in: app)
+            XCTAssertFalse(element("dock-app-talk", in: app).exists)
+            element("dock-toggle", in: app).tap()
+            let remove = element("dock-move-undock-terminal", in: app)
+            reveal(remove, in: app)
+            XCTAssertEqual(remove.label, "Remove from dock")
+            remove.tap()
+            closeApps(in: app)
+            assertDockOrder(["Groups", "Landscape", "Pals", "Seer", "Talk"], in: app)
+            XCTAssertFalse(element("dock-app-terminal", in: app).exists)
+            element("dock-toggle", in: app).tap()
+            let add = element("dock-move-dock-terminal", in: app)
+            reveal(add, in: app)
+            XCTAssertEqual(add.label, "Add to dock")
+            add.tap()
+            closeApps(in: app)
+            assertDockOrder(["Groups", "Landscape", "Pals", "Seer", "Terminal"], in: app)
+            XCTAssertFalse(element("dock-app-talk", in: app).exists)
+        }
+    }
+
+    func testPanelScrollsOverRowsWithoutReorderingAndStillOpensOnTap() throws {
+        try withShip(chargesJSON: Self.quay) { app, ship in
+            connect(app, to: ship)
+            XCTAssertTrue(app.buttons["Groups"].waitForExistence(timeout: 15))
+            assertDockOrder(["Groups", "Landscape", "Pals", "Seer", "Talk"], in: app)
+            element("dock-toggle", in: app).tap()
+            let groups = element("dock-app-groups", in: app)
+            XCTAssertTrue(groups.waitForExistence(timeout: 5))
+            let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "dock-app-"))
+            let originalOrder = rows.allElementsBoundByIndex.map(\.identifier)
+            for velocity in [XCUIGestureVelocity(700), XCUIGestureVelocity(150)] {
+                for _ in 0..<3 where !groups.isHittable {
+                    app.scrollViews.firstMatch.swipeDown(velocity: .fast)
+                }
+                XCTAssertTrue(groups.isHittable)
+                try waitForSettledFrame(of: groups)
+                let before = groups.frame.minY
+                let scroll = app.scrollViews.firstMatch
+                let viewport = scroll.frame.intersection(app.frame)
+                let start = scroll.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: viewport.midX - scroll.frame.minX, dy: viewport.midY - scroll.frame.minY))
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -120)), withVelocity: velocity, thenHoldForDuration: 0.1)
+                let deadline = Date().addingTimeInterval(5)
+                while groups.frame.minY >= before - 60, Date() < deadline {
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+                }
+                XCTAssertLessThan(groups.frame.minY, before - 60)
+                XCTAssertFalse(element("ship-web", in: app).exists)
+                XCTAssertFalse(element("seer-screen", in: app).exists)
+                XCTAssertEqual(rows.allElementsBoundByIndex.map(\.identifier), originalOrder)
+            }
+            let seer = element("dock-app-seer", in: app)
+            revealAbove(seer, in: app)
+            XCTAssertTrue(seer.isHittable)
+            seer.tap()
+            XCTAssertTrue(element("seer-screen", in: app).waitForExistence(timeout: 10))
+        }
+    }
+
+    func testPanelAutoscrollsWhileDraggingNearTheEdge() throws {
+        try withShip(chargesJSON: Self.quay) { app, ship in
+            connect(app, to: ship)
+            XCTAssertTrue(app.buttons["Groups"].waitForExistence(timeout: 15))
+            assertDockOrder(["Groups", "Landscape", "Pals", "Seer", "Talk"], in: app)
+            element("dock-toggle", in: app).tap()
+            let row = element("dock-app-tool-m", in: app)
+            reveal(row, in: app)
+            for _ in 0..<3 where element("dock-app-talk", in: app).isHittable {
+                app.swipeUp(velocity: .slow)
+            }
+            XCTAssertFalse(element("dock-app-groups", in: app).isHittable)
+            XCTAssertFalse(element("dock-app-talk", in: app).isHittable)
+            XCTAssertTrue(row.isHittable)
+            try waitForSettledFrame(of: row)
+            let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "dock-app-"))
+            let originalOrder = rows.allElementsBoundByIndex.map(\.identifier)
+            let originalIndex = try XCTUnwrap(originalOrder.firstIndex(of: "dock-app-tool-m"))
+            XCTAssertEqual(originalOrder.count, 20)
+            let header = element("dock-section-dock", in: app)
+            XCTAssertFalse(header.isHittable)
+            let scroll = app.scrollViews.firstMatch
+            let viewport = scroll.frame.intersection(app.frame)
+            let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let edge = scroll.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: viewport.midX - scroll.frame.minX, dy: viewport.minY + 12 - scroll.frame.minY))
+            start.press(forDuration: 0.9, thenDragTo: edge, withVelocity: 900, thenHoldForDuration: 6)
+            XCTAssertTrue(header.waitForExistence(timeout: 2))
+            XCTAssertTrue(header.isHittable, "The Dock header did not scroll into view during the edge drag")
+            let deadline = Date().addingTimeInterval(8)
+            var moved = false
+            while Date() < deadline {
+                let order = rows.allElementsBoundByIndex.map(\.identifier)
+                if let index = order.firstIndex(of: "dock-app-tool-m"), order.count == originalOrder.count, index <= originalIndex - 3 {
+                    moved = true
+                    break
+                }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            XCTAssertTrue(moved, "The dragged app did not move at least three rows above its original position")
+        }
+    }
+
+    private func arrangePanelDrag(_ tile: XCUIElement, onto target: XCUIElement, in app: XCUIApplication) throws {
+        let scroll = app.scrollViews.firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
+        for _ in 0..<12 {
+            let safe = scroll.frame.intersection(app.frame).insetBy(dx: 0, dy: 80)
+            if tile.isHittable, target.isHittable, safe.contains(tile.frame), safe.contains(target.frame) {
+                try waitForSettledFrame(of: tile)
+                let settled = scroll.frame.intersection(app.frame).insetBy(dx: 0, dy: 80)
+                if tile.isHittable, target.isHittable, settled.contains(tile.frame), settled.contains(target.frame) { return }
+                continue
+            }
+            let distance = tile.frame.union(target.frame).midY - safe.midY
+            let step = max(-140, min(140, distance))
+            if abs(step) < 1 {
+                Thread.sleep(forTimeInterval: 0.2)
+                continue
+            }
+            let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -step)), withVelocity: 400, thenHoldForDuration: 0.1)
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTFail("The source and target rows did not fit outside the panel's autoscroll bands")
+    }
+
+    private func closeApps(in app: XCUIApplication) {
+        let close = element("dock-toggle", in: app)
+        revealAbove(close, in: app)
+        close.tap()
+    }
+
+    private func revealAbove(_ element: XCUIElement, in app: XCUIApplication) {
+        var tries = 0
+        while !element.isHittable, tries < 12 {
+            app.swipeDown(velocity: .slow)
+            tries += 1
+        }
+        XCTAssertTrue(element.isHittable, "\(element) stayed off screen")
     }
 
     private func drag(_ tile: XCUIElement, onto target: XCUIElement) {
@@ -731,7 +895,7 @@ final class AeroUITests: XCTestCase {
 
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
         var tries = 0
-        while !element.isHittable, tries < 3 {
+        while !element.isHittable, tries < 10 {
             app.swipeUp(velocity: .slow)
             tries += 1
         }
@@ -835,7 +999,17 @@ final class AeroUITests: XCTestCase {
         + #""landscape":{"title":"Landscape","color":"0xd6.e4.d1","href":{"site":"/apps/landscape"},"chad":{"site":null}},"#
         + #""pals":{"title":"Pals","color":"0xf2.c1.4e","href":{"site":"/apps/pals"},"chad":{"site":null}},"#
         + #""talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}},"#
-        + #""terminal":{"title":"Terminal","color":"0x1a.1a.1a","href":{"site":"/apps/terminal"},"chad":{"site":null}}}}"#
+        + #""terminal":{"title":"Terminal","color":"0x1a.1a.1a","href":{"site":"/apps/terminal"},"chad":{"site":null}},"#
+        + #""weather":{"title":"Weather","color":"0x35.5f.8a","href":{"site":"/apps/weather"},"chad":{"site":null}}}}"#
+
+    private static let quay: String = {
+        let tools = Array("abcdefghijklmno").map { ("tool-\($0)", "Tool \(String($0).uppercased())") }
+        let entries = [("groups", "Groups"), ("landscape", "Landscape"), ("pals", "Pals"), ("seer", "Seer"), ("talk", "Talk")] + tools
+        let apps = entries.map { desk, title in
+            "\"\(desk)\":{\"title\":\"\(title)\",\"color\":\"0x35.5f.8a\",\"href\":{\"site\":\"/apps/\(desk)\"},\"chad\":{\"site\":null}}"
+        }
+        return "{\"initial\":{\(apps.joined(separator: ","))}}"
+    }()
 
     private func launchIsolatedApp(arguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
