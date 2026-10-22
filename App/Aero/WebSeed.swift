@@ -72,6 +72,12 @@ private struct ShipPageRepresentable: UIViewRepresentable {
     let chrome: AppChrome?
     let insets: WebViewportInsets
 
+    final class Coordinator {
+        var backgroundObservation: NSKeyValueObservation?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeUIView(context: Context) -> ShipPageView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = seed.store
@@ -79,6 +85,12 @@ private struct ShipPageRepresentable: UIViewRepresentable {
         view.accessibilityIdentifier = "ship-web"
         view.chromeInsets = insets.edgeInsets
         chrome?.web = view
+        context.coordinator.backgroundObservation = view.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak chrome] view, _ in
+            Task { @MainActor [weak chrome, weak view] in
+                guard let chrome, let view, chrome.web === view else { return }
+                chrome.pageBackground = Color(uiColor: view.underPageBackgroundColor)
+            }
+        }
         view.load(URLRequest(url: seed.url))
         return view
     }
