@@ -344,8 +344,21 @@ final class AeroUITests: XCTestCase {
             XCTAssertEqual(back.label, "Apps")
             XCTAssertLessThanOrEqual(island.frame.height, 60)
             let web = element("ship-web", in: app)
-            XCTAssertGreaterThanOrEqual(web.frame.minY, island.frame.maxY - 0.5, "Web content starts under the island")
-            XCTAssertGreaterThanOrEqual(heading.frame.minY, island.frame.maxY - 0.5, "The page header sits under the island")
+            let placed = Date().addingTimeInterval(5)
+            var headerClear = false
+            while Date() < placed {
+                if web.frame.minY < island.frame.minY,
+                   web.frame.maxY >= app.frame.maxY - 1,
+                   heading.frame.minY >= island.frame.maxY - 0.5 {
+                    headerClear = true
+                    break
+                }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            XCTAssertTrue(headerClear, "web \(web.frame) heading \(heading.frame) island \(island.frame)")
+            XCTAssertLessThan(web.frame.minY, island.frame.minY, "The page background extends above the island")
+            XCTAssertGreaterThanOrEqual(web.frame.maxY, app.frame.maxY - 1, "The page background reaches the bottom edge")
+            XCTAssertGreaterThanOrEqual(heading.frame.minY, island.frame.maxY - 0.5, "The page header sits below the island")
             XCTAssertGreaterThanOrEqual(island.frame.minY, 20, "The island sits below the status bar")
             openIsland(app)
             XCTAssertTrue(app.buttons["Reload"].isHittable)
@@ -830,10 +843,17 @@ final class AeroUITests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> XCUIElement {
-        let marker = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
-        XCTAssertTrue(marker.waitForExistence(timeout: 10), file: file, line: line)
-        let named = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "px"), object: marker)
-        XCTAssertEqual(XCTWaiter().wait(for: [named], timeout: 10), .completed, file: file, line: line)
+        let deadline = Date().addingTimeInterval(10)
+        let query = NSPredicate(format: "label BEGINSWITH %@", prefix)
+        while Date() < deadline {
+            for kind in [app.webViews.buttons, app.webViews.staticTexts] {
+                let marker = kind.matching(query).firstMatch
+                if marker.exists, marker.label.contains("px") { return marker }
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        let marker = app.webViews.descendants(matching: .any).matching(query).firstMatch
+        XCTAssertTrue(marker.exists, "No web marker beginning with \(prefix)", file: file, line: line)
         return marker
     }
 

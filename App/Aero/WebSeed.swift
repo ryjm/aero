@@ -37,36 +37,70 @@ struct WebSeed {
 }
 
 @MainActor
-struct ShipWebView: UIViewRepresentable {
+struct ShipWebView: View {
     let seed: WebSeed
     let chrome: AppChrome?
+    @Environment(\.layoutDirection) private var layoutDirection
 
     init(seed: WebSeed, chrome: AppChrome? = nil) {
         self.seed = seed
         self.chrome = chrome
     }
 
-    final class Coordinator {
-        var backgroundObservation: NSKeyValueObservation?
+    var body: some View {
+        GeometryReader { proxy in
+            let safe = proxy.safeAreaInsets
+            ShipPageRepresentable(
+                seed: seed,
+                chrome: chrome,
+                insets: WebViewportInsets(
+                    top: safe.top,
+                    leading: safe.leading,
+                    bottom: safe.bottom,
+                    trailing: safe.trailing,
+                    leftToRight: layoutDirection == .leftToRight
+                )
+            )
+            .ignoresSafeArea()
+        }
+        .ignoresSafeArea(.keyboard)
     }
+}
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+private struct ShipPageRepresentable: UIViewRepresentable {
+    let seed: WebSeed
+    let chrome: AppChrome?
+    let insets: WebViewportInsets
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> ShipPageView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = seed.store
-        let view = WKWebView(frame: .zero, configuration: configuration)
+        let view = ShipPageView(frame: .zero, configuration: configuration)
         view.accessibilityIdentifier = "ship-web"
+        view.chromeInsets = insets.edgeInsets
         chrome?.web = view
-        context.coordinator.backgroundObservation = view.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak chrome] view, _ in
-            Task { @MainActor [weak chrome, weak view] in
-                guard let chrome, let view, chrome.web === view else { return }
-                chrome.pageBackground = Color(uiColor: view.underPageBackgroundColor)
-            }
-        }
         view.load(URLRequest(url: seed.url))
         return view
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    func updateUIView(_ view: ShipPageView, context: Context) {
+        view.chromeInsets = insets.edgeInsets
+    }
+}
+
+private final class ShipPageView: WKWebView {
+    var chromeInsets: UIEdgeInsets = .zero {
+        didSet {
+            guard oldValue != chromeInsets else { return }
+            safeAreaInsetsDidChange()
+        }
+    }
+
+    override var safeAreaInsets: UIEdgeInsets { chromeInsets }
+}
+
+private extension WebViewportInsets {
+    var edgeInsets: UIEdgeInsets {
+        UIEdgeInsets(top: top, left: left, bottom: bottom, right: right)
+    }
 }

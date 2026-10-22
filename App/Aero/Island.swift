@@ -12,7 +12,6 @@ struct InnerBack {
 @MainActor
 final class AppChrome {
     var inner: InnerBack?
-    var pageBackground: Color?
     @ObservationIgnored weak var web: WKWebView?
 
     var backLabel: String { inner.map { "Back to \($0.title)" } ?? "Apps" }
@@ -262,9 +261,6 @@ struct IslandChrome: ViewModifier {
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .background(alignment: .top) {
-                    (actions.kind == .web ? chrome.pageBackground ?? .clear : .clear).ignoresSafeArea(edges: .top)
-                }
             }
             .overlay(alignment: .top) {
                 if expanded {
