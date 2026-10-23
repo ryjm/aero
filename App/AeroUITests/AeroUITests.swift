@@ -526,15 +526,17 @@ final class AeroUITests: XCTestCase {
                     app.swipeDown()
                 }
                 app.buttons["Talk"].tap()
-                XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 10))
+                let talk = app.webViews.firstMatch
+                XCTAssertTrue(talk.waitForExistence(timeout: 10))
+                XCTAssertTrue(talk.staticTexts["Fake Talk"].waitForExistence(timeout: 10))
                 try waitForSettledFrame(of: element("chrome-island", in: app))
-                try app.performAccessibilityAudit { issue in
+                try audit(app) { issue in
                     print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
                     return false
                 }
                 openIsland(app)
                 try waitForSettledFrame(of: app.buttons["Reload"])
-                try app.performAccessibilityAudit { issue in
+                try audit(app) { issue in
                     print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
                     return false
                 }
@@ -1061,7 +1063,7 @@ final class AeroUITests: XCTestCase {
 
     private func auditOverMovingWater(_ app: XCUIApplication) throws {
         var flagged = false
-        try app.performAccessibilityAudit { issue in
+        try audit(app) { issue in
             print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
             guard issue.element == nil else { return false }
             flagged = true
@@ -1069,7 +1071,7 @@ final class AeroUITests: XCTestCase {
         }
         guard flagged else { return }
         Thread.sleep(forTimeInterval: 1)
-        try app.performAccessibilityAudit { issue in
+        try audit(app) { issue in
             print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
             return false
         }
@@ -1202,7 +1204,7 @@ final class AeroUITests: XCTestCase {
 
     private func auditHome(_ app: XCUIApplication) throws {
         var flagged = false
-        try app.performAccessibilityAudit { issue in
+        try audit(app) { issue in
             print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
             guard issue.element == nil else { return false }
             flagged = true
@@ -1210,14 +1212,22 @@ final class AeroUITests: XCTestCase {
         }
         guard flagged else { return }
         Thread.sleep(forTimeInterval: 1)
-        try app.performAccessibilityAudit { issue in
+        try audit(app) { issue in
             print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
             return false
         }
     }
 
+    private func audit(_ app: XCUIApplication, _ handler: @escaping (XCUIAccessibilityAuditIssue) throws -> Bool) throws {
+        do {
+            try app.performAccessibilityAudit(for: .all, handler)
+        } catch let error as NSError where error.domain == "com.apple.xcode.xctest.accessibilityAudit" && error.code == -56 {
+            try app.performAccessibilityAudit(for: .all, handler)
+        }
+    }
+
     private func auditSeer(_ app: XCUIApplication) throws {
-        try app.performAccessibilityAudit { issue in
+        try audit(app) { issue in
             print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
             return false
         }
