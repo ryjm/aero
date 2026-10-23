@@ -4,7 +4,7 @@ import SwiftUI
 @main
 struct AeroApp: App {
     @State private var shell = ShipShell(
-        registry: try! NativeRegistry([try! SeerModule()]),
+        registry: try! NativeRegistry([try! SeerModule(), try! ObeliskModule(), try! GraphVizModule(), try! HeathcliffModule()]),
         codes: KeychainCodeStore(),
         fleet: DefaultsFleetStore()
     )
