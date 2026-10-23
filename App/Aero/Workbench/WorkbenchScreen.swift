@@ -9,7 +9,7 @@ struct WorkbenchScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            WorkbenchHeader(session: session)
+            WorkbenchHeader(session: session, model: session.current)
                 .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
@@ -42,7 +42,7 @@ struct WorkbenchHeader: View {
     @Bindable var session: WorkbenchSession
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var scheme
-    private var model: WorkbenchModel { session.current }
+    let model: WorkbenchModel
 
     var body: some View {
         Group {
