@@ -121,7 +121,11 @@ func cancelledReaderDuringExplicitUnsubscribeDoesNotRestoreOwnership(_ failures:
     #expect(await access.unsubscribeTokens == expected)
 }
 
-private actor CountingShipAccess: ShipAccess {
+actor CountingShipAccess: ShipAccess {
+    private(set) var requests: [ShipRequest] = []
+    private(set) var requestPaths: [ShipPath] = []
+    private let requestResponse: ShipResponse
+    private let requestError: AeroError?
     private var holdSubscribe: Bool
     private var holdUnsubscribe: Bool
     private let subscribeError: AeroError?
@@ -136,15 +140,26 @@ private actor CountingShipAccess: ShipAccess {
     var unsubscribeWaiterCount: Int { unsubscribeWaiters.count }
 
     init(
+        requestResponse: ShipResponse = ShipResponse(status: 200, contentType: nil, body: Data()),
+        requestError: AeroError? = nil,
         holdSubscribe: Bool = false,
         holdUnsubscribe: Bool = false,
         subscribeError: AeroError? = nil,
         unsubscribeFailures: [AeroError] = []
     ) {
+        self.requestResponse = requestResponse
+        self.requestError = requestError
         self.holdSubscribe = holdSubscribe
         self.holdUnsubscribe = holdUnsubscribe
         self.subscribeError = subscribeError
         self.unsubscribeFailures = unsubscribeFailures
+    }
+
+    func request(_ request: ShipRequest, path: ShipPath) async throws -> ShipResponse {
+        requests.append(request)
+        requestPaths.append(path)
+        if let requestError { throw requestError }
+        return requestResponse
     }
 
     func scry(app: Term, path: ShipPath) async throws -> JSONValue { .null }

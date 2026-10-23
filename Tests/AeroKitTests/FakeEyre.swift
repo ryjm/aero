@@ -11,6 +11,7 @@ struct RecordedRequest: Equatable, Sendable {
     var path: String
     var headers: [String: String]
     var body: String
+    var bodyData: Data = Data()
 }
 
 final class FakeEyre: @unchecked Sendable {
@@ -38,6 +39,8 @@ final class FakeEyre: @unchecked Sendable {
     private var scryBody = #"{"initial":{}}"#
     private var scryForbiddenRemaining = 0
     private var scryStatuses: [Int] = []
+    private var routes: [String: [FakeResponse]] = [:]
+    private var droppedRoutes: Set<String> = []
     private var files: [String: FakeResponse] = [:]
     private var fileFailures: [FakeResponse] = []
     private var extraSetCookie: String?
@@ -253,6 +256,25 @@ final class FakeEyre: @unchecked Sendable {
         lock.lock()
         scryForbiddenRemaining = value
         lock.unlock()
+    }
+
+    func dropRoute(_ path: String, method: String) {
+        lock.lock()
+        droppedRoutes.insert("\(method) \(path)")
+        lock.unlock()
+    }
+
+    func scriptRoute(_ path: String, method: String, responses: [ShipResponse], location: String? = nil, append: Bool = false) {
+        lock.lock()
+        defer { lock.unlock() }
+        let key = "\(method) \(path)"
+        if !append { routes[key] = [] }
+        routes[key, default: []] += responses.map { response in
+            var headers: [(String, String)] = []
+            if let contentType = response.contentType { headers.append(("Content-Type", contentType)) }
+            if let location { headers.append(("Location", location)) }
+            return FakeResponse(status: response.status, headers: headers, body: "", bodyData: response.body)
+        }
     }
 
     func setFile(
@@ -674,6 +696,11 @@ final class FakeEyre: @unchecked Sendable {
             return
         }
         recorded.append(request)
+        if droppedRoutes.contains("\(request.method) \(request.path)") {
+            lock.unlock()
+            closeOwnedSocket(fd)
+            return
+        }
         if deletesToHold > 0, request.method == "PUT", channelUID(request.path) != nil,
            request.body.contains("\"delete\"")
         {
@@ -774,6 +801,12 @@ final class FakeEyre: @unchecked Sendable {
         if !authed {
             let guest = "urbauth-\(shipName)=0vguest; Path=/; Max-Age=604800"
             return .http(FakeResponse(status: 200, headers: [("Set-Cookie", guest)], body: #"{"guest":true}"#))
+        }
+        let key = "\(request.method) \(request.path)"
+        if var responses = routes[key], !responses.isEmpty {
+            let response = responses.removeFirst()
+            routes[key] = responses
+            return .http(response)
         }
         if request.method == "GET", request.path.hasPrefix("/~/scry/") {
             if !scryStatuses.isEmpty {
@@ -1082,18 +1115,20 @@ final class FakeEyre: @unchecked Sendable {
             method: String(parts[0]),
             path: String(parts[1]),
             headers: headers,
-            body: String(decoding: body, as: UTF8.self)
+            body: String(decoding: body, as: UTF8.self),
+            bodyData: body
         )
     }
 
     private func writeResponse(_ fd: Int32, _ response: FakeResponse) {
+        let body = response.bodyData ?? Data(response.body.utf8)
         let reason = response.status == 204 ? "No Content" : "OK"
-        var text = "HTTP/1.1 \(response.status) \(reason)\r\nContent-Length: \(response.body.utf8.count)\r\nConnection: close\r\n"
+        var text = "HTTP/1.1 \(response.status) \(reason)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n"
         for (name, value) in response.headers {
             text += "\(name): \(value)\r\n"
         }
-        text += "\r\n\(response.body)"
-        _ = writeAll(fd, Data(text.utf8))
+        text += "\r\n"
+        _ = writeAll(fd, Data(text.utf8) + body)
     }
 
     private func writeAll(_ fd: Int32, _ data: Data) -> Bool {
@@ -1153,6 +1188,7 @@ private struct FakeResponse {
     var status: Int
     var headers: [(String, String)]
     var body: String
+    var bodyData: Data? = nil
 }
 
 private let streamType: Int32 = {

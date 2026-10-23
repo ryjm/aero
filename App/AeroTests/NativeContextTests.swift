@@ -435,7 +435,7 @@ private struct AccessOnlyModule: NativeModule {
     }
 }
 
-private enum ContextTestError: Error { case notNative, notWeb }
+private enum ContextTestError: Error { case notNative, notWeb, unexpectedCall }
 
 actor ContextGate {
     private var opened = false
@@ -557,6 +557,10 @@ actor ContextShip: ShipSession, ShipAccess {
         }
         guard returnsAuth else { return nil }
         return Urbauth(name: "urbauth-~sampel-palnet", value: "test-cookie")
+    }
+    func request(_ request: ShipRequest, path: ShipPath) async throws -> ShipResponse {
+        Issue.record("Unexpected request call")
+        throw ContextTestError.unexpectedCall
     }
     func scry(app: Term, path: ShipPath) async throws -> JSONValue { .null }
     func fetchJSON(path: ShipPath) async throws -> JSONValue { .null }

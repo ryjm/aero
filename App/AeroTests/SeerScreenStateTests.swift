@@ -430,6 +430,7 @@ private let seerScreenExpectedCalls: [SeerScreenCall] = [
 ]
 
 private enum SeerScreenCall: Equatable, Sendable {
+    case request(ShipRequest, String)
     case fetchJSON(String)
     case subscribe(String, String, Ship?)
     case scry(String, String)
@@ -526,6 +527,12 @@ enum SeerScreenFailure: CaseIterable, Equatable, Sendable {
         if finishes {
             continuation.finish(throwing: failure == .stream ? error : nil)
         }
+    }
+
+    func request(_ request: ShipRequest, path: ShipPath) async throws -> ShipResponse {
+        calls.append(.request(request, path.wire))
+        Issue.record("Unexpected request call")
+        throw SeerScreenTestError.unexpectedCall
     }
 
     func fetchJSON(path: ShipPath) async throws -> JSONValue {
