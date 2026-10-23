@@ -140,7 +140,7 @@ struct FileWire: Sendable {
     }
 }
 
-private struct UruiReply {
+struct UruiReply {
     let status: Int
     let fields: [String: JSONValue]
 
