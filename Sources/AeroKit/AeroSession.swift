@@ -118,6 +118,55 @@ public actor AeroSession {
         try await performLogin(code: code)
     }
 
+    public func request(_ request: ShipRequest, path: ShipPath) async throws -> ShipResponse {
+        let method: String
+        let body: Data?
+        let contentType: String?
+        switch request {
+        case .get:
+            method = "GET"
+            body = nil
+            contentType = nil
+        case let .postJSON(json):
+            method = "POST"
+            body = json.utf8()
+            contentType = "application/json"
+        case let .post(data, type):
+            method = "POST"
+            body = data
+            contentType = type
+        }
+        return try await withReauth(preservingCancellation: true) { auth, attempt in
+            let response: HTTPResult
+            do {
+                response = try await self.sendAuthed(
+                    path: path.wire,
+                    method: method,
+                    body: body,
+                    contentType: contentType,
+                    redirects: false,
+                    preserveNetworkError: true,
+                    auth: auth
+                )
+            } catch let error as AeroError {
+                throw error
+            } catch {
+                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                    throw CancellationError()
+                }
+                throw AeroError.http(status: 0, body: "")
+            }
+            if (300..<400).contains(response.status),
+               let location = response.header("location"),
+               await self.isLoginRedirect(location, from: path.wire) {
+                throw AeroError.unauthorized
+            }
+            if response.status == 401 { throw AeroError.unauthorized }
+            if response.status == 403, attempt == .initial { throw AeroError.forbidden }
+            return ShipResponse(status: response.status, contentType: response.header("content-type"), body: response.body)
+        }
+    }
+
     public func scry(app: Term, path: ShipPath) async throws -> JSONValue {
         let wire = "/~/scry/\(app.value)\(path.wire).json"
         return try await withReauth { auth in
@@ -461,6 +510,7 @@ public actor AeroSession {
         body: Data?,
         contentType: String?,
         redirects: Bool = true,
+        preserveNetworkError: Bool = false,
         auth: Auth
     ) async throws -> HTTPResult {
         try admit()
@@ -470,22 +520,39 @@ public actor AeroSession {
             cookie: auth.cookie,
             body: body,
             contentType: contentType,
-            redirects: redirects
+            redirects: redirects,
+            preserveNetworkError: preserveNetworkError
         )
     }
 
     private func withReauth<T: Sendable>(_ body: @Sendable (Auth) async throws -> T) async throws -> T {
+        try await withReauth { auth, _ in try await body(auth) }
+    }
+
+    private enum RequestAttempt {
+        case initial, retry
+    }
+
+    private func withReauth<T: Sendable>(
+        preservingCancellation: Bool = false,
+        _ body: @Sendable (Auth, RequestAttempt) async throws -> T
+    ) async throws -> T {
         let auth = try admit()
+        if preservingCancellation { try Task.checkCancellation() }
         do {
-            let value = try await body(auth)
+            let value = try await body(auth, .initial)
             auth.allowance = .available
+            if preservingCancellation { try Task.checkCancellation() }
             return value
         } catch let error as AeroError where error == .unauthorized || error == .forbidden {
+            if preservingCancellation { try Task.checkCancellation() }
             try await refreshSession(failedAuth: auth, failure: error)
+            if preservingCancellation { try Task.checkCancellation() }
             let retried = try admit()
             do {
-                let value = try await body(retried)
+                let value = try await body(retried, .retry)
                 retried.allowance = .available
+                if preservingCancellation { try Task.checkCancellation() }
                 return value
             } catch let error as AeroError where error == .unauthorized || error == .forbidden {
                 rejectUnprovenAuth(retried, failure: error)
