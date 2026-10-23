@@ -54,50 +54,54 @@ jobs:
 
         base = "2D6669D2-2951-4D82-8428-1A75007C6BBA"
         name = os.environ["SIMULATOR_NAME"]
-        pattern = (r"(?:Clone [0-9]+ of )?aero-ci-[0-9]+-[0-9]+"
-                   if sys.argv[1] == "sweep"
-                   else r"(?:Clone [0-9]+ of )?" + re.escape(name))
+        pattern = r"aero-ci-[0-9]+-[0-9]+" if sys.argv[1] == "sweep" else re.escape(name)
+        sets = [([], pattern), (["--set", "testing"], r"Clone [0-9]+ of " + pattern)]
 
-        def devices():
+        def devices(device_set):
             listed = subprocess.run(
-                ["xcrun", "simctl", "list", "devices", "-j"],
-                text=True, capture_output=True, check=True,
+                ["xcrun", "simctl", *device_set, "list", "devices", "-j"],
+                text=True, capture_output=True,
             )
+            if listed.returncode and device_set:
+                sys.stderr.write(listed.stderr)
+                if os.path.isdir(os.path.expanduser("~/Library/Developer/XCTestDevices")):
+                    listed.check_returncode()
+                return {}
+            listed.check_returncode()
             return {d["udid"]: d for rows in json.loads(listed.stdout)["devices"].values()
                     for d in rows}
 
-        def delete(udid):
+        def delete(device_set, udid):
             if udid.upper() == base:
                 raise RuntimeError("Refusing to delete the base simulator")
-            subprocess.run(["xcrun", "simctl", "shutdown", udid], check=False, stderr=subprocess.DEVNULL)
+            command = ["xcrun", "simctl", *device_set]
+            subprocess.run([*command, "shutdown", udid], check=False, stderr=subprocess.DEVNULL)
             deadline = time.monotonic() + 60
             while True:
-                device = devices().get(udid)
+                device = devices(device_set).get(udid)
                 if device is None:
                     return
                 if device.get("state") == "Shutdown" or time.monotonic() >= deadline:
                     break
                 time.sleep(2)
             for attempt in range(3):
-                subprocess.run(["xcrun", "simctl", "delete", udid], check=False)
-                if udid not in devices():
+                subprocess.run([*command, "delete", udid], check=False)
+                if udid not in devices(device_set):
                     return
                 if attempt < 2:
                     time.sleep(2)
 
-        for udid, device in devices().items():
-            if re.fullmatch(pattern, device.get("name", "")):
-                print(f"deleting {device['name']} {udid}")
-                delete(udid)
+        for device_set, pattern in sets:
+            for udid, device in devices(device_set).items():
+                if re.fullmatch(pattern, device.get("name", "")):
+                    print(f"deleting {device['name']} {udid}")
+                    delete(device_set, udid)
 
-        left = [f"{d['name']} {u}" for u, d in devices().items()
+        left = [f"{d['name']} {u}" for device_set, pattern in sets
+                for u, d in devices(device_set).items()
                 if re.fullmatch(pattern, d.get("name", ""))]
         if left:
             sys.exit("simulators left behind: " + ", ".join(left))
-        remaining = [udid for udid, device in devices().items()
-                     if re.fullmatch(pattern, device.get("name", ""))]
-        if remaining:
-            sys.exit("Matching simulators still exist: " + ", ".join(remaining))
     steps:
       - uses: actions/checkout@v4
       - name: Runner info
@@ -106,7 +110,7 @@ jobs:
           xcodebuild -version
           echo "$RUNNER_NAME"
       - name: Sweep stale CI simulators
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: python3 -c "$SIMULATOR_CLEANUP" sweep
       - name: Clone simulator
         run: |
@@ -196,5 +200,5 @@ jobs:
           if-no-files-found: ignore
       - name: Clean up simulator
         if: always()
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: python3 -c "$SIMULATOR_CLEANUP" cleanup
