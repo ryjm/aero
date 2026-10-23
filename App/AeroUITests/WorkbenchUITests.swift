@@ -173,19 +173,68 @@ final class WorkbenchUITests: XCTestCase {
                 XCTAssertTrue(element("workbench-result-table", app).waitForExistence(timeout: 5))
             }
             pane(name, app)
-            var unattributed = false
             let visibleFrame = element("workbench-pane-\(name)", app).frame
+            var findings: [String] = []
+            var ignored: [String] = []
             try app.performAccessibilityAudit { issue in
-                if issue.auditType == .contrast, let target = issue.element, !visibleFrame.contains(target.frame) {
-                    return true
+                if issue.auditType == .contrast, let target = issue.element, target.exists, !visibleFrame.contains(target.frame) {
+                    ignored.append(Self.describe(issue))
+                } else {
+                    findings.append(Self.describe(issue))
                 }
-                guard issue.element == nil else { return false }
-                unattributed = true
                 return true
             }
-            if unattributed {
-                try app.performAccessibilityAudit { _ in false }
+            guard !findings.isEmpty else { continue }
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "audit-\(name)-pane"
+            shot.lifetime = .keepAlways
+            add(shot)
+            var message = "Accessibility audit of the \(name) pane found \(findings.count) issue(s):\n" + findings.joined(separator: "\n")
+            if !ignored.isEmpty {
+                message += "\nIgnored as outside the visible pane (\(visibleFrame)):\n" + ignored.joined(separator: "\n")
             }
+            XCTFail(message)
+        }
+    }
+
+    private static func describe(_ issue: XCUIAccessibilityAuditIssue) -> String {
+        let subject: String
+        if let target = issue.element {
+            if target.exists {
+                subject = "identifier=\"\(target.identifier)\" label=\"\(target.label)\" frame=\(target.frame) elementType=\(name(of: target.elementType))"
+            } else {
+                subject = "element no longer exists"
+            }
+        } else {
+            subject = "no element"
+        }
+        return "- [\(name(of: issue.auditType))] \(issue.compactDescription) | \(issue.detailedDescription) | \(subject)"
+    }
+
+    private static func name(of type: XCUIAccessibilityAuditType) -> String {
+        let names: [(XCUIAccessibilityAuditType, String)] = [
+            (.contrast, "contrast"), (.elementDetection, "elementDetection"), (.hitRegion, "hitRegion"),
+            (.sufficientElementDescription, "sufficientElementDescription"), (.dynamicType, "dynamicType"),
+            (.textClipped, "textClipped"), (.trait, "trait"),
+        ]
+        let matched = names.filter { type.contains($0.0) }.map(\.1)
+        return matched.isEmpty ? "auditType \(type.rawValue)" : matched.joined(separator: ",")
+    }
+
+    private static func name(of type: XCUIElement.ElementType) -> String {
+        switch type {
+        case .staticText: "staticText"
+        case .button: "button"
+        case .other: "other"
+        case .image: "image"
+        case .cell: "cell"
+        case .textView: "textView"
+        case .textField: "textField"
+        case .scrollView: "scrollView"
+        case .table: "table"
+        case .webView: "webView"
+        case .window: "window"
+        default: "elementType \(type.rawValue)"
         }
     }
 
