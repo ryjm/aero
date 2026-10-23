@@ -26,7 +26,7 @@ public struct Charge: Equatable, Sendable {
     public let version: DocketVersion?
     public let chad: Chad
 
-    init?(desk: Term, json: JSONValue) {
+    public init?(desk: Term, json: JSONValue) {
         guard case let .object(fields) = json, case let .string(title) = fields["title"] else {
             return nil
         }

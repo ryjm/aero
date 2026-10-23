@@ -1,0 +1,1 @@
+{"ok":true,"entries":[{"path":["examples"],"kind":"directory"},{"path":["examples","nested"],"kind":"directory"},{"path":["examples","nested","deep","txt"],"kind":"file"},{"path":["examples","cluster","txt"],"kind":"file"},{"path":["hello","txt"],"kind":"file"},{"path":["hello","svg"],"kind":"file"}]}
