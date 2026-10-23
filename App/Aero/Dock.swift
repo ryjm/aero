@@ -1,10 +1,11 @@
 import AeroKit
 import SwiftUI
+import UIKit
 
 struct DockPlan {
     let docked: [Charge]
     let showsDock: Bool
-    static let capacity = 4
+    static let capacity = 5
 
     init(charges: [Charge], accessibilitySize: Bool) {
         docked = accessibilitySize ? charges : Array(charges.prefix(Self.capacity))
@@ -28,6 +29,7 @@ private struct DockLift: Equatable {
     var translation: CGSize
     var destination: Int
     var settling: Bool
+    var scrolled: CGFloat = 0
 }
 
 struct DockScrollLock: PreferenceKey {
@@ -41,6 +43,7 @@ struct DockAppList: View {
     let stage: HomeStage
     let open: (Charge) -> Void
     let reorder: ([String]) -> Void
+    @Environment(\.dockAutoscroll) private var autoscroll
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -58,6 +61,8 @@ struct DockAppList: View {
     @State private var suppressOpen = false
     @State private var liftTick = 0
     @State private var dropTick = 0
+    @State private var moveTick = 0
+    @State private var boundaryTick = 0
     @State private var frames: [Int: CGRect] = [:]
     @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 54
 
@@ -74,6 +79,45 @@ struct DockAppList: View {
     }
 
     var body: some View {
+        content
+            .sensoryFeedback(.selection, trigger: expanded)
+            .sensoryFeedback(.impact(weight: .medium), trigger: liftTick)
+            .sensoryFeedback(.impact(weight: .light), trigger: dropTick)
+            .sensoryFeedback(.selection, trigger: moveTick)
+            .sensoryFeedback(.impact(flexibility: .rigid, intensity: 1), trigger: boundaryTick)
+            .onDisappear {
+                autoscroll?.stop()
+                lift = nil
+                suppressOpen = false
+            }
+            .onChange(of: scenePhase) { _, next in
+                if next != .active {
+                    autoscroll?.stop()
+                    lift = nil
+                    suppressOpen = false
+                }
+            }
+            .onChange(of: typeSize) { _, _ in
+                autoscroll?.stop()
+                lift = nil
+                suppressOpen = false
+                frames = [:]
+            }
+            .onChange(of: pressing, released)
+            .onChange(of: stage.entry.id) { _, _ in
+                autoscroll?.stop()
+                preview = nil
+                lift = nil
+                suppressOpen = false
+            }
+            .onChange(of: stage.entry.dockOrder) { _, next in
+                if next == preview { preview = nil }
+            }
+            .preference(key: DockScrollLock.self, value: lift != nil)
+            .task(id: stage) { await update() }
+    }
+
+    private var content: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || !stage.isBoarding || scenePhase != .active)) { context in
             ZStack {
                 VStack(alignment: .leading, spacing: 0) {
@@ -106,26 +150,6 @@ struct DockAppList: View {
         .frame(maxWidth: .infinity)
         .disabled(!stage.isLive || !facesUp)
         .modifier(DockAnnouncement(label: annotation))
-        .sensoryFeedback(.selection, trigger: expanded)
-        .sensoryFeedback(.impact(weight: .medium), trigger: liftTick)
-        .sensoryFeedback(.impact(weight: .light), trigger: dropTick)
-        .sensoryFeedback(.selection, trigger: lift?.destination, condition: Self.crossed)
-        .onChange(of: pressing, released)
-        .onChange(of: stage.entry.id) { _, _ in
-            preview = nil
-            lift = nil
-            suppressOpen = false
-        }
-        .onChange(of: stage.entry.dockOrder) { _, next in
-            if next == preview { preview = nil }
-        }
-        .preference(key: DockScrollLock.self, value: lift != nil)
-        .task(id: stage) { await update() }
-    }
-
-    private static func crossed(_ old: Int?, _ new: Int?) -> Bool {
-        guard let old, let new else { return false }
-        return old != new
     }
 
     private func released(_ was: Bool, _ held: Bool) {
@@ -135,6 +159,7 @@ struct DockAppList: View {
 
     private func update() async {
         if !stage.isLive {
+            autoscroll?.stop()
             preview = nil
             lift = nil
             suppressOpen = false
@@ -175,6 +200,8 @@ struct DockAppList: View {
     }
 
     private func toggle() {
+        autoscroll?.stop()
+        frames = [:]
         lift = nil
         suppressOpen = false
         if reduceMotion {
@@ -202,14 +229,15 @@ struct DockAppList: View {
             name: stage.entry.displayName, size: size, facesUp: facesUp,
             tilt: tilt(at: date, index: index)
         )
-        .animation(reduceMotion ? LogbookMotion.fade : (facesUp ? LogbookMotion.flip : LogbookMotion.flipOut).delay(0.04 * Double(min(index, 3))), value: facesUp)
+        .animation(reduceMotion ? LogbookMotion.fade : (facesUp ? LogbookMotion.flip : LogbookMotion.flipOut).delay(0.04 * Double(min(index, DockPlan.capacity - 1))), value: facesUp)
     }
 
     private func dock(at date: Date) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             GeometryReader { proxy in
-                let side = min(tile, 54, max(44, (proxy.size.width - 65) / 5))
-                HStack(spacing: 8) {
+                let size = DockOrder.dockSize(width: proxy.size.width, count: count, preferred: tile)
+                let side = size.side
+                HStack(spacing: size.spacing) {
                     ForEach(0..<count, id: \.self) { index in
                         tileControl(index: index, horizontal: true) {
                             turningTile(index: index, size: side, date: date)
@@ -224,7 +252,7 @@ struct DockAppList: View {
                         .accessibilityHidden(true)
                     Button(action: toggle) {
                         Image(systemName: "square.grid.2x2.fill")
-                            .font(.title3.weight(.semibold))
+                            .font(.system(size: side * 0.38, weight: .semibold))
                             .foregroundStyle(Color.tide)
                             .frame(width: side, height: side)
                             .background(Color(.tertiarySystemFill), in: Circle())
@@ -233,10 +261,11 @@ struct DockAppList: View {
                     .accessibilityLabel("All apps")
                     .accessibilityIdentifier("dock-toggle")
                 }
-                .padding(12)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 12)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
-            .frame(height: min(tile, 54) + 24)
+            .frame(height: max(44, min(tile, 54)) + 24)
             moveControls
         }
     }
@@ -274,8 +303,15 @@ struct DockAppList: View {
             .padding(.top, 12)
             .padding(.bottom, 4)
             ForEach(0..<count, id: \.self) { index in
-                tileControl(index: index, horizontal: false) {
-                    panelRow(index: index, date: date)
+                VStack(alignment: .leading, spacing: 0) {
+                    if index == 0 {
+                        section("Dock", id: "dock-section-dock")
+                    } else if index == DockPlan.capacity {
+                        section("More", id: "dock-section-more")
+                    }
+                    tileControl(index: index, horizontal: false) {
+                        panelRow(index: index, date: date)
+                    }
                 }
                 .transition(.opacity)
                 .zIndex(lift?.index == index ? 2 : 0)
@@ -283,6 +319,18 @@ struct DockAppList: View {
             moveControls
         }
         .padding(.bottom, 8)
+    }
+
+    private func section(_ title: String, id: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .textCase(.uppercase)
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 6)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier(id)
     }
 
     private func tileControl<Label: View>(index: Int, horizontal: Bool, @ViewBuilder label: () -> Label) -> some View {
@@ -294,6 +342,28 @@ struct DockAppList: View {
             open(charge)
         } label: {
             label()
+                .contentShape(Rectangle())
+                .modifier(DockReorderGesture(
+                    fallback: reorderGesture(index: index, horizontal: horizontal),
+                    began: {
+                        guard charge != nil else { return false }
+                        beginLift(index, horizontal: horizontal)
+                        return lift?.index == index && lift?.settling == false
+                    },
+                    changed: { translation, position in
+                        guard lift?.index == index, lift?.settling == false else { return }
+                        updateLift(index, translation: translation)
+                        if !horizontal {
+                            autoscroll?.update(position: position.y) { distance in
+                                scrollLift(by: distance)
+                            }
+                        }
+                    },
+                    ended: {
+                        guard lift?.index == index, lift?.settling != true else { return }
+                        finishLift()
+                    }
+                ))
         }
         .buttonStyle(DockPress(lifted: lifted))
         .disabled(charge == nil)
@@ -309,13 +379,12 @@ struct DockAppList: View {
         .offset(slide(index, horizontal: horizontal))
         .animation(reduceMotion ? nil : DockMotion.spring, value: raised)
         .animation(lifted ? nil : motion, value: lift?.destination)
-        .simultaneousGesture(reorderGesture(index: index, horizontal: horizontal))
         .accessibilityLabel(charge?.title ?? "")
         .accessibilityHidden(charge == nil)
         .modifier(DockAppID(identifier: charge.map { "dock-app-\($0.desk.value)" }))
         .accessibilityActions {
             if charge != nil {
-                ForEach(moves(index, horizontal: horizontal), id: \.delta) { move in
+                ForEach(moves(index, horizontal: horizontal), id: \.id) { move in
                     Button(move.label) { shift(index, by: move.delta) }
                 }
             }
@@ -349,9 +418,8 @@ struct DockAppList: View {
     }
 
     private func moves(_ index: Int, horizontal: Bool) -> [DockMove] {
-        DockOrder.steps(from: index, within: reach).map { delta in
-            DockMove(delta: delta, label: DockOrder.moveLabel(delta: delta, horizontal: horizontal, rightToLeft: layoutDirection == .rightToLeft))
-        }
+        DockOrder.moves(from: index, count: ordered.count, capacity: DockPlan.capacity,
+                        horizontal: horizontal, rightToLeft: layoutDirection == .rightToLeft)
     }
 
     @ViewBuilder
@@ -362,9 +430,9 @@ struct DockAppList: View {
                 ForEach(0..<reach, id: \.self) { index in
                     let desk = ordered[index].desk.value
                     HStack(spacing: 8) {
-                        ForEach(moves(index, horizontal: !isExpanded), id: \.delta) { move in
+                        ForEach(moves(index, horizontal: !isExpanded), id: \.id) { move in
                             Button(move.label) { shift(index, by: move.delta) }
-                                .accessibilityIdentifier("dock-move-\(move.delta < 0 ? "back" : "forward")-\(desk)")
+                                .accessibilityIdentifier("dock-move-\(move.id)-\(desk)")
                         }
                     }
                     .font(.subheadline.weight(.semibold))
@@ -379,7 +447,7 @@ struct DockAppList: View {
 
     private func reorderGesture(index: Int, horizontal: Bool) -> some Gesture {
         LongPressGesture(minimumDuration: 0.4, maximumDistance: 24)
-            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("dock-reorder")))
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
             .updating($pressing) { value, state, _ in
                 if case .second(true, _) = value { state = true }
             }
@@ -387,7 +455,15 @@ struct DockAppList: View {
                 guard charge(at: index) != nil else { return }
                 guard case .second(true, let drag) = value else { return }
                 beginLift(index, horizontal: horizontal)
-                if let drag { updateLift(index, translation: drag.translation) }
+                guard lift?.index == index, lift?.settling == false else { return }
+                if let drag {
+                    updateLift(index, translation: drag.translation)
+                    if !horizontal {
+                        autoscroll?.update(position: drag.location.y) { distance in
+                            scrollLift(by: distance)
+                        }
+                    }
+                }
             }
             .onEnded { _ in
                 guard lift?.index == index, lift?.settling != true else { return }
@@ -404,16 +480,40 @@ struct DockAppList: View {
 
     private func updateLift(_ index: Int, translation: CGSize) {
         guard var lift, lift.index == index, !lift.settling else { return }
+        var translation = translation
+        translation.height += lift.scrolled
         let side = lift.horizontal ? translation.height : translation.width
         let tether = DockOrder.tethered(side, limit: min(tile, 54) * 0.6)
         lift.translation = lift.horizontal
             ? CGSize(width: translation.width, height: tether)
             : CGSize(width: tether, height: translation.height)
-        lift.destination = proposed(index, translation: translation, horizontal: lift.horizontal)
+        destination(&lift, translation: translation)
+        self.lift = lift
+    }
+
+    private func destination(_ lift: inout DockLift, translation: CGSize) {
+        let next = proposed(lift.index, translation: translation, horizontal: lift.horizontal)
+        if next != lift.destination {
+            if !lift.horizontal, DockOrder.crossesDock(from: lift.destination, to: next, capacity: DockPlan.capacity) {
+                boundaryTick += 1
+            } else {
+                moveTick += 1
+            }
+            lift.destination = next
+        }
+    }
+
+    private func scrollLift(by distance: CGFloat) {
+        guard var lift, !lift.horizontal, !lift.settling else { return }
+        lift.scrolled += distance
+        lift.translation.height += distance
+        let translation = lift.translation
+        destination(&lift, translation: translation)
         self.lift = lift
     }
 
     private func finishLift() {
+        autoscroll?.stop()
         guard let current = lift else { return }
         let horizontal = current.horizontal
         let token = current.token
@@ -448,20 +548,21 @@ struct DockAppList: View {
     }
 
     private func shift(_ index: Int, by delta: Int) {
-        guard lift == nil, DockOrder.steps(from: index, within: reach).contains(delta), charge(at: index) != nil else { return }
+        guard lift == nil, moves(index, horizontal: !isExpanded).contains(where: { $0.delta == delta }), charge(at: index) != nil else { return }
         let next = DockOrder.moved(ordered, from: index, to: index + delta).map(\.desk.value)
         withAnimation(motion) { preview = next }
         reorder(next)
-        dropTick += 1
+        if isExpanded, DockOrder.crossesDock(from: index, to: index + delta, capacity: DockPlan.capacity) {
+            boundaryTick += 1
+        } else {
+            dropTick += 1
+        }
     }
 
     private func proposed(_ index: Int, translation: CGSize, horizontal: Bool) -> Int {
         let axis = horizontal ? translation.width : translation.height
         let limit = max(0, reach - 1)
-        guard let origin = frames[index] else {
-            let step = (horizontal ? 62 : 68) * (ascending(horizontal) ? 1.0 : -1.0)
-            return min(max(0, index + Int((axis / step).rounded())), limit)
-        }
+        guard let origin = frames[index] else { return index }
         let center = mid(origin, horizontal) + axis
         let nearest = (0...limit)
             .compactMap { slot in frames[slot].map { (slot, abs(mid($0, horizontal) - center)) } }
@@ -476,45 +577,79 @@ struct DockAppList: View {
         return mid(second, horizontal) >= mid(first, horizontal)
     }
 
-    private func low(_ frame: CGRect, _ horizontal: Bool) -> CGFloat { horizontal ? frame.minX : frame.minY }
-    private func high(_ frame: CGRect, _ horizontal: Bool) -> CGFloat { horizontal ? frame.maxX : frame.maxY }
     private func mid(_ frame: CGRect, _ horizontal: Bool) -> CGFloat { horizontal ? frame.midX : frame.midY }
 
-    private func extent(_ index: Int, horizontal: Bool) -> CGFloat {
-        guard let origin = frames[index] else { return horizontal ? 62 : 68 }
-        let size = high(origin, horizontal) - low(origin, horizontal)
-        let neighbor = [index + 1, index - 1].first { $0 >= 0 && $0 < reach && frames[$0] != nil }
-        guard let neighbor, let other = frames[neighbor] else { return size + (horizontal ? 8 : 0) }
-        let gap = max(low(other, horizontal), low(origin, horizontal)) - min(high(other, horizontal), high(origin, horizontal))
-        return size + max(0, gap)
-    }
-
     private func settled(_ origin: Int, at destination: Int, horizontal: Bool) -> CGFloat {
-        guard origin != destination else { return 0 }
-        let sign: CGFloat = ascending(horizontal) ? 1 : -1
-        guard let from = frames[origin], let to = frames[destination] else {
-            return sign * CGFloat(destination - origin) * extent(origin, horizontal: horizontal)
-        }
-        return (destination > origin) == ascending(horizontal)
-            ? high(to, horizontal) - high(from, horizontal)
-            : low(to, horizontal) - low(from, horizontal)
+        DockOrder.offset(frames: frames, from: origin, to: destination,
+                         horizontal: horizontal, ascending: ascending(horizontal))
     }
 
     private func slide(_ index: Int, horizontal: Bool) -> CGSize {
         guard let lift else { return .zero }
         if index == lift.index { return lift.translation }
-        let span = extent(lift.index, horizontal: horizontal) * (ascending(horizontal) ? 1 : -1)
-        let origin = lift.index
-        let destination = lift.destination
-        let delta: CGFloat
-        if origin < destination, index > origin, index <= destination {
-            delta = -span
-        } else if destination < origin, index >= destination, index < origin {
-            delta = span
-        } else {
-            delta = 0
-        }
+        let delta = DockOrder.slideOffset(frames: frames, origin: lift.index, destination: lift.destination,
+                                         index: index, horizontal: horizontal, ascending: ascending(horizontal))
         return horizontal ? CGSize(width: delta, height: 0) : CGSize(width: 0, height: delta)
+    }
+}
+
+@MainActor
+private struct DockReorderGesture<Fallback: Gesture>: ViewModifier {
+    let fallback: Fallback
+    let began: @MainActor () -> Bool
+    let changed: @MainActor (CGSize, CGPoint) -> Void
+    let ended: @MainActor () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.gesture(DockLongPress(began: began, changed: changed, ended: ended))
+        } else {
+            content.simultaneousGesture(fallback)
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+@MainActor
+private struct DockLongPress: UIGestureRecognizerRepresentable {
+    let began: @MainActor () -> Bool
+    let changed: @MainActor (CGSize, CGPoint) -> Void
+    let ended: @MainActor () -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let recognizer = UILongPressGestureRecognizer()
+        recognizer.minimumPressDuration = 0.4
+        recognizer.allowableMovement = 24
+        recognizer.cancelsTouchesInView = false
+        recognizer.delaysTouchesEnded = false
+        return recognizer
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator()
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+        switch recognizer.state {
+        case .began:
+            context.coordinator.start = context.converter.location(in: .global)
+            if !began() { context.coordinator.start = nil }
+        case .changed:
+            guard let start = context.coordinator.start else { return }
+            let position = context.converter.location(in: .global)
+            changed(CGSize(width: position.x - start.x, height: position.y - start.y), position)
+        case .ended, .cancelled, .failed:
+            guard context.coordinator.start != nil else { return }
+            context.coordinator.start = nil
+            ended()
+        default:
+            break
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        var start: CGPoint?
     }
 }
 
@@ -531,11 +666,6 @@ private struct DockPress: ButtonStyle {
             .opacity(pressed ? 0.75 : 1)
             .animation(reduceMotion ? OceanSpring.fade : OceanSpring.press, value: pressed)
     }
-}
-
-private struct DockMove {
-    let delta: Int
-    let label: String
 }
 
 private struct DockAppID: ViewModifier {

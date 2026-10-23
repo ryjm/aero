@@ -4,11 +4,12 @@ import Testing
 @testable import Aero
 @testable import AeroKit
 
-@Test func dockHoldsTheFirstFourAppsInListOrder() throws {
+@Test func dockHoldsTheFirstFiveAppsInListOrder() throws {
     let charges = try ["groups", "grove", "landscape", "pals", "seer", "talk", "terminal"].map(charge)
     let plan = DockPlan(charges: charges, accessibilitySize: false)
-    #expect(plan.docked.map(\.desk.value) == ["groups", "grove", "landscape", "pals"])
+    #expect(plan.docked.map(\.desk.value) == ["groups", "grove", "landscape", "pals", "seer"])
     #expect(plan.showsDock)
+    #expect(DockPlan.capacity == 5)
     let few = DockPlan(charges: Array(charges.prefix(2)), accessibilitySize: false)
     #expect(few.docked.map(\.desk.value) == ["groups", "grove"])
     #expect(few.showsDock)

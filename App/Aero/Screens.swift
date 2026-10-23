@@ -207,6 +207,7 @@ struct OceanPage<Header: View, Content: View>: View {
     @ViewBuilder let header: Header
     @ViewBuilder let content: Content
     @State private var scrollLocked = false
+    @State private var autoscroll = DockAutoscroll()
 
     var body: some View {
         GeometryReader { proxy in
@@ -221,10 +222,13 @@ struct OceanPage<Header: View, Content: View>: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 16)
                 .frame(minHeight: proxy.size.height, alignment: .top)
+                .background { DockScrollProbe(driver: autoscroll) }
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollDisabled(scrollLocked)
             .onPreferenceChange(DockScrollLock.self) { scrollLocked = $0 }
+            .environment(\.dockAutoscroll, autoscroll)
+            .onDisappear { autoscroll.stop() }
         }
         .background {
             ZStack(alignment: .top) {
