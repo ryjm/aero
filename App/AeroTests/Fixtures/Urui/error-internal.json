@@ -1,0 +1,1 @@
+{"ok":false,"error":{"code":"internal","message":"clay load failed","retryable":false,"details":["/sys/vane/clay/hoon:<[1.204 7].[1.204 44]>","unreadable stored file /data/graph-viz/hello/dot"]}}
