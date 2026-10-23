@@ -13,7 +13,7 @@ struct DotSource: Hashable, Sendable {
 struct GraphVizSVG: Hashable, Sendable {
     let data: Data
 
-    fileprivate init(_ response: ShipResponse) throws(GraphVizWireError) {
+    init(_ response: ShipResponse) throws(GraphVizWireError) {
         guard GraphVizMedia.matches(response.contentType, "image/svg+xml") else {
             throw .malformedReply(status: response.status, reason: "content type is not image/svg+xml")
         }

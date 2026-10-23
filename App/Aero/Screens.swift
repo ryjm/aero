@@ -233,10 +233,7 @@ struct OceanPage<Header: View, Content: View>: View {
         .background {
             ZStack(alignment: .top) {
                 OceanBackground()
-                LinearGradient(stops: [.init(color: .black.opacity(0.6), location: 0), .init(color: .black.opacity(0.45), location: 0.7), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 440)
-                    .ignoresSafeArea()
-                    .accessibilityHidden(true)
+                OceanTopScrim()
             }
         }
         .tint(.tide)
@@ -601,7 +598,7 @@ struct DocketTile: View {
     }
 }
 
-struct DocketColor: Equatable {
+struct DocketColor: Hashable, Sendable {
     var red: Double
     var green: Double
     var blue: Double
@@ -671,4 +668,17 @@ func iconURL(_ image: String?, on ship: URL) -> URL? {
     guard scheme == "http" || scheme == "https" else { return nil }
     guard !resolved.path.lowercased().hasSuffix(".svg") else { return nil }
     return resolved
+}
+
+struct OceanTopScrim: View {
+    var body: some View {
+        LinearGradient(stops: [
+            .init(color: .black.opacity(0.6), location: 0),
+            .init(color: .black.opacity(0.45), location: 0.7),
+            .init(color: .clear, location: 1)
+        ], startPoint: .top, endPoint: .bottom)
+        .frame(height: 440)
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
+    }
 }
