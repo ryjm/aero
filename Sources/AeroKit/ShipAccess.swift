@@ -1,4 +1,5 @@
 public protocol ShipAccess: Sendable {
+    func request(_ request: ShipRequest, path: ShipPath) async throws -> ShipResponse
     func scry(app: Term, path: ShipPath) async throws -> JSONValue
     func fetchJSON(path: ShipPath) async throws -> JSONValue
     func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription
