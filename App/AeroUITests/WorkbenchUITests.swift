@@ -65,7 +65,9 @@ final class WorkbenchUITests: XCTestCase {
         defer { app.terminate() }
         tap("workbench-app-graph-viz", app)
         tap("workbench-ref-hello/txt", app)
+        settled("editor", app)
         tap("workbench-run", app)
+        settled("result", app)
         XCTAssertTrue(element("workbench-result-web", app).waitForExistence(timeout: 5))
         tap("workbench-app-heathcliff", app)
         tap("workbench-ref-base", app)
@@ -73,6 +75,7 @@ final class WorkbenchUITests: XCTestCase {
         pane("editor", app)
         XCTAssertTrue(app.staticTexts["Read-only"].exists)
         tapDot(2, app)
+        settled("result", app)
         XCTAssertTrue(element("workbench-result-web", app).waitForExistence(timeout: 5))
     }
 

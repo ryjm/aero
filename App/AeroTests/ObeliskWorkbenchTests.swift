@@ -129,4 +129,143 @@ struct ObeliskWorkbenchTests {
         #expect(await access.calls.count == 4)
     }
 
+    @Test func schemaWithoutADatabaseAsksTheShipForItsDefault() async throws {
+        let access = try WorkbenchTestAccess([
+            WorkbenchTestAccess.fixture("Obelisk/obelisk-schema.json"), Self.scripts, Self.results
+        ])
+        let adapter = try ObeliskWorkbench(access: access)
+        let sections = try await adapter.reference()
+        #expect(sections.map(\.title) == ["sys.public", "Scripts", "Results"])
+        #expect(await access.calls.first?.request == .postJSON(.object(["type": .string("schema")])))
+    }
+
+    @Test func runUsesTheDefaultLearnedFromTheSchema() async throws {
+        let access = try WorkbenchTestAccess([
+            WorkbenchTestAccess.fixture("Obelisk/obelisk-schema.json"), Self.scripts, Self.results,
+            WorkbenchTestAccess.fixture("Obelisk/obelisk-run-small.json")
+        ])
+        let adapter = try ObeliskWorkbench(access: access)
+        _ = try await adapter.reference()
+        guard case .tables = try await adapter.run("SELECT 1;", document: nil) else {
+            Issue.record("Expected tables"); return
+        }
+        let calls = await access.calls
+        #expect(calls.count == 4)
+        #expect(calls[3].request == Self.run("SELECT 1;", database: "sys"))
+    }
+
+    @Test func runBeforeTheSchemaLoadsItFirst() async throws {
+        let access = try WorkbenchTestAccess([
+            WorkbenchTestAccess.fixture("Obelisk/obelisk-schema.json"),
+            WorkbenchTestAccess.fixture("Obelisk/obelisk-run-small.json")
+        ])
+        let adapter = try ObeliskWorkbench(access: access)
+        guard case .tables = try await adapter.run("SELECT 1;", document: nil) else {
+            Issue.record("Expected tables"); return
+        }
+        let calls = await access.calls
+        #expect(calls.count == 2)
+        #expect(calls[0].request == .postJSON(.object(["type": .string("schema")])))
+        #expect(calls[1].request == Self.run("SELECT 1;", database: "sys"))
+    }
+
+    @Test func runWithoutAReachableSchemaIsARetryableProblem() async throws {
+        let access = try WorkbenchTestAccess([
+            WorkbenchTestAccess.fixture("Obelisk/obelisk-error-timeout.json", status: 504)
+        ])
+        let adapter = try ObeliskWorkbench(access: access)
+        guard case let .problem(problem) = try await adapter.run("SELECT 1;", document: nil) else {
+            Issue.record("Expected problem"); return
+        }
+        #expect(problem.retryable)
+        #expect(await access.calls.count == 1)
+    }
+
+    @Test func aSuppliedDatabaseIsKeptOverTheShipDefault() async throws {
+        let access = try WorkbenchTestAccess([
+            WorkbenchTestAccess.fixture("Obelisk/obelisk-schema.json"), Self.scripts, Self.results,
+            WorkbenchTestAccess.fixture("Obelisk/obelisk-run-small.json")
+        ])
+        let adapter = try ObeliskWorkbench(access: access, database: ObeliskDatabase("example"))
+        _ = try await adapter.reference()
+        _ = try await adapter.run("SELECT 1;", document: nil)
+        let calls = await access.calls
+        #expect(calls[0].request == .postJSON(.object(["type": .string("schema"), "defaultDatabase": .string("example")])))
+        #expect(calls[3].request == Self.run("SELECT 1;", database: "example"))
+    }
+
+    @Test func unreadableDefaultDatabaseIsAnUnreadableReply() async throws {
+        let access = WorkbenchTestAccess([
+            WorkbenchTestAccess.json("{\"type\":\"schema\",\"value\":{\"defaultDatabase\":\"Bad DB\",\"databases\":[]}}")
+        ])
+        let adapter = try ObeliskWorkbench(access: access)
+        guard case let .problem(problem) = try await adapter.run("SELECT 1;", document: nil) else {
+            Issue.record("Expected problem"); return
+        }
+        #expect(problem.title == "Unreadable reply")
+        #expect(await access.calls.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func concurrentRunsKeepTheFirstLearnedDefault(laterReplyFirst: Bool) async throws {
+        let access = SchemaGateAccess()
+        let adapter = try ObeliskWorkbench(access: access)
+        let first = Task { try await adapter.run("SELECT 1;", document: nil) }
+        await access.waitForSchemaRequests(1)
+        let second = Task { try await adapter.run("SELECT 2;", document: nil) }
+        await access.waitForSchemaRequests(2)
+        let order = laterReplyFirst ? [(1, "other"), (0, "sys")] : [(0, "sys"), (1, "other")]
+        let tasks = [first, second]
+        for (index, database) in order {
+            await access.releaseSchema(index, defaultDatabase: database)
+            guard case .tables = try await tasks[index].value else {
+                Issue.record("Expected tables"); return
+            }
+        }
+        let learned = order[0].1
+        let runs = await access.calls.filter { $0.request != Self.schemaRequest }
+        #expect(runs.map(\.request) == order.map { index, _ in Self.run("SELECT \(index + 1);", database: learned) })
+    }
+
+    private static let schemaRequest = ShipRequest.postJSON(.object(["type": .string("schema")]))
+
+    private static func run(_ script: String, database: String) -> ShipRequest {
+        .postJSON(.object(["type": .string("run"), "defaultDatabase": .string(database), "script": .string(script)]))
+    }
+}
+
+private actor SchemaGateAccess: ShipAccess {
+    private(set) var calls: [WorkbenchCall] = []
+    private var parked: [Int: CheckedContinuation<ShipResponse, Error>] = [:]
+    private var arrivals = 0
+    private var waiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+
+    func request(_ request: ShipRequest, path: ShipPath) async throws -> ShipResponse {
+        calls.append(WorkbenchCall(request: request, path: path))
+        guard request == .postJSON(.object(["type": .string("schema")])) else {
+            return try WorkbenchTestAccess.fixture("Obelisk/obelisk-run-small.json")
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            parked[arrivals] = continuation
+            arrivals += 1
+            let ready = waiters.filter { $0.count <= arrivals }
+            waiters.removeAll { $0.count <= arrivals }
+            ready.forEach { $0.continuation.resume() }
+        }
+    }
+
+    func waitForSchemaRequests(_ count: Int) async {
+        if arrivals >= count { return }
+        await withCheckedContinuation { waiters.append((count, $0)) }
+    }
+
+    func releaseSchema(_ index: Int, defaultDatabase: String) {
+        let reply = WorkbenchTestAccess.json("{\"type\":\"schema\",\"value\":{\"defaultDatabase\":\"\(defaultDatabase)\",\"databases\":[]}}")
+        parked.removeValue(forKey: index)?.resume(returning: reply)
+    }
+
+    func scry(app: Term, path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
+    func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
+    func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription { throw AeroError.closed }
+    func unsubscribe(_ subscription: Subscription) async throws { throw AeroError.closed }
 }

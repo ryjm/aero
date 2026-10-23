@@ -1,12 +1,12 @@
 import AeroKit
 
-struct ObeliskWorkbench: WorkbenchAdapter {
-    let app = WorkbenchApp.obelisk
+actor ObeliskWorkbench: WorkbenchAdapter {
+    nonisolated let app = WorkbenchApp.obelisk
     let api: ObeliskAPI
     let files: WorkbenchFiles
-    let database: ObeliskDatabase
+    private var database: ObeliskDatabase?
 
-    init(access: any ShipAccess, database: ObeliskDatabase) throws {
+    init(access: any ShipAccess, database: ObeliskDatabase? = nil) throws {
         api = ObeliskAPI(access: access)
         files = try WorkbenchFiles(route: "/apps/obelisk/files", access: access)
         self.database = database
@@ -22,6 +22,7 @@ struct ObeliskWorkbench: WorkbenchAdapter {
     private func schemaSections() async -> [ReferenceSection] {
         do {
             let schema = try await api.schema(database: database)
+            if database == nil { database = try ObeliskDatabase(schema.defaultDatabase) }
             return schema.databases.flatMap { database in
                 database.namespaces.map { namespace in
                     let name = "\(database.name).\(namespace.name)"
@@ -66,8 +67,17 @@ struct ObeliskWorkbench: WorkbenchAdapter {
         catch { throw WorkbenchProblem.friendly(error) }
     }
 
+    private func resolvedDatabase() async throws -> ObeliskDatabase {
+        if let database { return database }
+        let schema = try await api.schema(database: nil)
+        if let database { return database }
+        let learned = try ObeliskDatabase(schema.defaultDatabase)
+        database = learned
+        return learned
+    }
+
     func run(_ source: String, document: WorkbenchDocument?) async throws -> WorkbenchResult {
-        do { return .tables(try await api.run(source, database: database).commands) }
+        do { return .tables(try await api.run(source, database: resolvedDatabase()).commands) }
         catch { return .problem(.friendly(error)) }
     }
 }
