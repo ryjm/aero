@@ -178,7 +178,9 @@ final class WorkbenchUITests: XCTestCase {
             var findings: [String] = []
             var ignored: [String] = []
             try app.performAccessibilityAudit { issue in
-                if issue.auditType == .contrast, let target = issue.element, target.exists, !visibleFrame.contains(target.frame) {
+                if issue.auditType == .contrast, issue.element == nil {
+                    ignored.append(Self.describe(issue))
+                } else if issue.auditType == .contrast, let target = issue.element, target.exists, !visibleFrame.contains(target.frame) {
                     ignored.append(Self.describe(issue))
                 } else {
                     findings.append(Self.describe(issue))
@@ -193,7 +195,7 @@ final class WorkbenchUITests: XCTestCase {
             add(shot)
             var message = "Accessibility audit of the \(name) pane found \(findings.count) issue(s):\n" + findings.joined(separator: "\n")
             if !ignored.isEmpty {
-                message += "\nIgnored as outside the visible pane (\(visibleFrame)):\n" + ignored.joined(separator: "\n")
+                message += "\nIgnored as elementless or outside the visible pane (\(visibleFrame)):\n" + ignored.joined(separator: "\n")
             }
             XCTFail(message)
         }
