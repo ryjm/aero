@@ -173,6 +173,7 @@ final class WorkbenchUITests: XCTestCase {
                 XCTAssertTrue(element("workbench-result-table", app).waitForExistence(timeout: 5))
             }
             pane(name, app)
+            settled(name, app)
             let visibleFrame = element("workbench-pane-\(name)", app).frame
             var findings: [String] = []
             var ignored: [String] = []
@@ -186,7 +187,6 @@ final class WorkbenchUITests: XCTestCase {
             }
             guard !findings.isEmpty else { continue }
             let screen = app.screenshot()
-            Self.dump(screen.image, name: name)
             let shot = XCTAttachment(screenshot: screen)
             shot.name = "audit-\(name)-pane"
             shot.lifetime = .keepAlways
@@ -197,25 +197,6 @@ final class WorkbenchUITests: XCTestCase {
             }
             XCTFail(message)
         }
-    }
-
-    private static func dump(_ image: UIImage, name: String) {
-        let width: CGFloat = 300
-        let size = CGSize(width: width, height: (image.size.height * width / max(image.size.width, 1)).rounded())
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        let small = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
-        guard let data = small.pngData() else { return }
-        let encoded = data.base64EncodedString()
-        print("BEGIN AUDIT PNG \(name)")
-        var index = encoded.startIndex
-        while index < encoded.endIndex {
-            let end = encoded.index(index, offsetBy: 800, limitedBy: encoded.endIndex) ?? encoded.endIndex
-            print("AUDITPNG " + encoded[index..<end])
-            index = end
-        }
-        print("END AUDIT PNG \(name)")
     }
 
     private static func describe(_ issue: XCUIAccessibilityAuditIssue) -> String {
@@ -300,6 +281,11 @@ final class WorkbenchUITests: XCTestCase {
             let absent = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element("workbench-pane-\(other)", app))
             XCTAssertEqual(XCTWaiter.wait(for: [absent], timeout: 5), .completed)
         }
+    }
+
+    private func settled(_ name: String, _ app: XCUIApplication) {
+        let value = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'settled'"), object: element("workbench-pane-\(name)", app))
+        XCTAssertEqual(XCTWaiter.wait(for: [value], timeout: 10), .completed, "The \(name) pane never reported settled")
     }
 
     private func currentApp(_ id: String, title: String, _ app: XCUIApplication) {

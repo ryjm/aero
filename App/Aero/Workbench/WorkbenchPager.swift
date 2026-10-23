@@ -2,6 +2,8 @@ import SwiftUI
 
 @MainActor
 struct WorkbenchPager: View {
+    nonisolated static let space = "workbench-pager"
+    nonisolated static let inset: CGFloat = 30
     @Bindable var model: WorkbenchModel
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.workbenchReduceMotion) private var forcedReduceMotion
@@ -21,26 +23,27 @@ struct WorkbenchPager: View {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 16) {
                         ForEach(0..<6000, id: \.self) { index in
-                            WorkbenchPanel(model: model, pane: PaneRing(position: index).pane, visible: index == model.ring.position)
+                            WorkbenchPanel(model: model, pane: PaneRing(position: index).pane, visible: index == model.ring.position, crossfading: outgoingPane != nil)
                                 .frame(width: max(1, geometry.size.width - 60), height: geometry.size.height)
                                 .id(index)
                         }
                     }
                     .scrollTargetLayout()
                 }
-                .contentMargins(.horizontal, 30, for: .scrollContent)
+                .contentMargins(.horizontal, Self.inset, for: .scrollContent)
                 .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
                 .scrollPosition(id: $scrollPosition, anchor: .center)
                 .scrollIndicators(.hidden)
                 .scrollDismissesKeyboard(.interactively)
                 .opacity(paneOpacity)
                 if let outgoingPane {
-                    WorkbenchPanel(model: model, pane: outgoingPane, visible: false)
+                    WorkbenchPanel(model: model, pane: outgoingPane, visible: false, crossfading: true)
                         .frame(width: max(1, geometry.size.width - 60), height: geometry.size.height)
                         .opacity(1 - paneOpacity)
                 }
             }
             .animation(LogbookMotion.fade, value: paneOpacity)
+            .coordinateSpace(name: Self.space)
         }
         .padding(.vertical, 12)
         .confirmationDialog("Discard edits to \(model.document?.title ?? "Untitled")?", isPresented: Binding(
@@ -97,6 +100,22 @@ struct WorkbenchPanel: View {
     let model: WorkbenchModel
     let pane: WorkbenchPane
     let visible: Bool
+    var crossfading = false
+    @State private var resting = false
+
+    private var contentReady: Bool {
+        switch pane {
+        case .reference:
+            switch model.reference {
+            case .idle, .loading: return false
+            case .loaded, .failed: return true
+            }
+        case .editor: return !model.opening
+        case .result: return model.runState != .running
+        }
+    }
+
+    private var settled: Bool { resting && !crossfading && contentReady }
 
     var body: some View {
         Group {
@@ -110,7 +129,11 @@ struct WorkbenchPanel: View {
         .background(Color.shore)
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .shadow(color: .black.opacity(0.16), radius: 12, y: 5)
+        .onGeometryChange(for: Bool.self) { proxy in
+            abs(proxy.frame(in: .named(WorkbenchPager.space)).minX - WorkbenchPager.inset) < 0.5
+        } action: { resting = $0 }
         .accessibilityElement(children: .contain)
+        .accessibilityValue(visible ? (settled ? "settled" : "settling") : "")
         .accessibilityIdentifier(visible ? "workbench-pane-\(pane.identifier)" : "workbench-neighbor")
         .accessibilityHidden(!visible)
         .allowsHitTesting(visible)

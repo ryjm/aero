@@ -59,7 +59,7 @@ struct WorkbenchEditorView: View {
             .padding(.horizontal, 20)
             .padding(.top, 10)
             .padding(.bottom, 16)
-            .background(.regularMaterial)
+            .background(Color.shore)
         }
     }
 
