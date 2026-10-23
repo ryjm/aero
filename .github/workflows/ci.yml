@@ -24,86 +24,111 @@ jobs:
 
   macos:
     name: macOS
-    runs-on: macos-latest
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS, granite]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: swift-actions/setup-swift@v2
-        with:
-          swift-version: "6.2.1"
+      - name: Runner info
+        run: |
+          set -euo pipefail
+          swift --version
+          echo "$RUNNER_NAME"
       - run: swift build
       - run: swift test
 
   ios:
     name: iOS
-    runs-on: macos-26
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS, granite]
+    timeout-minutes: 75
+    env:
+      SIMULATOR_NAME: aero-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      SIMULATOR_CLEANUP: |
+        import json
+        import os
+        import re
+        import subprocess
+        import sys
+        import time
+
+        base = "2D6669D2-2951-4D82-8428-1A75007C6BBA"
+        name = os.environ["SIMULATOR_NAME"]
+        pattern = (r"(?:Clone [0-9]+ of )?aero-ci-[0-9]+-[0-9]+"
+                   if sys.argv[1] == "sweep"
+                   else r"(?:Clone [0-9]+ of )?" + re.escape(name))
+
+        def devices():
+            listed = subprocess.run(
+                ["xcrun", "simctl", "list", "devices", "-j"],
+                text=True, capture_output=True, check=True,
+            )
+            return {d["udid"]: d for rows in json.loads(listed.stdout)["devices"].values()
+                    for d in rows}
+
+        def delete(udid):
+            if udid.upper() == base:
+                raise RuntimeError("Refusing to delete the base simulator")
+            subprocess.run(["xcrun", "simctl", "shutdown", udid], check=False, stderr=subprocess.DEVNULL)
+            deadline = time.monotonic() + 60
+            while True:
+                device = devices().get(udid)
+                if device is None:
+                    return
+                if device.get("state") == "Shutdown" or time.monotonic() >= deadline:
+                    break
+                time.sleep(2)
+            for attempt in range(3):
+                subprocess.run(["xcrun", "simctl", "delete", udid], check=False)
+                if udid not in devices():
+                    return
+                if attempt < 2:
+                    time.sleep(2)
+
+        for udid, device in devices().items():
+            if re.fullmatch(pattern, device.get("name", "")):
+                print(f"deleting {device['name']} {udid}")
+                delete(udid)
+
+        left = [f"{d['name']} {u}" for u, d in devices().items()
+                if re.fullmatch(pattern, d.get("name", ""))]
+        if left:
+            sys.exit("simulators left behind: " + ", ".join(left))
+        remaining = [udid for udid, device in devices().items()
+                     if re.fullmatch(pattern, device.get("name", ""))]
+        if remaining:
+            sys.exit("Matching simulators still exist: " + ", ".join(remaining))
     steps:
       - uses: actions/checkout@v4
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_26.6.app
-      - name: Test
+      - name: Runner info
         run: |
           set -euo pipefail
           xcodebuild -version
-          xcrun simctl list runtimes
-          # -showdestinations on this image lists only the simulator placeholder.
-          # The iOS 26.5 runtime and its iPhone 17 are installed. simctl has the id.
-          destination="$(python3 - << 'PY'
-          import json
-          import subprocess
-          import sys
-
-          listed = subprocess.run(
-              ["xcrun", "simctl", "list", "devices", "available", "-j"],
-              text=True,
-              capture_output=True,
-          )
-          if listed.returncode != 0:
-              sys.stderr.write(listed.stderr)
-              sys.exit(listed.returncode)
-
-          def ios_version(runtime):
-              marker = "iOS-"
-              if marker not in runtime:
-                  return ()
-              parts = []
-              for piece in runtime.split(marker, 1)[1].split("-"):
-                  if not piece.isdigit():
-                      break
-                  parts.append(int(piece))
-              return tuple(parts)
-
-          devices = json.loads(listed.stdout).get("devices", {})
-          candidates = []
-          for runtime, rows in devices.items():
-              if "SimRuntime.iOS-" not in runtime:
-                  continue
-              version = ios_version(runtime)
-              for device in rows:
-                  if not device.get("isAvailable", True):
-                      continue
-                  name = device.get("name", "")
-                  if not name.startswith("iPhone"):
-                      continue
-                  candidates.append((name == "iPhone 17", version, name, device["udid"], runtime))
-          if not candidates:
-              runtimes = subprocess.run(
-                  ["xcrun", "simctl", "list", "runtimes"],
-                  text=True,
-                  capture_output=True,
-              )
-              sys.stderr.write(runtimes.stdout)
-              sys.stderr.write(listed.stdout)
-              sys.exit("No available iPhone simulator")
-          candidates.sort(key=lambda row: (row[0], row[1]), reverse=True)
-          exact, version, name, udid, runtime = candidates[0]
-          sys.stderr.write(f"simctl chose {name} {udid} on {runtime}\n")
-          print(f"platform=iOS Simulator,id={udid}")
-          PY
-          )"
-          echo "Using destination $destination"
-          result="${RUNNER_TEMP:-/tmp}/Aero.xcresult"
+          echo "$RUNNER_NAME"
+      - name: Sweep stale CI simulators
+        timeout-minutes: 5
+        run: python3 -c "$SIMULATOR_CLEANUP" sweep
+      - name: Clone simulator
+        run: |
+          set -euo pipefail
+          udid="$(xcrun simctl clone 2D6669D2-2951-4D82-8428-1A75007C6BBA "$SIMULATOR_NAME")"
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+      - name: Prepare simulator
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          udid="$SIMULATOR_UDID"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl ui "$udid" appearance light
+          xcrun simctl ui "$udid" content_size large
+      - name: Test
+        run: |
+          set -euo pipefail
+          udid="$SIMULATOR_UDID"
+          result="${{ runner.temp }}/Aero.xcresult"
           rm -rf "$result"
-          xcodebuild test -project App/Aero.xcodeproj -scheme Aero -destination "$destination" -resultBundlePath "$result" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+          xcodebuild test -project App/Aero.xcodeproj -scheme Aero -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "${{ runner.temp }}/DerivedData" -resultBundlePath "$result" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
           python3 - "$result" << 'PY'
           import json
           import subprocess
@@ -169,3 +194,7 @@ jobs:
           path: ${{ runner.temp }}/Aero.xcresult
           retention-days: 3
           if-no-files-found: ignore
+      - name: Clean up simulator
+        if: always()
+        timeout-minutes: 5
+        run: python3 -c "$SIMULATOR_CLEANUP" cleanup
