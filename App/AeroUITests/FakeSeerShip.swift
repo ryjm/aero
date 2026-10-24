@@ -40,6 +40,8 @@ final class FakeSeerShip: @unchecked Sendable {
     private let minVersion: String
     private let stacksJSON: String
     private let chargesJSON: String
+    private let workbenchRoutes: Bool
+    private var recordedManifests: [String: Int] = [:]
     private let condition = NSCondition()
     private var listener: Int32 = -1
     private var stopped = false
@@ -50,13 +52,14 @@ final class FakeSeerShip: @unchecked Sendable {
     private var recordedStacksRequests = 0
     private let cookie: String
 
-    init(minVersion: String = "1.0.0", shipName: String = "~zod", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks, chargesJSON: String = FakeSeerShip.charges) throws {
+    init(minVersion: String = "1.0.0", shipName: String = "~zod", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks, chargesJSON: String = FakeSeerShip.charges, workbenchRoutes: Bool = false) throws {
         self.shipName = shipName
         self.cookie = "urbauth-\(shipName)=0vfake-seer"
         self.minVersion = minVersion
         self.reviewCount = reviewCount
         self.stacksJSON = stacksJSON
         self.chargesJSON = chargesJSON
+        self.workbenchRoutes = workbenchRoutes
         #if canImport(Glibc)
         let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
         #else
@@ -93,6 +96,12 @@ final class FakeSeerShip: @unchecked Sendable {
             throw error
         }
         Thread.detachNewThread { [self] in acceptLoop() }
+    }
+
+    var manifestRequestCounts: [String: Int] {
+        condition.lock()
+        defer { condition.unlock() }
+        return recordedManifests
     }
 
     var channelActions: [ChannelAction] {
@@ -208,6 +217,28 @@ final class FakeSeerShip: @unchecked Sendable {
         if request.path.hasPrefix("/~/channel/") {
             channelRequest(request, fd: fd)
             return
+        }
+        if workbenchRoutes {
+            if request.method == "GET", ["/apps/obelisk/aero.json", "/apps/graph-viz/aero.json", "/heathcliff/aero.json"].contains(request.path) {
+                condition.lock()
+                recordedManifests[request.path, default: 0] += 1
+                condition.unlock()
+                if request.path == "/heathcliff/aero.json" { respond(fd, status: 404) }
+                else {
+                    let module = request.path.contains("graph-viz") ? "graph-viz" : "obelisk"
+                    respond(fd, body: "{\"module\":\"\(module)\",\"minVersion\":\"1.0.0\"}")
+                }
+                return
+            }
+            if request.method == "POST", request.path == "/apps/obelisk/api/schema" {
+                respond(fd, body: #"{"type":"schema","value":{"defaultDatabase":"sys","databases":[{"name":"sys","default":true,"namespaces":[{"name":"public","relations":[]}]}]}}"#)
+                return
+            }
+            if request.method == "POST", ["/apps/obelisk/files", "/apps/graph-viz/files"].contains(request.path),
+               let body = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any], body["op"] as? String == "browse" {
+                respond(fd, body: #"{"ok":true,"entries":[]}"#)
+                return
+            }
         }
         guard request.method == "GET" else {
             respond(fd, status: 404)
@@ -411,6 +442,8 @@ final class FakeSeerShip: @unchecked Sendable {
     }()
 
     static let charges = #"{"initial":{"seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}}}}"#
+
+    static let workbenchCharges = #"{"initial":{"obelisk":{"title":"Obelisk","href":{"site":"/apps/obelisk"},"chad":{"site":null}},"graph-viz":{"title":"Graph Viz","href":{"site":"/apps/graph-viz"},"chad":{"site":null}},"heathcliff":{"title":"Heathcliff","href":{"site":"/heathcliff"},"chad":{"site":null}}}}"#
 
     static let stacks = #"""
     {

@@ -1044,21 +1044,8 @@ final class AeroUITests: XCTestCase {
         try body(app, ship)
     }
 
-    private func connect(_ app: XCUIApplication, to ship: FakeSeerShip) {
-        let address = element("ship-url", in: app)
-        XCTAssertTrue(address.waitForExistence(timeout: 10))
-        address.tap()
-        if let current = address.value as? String, current.hasPrefix("http"), !current.isEmpty {
-            address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
-        }
-        address.typeText(ship.url.absoluteString)
-        let code = element("access-code", in: app)
-        code.tap()
-        code.typeText(ship.code)
-        app.buttons["Connect"].tap()
-        XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 15))
-        assertFace(element("ship-switcher", in: app), label: ship.shipName)
-        XCTAssertTrue(app.buttons[ship.shipName == "~nec" ? "Pals" : "Seer"].waitForExistence(timeout: 15))
+    private func connect(_ app: XCUIApplication, to ship: FakeSeerShip, file: StaticString = #filePath, line: UInt = #line) {
+        connectToFakeShip(app, to: ship, file: file, line: line)
     }
 
     private func auditOverMovingWater(_ app: XCUIApplication) throws {
@@ -1259,4 +1246,28 @@ final class AeroUITests: XCTestCase {
     private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any)[identifier].firstMatch
     }
+}
+
+@MainActor
+func connectToFakeShip(_ app: XCUIApplication, to ship: FakeSeerShip, expectedApp: String? = nil, file: StaticString = #filePath, line: UInt = #line) {
+    func element(_ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+    let address = element("ship-url")
+    XCTAssertTrue(address.waitForExistence(timeout: 10), file: file, line: line)
+    address.tap()
+    if let current = address.value as? String, current.hasPrefix("http"), !current.isEmpty {
+        address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+    }
+    address.typeText(ship.url.absoluteString)
+    let code = element("access-code")
+    code.tap()
+    code.typeText(ship.code)
+    app.buttons["Connect"].tap()
+    let face = element("ship-switcher")
+    XCTAssertTrue(face.waitForExistence(timeout: 15), file: file, line: line)
+    let matches = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", ship.shipName), object: face)
+    XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: 5), .completed, file: file, line: line)
+    XCTAssertEqual(face.label, ship.shipName, file: file, line: line)
+    XCTAssertTrue(app.buttons[expectedApp ?? (ship.shipName == "~nec" ? "Pals" : "Seer")].waitForExistence(timeout: 15), file: file, line: line)
 }
