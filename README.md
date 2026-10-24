@@ -62,3 +62,18 @@ The live test logs in, lists charges, fetches each `aero.json`, and subscribes o
 ```
 AERO_SHIP_URL=http://127.0.0.1:8080 AERO_SHIP_CODE=your-code swift test --filter liveShipRoundTrip
 ```
+
+The workbench check reads obelisk, graph-viz and heathcliff on `~master-littel-wolfur` from the iOS simulator. It resolves each `aero.json` with the app's registry, browses and loads files, reads the obelisk schema, lists heathcliff desks and trees, and renders a small DOT graph and a short markdown sample. It never saves, runs obelisk scripts, pokes or subscribes. It fails if the code logs in to any other ship.
+
+Put the URL and code in `.aero-ship.env` at the repo root. Git ignores it.
+
+```
+AERO_SHIP_URL=https://your-moon-url
+AERO_SHIP_CODE=your-code
+```
+
+```
+xcodebuild test -project App/Aero.xcodeproj -scheme Aero -destination 'platform=iOS Simulator,name=iPhone 16' -only-testing:AeroTests/LiveWorkbenchTests
+```
+
+Exported `TEST_RUNNER_AERO_SHIP_URL` and `TEST_RUNNER_AERO_SHIP_CODE` work too and win over the file. Export them; do not pass them as xcodebuild arguments, which xcodebuild prints. Without either, the check is skipped.

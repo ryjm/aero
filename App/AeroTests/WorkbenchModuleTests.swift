@@ -16,7 +16,7 @@ struct WorkbenchModuleTests {
     }
 
     @Test func registryAcceptsSeerAndTheThreeWorkbenchModules() throws {
-        let registry = try NativeRegistry([try SeerModule(), try ObeliskModule(), try GraphVizModule(), try HeathcliffModule()])
+        let registry = try aeroRegistry()
         let seer = try #require(Charge(desk: Term("seer"), json: .object([
             "title": .string("Seer"), "href": .object(["site": .string("/apps/seer")]), "chad": .object(["site": .null])
         ])))

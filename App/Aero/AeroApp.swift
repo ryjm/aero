@@ -1,10 +1,14 @@
 import AeroKit
 import SwiftUI
 
+func aeroRegistry() throws -> NativeRegistry {
+    try NativeRegistry([try SeerModule(), try ObeliskModule(), try GraphVizModule(), try HeathcliffModule()])
+}
+
 @main
 struct AeroApp: App {
     @State private var shell = ShipShell(
-        registry: try! NativeRegistry([try! SeerModule(), try! ObeliskModule(), try! GraphVizModule(), try! HeathcliffModule()]),
+        registry: try! aeroRegistry(),
         codes: KeychainCodeStore(),
         fleet: DefaultsFleetStore()
     )
