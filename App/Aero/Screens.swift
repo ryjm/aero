@@ -513,7 +513,7 @@ struct ChargeListView: View {
         switch opened {
         case let .native(_, context):
             return IslandActions(
-                charge: context.charge, ship: address.url, charges: charges, kind: .native,
+                charge: shell.openedCharge, ship: address.url, charges: charges, kind: .native,
                 apps: apps, openWeb: { Task { await context.openWeb() } }, reload: nil, switchTo: launch
             )
         case .web:

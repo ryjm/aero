@@ -165,30 +165,50 @@ final class WorkbenchModel {
 
 @MainActor @Observable
 final class WorkbenchSession {
-    let models: [WorkbenchModel]
+    private(set) var models: [WorkbenchModel]
     var ring: AppRing
     private(set) var direction = 1
     var current: WorkbenchModel { models[ring.index] }
+    private let selection: @MainActor (WorkbenchApp.ID) -> Void
 
-    init(adapters: [any WorkbenchAdapter], startingAt id: WorkbenchApp.ID = .obelisk) {
+    init(adapters: [any WorkbenchAdapter], startingAt id: WorkbenchApp.ID = .obelisk, selection: @escaping @MainActor (WorkbenchApp.ID) -> Void = { _ in }) {
+        self.selection = selection
         precondition(!adapters.isEmpty)
         precondition(Set(adapters.map { $0.app.id }).count == adapters.count)
         models = adapters.map { WorkbenchModel(adapter: $0) }
         ring = AppRing(count: adapters.count, position: adapters.firstIndex { $0.app.id == id } ?? 0)
     }
 
+    func include(_ adapters: [any WorkbenchAdapter]) {
+        let selected = current.app.id
+        var merged = models
+        for adapter in adapters where !merged.contains(where: { $0.app.id == adapter.app.id }) {
+            merged.append(WorkbenchModel(adapter: adapter))
+        }
+        guard merged.count != models.count else { return }
+        let ordered = WorkbenchApp.ID.allCases.compactMap { id in merged.first { $0.app.id == id } }
+        withTransaction(Transaction(animation: nil)) {
+            models = ordered
+            ring = AppRing(count: ordered.count, position: ordered.firstIndex { $0.app.id == selected } ?? 0)
+        }
+    }
+
     func move(_ delta: Int) {
+        let previous = current.app.id
         guard ring.canSwipe else { return }
         withTransaction(Transaction(animation: nil)) { direction = delta >= 0 ? 1 : -1 }
         ring.move(delta)
+        if current.app.id != previous { selection(current.app.id) }
     }
 
     func switchTo(_ id: WorkbenchApp.ID) {
+        let previous = current.app.id
         guard let index = models.firstIndex(where: { $0.app.id == id }) else { return }
         let target = ring.target(for: index)
         if target != ring.position {
             withTransaction(Transaction(animation: nil)) { direction = target > ring.position ? 1 : -1 }
         }
         ring.position = target
+        if current.app.id != previous { selection(current.app.id) }
     }
 }

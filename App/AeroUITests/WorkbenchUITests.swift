@@ -2,6 +2,42 @@ import XCTest
 
 @MainActor
 final class WorkbenchUITests: XCTestCase {
+    func testNativeWorkbenchHeaderCyclesResolvedChargesAndSkipsMissing() throws {
+        let ship = try FakeSeerShip(chargesJSON: FakeSeerShip.workbenchCharges, workbenchRoutes: true)
+        defer { ship.stop() }
+        let app = launch(stage: "")
+        defer { app.terminate() }
+        connectToFakeShip(app, to: ship, expectedApp: "Obelisk")
+        app.buttons["Obelisk"].tap()
+        XCTAssertTrue(element("workbench-screen", app).waitForExistence(timeout: 10))
+        for id in ["obelisk", "graph-viz"] {
+            XCTAssertTrue(element("workbench-app-\(id)", app).waitForExistence(timeout: 10))
+        }
+        let expected = ["/apps/obelisk/aero.json": 1, "/apps/graph-viz/aero.json": 1, "/heathcliff/aero.json": 1]
+        func selected(_ graph: Bool) {
+            currentApp(graph ? "graph-viz" : "obelisk", title: graph ? "Graph Viz" : "Obelisk", app)
+            let label = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label == %@", graph ? "Graph Viz Files" : "Obelisk Schema"),
+                object: element("workbench-pane-control", app)
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [label], timeout: 5), .completed)
+            XCTAssertFalse(element("workbench-app-heathcliff", app).exists)
+            XCTAssertEqual(ship.manifestRequestCounts, expected)
+        }
+        selected(false)
+        for forward in [true, false, true, false] {
+            for graph in [true, false] {
+                let header = element("workbench-header", app)
+                if forward { header.swipeLeft() } else { header.swipeRight() }
+                selected(graph)
+            }
+        }
+        tap("workbench-app-graph-viz", app)
+        selected(true)
+        tap("workbench-app-obelisk", app)
+        selected(false)
+    }
+
     func testPaneRingSixStepsBothWaysAndDotJump() {
         let app = launch()
         defer { app.terminate() }
