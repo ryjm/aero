@@ -7,18 +7,64 @@ protocol NativeScreen: NativeModule {
     @MainActor func makeView(_ context: NativeContext) -> AnyView
 }
 
+struct NativeSibling: Sendable {
+    let charge: Charge
+    let module: any NativeModule
+}
+
+@MainActor @Observable
+final class NativeSiblings {
+    private(set) var entries: [NativeSibling] = []
+    private(set) var loaded = false
+
+    func complete(_ entries: [NativeSibling]) {
+        self.entries = entries
+        loaded = true
+    }
+}
+
+func resolveNativeSiblings(rows: [Charge], excluding opened: Charge, session: any ShipSession, registry: NativeRegistry) async -> [NativeSibling] {
+    guard let base = URL(string: "https://localhost") else { return [] }
+    var seen: Set<Term> = [opened.desk]
+    let candidates = rows.filter { seen.insert($0.desk).inserted && $0.pageURL(on: base) != nil }
+    return await withTaskGroup(of: NativeSibling?.self) { group in
+        var next = candidates.makeIterator()
+        func enqueue(_ charge: Charge) {
+            group.addTask {
+                guard !Task.isCancelled,
+                      let manifest = try? await session.nativeManifest(for: charge),
+                      let module = registry.resolve(charge: charge, manifest: manifest) else { return nil }
+                return NativeSibling(charge: charge, module: module)
+            }
+        }
+        for _ in 0..<3 {
+            if !Task.isCancelled, let charge = next.next() { enqueue(charge) }
+        }
+        var entries: [NativeSibling] = []
+        for await entry in group {
+            if let entry { entries.append(entry) }
+            if !Task.isCancelled, let charge = next.next() { enqueue(charge) }
+        }
+        return entries.sorted { $0.charge.desk.value < $1.charge.desk.value }
+    }
+}
+
 @MainActor
 struct NativeContext {
     let id = UUID()
     let charge: Charge
     let ship: Ship
     let access: any ShipAccess
+    let siblings: NativeSiblings
+    let selectCharge: @MainActor (Charge) -> Void
     let openWeb: @MainActor () async -> Void
 
-    fileprivate init(charge: Charge, ship: Ship, access: any ShipAccess, openWeb: @escaping @MainActor () async -> Void) {
+    fileprivate init(charge: Charge, ship: Ship, access: any ShipAccess, siblings: NativeSiblings, selectCharge: @escaping @MainActor (Charge) -> Void, openWeb: @escaping @MainActor () async -> Void) {
         self.charge = charge
         self.ship = ship
         self.access = access
+        self.siblings = siblings
+        self.selectCharge = selectCharge
         self.openWeb = openWeb
     }
 }
@@ -110,6 +156,7 @@ final class ShipShell {
     private var displayedToken: UUID?
     private var scope: ModuleScope?
     private var teardown: Task<Void, Never>?
+    @ObservationIgnored private(set) var discovery: (token: UUID, task: Task<Void, Never>)?
     private var disconnecting = false
     private var connectToken: UUID?
 
@@ -227,21 +274,43 @@ final class ShipShell {
             }
             let scope = ModuleScope(session.access())
             self.scope = scope
-            let context = NativeContext(charge: charge, ship: ship, access: scope) { [weak self] in
+            let siblings = NativeSiblings()
+            let workbench = screen as? any WorkbenchModule
+            let context = NativeContext(charge: charge, ship: ship, access: scope, siblings: siblings, selectCharge: { [weak self] selected in
+                guard let self, self.displayedToken == token, self.session === session,
+                      self.scope === scope, case .ready = self.connection else { return }
+                guard selected == charge || workbench.map({ workbenchEntries(opened: charge, module: $0, siblings: siblings.entries)
+                    .contains { $0.charge == selected } }) == true else { return }
+                self.openedCharge = selected
+            }) { [weak self] in
                 guard let self else { return }
-                guard self.openToken == token, self.scope === scope else { return }
+                guard self.openToken == token, self.scope === scope, self.session === session,
+                      case .ready = self.connection, let selected = self.openedCharge else { return }
                 let ended = await self.endScope()
                 defer {
                     self.clearIfStillDisplayed(ended)
                     self.resumeHomeScope()
                 }
                 guard self.openToken == token, self.session === session, case .ready = self.connection else { return }
-                guard case let .web(page) = Destination.choose(charge: charge, module: nil, ship: address.url) else { return }
-                await self.openWeb(page: page, charge: charge, session: session, token: token)
+                guard case let .web(page) = Destination.choose(charge: selected, module: nil, ship: address.url) else { return }
+                await self.openWeb(page: page, charge: selected, session: session, token: token)
             }
             opened = .native(screen, context)
             openedCharge = charge
             displayedToken = token
+            if workbench != nil {
+                let rows: [Charge]
+                if case let .ready(_, _, .loaded(loaded)) = connection { rows = loaded }
+                else { rows = [] }
+                discovery = (token, Task { [weak self, registry] in
+                    let entries = await resolveNativeSiblings(rows: rows, excluding: charge, session: session, registry: registry)
+                    guard let self else { return }
+                    defer { if self.discovery?.token == token { self.discovery = nil } }
+                    guard !Task.isCancelled, self.session === session, case .ready = self.connection,
+                          self.displayedToken == token, self.scope === scope else { return }
+                    siblings.complete(entries)
+                })
+            }
         case let .web(page):
             await openWeb(page: page, charge: charge, session: session, token: token)
         case nil:
@@ -267,6 +336,8 @@ final class ShipShell {
     }
 
     private func endScope() async -> UUID? {
+        discovery?.task.cancel()
+        discovery = nil
         let endedDisplay = scope == nil ? nil : displayedToken
         if let scope {
             self.scope = nil
