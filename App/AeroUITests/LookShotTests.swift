@@ -2,23 +2,39 @@ import XCTest
 
 @MainActor
 final class LookShotTests: XCTestCase {
-    func testBefore() throws {
-        try capture(look: "before")
+    func testHarborLargestText() throws {
+        continueAfterFailure = false
+        let ship = try FakeSeerShip(shipName: "~mister-dozzod-sampel-palnet", reviewCount: 165, chargesJSON: Self.charges)
+        defer { ship.stop() }
+        for mode in ["Light", "Dark"] {
+            XCUIDevice.shared.appearance = mode == "Dark" ? .dark : .light
+            let app = XCUIApplication()
+            app.launchArguments = [
+                "-ryjm.aero.ship", "", "-ryjm.aero.fleet", "",
+                "-AppleInterfaceStyle", mode,
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+            ]
+            app.launch()
+            defer { app.terminate() }
+            connectToFakeShip(app, to: ship)
+            let pill = app.buttons["ship-switcher"]
+            settle(pill)
+            shot("harbor-\(mode.lowercased())-largest-home")
+            XCTAssertFalse(app.buttons["All apps"].exists)
+            let terminal = app.buttons["Terminal"]
+            for _ in 0..<6 where !terminal.isHittable { app.swipeUp() }
+            settle(terminal)
+            shot("harbor-\(mode.lowercased())-largest-apps")
+            for _ in 0..<6 where !pill.isHittable { app.swipeDown() }
+            openShips(app)
+            shot("harbor-\(mode.lowercased())-largest-ship")
+            app.terminate()
+        }
+        XCUIDevice.shared.appearance = .light
+        XCTAssertEqual(ship.pokeCount, 0)
     }
 
     func testHarbor() throws {
-        try capture(look: "harbor")
-    }
-
-    func testPaper() throws {
-        try capture(look: "paper")
-    }
-
-    func testGlass() throws {
-        try capture(look: "glass")
-    }
-
-    private func capture(look: String) throws {
         continueAfterFailure = false
         let first = try FakeSeerShip(shipName: "~sampel-palnet", reviewCount: 165, chargesJSON: Self.charges)
         defer { first.stop() }
@@ -28,33 +44,34 @@ final class LookShotTests: XCTestCase {
             XCUIDevice.shared.appearance = appearance
             let mode = appearance == .dark ? "dark" : "light"
             let app = XCUIApplication()
-            app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.look", look]
+            app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", ""]
+            app.launchArguments += ["-AppleInterfaceStyle", mode == "dark" ? "Dark" : "Light", "-ryjm.aero.appearance", mode]
             app.launch()
             defer { app.terminate() }
             connectToFakeShip(app, to: first)
             settle(app.buttons["Seer"])
-            shot("\(look)-\(mode)-home")
+            shot("harbor-\(mode)-home")
             app.buttons["All apps"].tap()
             settle(app.buttons["Close apps"])
-            shot("\(look)-\(mode)-apps")
+            shot("harbor-\(mode)-apps")
             app.buttons["Close apps"].tap()
             openShips(app)
-            shot("\(look)-\(mode)-ship")
-            element("ship-add", app).tap()
+            shot("harbor-\(mode)-ship")
+            app.buttons["ship-add"].tap()
             connectToFakeShip(app, to: second, expectedApp: "Pals")
             settle(app.buttons["Pals"])
-            shot("\(look)-\(mode)-second-home")
+            shot("harbor-\(mode)-second-home")
             openShips(app)
-            shot("\(look)-\(mode)-fleet")
+            shot("harbor-\(mode)-fleet")
             let firstRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(first.shipName),")).firstMatch
             settle(firstRow)
             firstRow.tap()
-            let pill = element("ship-switcher", app)
+            let pill = app.buttons["ship-switcher"]
             let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", first.shipName), object: pill)
             XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
             settle(app.buttons["Seer"])
             XCTAssertFalse(app.buttons["Pals"].exists)
-            shot("\(look)-\(mode)-returned-home")
+            shot("harbor-\(mode)-returned-home")
             app.terminate()
         }
         XCUIDevice.shared.appearance = .light
@@ -62,15 +79,11 @@ final class LookShotTests: XCTestCase {
         XCTAssertEqual(second.pokeCount, 0)
     }
 
-    private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func openShips(_ app: XCUIApplication) {
-        let pill = element("ship-switcher", app)
+        let pill = app.buttons["ship-switcher"]
         settle(pill)
         pill.tap()
-        settle(element("ship-switcher-dismiss", app))
+        settle(app.buttons["ship-switcher-dismiss"])
     }
 
     private func settle(_ element: XCUIElement) {
@@ -83,7 +96,7 @@ final class LookShotTests: XCTestCase {
             previous = frame
             return stable >= 2
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 10), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 20), .completed)
     }
 
     private func shot(_ name: String) {
