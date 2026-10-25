@@ -69,9 +69,13 @@ struct WorkbenchScreen: View {
         .padding(.bottom, 8)
     }
 
-    private var header: some View {
-        WorkbenchHeader(session: session, model: session.current, look: look)
-            .dynamicTypeSize(look.paneTabs ? ...DynamicTypeSize.accessibility5 : ...DynamicTypeSize.accessibility2)
+    @ViewBuilder private var header: some View {
+        if look.paneTabs {
+            WorkbenchHeader(session: session, model: session.current, look: look)
+        } else {
+            WorkbenchHeader(session: session, model: session.current, look: look)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        }
     }
 
     private var pager: some View {
@@ -166,8 +170,8 @@ struct WorkbenchHeader: View {
                     Text(model.app.title(for: pane))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(selected ? Color.shore : Color.primary.opacity(0.72))
-                        .lineLimit(1)
-                        .fixedSize()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.center)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 4)
                         .frame(maxWidth: .infinity, minHeight: 38)
