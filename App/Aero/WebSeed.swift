@@ -124,7 +124,7 @@ private struct WebFailureView: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .foregroundStyle(.primary)
-        .background(Color(.systemBackground))
+        .background(Color(.systemBackground).ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("web-failure")
         .onAppear {
@@ -156,11 +156,8 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         view.uiDelegate = self
         chrome?.web = self
         observations = [
-            view.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak self] view, _ in
-                Task { @MainActor [weak self, weak view] in
-                    guard let self, let view, let chrome = self.chrome, chrome.web === self else { return }
-                    chrome.pageBackground = Color(uiColor: view.underPageBackgroundColor)
-                }
+            view.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.paint() }
             },
             view.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
                 Task { @MainActor [weak self, weak view] in
@@ -195,6 +192,15 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    private func paint() {
+        guard let view, let chrome, chrome.web === self else { return }
+        if case .failed = load.phase {
+            chrome.pageBackground = Color(.systemBackground)
+        } else {
+            chrome.pageBackground = Color(uiColor: view.underPageBackgroundColor)
+        }
+    }
+
     private func historyChanged() {
         guard let view, let chrome, chrome.web === self else { return }
         let list = view.backForwardList
@@ -209,10 +215,12 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         if following, let current = webView.backForwardList.currentItem { followed.insert(current) }
         following = false
         historyChanged()
+        paint()
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         load.start()
+        paint()
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
@@ -298,6 +306,7 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
         load.fail(error, showing: webView.backForwardList.currentItem != nil && !webView.isLoading)
         following = false
+        paint()
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
