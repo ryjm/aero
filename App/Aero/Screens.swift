@@ -242,15 +242,6 @@ struct OceanPage<Header: View, Content: View>: View {
 
 private extension View {
     @ViewBuilder
-    func hiddenTitle() -> some View {
-        if #available(iOS 18.0, *) {
-            toolbar(removing: .title)
-        } else {
-            navigationBarTitleDisplayMode(.inline)
-        }
-    }
-
-    @ViewBuilder
     func glassPanel() -> some View {
         if #available(iOS 26.0, *) {
             background(Color.shore, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
