@@ -192,7 +192,7 @@ final class AeroPerfTests: XCTestCase {
                 ship.emitReview(count)
             }
             let last = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "\((base + 199).formatted()) cards due in Seer")).firstMatch
-            XCTAssertTrue(last.waitForExistence(timeout: 30))
+            XCTAssertTrue(last.waitForExistence(timeout: 15))
             base += 1000
         }
     }

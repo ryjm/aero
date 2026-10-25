@@ -331,6 +331,20 @@ final class AeroUITests: XCTestCase {
         }
     }
 
+    func testTheLogbookShowsTheLastOfABurstOfSeerCounts() throws {
+        try withShip(chargesJSON: Self.bundled) { app, ship in
+            connect(app, to: ship)
+            let subscribed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in ship.seertileSubscriptionCount > 0 }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [subscribed], timeout: 10), .completed)
+            for round in 1...3 {
+                let counts = (round * 300 - 200)..<(round * 300)
+                for count in counts { ship.emitReview(count) }
+                let last = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "\(counts.last!) cards due in Seer")).firstMatch
+                XCTAssertTrue(last.waitForExistence(timeout: 15), "The logbook stopped short of \(counts.last!)")
+            }
+        }
+    }
+
     func testWebAppsKeepTheirCacheAcrossOpensAndRelaunchesUntilSignOut() throws {
         try withShip(chargesJSON: Self.bundled) { app, ship in
             @MainActor func openBundle(in app: XCUIApplication) {
