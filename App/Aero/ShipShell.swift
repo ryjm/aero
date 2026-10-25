@@ -222,12 +222,14 @@ final class ShipShell {
     func forget(_ key: ShipKey) async {
         if fleet.active == key { await disconnect(); return }
         guard !disconnecting, fleet.ship(key) != nil else { return }
+        disconnecting = true
+        defer { disconnecting = false }
+        await web.wipe(key)
         do {
             try codes.delete(account: key.rawValue)
             fleet.forget(key)
             fleetStore.save(fleet)
-        } catch { return }
-        await web.wipe(key)
+        } catch {}
     }
 
     func connect(urlText: String, codeText: String) async {
@@ -397,6 +399,7 @@ final class ShipShell {
         guard !disconnecting, let entry = fleet.activeShip else { return }
         disconnecting = true
         await leave()
+        await web.wipe(entry.id)
         do {
             try codes.delete(account: entry.id.rawValue)
             fleet.forget(entry.id)
@@ -406,7 +409,6 @@ final class ShipShell {
             disconnecting = false
             return
         }
-        await web.wipe(entry.id)
         disconnecting = false
         await restore()
     }
