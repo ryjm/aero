@@ -109,6 +109,7 @@ struct WorkbenchHeader: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var tab
+    @State private var stripWidth: CGFloat = 0
     let model: WorkbenchModel
     var look = TaskLook.selected
 
@@ -154,10 +155,19 @@ struct WorkbenchHeader: View {
         }
     }
 
-    private var paneTabs: some View {
-        ViewThatFits(in: .horizontal) {
-            tabStrip(AnyLayout(HStackLayout(spacing: 0)), shape: AnyShape(Capsule()), group: "row")
-            tabStrip(AnyLayout(VStackLayout(spacing: 0)), shape: AnyShape(RoundedRectangle(cornerRadius: 22, style: .continuous)), group: "column")
+    @ViewBuilder private var paneTabs: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                tabStrip(AnyLayout(VStackLayout(spacing: 0)), shape: AnyShape(RoundedRectangle(cornerRadius: 22, style: .continuous)), group: "column")
+            } else {
+                ScrollView(.horizontal) {
+                    tabStrip(AnyLayout(HStackLayout(spacing: 0)), shape: AnyShape(Capsule()), group: "row")
+                        .frame(minWidth: stripWidth)
+                }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .scrollIndicators(.hidden)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stripWidth = $0 }
+            }
         }
         .animation(reduceMotion ? nil : ChromeMotion.morph, value: model.ring.pane)
     }
@@ -169,7 +179,7 @@ struct WorkbenchHeader: View {
                 Text(model.app.title(for: pane))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(selected ? Color.shore : Color.primary.opacity(0.72))
-                    .fixedSize(horizontal: false, vertical: true)
+                    .fixedSize()
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
