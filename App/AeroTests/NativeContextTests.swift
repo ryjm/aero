@@ -297,46 +297,48 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     #expect(first.store.isPersistent)
     let cookies = await second.store.httpCookieStore.allCookies()
     #expect(cookies.contains { $0.name == "urbauth-~sampel-palnet" && $0.value == "test-cookie" && $0.domain == "ship.example" })
-    let ship = ShipKey(try #require(ShipAddress("https://ship.example")))
-    let other = ShipKey(try #require(ShipAddress("https://other.example")))
-    #expect(WebHarbor(ship: ship, space: h.space).store.identifier == first.store.identifier)
-    #expect(WebHarbor(ship: other, space: h.space).store.identifier != first.store.identifier)
-    #expect(WebHarbor(ship: ship, space: UUID().uuidString).store.identifier != first.store.identifier)
+    await h.shell.disconnect()
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func eachShipKeepsItsOwnWebData() async throws {
+    let h = try await NativeHarness.ready(manifest: nil)
+    let ship = try await h.markWebData("aero-ship")
+    await h.shell.connect(urlText: "https://other.example", codeText: "test-code")
+    let other = try await h.markWebData("aero-other")
+    #expect(await cookieNames(in: other) == ["aero-other"])
+    await h.shell.connect(urlText: "https://ship.example", codeText: "test-code")
+    await h.shell.open(h.charge)
+    #expect(await cookieNames(in: try h.webSeed().store) == ["aero-ship"])
+    await h.shell.connect(urlText: "https://other.example", codeText: "test-code")
+    await h.shell.forget(ShipKey(try #require(ShipAddress("https://ship.example"))))
+    #expect(await cookieNames(in: ship).isEmpty)
+    #expect(await cookieNames(in: other) == ["aero-other"])
     await h.shell.disconnect()
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor func disconnectWipesTheShipsWebData() async throws {
     let h = try await NativeHarness.ready(manifest: nil)
-    let store = try await h.markKeptWebData()
-    #expect(await keptMarker(in: store))
+    let store = try await h.markWebData("aero-kept")
+    #expect(await cookieNames(in: store) == ["aero-kept"])
     await h.shell.disconnect()
-    #expect(await !keptMarker(in: store))
+    #expect(await cookieNames(in: store).isEmpty)
 }
 
-@Test(.timeLimit(.minutes(1))) @MainActor func forgettingASavedShipWipesItsWebData() async throws {
-    let h = try await NativeHarness.ready(manifest: nil)
-    let store = try await h.markKeptWebData()
-    await h.shell.connect(urlText: "https://other.example", codeText: "test-code")
-    #expect(await keptMarker(in: store))
-    await h.shell.forget(ShipKey(try #require(ShipAddress("https://ship.example"))))
-    #expect(await !keptMarker(in: store))
-}
-
-@MainActor private func keptMarker(in store: WKWebsiteDataStore) async -> Bool {
-    #expect(store.identifier.map { WKWebsiteDataStore(forIdentifier: $0) } === store)
-    return await store.httpCookieStore.allCookies().contains { $0.name == "aero-kept" }
+@MainActor private func cookieNames(in store: WKWebsiteDataStore) async -> Set<String> {
+    Set(await store.httpCookieStore.allCookies().map(\.name).filter { $0.hasPrefix("aero-") })
 }
 
 extension NativeHarness {
-    func markKeptWebData() async throws -> WKWebsiteDataStore {
+    func markWebData(_ name: String) async throws -> WKWebsiteDataStore {
         await shell.open(charge)
-        let store = try webSeed().store
+        let seed = try webSeed()
+        let host = try #require(seed.url.host())
         let marker = try #require(HTTPCookie(properties: [
-            .name: "aero-kept", .value: "1", .domain: "ship.example", .path: "/",
+            .name: name, .value: "1", .domain: host, .path: "/",
             .expires: Date().addingTimeInterval(3600),
         ]))
-        await store.httpCookieStore.setCookie(marker)
-        return store
+        await seed.store.httpCookieStore.setCookie(marker)
+        return seed.store
     }
 }
 
