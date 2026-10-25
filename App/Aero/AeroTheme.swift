@@ -7,6 +7,12 @@ extension Color {
         return UIColor(red: shore.red, green: shore.green, blue: shore.blue, alpha: 1)
     })
 
+    static let shoreLight = Color(
+        red: DocketColor.shoreLight.red,
+        green: DocketColor.shoreLight.green,
+        blue: DocketColor.shoreLight.blue
+    )
+
     static let tide = Color(UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(red: 0.62, green: 0.89, blue: 0.84, alpha: 1)
@@ -32,9 +38,7 @@ struct HomeSurface<S: InsettableShape>: View {
         shape
             .fill(Color.shore)
             .overlay {
-                if contrast == .increased {
-                    shape.strokeBorder(Color.primary, lineWidth: 1)
-                }
+                shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 1 : 0.12), lineWidth: 1)
             }
             .shadow(color: .black.opacity(0.24), radius: 14, y: 6)
             .accessibilityHidden(true)

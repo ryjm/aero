@@ -262,7 +262,6 @@ private extension View {
     }
 }
 
-
 struct HomeStage: Equatable {
     enum Phase: Equatable {
         case boarding

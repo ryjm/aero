@@ -137,19 +137,18 @@ struct ShipPill: View {
     }
 
     private var surface: some View {
-        let shore = DocketColor.shoreLight
-        let fill = Color(red: shore.red, green: shore.green, blue: shore.blue)
+        let stroke = Color.black.opacity(contrast == .increased ? 1 : 0.12)
         return Group {
             if typeSize.isAccessibilitySize {
                 RoundedRectangle(cornerRadius: HomeStyle.panelRadius, style: .continuous)
-                    .fill(fill)
+                    .fill(Color.shoreLight)
                     .overlay {
                         RoundedRectangle(cornerRadius: HomeStyle.panelRadius, style: .continuous)
-                            .strokeBorder(Color.black.opacity(contrast == .increased ? 1 : 0.12), lineWidth: 1)
+                            .strokeBorder(stroke, lineWidth: 1)
                     }
             } else {
-                Capsule().fill(fill)
-                    .overlay(Capsule().strokeBorder(Color.black.opacity(contrast == .increased ? 1 : 0.12), lineWidth: 1))
+                Capsule().fill(Color.shoreLight)
+                    .overlay(Capsule().strokeBorder(stroke, lineWidth: 1))
             }
         }
         .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
@@ -174,7 +173,10 @@ struct ShipLogbook: View {
             Label {
                 LogbookRoll(text: sentence, immediateBoarding: true)
             } icon: {
-                Image(systemName: "antenna.radiowaves.left.and.right").accessibilityHidden(true)
+                Image(systemName: "antenna.radiowaves.left.and.right")
+                    .font(.body.weight(.medium))
+                    .frame(width: iconWidth)
+                    .accessibilityHidden(true)
             }
             .clipped()
             .font(.subheadline)
@@ -195,7 +197,6 @@ struct ShipLogbook: View {
         }
         .font(AeroTypography.sectionTitle)
         .foregroundStyle(.white)
-        .multilineTextAlignment(.leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             RoundedRectangle(cornerRadius: OceanScrim.spread, style: .continuous)
