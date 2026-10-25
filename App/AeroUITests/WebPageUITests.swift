@@ -86,6 +86,55 @@ final class WebPageUITests: XCTestCase {
         XCTAssertTrue(element("ship-switcher").waitForExistence(timeout: 10))
     }
 
+    func testBackFromALinkThatFailedReturnsToThePageItCovered() {
+        app.buttons["Weather"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 10))
+        ship.setPage("/apps/weather/forecast", .dropped)
+        app.webViews.links["Forecast"].tap()
+        let failure = element("web-failure")
+        XCTAssertTrue(failure.waitForExistence(timeout: 15))
+        let back = element("chrome-back")
+        labelled(back, "Back to Fake Weather")
+        back.tap()
+        gone(failure, "Back left the failure over the page it covered")
+        XCTAssertFalse(element("ship-switcher").exists, "Back left the app instead of returning to the page")
+        XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].isHittable)
+        labelled(back, "Apps")
+    }
+
+    func testARetriedLinkStillWalksBackToThePageItCameFrom() {
+        app.buttons["Weather"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 10))
+        ship.setPage("/apps/weather/forecast", .dropped)
+        app.webViews.links["Forecast"].tap()
+        let failure = element("web-failure")
+        XCTAssertTrue(failure.waitForExistence(timeout: 15))
+        ship.setPage("/apps/weather/forecast", nil)
+        element("web-retry").tap()
+        XCTAssertTrue(app.webViews.staticTexts["Fake Forecast"].waitForExistence(timeout: 10))
+        gone(failure, "The failure stayed after the retry loaded the page")
+        let back = element("chrome-back")
+        labelled(back, "Back to Fake Weather")
+        back.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 10))
+        XCTAssertFalse(element("ship-switcher").exists)
+        labelled(back, "Apps")
+    }
+
+    func testTheEdgeSwipeWalksThePagesHistoryFirst() {
+        app.buttons["Weather"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 10))
+        app.webViews.links["Forecast"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Fake Forecast"].waitForExistence(timeout: 10))
+        labelled(element("chrome-back"), "Back to Fake Weather")
+        edgeSwipe()
+        XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 10), "The edge swipe skipped the page's history")
+        XCTAssertFalse(element("ship-switcher").exists)
+        labelled(element("chrome-back"), "Apps")
+        edgeSwipe()
+        XCTAssertTrue(element("ship-switcher").waitForExistence(timeout: 10))
+    }
+
     func testALinkThatOpensANewWindowStaysInTheApp() {
         app.buttons["Weather"].tap()
         let link = app.webViews.links["Forecast in a new tab"]
@@ -130,6 +179,11 @@ final class WebPageUITests: XCTestCase {
         }
         guard drawn else { return nil }
         return CGFloat(Int(rgba[0]) + Int(rgba[1]) + Int(rgba[2])) / (3 * 255)
+    }
+
+    private func edgeSwipe() {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.55))
+        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.55)))
     }
 
     private func gone(_ target: XCUIElement, _ message: String) {
