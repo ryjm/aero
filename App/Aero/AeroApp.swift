@@ -16,13 +16,16 @@ struct AeroApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG
-            if let value = UserDefaults.standard.string(forKey: "ryjm.aero.workbench-stage"),
-               value == "solo" || WorkbenchApp.ID(rawValue: value) != nil {
-                WorkbenchStage(start: value)
-            } else {
-                ShellView(shell: shell)
-                    .task { await shell.restore() }
+            Group {
+                if let value = UserDefaults.standard.string(forKey: "ryjm.aero.workbench-stage"),
+                   value == "solo" || WorkbenchApp.ID(rawValue: value) != nil {
+                    WorkbenchStage(start: value)
+                } else {
+                    ShellView(shell: shell)
+                        .task { await shell.restore() }
+                }
             }
+            .modifier(DebugAppearance())
             #else
             ShellView(shell: shell)
                 .task { await shell.restore() }
@@ -30,3 +33,30 @@ struct AeroApp: App {
         }
     }
 }
+
+#if DEBUG
+private struct DebugAppearance: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var preferred: ColorScheme? {
+        switch UserDefaults.standard.string(forKey: "ryjm.aero.appearance") {
+        case "dark": .dark
+        case "light": .light
+        default: nil
+        }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .preferredColorScheme(preferred)
+            .background(alignment: .topLeading) {
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .accessibilityElement()
+                    .accessibilityLabel("Appearance")
+                    .accessibilityValue(colorScheme == .dark ? "dark" : "light")
+                    .accessibilityIdentifier("aero-appearance")
+            }
+    }
+}
+#endif

@@ -13,7 +13,8 @@ private let liveShipConfigured: Bool = {
     .enabled(
         if: liveShipConfigured,
         "Set AERO_SHIP_URL and AERO_SHIP_CODE to run this test."
-    )
+    ),
+    .timeLimit(.minutes(2))
 )
 func liveShipRoundTrip() async throws {
     let env = ProcessInfo.processInfo.environment
@@ -30,7 +31,14 @@ func liveShipRoundTrip() async throws {
     }
     let path = try ShipPath("/charges")
     let subscription = try await session.subscribe(app: try Term("docket"), path: path)
-    try await Task.sleep(for: .seconds(1))
+    var events = subscription.events.makeAsyncIterator()
+    let first: ChannelEvent?
+    do {
+        first = try await events.next()
+    } catch {
+        try? await session.close()
+        throw error
+    }
+    if case .fact = first {} else { Issue.record("Expected the initial charges fact, got \(String(describing: first))") }
     try await session.close()
-    _ = subscription
 }
