@@ -519,7 +519,7 @@ struct ChargeListView: View {
         case .web:
             return IslandActions(
                 charge: shell.openedCharge, ship: address.url, charges: charges, kind: .web,
-                apps: apps, openWeb: nil, reload: { chrome.web?.reload() }, switchTo: launch
+                apps: apps, openWeb: nil, reload: { chrome.web?.retry() }, switchTo: launch
             )
         }
     }

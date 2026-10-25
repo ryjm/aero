@@ -1,7 +1,6 @@
 import AeroKit
 import Observation
 import SwiftUI
-@preconcurrency import WebKit
 
 struct InnerBack {
     let title: String
@@ -13,9 +12,12 @@ struct InnerBack {
 final class AppChrome {
     var inner: InnerBack?
     var pageBackground: Color?
-    @ObservationIgnored weak var web: WKWebView?
+    @ObservationIgnored weak var web: ShipPage?
 
-    var backLabel: String { inner.map { "Back to \($0.title)" } ?? "Apps" }
+    var backLabel: String {
+        guard let inner else { return "Apps" }
+        return inner.title.isEmpty ? "Back" : "Back to \(inner.title)"
+    }
 
     func goBack(toApps: () -> Void) {
         if let inner { inner.action() } else { toApps() }

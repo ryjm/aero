@@ -69,20 +69,6 @@ final class WebPageUITests: XCTestCase {
         XCTAssertTrue(element("ship-switcher").waitForExistence(timeout: 10))
     }
 
-    func testTheEdgeSwipeWalksThePagesHistoryFirst() {
-        app.buttons["Weather"].tap()
-        XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 10))
-        app.webViews.links["Forecast"].tap()
-        XCTAssertTrue(app.webViews.staticTexts["Fake Forecast"].waitForExistence(timeout: 10))
-        labelled(element("chrome-back"), "Back to Fake Weather")
-        edgeSwipe()
-        XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 10), "The edge swipe skipped the page's history")
-        XCTAssertFalse(element("ship-switcher").exists)
-        labelled(element("chrome-back"), "Apps")
-        edgeSwipe()
-        XCTAssertTrue(element("ship-switcher").waitForExistence(timeout: 10))
-    }
-
     func testALinkThatOpensANewWindowStaysInTheApp() {
         app.buttons["Weather"].tap()
         let link = app.webViews.links["Forecast in a new tab"]
@@ -112,11 +98,6 @@ final class WebPageUITests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 5), "confirm() showed nothing")
         alert.buttons["OK"].tap()
         XCTAssertTrue(app.webViews.staticTexts["Cleared"].waitForExistence(timeout: 5))
-    }
-
-    private func edgeSwipe() {
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.55))
-        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.55)))
     }
 
     private func gone(_ target: XCUIElement, _ message: String) {

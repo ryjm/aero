@@ -54,6 +54,12 @@ import Testing
     #expect(chrome.backLabel == "Apps")
 }
 
+@Test @MainActor func backToAnUntitledPageSaysBack() {
+    let chrome = AppChrome()
+    chrome.inner = InnerBack(title: "") {}
+    #expect(chrome.backLabel == "Back")
+}
+
 private func charge(_ desk: String) throws -> Charge {
     let raw = """
     {"initial":{"\(desk)":{"title":"\(desk)","color":"0x35.5f.8a","href":{"site":"/apps/\(desk)"},"chad":{"site":null}}}}

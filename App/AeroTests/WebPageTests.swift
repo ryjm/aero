@@ -51,6 +51,16 @@ private let page = URL(string: "http://127.0.0.1:8080/apps/weather")!
     #expect(load.phase == .loading(0.3))
 }
 
+@Test func aNavigationCancelledOverAShownPageLeavesThatPageShown() {
+    var load = WebLoad()
+    load.start()
+    load.finish(url: page)
+    load.start()
+    load.respond(status: 204)
+    load.fail(NSError(domain: "WebKitErrorDomain", code: 102), showing: true)
+    #expect(load.phase == .shown)
+}
+
 @Test func failuresSayWhatWentWrongInPlainWords() {
     let offline = WebFailure(error: URLError(.notConnectedToInternet))
     let slow = WebFailure(error: URLError(.timedOut))

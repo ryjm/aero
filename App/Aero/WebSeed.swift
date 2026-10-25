@@ -40,11 +40,13 @@ struct WebSeed {
 struct ShipWebView: View {
     let seed: WebSeed
     let chrome: AppChrome?
+    @State private var page: ShipPage
     @Environment(\.layoutDirection) private var layoutDirection
 
     init(seed: WebSeed, chrome: AppChrome? = nil) {
         self.seed = seed
         self.chrome = chrome
+        _page = State(initialValue: ShipPage(home: seed.url))
     }
 
     var body: some View {
@@ -52,6 +54,7 @@ struct ShipWebView: View {
             let safe = proxy.safeAreaInsets
             ShipPageRepresentable(
                 seed: seed,
+                page: page,
                 chrome: chrome,
                 insets: WebViewportInsets(
                     top: safe.top,
@@ -63,20 +66,250 @@ struct ShipWebView: View {
             )
             .ignoresSafeArea()
         }
+        .overlay {
+            if case let .failed(failure) = page.load.phase {
+                WebFailureView(failure: failure, retry: page.retry)
+            }
+        }
+        .overlay(alignment: .top) {
+            if case let .loading(value) = page.load.phase {
+                WebProgressBar(value: value)
+            }
+        }
         .ignoresSafeArea(.keyboard)
+        .onDisappear { page.detach() }
+    }
+}
+
+private struct WebProgressBar: View {
+    let value: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ProgressView(value: max(value, 0.08))
+            .progressViewStyle(.linear)
+            .tint(.tide)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: value)
+            .accessibilityLabel("Loading page")
+            .accessibilityIdentifier("web-progress")
+    }
+}
+
+private struct WebFailureView: View {
+    let failure: WebFailure
+    let retry: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Label(failure.title, systemImage: "exclamationmark.triangle")
+                    .font(.system(.title3, design: .serif))
+                    .accessibilityAddTraits(.isHeader)
+                Text(failure.detail)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(action: retry) {
+                    Text("Retry")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Color.shore)
+                        .padding(.horizontal, 28)
+                        .frame(minHeight: 44)
+                        .background(Color.tide, in: Capsule())
+                }
+                .buttonStyle(TactilePress())
+                .padding(.top, 8)
+                .accessibilityIdentifier("web-retry")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(24)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .foregroundStyle(.primary)
+        .background(Color(.systemBackground))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("web-failure")
+        .onAppear {
+            AccessibilityNotification.Announcement("\(failure.title). \(failure.detail)").post()
+        }
+    }
+}
+
+@Observable
+@MainActor
+final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
+    private(set) var load = WebLoad()
+    @ObservationIgnored private let home: URL
+    @ObservationIgnored private weak var view: WKWebView?
+    @ObservationIgnored private weak var chrome: AppChrome?
+    @ObservationIgnored private var observations: [NSKeyValueObservation] = []
+    @ObservationIgnored private var followed: Set<WKBackForwardListItem> = []
+    @ObservationIgnored private var following = false
+    @ObservationIgnored private var adopting = false
+
+    init(home: URL) {
+        self.home = home
+    }
+
+    func attach(_ view: WKWebView, chrome: AppChrome?) {
+        self.view = view
+        self.chrome = chrome
+        view.navigationDelegate = self
+        view.uiDelegate = self
+        chrome?.web = self
+        observations = [
+            view.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak self] view, _ in
+                Task { @MainActor [weak self, weak view] in
+                    guard let self, let view, let chrome = self.chrome, chrome.web === self else { return }
+                    chrome.pageBackground = Color(uiColor: view.underPageBackgroundColor)
+                }
+            },
+            view.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
+                Task { @MainActor [weak self, weak view] in
+                    guard let self, let view else { return }
+                    self.load.progress(view.estimatedProgress)
+                }
+            },
+            view.observe(\.canGoBack, options: [.initial, .new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.historyChanged() }
+            },
+            view.observe(\.url, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.historyChanged() }
+            },
+        ]
+        view.load(URLRequest(url: home))
+    }
+
+    func detach() {
+        guard let chrome, chrome.web === self else { return }
+        chrome.web = nil
+        chrome.inner = nil
+    }
+
+    func retry() {
+        guard let view else { return }
+        if case let .failed(failure) = load.phase, let url = failure.url {
+            view.load(URLRequest(url: url))
+        } else if view.url == nil {
+            view.load(URLRequest(url: home))
+        } else {
+            view.reload()
+        }
+    }
+
+    private func historyChanged() {
+        guard let view, let chrome, chrome.web === self else { return }
+        let list = view.backForwardList
+        if let current = list.currentItem, followed.contains(current), let item = list.backItem {
+            chrome.inner = InnerBack(title: item.title ?? "") { [weak view] in view?.goBack() }
+        } else {
+            chrome.inner = nil
+        }
+    }
+
+    private func settle(_ webView: WKWebView) {
+        if following, let current = webView.backForwardList.currentItem { followed.insert(current) }
+        following = false
+        historyChanged()
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        load.start()
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+        let mainFrame = navigationAction.targetFrame?.isMainFrame != false
+        guard let url = navigationAction.request.url, ShipPage.leavesShip(url, home: home, mainFrame: mainFrame) else {
+            if mainFrame, navigationAction.targetFrame != nil {
+                following = adopting || [.linkActivated, .formSubmitted].contains(navigationAction.navigationType)
+                adopting = false
+            }
+            decisionHandler(.allow)
+            return
+        }
+        UIApplication.shared.open(url)
+        decisionHandler(.cancel)
+    }
+
+    nonisolated static func leavesShip(_ url: URL, home: URL, mainFrame: Bool) -> Bool {
+        switch url.scheme?.lowercased() {
+        case "about", "blob", "data", "javascript": return false
+        case "http", "https": return mainFrame && url.host?.lowercased() != home.host?.lowercased()
+        default: return true
+        }
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard navigationAction.targetFrame == nil else { return nil }
+        adopting = true
+        webView.load(navigationAction.request)
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping @MainActor @Sendable () -> Void) {
+        let alert = UIAlertController(title: message, message: nil, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+        present(alert, from: webView) { completionHandler() }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping @MainActor @Sendable (Bool) -> Void) {
+        let alert = UIAlertController(title: message, message: nil, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+        present(alert, from: webView) { completionHandler(false) }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping @MainActor @Sendable (String?) -> Void) {
+        let alert = UIAlertController(title: prompt, message: nil, preferredStyle: .alert)
+        alert.addTextField { $0.text = defaultText }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(nil) })
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in completionHandler(alert?.textFields?.first?.text ?? "") })
+        present(alert, from: webView) { completionHandler(nil) }
+    }
+
+    private func present(_ alert: UIAlertController, from view: WKWebView, otherwise: () -> Void) {
+        var top = view.window?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        guard let top else { return otherwise() }
+        top.present(alert, animated: true)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
+        if navigationResponse.isForMainFrame, let response = navigationResponse.response as? HTTPURLResponse {
+            load.respond(status: response.statusCode)
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        load.finish(url: webView.url)
+        settle(webView)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        load.fail(error, showing: !webView.isLoading)
+        settle(webView)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        load.fail(error, showing: webView.backForwardList.currentItem != nil && !webView.isLoading)
+        following = false
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        webView.reload()
     }
 }
 
 private struct ShipPageRepresentable: UIViewRepresentable {
     let seed: WebSeed
+    let page: ShipPage
     let chrome: AppChrome?
     let insets: WebViewportInsets
-
-    final class Coordinator {
-        var backgroundObservation: NSKeyValueObservation?
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> ShipPageView {
         let configuration = WKWebViewConfiguration()
@@ -84,14 +317,7 @@ private struct ShipPageRepresentable: UIViewRepresentable {
         let view = ShipPageView(frame: .zero, configuration: configuration)
         view.accessibilityIdentifier = "ship-web"
         view.chromeInsets = insets.edgeInsets
-        chrome?.web = view
-        context.coordinator.backgroundObservation = view.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak chrome] view, _ in
-            Task { @MainActor [weak chrome, weak view] in
-                guard let chrome, let view, chrome.web === view else { return }
-                chrome.pageBackground = Color(uiColor: view.underPageBackgroundColor)
-            }
-        }
-        view.load(URLRequest(url: seed.url))
+        page.attach(view, chrome: chrome)
         return view
     }
 
