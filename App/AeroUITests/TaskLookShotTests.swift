@@ -25,6 +25,7 @@ final class TaskLookShotTests: XCTestCase {
     }
 
     func testLoginShots() throws {
+        guard ProcessInfo.processInfo.environment["AUDIT_SHOTS"] == "1" else { throw XCTSkip("Set AUDIT_SHOTS=1 to capture task looks") }
         for appearance in Self.appearances {
             XCUIDevice.shared.appearance = appearance
             let look = "slab"
@@ -51,6 +52,7 @@ final class TaskLookShotTests: XCTestCase {
     }
 
     func testWebContainerShots() throws {
+        guard ProcessInfo.processInfo.environment["AUDIT_SHOTS"] == "1" else { throw XCTSkip("Set AUDIT_SHOTS=1 to capture task looks") }
         for (look, appearance) in Self.passes {
             XCUIDevice.shared.appearance = appearance
             let ship = try FakeSeerShip(chargesJSON: Self.harbor)
@@ -99,6 +101,7 @@ final class TaskLookShotTests: XCTestCase {
     }
 
     func testOfflineShots() throws {
+        guard ProcessInfo.processInfo.environment["AUDIT_SHOTS"] == "1" else { throw XCTSkip("Set AUDIT_SHOTS=1 to capture task looks") }
         for appearance in Self.appearances {
             XCUIDevice.shared.appearance = appearance
             let look = "slab"
@@ -120,6 +123,7 @@ final class TaskLookShotTests: XCTestCase {
     }
 
     func testWorkbenchShots() throws {
+        guard ProcessInfo.processInfo.environment["AUDIT_SHOTS"] == "1" else { throw XCTSkip("Set AUDIT_SHOTS=1 to capture task looks") }
         let workbenchPasses = Self.passes.map { ($0.0, $0.1, false) } + Self.looks.map { ($0, XCUIDevice.Appearance.light, true) }
         for (look, appearance, large) in workbenchPasses {
             XCUIDevice.shared.appearance = appearance
