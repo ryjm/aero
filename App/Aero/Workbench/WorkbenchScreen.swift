@@ -166,23 +166,22 @@ struct WorkbenchHeader: View {
         layout {
             ForEach(WorkbenchPane.allCases, id: \.self) { pane in
                 let selected = pane == model.ring.pane
-                Button { model.ring.jump(to: pane) } label: {
-                    Text(model.app.title(for: pane))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(selected ? Color.shore : Color.primary.opacity(0.72))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 4)
-                        .frame(maxWidth: .infinity, minHeight: 38)
-                        .background {
-                            if selected {
-                                shape.fill(Color.tide).matchedGeometryEffect(id: group, in: tab)
-                            }
+                Text(model.app.title(for: pane))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(selected ? Color.shore : Color.primary.opacity(0.72))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .frame(maxWidth: .infinity)
+                    .background {
+                        if selected {
+                            shape.fill(Color.tide).matchedGeometryEffect(id: group, in: tab)
                         }
-                        .contentShape(Rectangle())
-                }
-                .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.ring.jump(to: pane) }
+                    .accessibilityHidden(true)
             }
         }
         .padding(3)
