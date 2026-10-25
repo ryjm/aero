@@ -37,6 +37,17 @@ struct WebFailure: Equatable, Sendable {
 
     var title: String { "This page didn't load" }
 
+    var symbol: String {
+        switch reason {
+        case .offline: "wifi.slash"
+        case .timedOut: "hourglass"
+        case .unreachable: "antenna.radiowaves.left.and.right.slash"
+        case .status(404): "questionmark.folder"
+        case .status(401), .status(403): "lock"
+        case .status, .other: "exclamationmark.triangle"
+        }
+    }
+
     var detail: String {
         switch reason {
         case .offline: "This iPhone is offline."
@@ -58,24 +69,48 @@ struct WebLoad: Equatable, Sendable {
     private(set) var phase: Phase = .loading(0)
     private(set) var covering = false
     private var status: Int?
+    private var committed = false
+    private var opened = false
+
+    var failure: WebFailure? {
+        guard case let .failed(failure) = phase else { return nil }
+        return failure
+    }
+
+    var opening: Bool {
+        guard case .loading = phase else { return false }
+        return !opened
+    }
 
     mutating func start() {
         phase = .loading(0)
         covering = false
         status = nil
+        committed = false
     }
 
     mutating func progress(_ value: Double) {
-        guard case .loading = phase else { return }
-        phase = .loading(min(max(value, 0), 1))
+        guard case let .loading(current) = phase else { return }
+        phase = .loading(max(current, min(max(value, 0), 1)))
     }
 
     mutating func respond(status: Int) {
         self.status = status >= 400 ? status : nil
     }
 
+    mutating func commit(url: URL?) {
+        committed = true
+        if let status { phase = .failed(WebFailure(reason: .status(status), url: url)) }
+    }
+
+    mutating func ready() {
+        guard committed, status == nil, case .loading = phase else { return }
+        opened = true
+    }
+
     mutating func finish(url: URL?) {
         phase = status.map { .failed(WebFailure(reason: .status($0), url: url)) } ?? .shown
+        if phase == .shown { opened = true }
         status = nil
         covering = false
     }
