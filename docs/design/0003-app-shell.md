@@ -192,4 +192,4 @@ Linux tests can prove `pageURL(on:)`, `urbauth()`, and the phase function once t
 
 Harbor uses opaque sea-green surfaces. The dock and ship panel adapt to dark appearance. Increase Contrast adds an outline. At accessibility text sizes, the ship pill becomes a rounded rectangle so multiline names stay inside its surface. Logbook icon columns scale with text. The dock retains its original transition transaction so row reordering uses stable geometry.
 
-`LookShotTests` captures home, expanded apps, ship panels, and completed ship switches in light and dark appearances. Its largest-text case checks that the last app remains reachable and captures the long ship name. The baseline captures remain reproducible from commit `79a6246`. Paper and Glass were compared in simulator captures, then removed after Harbor was selected.
+`LookShotTests` is an opt-in capture suite. Set `LOOK_SHOT=1` in the test runner environment to capture home, expanded apps, ship panels, and completed ship switches in light and dark appearances. Its largest-text case checks that the last app remains reachable and captures the long ship name. Normal test runs skip both capture cases.

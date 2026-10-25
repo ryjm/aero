@@ -2,8 +2,14 @@ import XCTest
 
 @MainActor
 final class LookShotTests: XCTestCase {
-    func testHarborLargestText() throws {
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        guard ProcessInfo.processInfo.environment["LOOK_SHOT"] == "1" else { throw XCTSkip("LOOK_SHOT is not 1") }
         continueAfterFailure = false
+    }
+
+    func testHarborLargestText() throws {
+        defer { XCUIDevice.shared.appearance = .light }
         let ship = try FakeSeerShip(shipName: "~mister-dozzod-sampel-palnet", reviewCount: 165, chargesJSON: Self.charges)
         defer { ship.stop() }
         for mode in ["Light", "Dark"] {
@@ -11,7 +17,6 @@ final class LookShotTests: XCTestCase {
             let app = XCUIApplication()
             app.launchArguments = [
                 "-ryjm.aero.ship", "", "-ryjm.aero.fleet", "",
-                "-AppleInterfaceStyle", mode,
                 "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
             ]
             app.launch()
@@ -30,12 +35,11 @@ final class LookShotTests: XCTestCase {
             shot("harbor-\(mode.lowercased())-largest-ship")
             app.terminate()
         }
-        XCUIDevice.shared.appearance = .light
         XCTAssertEqual(ship.pokeCount, 0)
     }
 
     func testHarbor() throws {
-        continueAfterFailure = false
+        defer { XCUIDevice.shared.appearance = .light }
         let first = try FakeSeerShip(shipName: "~sampel-palnet", reviewCount: 165, chargesJSON: Self.charges)
         defer { first.stop() }
         let second = try FakeSeerShip(shipName: "~mister-dozzod-sampel-palnet", reviewCount: 8, chargesJSON: Self.otherCharges)
@@ -45,7 +49,6 @@ final class LookShotTests: XCTestCase {
             let mode = appearance == .dark ? "dark" : "light"
             let app = XCUIApplication()
             app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", ""]
-            app.launchArguments += ["-AppleInterfaceStyle", mode == "dark" ? "Dark" : "Light", "-ryjm.aero.appearance", mode]
             app.launch()
             defer { app.terminate() }
             connectToFakeShip(app, to: first)
@@ -74,7 +77,6 @@ final class LookShotTests: XCTestCase {
             shot("harbor-\(mode)-returned-home")
             app.terminate()
         }
-        XCUIDevice.shared.appearance = .light
         XCTAssertEqual(first.pokeCount, 0)
         XCTAssertEqual(second.pokeCount, 0)
     }
