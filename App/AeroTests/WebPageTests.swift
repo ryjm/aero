@@ -61,6 +61,50 @@ private let page = URL(string: "http://127.0.0.1:8080/apps/weather")!
     #expect(load.phase == .shown)
 }
 
+@Test func aLinkThatFailsOverAShownPageCanBeSetAsideToRevealThatPage() {
+    let forecast = URL(string: "http://127.0.0.1:8080/apps/weather/forecast")!
+    var load = WebLoad()
+    load.start()
+    load.finish(url: page)
+    load.start()
+    load.failBeforeCommit(URLError(.networkConnectionLost, userInfo: [NSURLErrorFailingURLErrorKey: forecast]), over: true)
+    #expect(load.phase == .failed(WebFailure(reason: .unreachable, url: forecast)))
+    #expect(load.covering)
+    let first = load.uncover()
+    #expect(first)
+    #expect(load.phase == .shown)
+    let again = load.uncover()
+    #expect(!again)
+}
+
+@Test func aFailureWithNoPageUnderItCannotBeSetAside() {
+    var load = WebLoad()
+    var setAside: [Bool] = []
+    load.start()
+    load.failBeforeCommit(URLError(.networkConnectionLost, userInfo: [NSURLErrorFailingURLErrorKey: page]), over: false)
+    setAside.append(load.uncover())
+    load.start()
+    load.respond(status: 404)
+    load.finish(url: page)
+    setAside.append(load.uncover())
+    #expect(load.phase == .failed(WebFailure(reason: .status(404), url: page)))
+    load.start()
+    load.fail(URLError(.networkConnectionLost), showing: true)
+    setAside.append(load.uncover())
+    #expect(setAside == [false, false, false])
+}
+
+@Test func startingAnotherLoadEndsTheCover() {
+    var load = WebLoad()
+    load.start()
+    load.finish(url: page)
+    load.start()
+    load.failBeforeCommit(URLError(.timedOut), over: true)
+    load.start()
+    #expect(!load.covering)
+    #expect(load.phase == .loading(0))
+}
+
 @Test func failuresSayWhatWentWrongInPlainWords() {
     let offline = WebFailure(error: URLError(.notConnectedToInternet))
     let slow = WebFailure(error: URLError(.timedOut))
