@@ -3,6 +3,10 @@ import XCTest
 @MainActor
 final class TaskLookShotTests: XCTestCase {
     private static let looks = ["quiet", "pier", "slab"]
+    private static let appearances: [XCUIDevice.Appearance] = [.light, .dark]
+    private static let passes: [(String, XCUIDevice.Appearance)] = appearances.flatMap { appearance in
+        looks.map { look in (look, appearance) }
+    }
 
     private static let harbor = #"{"initial":{"#
         + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
@@ -14,8 +18,14 @@ final class TaskLookShotTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    override func tearDown() {
+        XCUIDevice.shared.appearance = .light
+    }
+
     func testLoginShots() throws {
-        for look in Self.looks {
+        for appearance in Self.appearances {
+            XCUIDevice.shared.appearance = appearance
+            let look = "slab"
             let ship = try FakeSeerShip()
             defer { ship.stop() }
             let app = launch(look)
@@ -39,7 +49,8 @@ final class TaskLookShotTests: XCTestCase {
     }
 
     func testWebContainerShots() throws {
-        for look in Self.looks {
+        for (look, appearance) in Self.passes {
+            XCUIDevice.shared.appearance = appearance
             let ship = try FakeSeerShip(chargesJSON: Self.harbor)
             defer { ship.stop() }
             let app = launch(look)
@@ -85,7 +96,9 @@ final class TaskLookShotTests: XCTestCase {
     }
 
     func testOfflineShots() throws {
-        for look in Self.looks {
+        for appearance in Self.appearances {
+            XCUIDevice.shared.appearance = appearance
+            let look = "slab"
             let ship = try FakeSeerShip()
             let app = launch(look)
             connectToFakeShip(app, to: ship)
@@ -104,7 +117,8 @@ final class TaskLookShotTests: XCTestCase {
     }
 
     func testWorkbenchShots() throws {
-        for look in Self.looks {
+        for (look, appearance) in Self.passes {
+            XCUIDevice.shared.appearance = appearance
             let app = XCUIApplication()
             app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.workbench-stage", "obelisk", "-ryjm.aero.look-task", look]
             app.launch()
@@ -176,7 +190,7 @@ final class TaskLookShotTests: XCTestCase {
 
     private func shot(_ look: String, _ surface: String, _ app: XCUIApplication) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = "\(look)-\(surface)"
+        attachment.name = "\(look)-\(XCUIDevice.shared.appearance == .dark ? "dark" : "light")-\(surface)"
         attachment.lifetime = .keepAlways
         add(attachment)
     }
