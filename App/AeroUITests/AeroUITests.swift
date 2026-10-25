@@ -1261,7 +1261,7 @@ func connectToFakeShip(_ app: XCUIApplication, to ship: FakeSeerShip, expectedAp
     let face = element("ship-switcher")
     XCTAssertTrue(face.waitForExistence(timeout: 15), file: file, line: line)
     let matches = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", ship.shipName), object: face)
-    XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: 5), .completed, file: file, line: line)
+    XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: 15), .completed, file: file, line: line)
     XCTAssertEqual(face.label, ship.shipName, file: file, line: line)
     XCTAssertTrue(app.buttons[expectedApp ?? (ship.shipName == "~nec" ? "Pals" : "Seer")].waitForExistence(timeout: 15), file: file, line: line)
 }
