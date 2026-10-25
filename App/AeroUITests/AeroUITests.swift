@@ -504,17 +504,17 @@ final class AeroUITests: XCTestCase {
                 try auditOverMovingWater(app)
                 connect(app, to: ship)
                 XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
-                try auditHome(app)
+                try auditOverMovingWater(app)
                 openShipPanel(app)
                 try waitForSettledFrame(of: element("ship-switcher-dismiss", in: app))
-                try auditHome(app)
+                try auditOverMovingWater(app)
                 element("ship-switcher-dismiss", in: app).tap()
                 XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 5))
                 let terminal = app.buttons["Terminal"]
                 if arguments.isEmpty {
                     app.buttons["All apps"].tap()
                     XCTAssertTrue(app.buttons["Close apps"].waitForExistence(timeout: 5))
-                    try auditHome(app)
+                    try auditOverMovingWater(app)
                     app.buttons["Close apps"].tap()
                     XCTAssertTrue(app.buttons["All apps"].waitForExistence(timeout: 5))
                 } else {
@@ -576,7 +576,7 @@ final class AeroUITests: XCTestCase {
             assertFace(element("ship-switcher", in: app), label: "~zod")
             XCTAssertTrue(app.buttons["Groups"].waitForExistence(timeout: 10))
             XCTAssertFalse(app.buttons["Pals"].exists)
-            try auditHome(app)
+            try auditOverMovingWater(app)
             openShipPanel(app)
             XCTAssertTrue(element("ship-row-1", in: app).label.hasPrefix("~nec"))
             element("ship-row-1", in: app).press(forDuration: 1.0)
@@ -1189,22 +1189,6 @@ final class AeroUITests: XCTestCase {
         XCTAssertTrue(island.waitForExistence(timeout: 5))
         island.tap()
         XCTAssertTrue(element("chrome-island-dismiss", in: app).waitForExistence(timeout: 5))
-    }
-
-    private func auditHome(_ app: XCUIApplication) throws {
-        var flagged = false
-        try audit(app) { issue in
-            print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
-            guard issue.element == nil else { return false }
-            flagged = true
-            return true
-        }
-        guard flagged else { return }
-        Thread.sleep(forTimeInterval: 1)
-        try audit(app) { issue in
-            print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
-            return false
-        }
     }
 
     private func audit(_ app: XCUIApplication, _ handler: @escaping (XCUIAccessibilityAuditIssue) throws -> Bool) throws {

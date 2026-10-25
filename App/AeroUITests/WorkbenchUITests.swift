@@ -121,9 +121,10 @@ final class WorkbenchUITests: XCTestCase {
         pane("reference", app)
         for id in ["obelisk", "graph-viz", "heathcliff"] { XCTAssertFalse(element("workbench-app-\(id)", app).exists) }
         element("workbench-header", app).swipeLeft()
-        let settled = expectation(description: "Solo swipe settled")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { settled.fulfill() }
-        wait(for: [settled], timeout: 2)
+        let switched = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", "Obelisk"), object: element("chrome-island", app))
+        XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 3), .timedOut)
+        for id in ["obelisk", "graph-viz", "heathcliff"] { XCTAssertFalse(element("workbench-app-\(id)", app).exists) }
+        settled("reference", app)
         XCTAssertEqual(element("chrome-island", app).label, "Obelisk")
     }
 

@@ -23,15 +23,25 @@ struct WorkbenchRenderTests {
         window.frame = CGRect(x: 0, y: 0, width: 330, height: 620)
         window.rootViewController = host
         window.isHidden = false
+        defer { window.isHidden = true }
         host.view.frame = window.bounds
         host.view.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(300))
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        var colours = try renderedColours(of: host, in: window)
+        while colours.count <= 1, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+            colours = try renderedColours(of: host, in: window)
+        }
+        #expect(colours.count > 1)
+    }
+
+    private func renderedColours(of host: UIViewController, in window: UIWindow) throws -> Set<UInt32> {
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { context in
             host.view.layer.render(in: context.cgContext)
         }
-        window.isHidden = true
-        #expect(image.size.width > 0)
-        #expect(image.size.height > 0)
+        try #require(image.size.width > 0)
+        try #require(image.size.height > 0)
         let source = try #require(image.cgImage)
         let width = 96
         let height = 180
@@ -44,7 +54,7 @@ struct WorkbenchRenderTests {
             context.draw(source, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
             return true
         }
-        #expect(rendered)
+        try #require(rendered)
         var colours: Set<UInt32> = []
         for y in 12..<(height - 12) {
             for x in 12..<(width - 12) {
@@ -55,7 +65,7 @@ struct WorkbenchRenderTests {
                 colours.insert(red << 8 | green << 4 | blue)
             }
         }
-        #expect(colours.count > 1)
+        return colours
     }
 }
 #endif
