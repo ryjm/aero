@@ -380,7 +380,7 @@ struct ChargeListView: View {
         return HomeStage(entry: target, connection: shell.connection, seerDue: shell.seerDue)
     }
 
-    private var visibleStage: HomeStage { presented ?? stage }
+    private var visibleStage: HomeStage { closing ? presented ?? stage : stage }
     private var statusSentence: String {
         if !closing, stage.sessionReady || !stage.isBoarding { return stage.sentence }
         if visibleStage.isBoarding, !showBoarding {
@@ -441,7 +441,6 @@ struct ChargeListView: View {
         .task(id: HomeUpdate(stage: stage, closing: closing)) {
             guard !closing else { return }
             let next = stage
-            presented = next
             if requested != nil, !next.isBoarding { requested = nil }
             guard next.isBoarding, !next.sessionReady else {
                 cachedSentence = next.sentence
@@ -484,6 +483,7 @@ struct ChargeListView: View {
         cachedSentence = statusSentence
         boardingStarted = Date()
         showBoarding = false
+        presented = stage
         closing = true
         requested = target
         boarding += 1
@@ -491,7 +491,6 @@ struct ChargeListView: View {
         setExpanded(false)
         Task {
             try? await Task.sleep(for: .seconds(reduceMotion ? LogbookMotion.fadeDuration : LogbookMotion.collapse))
-            presented = HomeStage(entry: target, connection: .signedOut, seerDue: nil)
             closing = false
             await shell.board(target.id)
             if boarding == request { requested = nil }
