@@ -27,6 +27,17 @@ final class AeroPerfTests: XCTestCase {
             throw XCTSkip("Perf suite runs only with AERO_PERF=1 in the runner environment or an App/AeroUITests/.aero-perf file")
         }
         continueAfterFailure = false
+        Self.logLoad("start")
+    }
+
+    override func tearDown() async throws {
+        if Self.enabled { Self.logLoad("end") }
+    }
+
+    private static func logLoad(_ moment: String) {
+        var load = [Double](repeating: 0, count: 3)
+        let averages = getloadavg(&load, 3) == 3 ? load.map { String(format: "%.2f", $0) }.joined(separator: " ") : "unavailable"
+        XCTContext.runActivity(named: "host load \(moment) \(Date().formatted(.iso8601)): \(averages)") { _ in }
     }
 
     private static var enabled: Bool {
@@ -186,15 +197,19 @@ final class AeroPerfTests: XCTestCase {
         connectToFakeShip(app, to: ship)
         let subscribed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in ship.seertileSubscriptionCount > 0 }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [subscribed], timeout: 10), .completed)
-        var base = 1000
+        var burst = 0
+        var missed: [Int] = []
         measure(metrics: [XCTCPUMetric(application: app)], options: Self.options()) {
+            let base = 1000 * (burst + 1)
             for count in base..<(base + 200) {
                 ship.emitReview(count)
             }
             let last = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "\((base + 199).formatted()) cards due in Seer")).firstMatch
-            XCTAssertTrue(last.waitForExistence(timeout: 15))
-            base += 1000
+            if !last.waitForExistence(timeout: 15) { missed.append(burst) }
+            burst += 1
         }
+        XCTContext.runActivity(named: "bursts run \(burst), missing the final count \(missed)") { _ in }
+        XCTAssertEqual(missed, [])
     }
 
     func testAppListScroll() throws {
