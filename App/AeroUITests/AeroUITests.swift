@@ -461,6 +461,48 @@ final class AeroUITests: XCTestCase {
         }
     }
 
+    func testReturnWalksFromTheAddressToTheCodeAndConnects() throws {
+        try withShip { app, ship in
+            let address = element("ship-url", in: app)
+            XCTAssertTrue(address.waitForExistence(timeout: 10))
+            address.tap()
+            address.typeText(ship.url.absoluteString + "\n")
+            app.typeText(ship.code + "\n")
+            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 15))
+            XCTAssertFalse(address.exists)
+        }
+    }
+
+    func testAPageTheShipDoesNotServeSaysWhyAndRetryRecovers() throws {
+        try withShip(chargesJSON: Self.wharf) { app, ship in
+            connect(app, to: ship)
+            app.buttons["Late"].tap()
+            let failure = element("web-failure", in: app)
+            XCTAssertTrue(failure.waitForExistence(timeout: 15))
+            XCTAssertTrue(app.staticTexts["Page not found"].exists)
+            XCTAssertTrue(app.staticTexts["The ship has nothing at /apps/late."].exists)
+            element("web-retry", in: app).tap()
+            XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 15))
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: failure)
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
+            element("chrome-back", in: app).tap()
+            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
+        }
+    }
+
+    func testAStoppedShipSaysItCannotBeReachedInsteadOfABlankPage() throws {
+        try withShip(chargesJSON: Self.wharf) { app, ship in
+            connect(app, to: ship)
+            ship.stop()
+            app.buttons["Talk"].tap()
+            XCTAssertTrue(element("web-failure", in: app).waitForExistence(timeout: 30))
+            XCTAssertTrue(app.staticTexts["Can’t reach the ship"].exists)
+            XCTAssertTrue(element("web-retry", in: app).isHittable)
+            element("chrome-back", in: app).tap()
+            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
+        }
+    }
+
     func testEdgeSwipeLeavesAnOpenedAppButCardSwipesStayInSeer() throws {
         try withShip(chargesJSON: Self.harbor) { app, ship in
             connect(app, to: ship)
@@ -997,6 +1039,11 @@ final class AeroUITests: XCTestCase {
         + #""groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}},"#
         + #""talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}},"#
         + #""terminal":{"title":"Terminal","color":"0x1a.1a.1a","href":{"site":"/apps/terminal"},"chad":{"site":null}}}}"#
+
+    private static let wharf = #"{"initial":{"#
+        + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
+        + #""late":{"title":"Late","color":"0xc4.6b.3d","href":{"site":"/apps/late"},"chad":{"site":null}},"#
+        + #""talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}}}}"#
 
     private static let marina = #"{"initial":{"#
         + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#

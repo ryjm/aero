@@ -50,6 +50,7 @@ final class FakeSeerShip: @unchecked Sendable {
     private var channels: [String: Channel] = [:]
     private var recordedActions: [ChannelAction] = []
     private var recordedStacksRequests = 0
+    private var lateRequests = 0
     private let cookie: String
     private var rejectsLogin = false
     private var pageBehaviors: [String: PageBehavior] = [:]
@@ -304,6 +305,13 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, body: stacksJSON)
         case "/apps/talk", "/apps/talk/":
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.talkPage)
+        case "/apps/late", "/apps/late/":
+            condition.lock()
+            lateRequests += 1
+            let first = lateRequests == 1
+            condition.unlock()
+            if first { respond(fd, status: 404) }
+            else { respond(fd, contentType: "text/html; charset=utf-8", body: Self.talkPage) }
         case "/apps/seer", "/apps/seer/":
             respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Fake Seer web</h1></body></html>")
         case "/apps/cover", "/apps/cover/":
