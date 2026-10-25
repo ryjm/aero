@@ -57,6 +57,7 @@ final class WebPageUITests: XCTestCase {
     func testAFailedPageFillsTheChromeInDarkMode() throws {
         XCUIDevice.shared.appearance = .dark
         defer { XCUIDevice.shared.appearance = .light }
+        waitForAppearance("dark", in: app)
         app.buttons["Groups"].tap()
         let failure = element("web-failure")
         XCTAssertTrue(failure.waitForExistence(timeout: 10))
