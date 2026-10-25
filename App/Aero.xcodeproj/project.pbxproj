@@ -35,7 +35,7 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
-		A1E00000000000000000000A /* Exceptions for "Aero" folder */ = {
+		A1E00000000000000000000A /* Exceptions for "Aero" folder in "Aero" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
@@ -48,7 +48,7 @@
 		A1E000000000000000000007 /* Aero */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				A1E00000000000000000000A /* Exceptions for "Aero" folder */,
+				A1E00000000000000000000A /* Exceptions for "Aero" folder in "Aero" target */,
 			);
 			path = Aero;
 			sourceTree = "<group>";
@@ -523,7 +523,7 @@
 /* Begin XCLocalSwiftPackageReference section */
 		A1E00000000000000000001B /* XCLocalSwiftPackageReference ".." */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = "..";
+			relativePath = ..;
 		};
 /* End XCLocalSwiftPackageReference section */
 
