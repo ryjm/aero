@@ -76,6 +76,24 @@ final class AeroPerfTests: XCTestCase {
         }
     }
 
+    func testFirstWebOpenAfterLaunch() throws {
+        let ship = try FakeSeerShip(chargesJSON: Self.fleetCharges)
+        defer { ship.stop() }
+        let first = isolatedApp()
+        connectToFakeShip(first, to: ship)
+        first.terminate()
+        let app = XCUIApplication()
+        let metrics: [any XCTMetric] = [signpost("Open"), signpost("WebLoad")]
+        measure(metrics: metrics, options: Self.options(manualStop: true)) {
+            app.launch()
+            XCTAssertTrue(app.buttons["Bundle"].waitForExistence(timeout: 15))
+            app.buttons["Bundle"].tap()
+            XCTAssertTrue(app.webViews.staticTexts["Fake Bundle"].waitForExistence(timeout: 15))
+            stopMeasuring()
+            app.terminate()
+        }
+    }
+
     func testRepeatedWebOpensMemory() throws {
         let ship = try FakeSeerShip(chargesJSON: Self.fleetCharges)
         defer { ship.stop() }
