@@ -132,7 +132,7 @@ final class FlowShotTests: XCTestCase {
             XCTAssertTrue(element("workbench-result-table", app).waitForExistence(timeout: 5))
             settled("result", app)
             shot("wb-result-table", app, tree: true)
-            tapDot(0, app)
+            selectPane(0, app)
             settled("reference", app)
             tap("workbench-ref-scripts/broken/txt", app)
             settled("editor", app)
@@ -162,7 +162,7 @@ final class FlowShotTests: XCTestCase {
             tap("workbench-ref-base/now/readme/md", app)
             settled("editor", app)
             shot("wb-heathcliff-source", app)
-            tapDot(2, app)
+            selectPane(2, app)
             XCTAssertTrue(element("workbench-result-web", app).waitForExistence(timeout: 5))
             settled("result", app)
             shot("wb-heathcliff-preview", app)
@@ -252,17 +252,16 @@ final class FlowShotTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed, "\(pane) never settled")
     }
 
-    private func tapDot(_ index: Int, _ app: XCUIApplication) {
+    private func selectPane(_ index: Int, _ app: XCUIApplication) {
         let control = element("workbench-pane-control", app)
         XCTAssertTrue(control.waitForExistence(timeout: 5))
         let selected = NSPredicate(format: "value == %@", "page \(index + 1) of 3")
         for _ in 0..<3 {
-            control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
-                .withOffset(CGVector(dx: CGFloat(index - 1) * 44, dy: -22)).tap()
+            tapPane(index, strip: PaneStrip(accessibilitySize: variant.large), in: app)
             let moved = XCTNSPredicateExpectation(predicate: selected, object: control)
             if XCTWaiter.wait(for: [moved], timeout: 2) == .completed { return }
         }
-        XCTFail("dot \(index) never selected its pane")
+        XCTFail("pane \(index) never selected")
     }
 
     private func tap(_ id: String, _ app: XCUIApplication) {
