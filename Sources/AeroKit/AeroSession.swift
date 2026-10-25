@@ -1815,36 +1815,44 @@ private final class IdleGate: @unchecked Sendable {
 }
 
 struct SSEParser {
-    private var buffer = Data()
+    private var partialLine = Data()
     private var eventID: String?
     private var payload = Data()
 
     mutating func append(_ chunk: Data) -> [(id: String, data: Data)] {
-        buffer.append(chunk)
+        var remaining = chunk[...]
         var frames: [(id: String, data: Data)] = []
-        while let newline = buffer.firstIndex(of: 0x0A) {
-            var line = Data(buffer[..<newline])
-            buffer.removeSubrange(...newline)
-            if line.last == 0x0D { line.removeLast() }
-            if line.isEmpty {
-                if let eventID, !payload.isEmpty {
-                    frames.append((eventID, payload))
-                }
-                eventID = nil
-                payload.removeAll(keepingCapacity: true)
-                continue
+        while let newline = remaining.firstIndex(of: 0x0A) {
+            let line = remaining[..<newline]
+            if partialLine.isEmpty {
+                consumeLine(line, frames: &frames)
+            } else {
+                partialLine.append(line)
+                consumeLine(partialLine, frames: &frames)
+                partialLine.removeAll(keepingCapacity: true)
             }
-            if line.first == UInt8(ascii: ":") { continue }
-            if line.starts(with: Data("id:".utf8)) {
-                eventID = text(line.dropFirst(3))
-            } else if line.starts(with: Data("data:".utf8)) {
-                var body = line.dropFirst(5)
-                if body.first == UInt8(ascii: " ") { body = body.dropFirst() }
-                if !payload.isEmpty { payload.append(0x0A) }
-                payload.append(contentsOf: body)
-            }
+            remaining = remaining[remaining.index(after: newline)...]
         }
+        partialLine.append(remaining)
         return frames
+    }
+
+    private mutating func consumeLine(_ bytes: Data, frames: inout [(id: String, data: Data)]) {
+        let line = bytes.last == 0x0D ? bytes.dropLast() : bytes
+        if line.isEmpty {
+            if let eventID, !payload.isEmpty {
+                frames.append((eventID, payload))
+            }
+            eventID = nil
+            payload.removeAll(keepingCapacity: true)
+        } else if line.starts(with: "id:".utf8) {
+            eventID = text(line.dropFirst(3))
+        } else if line.starts(with: "data:".utf8) {
+            var body = line.dropFirst(5)
+            if body.first == UInt8(ascii: " ") { body = body.dropFirst() }
+            if !payload.isEmpty { payload.append(0x0A) }
+            payload.append(contentsOf: body)
+        }
     }
 
     private func text(_ bytes: Data.SubSequence) -> String {

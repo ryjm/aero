@@ -51,7 +51,15 @@ final class FakeSeerShip: @unchecked Sendable {
     private var recordedActions: [ChannelAction] = []
     private var recordedStacksRequests = 0
     private let cookie: String
+    private var rejectsLogin = false
     private var pageBehaviors: [String: PageBehavior] = [:]
+    private var heldRequests: [String: Int] = [:]
+
+    func setRejectsLogins(_ rejected: Bool) {
+        condition.lock()
+        rejectsLogin = rejected
+        condition.unlock()
+    }
 
     init(minVersion: String = "1.0.0", shipName: String = "~zod", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks, chargesJSON: String = FakeSeerShip.charges, workbenchRoutes: Bool = false) throws {
         self.shipName = shipName
@@ -151,11 +159,21 @@ final class FakeSeerShip: @unchecked Sendable {
         condition.broadcast()
     }
 
+    func isHolding(_ path: String) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return heldRequests[path, default: 0] > 0
+    }
+
     private func passesGate(_ path: String) -> Bool {
         let page = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
         condition.lock()
         defer { condition.unlock() }
-        while !stopped, pageBehaviors[page] == .held { condition.wait() }
+        if !stopped, pageBehaviors[page] == .held {
+            heldRequests[page, default: 0] += 1
+            while !stopped, pageBehaviors[page] == .held { condition.wait() }
+            heldRequests[page, default: 0] -= 1
+        }
         return !stopped && pageBehaviors[page] != .dropped
     }
 
@@ -222,6 +240,13 @@ final class FakeSeerShip: @unchecked Sendable {
         #endif
         guard let request = readRequest(fd) else { return }
         if request.method == "POST", request.path == "/~/login" {
+            condition.lock()
+            let rejected = rejectsLogin
+            condition.unlock()
+            if rejected {
+                respond(fd, status: 403)
+                return
+            }
             guard String(decoding: request.body, as: UTF8.self) == "password=\(code)" else {
                 respond(fd, status: 403)
                 return
