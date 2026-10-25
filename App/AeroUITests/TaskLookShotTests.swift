@@ -2,10 +2,11 @@ import XCTest
 
 @MainActor
 final class TaskLookShotTests: XCTestCase {
-    private static let looks = ["before"]
+    private static let looks = ["quiet", "pier", "slab"]
 
     private static let harbor = #"{"initial":{"#
         + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
+        + #""held":{"title":"Held","color":"0xc4.6b.3d","href":{"site":"/apps/held"},"chad":{"site":null}},"#
         + #""groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}},"#
         + #""talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}}}}"#
 
@@ -56,10 +57,16 @@ final class TaskLookShotTests: XCTestCase {
             dismiss.tap()
             back(app)
             app.buttons["Groups"].tap()
-            XCTAssertTrue(element("ship-web", app).waitForExistence(timeout: 10))
-            settle(element("chrome-island", app))
-            settleWeb(app)
+            XCTAssertTrue(element("web-failure", app).waitForExistence(timeout: 15))
+            settle(element("web-retry", app))
             shot(look, "web-missing", app)
+            back(app)
+            app.buttons["Held"].tap()
+            XCTAssertTrue(element("web-progress", app).waitForExistence(timeout: 15))
+            settle(element("chrome-island", app))
+            shot(look, "web-opening", app)
+            ship.releaseHeldPage()
+            XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 15))
             back(app)
             app.buttons["Seer"].tap()
             XCTAssertTrue(element("seer-due", app).waitForExistence(timeout: 10))
@@ -68,9 +75,8 @@ final class TaskLookShotTests: XCTestCase {
             back(app)
             ship.stop()
             app.buttons["Talk"].tap()
-            XCTAssertTrue(element("ship-web", app).waitForExistence(timeout: 15))
-            settle(element("chrome-island", app))
-            settleWeb(app)
+            XCTAssertTrue(element("web-failure", app).waitForExistence(timeout: 30))
+            settle(element("web-retry", app))
             shot(look, "web-offline", app)
             back(app)
             forget(app)
@@ -112,7 +118,7 @@ final class TaskLookShotTests: XCTestCase {
             XCTAssertTrue(element("workbench-revert", app).waitForExistence(timeout: 5))
             settle(element("workbench-run", app))
             shot(look, "wb-editor-edited", app)
-            tapDot(0, app)
+            tapDot(0, look, app)
             settledPane("reference", app)
             tap("workbench-ref-scripts/broken/txt", app)
             let discard = app.buttons["Discard"]
@@ -125,7 +131,7 @@ final class TaskLookShotTests: XCTestCase {
             XCTAssertTrue(element("workbench-problem", app).waitForExistence(timeout: 5))
             settledPane("result", app)
             shot(look, "wb-problem", app)
-            tapDot(0, app)
+            tapDot(0, look, app)
             settledPane("reference", app)
             tap("workbench-ref-scripts/intake/txt", app)
             settledPane("editor", app)
@@ -148,7 +154,7 @@ final class TaskLookShotTests: XCTestCase {
             tap("workbench-ref-base/now/readme/md", app)
             settledPane("editor", app)
             shot(look, "wb-heathcliff-source", app)
-            tapDot(2, app)
+            tapDot(2, look, app)
             XCTAssertTrue(element("workbench-result-web", app).waitForExistence(timeout: 5))
             settledPane("result", app)
             shot(look, "wb-heathcliff-preview", app)
@@ -193,15 +199,6 @@ final class TaskLookShotTests: XCTestCase {
         XCTAssertEqual(stable, 3, "\(target) never settled")
     }
 
-    private func settleWeb(_ app: XCUIApplication) {
-        let web = element("ship-web", app)
-        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            app.webViews.firstMatch.exists
-        }, object: nil)
-        _ = XCTWaiter.wait(for: [loaded], timeout: 5)
-        settle(web)
-    }
-
     private func settledPane(_ name: String, _ app: XCUIApplication) {
         let pane = element("workbench-pane-\(name)", app)
         XCTAssertTrue(pane.waitForExistence(timeout: 10))
@@ -217,11 +214,15 @@ final class TaskLookShotTests: XCTestCase {
         target.tap()
     }
 
-    private func tapDot(_ index: Int, _ app: XCUIApplication) {
+    private func tapDot(_ index: Int, _ look: String, _ app: XCUIApplication) {
         let control = element("workbench-pane-control", app)
         XCTAssertTrue(control.waitForExistence(timeout: 5))
-        control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
-            .withOffset(CGVector(dx: CGFloat(index - 1) * 44, dy: -22)).tap()
+        if look == "quiet" {
+            control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+                .withOffset(CGVector(dx: CGFloat(index - 1) * 44, dy: -22)).tap()
+        } else {
+            control.coordinate(withNormalizedOffset: CGVector(dx: (CGFloat(index) + 0.5) / 3, dy: 0.5)).tap()
+        }
     }
 
     private func dismissKeyboard(_ app: XCUIApplication) {

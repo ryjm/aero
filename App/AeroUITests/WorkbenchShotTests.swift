@@ -83,8 +83,7 @@ final class WorkbenchShotTests: XCTestCase {
     private func tapDot(_ index: Int, _ app: XCUIApplication) {
         let control = element("workbench-pane-control", app)
         XCTAssertTrue(control.waitForExistence(timeout: 5))
-        control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
-            .withOffset(CGVector(dx: CGFloat(index - 1) * 44, dy: -22)).tap()
+        control.coordinate(withNormalizedOffset: CGVector(dx: (CGFloat(index) + 0.5) / 3, dy: 0.5)).tap()
     }
 
     private func scrollVisiblePane(_ app: XCUIApplication) {
