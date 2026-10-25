@@ -501,7 +501,7 @@ final class ShipShell {
                 let subscription = try await scope.subscribe(app: Term("seer"), path: ShipPath("/seertile"), ship: nil)
                 for try await event in subscription.events {
                     guard !Task.isCancelled, let self, self.session === session, self.homeScope === scope else { return }
-                    if case .fact = event, let tile = try? SeerTile(event) {
+                    if case .fact = event, let tile = try? SeerTile(event), tile.review != self.seerDue {
                         self.seerDue = tile.review
                         self.recordGlance()
                     }
