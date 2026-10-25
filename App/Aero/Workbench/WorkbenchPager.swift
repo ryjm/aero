@@ -4,7 +4,6 @@ import SwiftUI
 struct WorkbenchPager: View {
     nonisolated static let space = "workbench-pager"
     nonisolated static let inset: CGFloat = TaskLook.selected.sheet ? 0 : 30
-    nonisolated static let gap: CGFloat = TaskLook.selected.sheet ? 0 : 16
     @Bindable var model: WorkbenchModel
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.workbenchReduceMotion) private var forcedReduceMotion
@@ -22,7 +21,7 @@ struct WorkbenchPager: View {
         GeometryReader { geometry in
             ZStack {
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing: Self.gap) {
+                    LazyHStack(spacing: 16) {
                         ForEach(0..<6000, id: \.self) { index in
                             WorkbenchPanel(model: model, pane: PaneRing(position: index).pane, visible: index == model.ring.position, crossfading: outgoingPane != nil)
                                 .frame(width: max(1, geometry.size.width - 2 * Self.inset), height: geometry.size.height)
