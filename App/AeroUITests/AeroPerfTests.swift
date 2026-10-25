@@ -109,6 +109,24 @@ final class AeroPerfTests: XCTestCase {
         }
     }
 
+    func testRepeatedWorkbenchOpensMemory() throws {
+        let ship = try FakeSeerShip(chargesJSON: FakeSeerShip.workbenchCharges, workbenchRoutes: true)
+        defer { ship.stop() }
+        let app = isolatedApp()
+        defer { app.terminate() }
+        connectToFakeShip(app, to: ship, expectedApp: "Obelisk")
+        measure(metrics: [XCTMemoryMetric(application: app)], options: Self.options()) {
+            for _ in 0..<3 {
+                app.buttons["Obelisk"].tap()
+                XCTAssertTrue(element("workbench-screen", in: app).waitForExistence(timeout: 10))
+                let back = element("chrome-back", in: app)
+                XCTAssertTrue(back.waitForExistence(timeout: 5))
+                back.tap()
+                XCTAssertTrue(app.buttons["Obelisk"].waitForExistence(timeout: 10))
+            }
+        }
+    }
+
     func testShipSwitch() throws {
         let zod = try FakeSeerShip(shipName: "~zod", chargesJSON: Self.fleetCharges)
         defer { zod.stop() }
