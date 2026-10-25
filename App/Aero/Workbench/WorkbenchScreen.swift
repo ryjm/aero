@@ -5,14 +5,20 @@ struct WorkbenchScreen: View {
     @Bindable var session: WorkbenchSession
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.workbenchReduceMotion) private var forcedReduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var keyboardUp = false
     private var reduceMotion: Bool { systemReduceMotion || forcedReduceMotion }
+    private var typing: Bool { keyboardUp && typeSize.isAccessibilitySize }
 
     var body: some View {
         VStack(spacing: 0) {
-            WorkbenchHeader(session: session, model: session.current)
-                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+            if !typing {
+                WorkbenchHeader(session: session, model: session.current)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .transition(.opacity)
+            }
             ZStack {
                 WorkbenchPager(model: session.current)
                     .id(session.current.app.id)
@@ -31,9 +37,24 @@ struct WorkbenchScreen: View {
             .accessibilityHidden(true)
         }
         .tint(.tide)
+        .environment(\.workbenchTyping, typing)
+        .animation(LogbookMotion.fade, value: typing)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("workbench-screen")
         .animation(reduceMotion ? LogbookMotion.fade : ChromeMotion.morph, value: session.current.app.id)
+    }
+}
+
+private struct WorkbenchTypingKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var workbenchTyping: Bool {
+        get { self[WorkbenchTypingKey.self] }
+        set { self[WorkbenchTypingKey.self] = newValue }
     }
 }
 

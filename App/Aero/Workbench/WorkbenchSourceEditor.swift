@@ -23,6 +23,13 @@ struct WorkbenchSourceEditor: UIViewRepresentable {
         view.textColor = .label
         view.accessibilityIdentifier = "workbench-editor"
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let accessory = UIToolbar()
+        accessory.items = [
+            UIBarButtonItem(systemItem: .flexibleSpace),
+            UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak view] _ in view?.resignFirstResponder() }),
+        ]
+        accessory.sizeToFit()
+        view.inputAccessoryView = accessory
         return view
     }
 

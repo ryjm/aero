@@ -1,12 +1,10 @@
 import SwiftUI
-import UIKit
 
 @MainActor
 struct WorkbenchEditorView: View {
     @Bindable var model: WorkbenchModel
     var active = true
-    @State private var keyboardUp = false
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.workbenchTyping) private var typing
 
     var body: some View {
         GeometryReader { geometry in
@@ -30,10 +28,8 @@ struct WorkbenchEditorView: View {
                 .padding(20)
             }
             .scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom, spacing: 0) { if !(keyboardUp && typeSize.isAccessibilitySize) { runBar } }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if !typing { runBar } }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
     }
 
     @ViewBuilder

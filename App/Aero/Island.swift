@@ -97,11 +97,13 @@ struct IslandBar: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let large = typeSize.isAccessibilitySize
         HStack(spacing: 8) {
             Button { chrome.goBack(toApps: actions.apps) } label: {
                 Image(systemName: "chevron.backward")
                     .font(.body.weight(.semibold))
-                    .frame(width: 44, height: 44)
+                    .padding(12)
+                    .frame(minWidth: 44, minHeight: 44)
                     .chromeBacking(Circle())
             }
             .accessibilityLabel(chrome.backLabel)
@@ -109,16 +111,16 @@ struct IslandBar: View {
             Spacer(minLength: 0)
             Button(action: toggle) {
                 HStack(spacing: 8) {
-                    ChromeIdentity(actions: actions, size: 28)
+                    if !large { ChromeIdentity(actions: actions, size: 28) }
                     Text(actions.title)
                         .font(.subheadline.weight(.semibold))
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .lineLimit(large ? nil : 1)
                     Image(systemName: "chevron.down")
                         .font(.caption.weight(.bold))
                         .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0)
+                .padding(.vertical, large ? 8 : 0)
                 .frame(minHeight: 44)
                 .chromeBacking(Capsule())
             }
@@ -130,7 +132,7 @@ struct IslandBar: View {
         .foregroundStyle(.primary)
         .buttonStyle(TactilePress())
         .padding(.leading, 12)
-        .padding(.trailing, 64)
+        .padding(.trailing, large ? 12 : 64)
         .padding(.top, 4)
         .padding(.bottom, 8)
     }
