@@ -430,6 +430,7 @@ struct ChargeListView: View {
                 .accessibilityLabel("Apps")
                 .accessibilityHidden(expanded || closing)
         }
+        .environment(\.oceanCovered, shell.opened != nil)
         .toolbar(.hidden, for: .navigationBar)
         .sensoryFeedback(.impact(weight: .light), trigger: opening)
         .sensoryFeedback(.success, trigger: visibleStage.isLive)
