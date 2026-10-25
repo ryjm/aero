@@ -54,6 +54,23 @@ final class WebPageUITests: XCTestCase {
         XCTAssertTrue(detail.exists)
     }
 
+    func testAFailedPageFillsTheChromeInDarkMode() throws {
+        XCUIDevice.shared.appearance = .dark
+        defer { XCUIDevice.shared.appearance = .light }
+        app.buttons["Groups"].tap()
+        let failure = element("web-failure")
+        XCTAssertTrue(failure.waitForExistence(timeout: 10))
+        let island = element("chrome-island")
+        XCTAssertTrue(island.waitForExistence(timeout: 5))
+        let shot = app.screenshot().image
+        let body = try XCTUnwrap(brightness(shot, at: CGPoint(x: 6, y: failure.frame.minY + 40)))
+        let bar = try XCTUnwrap(brightness(shot, at: CGPoint(x: 6, y: island.frame.midY)))
+        let status = try XCTUnwrap(brightness(shot, at: CGPoint(x: 6, y: island.frame.minY - 10)))
+        XCTAssertLessThan(body, 0.2, "The failure screen is not dark")
+        XCTAssertEqual(bar, body, accuracy: 0.08, "The band behind the island does not match the failure screen")
+        XCTAssertEqual(status, body, accuracy: 0.08, "The status bar band does not match the failure screen")
+    }
+
     func testBackWalksThePagesHistoryBeforeLeavingTheApp() {
         app.buttons["Weather"].tap()
         XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 10))
@@ -98,6 +115,21 @@ final class WebPageUITests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 5), "confirm() showed nothing")
         alert.buttons["OK"].tap()
         XCTAssertTrue(app.webViews.staticTexts["Cleared"].waitForExistence(timeout: 5))
+    }
+
+    private func brightness(_ image: UIImage, at point: CGPoint) -> CGFloat? {
+        guard let source = image.cgImage else { return nil }
+        let scale = CGFloat(source.width) / app.frame.width
+        guard let pixel = source.cropping(to: CGRect(x: Int(point.x * scale), y: Int(point.y * scale), width: 1, height: 1)) else { return nil }
+        var rgba = [UInt8](repeating: 0, count: 4)
+        let drawn = rgba.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        guard drawn else { return nil }
+        return CGFloat(Int(rgba[0]) + Int(rgba[1]) + Int(rgba[2])) / (3 * 255)
     }
 
     private func gone(_ target: XCUIElement, _ message: String) {
