@@ -51,6 +51,7 @@ final class FakeSeerShip: @unchecked Sendable {
     private var recordedActions: [ChannelAction] = []
     private var recordedStacksRequests = 0
     private let cookie: String
+    private var pageBehaviors: [String: PageBehavior] = [:]
 
     init(minVersion: String = "1.0.0", shipName: String = "~zod", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks, chargesJSON: String = FakeSeerShip.charges, workbenchRoutes: Bool = false) throws {
         self.shipName = shipName
@@ -137,6 +138,25 @@ final class FakeSeerShip: @unchecked Sendable {
             channels[uid] = channel
         }
         condition.broadcast()
+    }
+
+    enum PageBehavior: Sendable {
+        case held, dropped
+    }
+
+    func setPage(_ path: String, _ behavior: PageBehavior?) {
+        condition.lock()
+        defer { condition.unlock() }
+        pageBehaviors[path] = behavior
+        condition.broadcast()
+    }
+
+    private func passesGate(_ path: String) -> Bool {
+        let page = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+        condition.lock()
+        defer { condition.unlock() }
+        while !stopped, pageBehaviors[page] == .held { condition.wait() }
+        return !stopped && pageBehaviors[page] != .dropped
     }
 
     func stop() {
@@ -244,6 +264,7 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, status: 404)
             return
         }
+        guard passesGate(request.path) else { return }
         switch request.path {
         case "/~/scry/docket/charges.json":
             respond(fd, body: chargesJSON)
@@ -266,6 +287,10 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.page("plain"))
         case "/apps/form", "/apps/form/":
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.page("form"))
+        case "/apps/weather", "/apps/weather/":
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.weatherPage("Fake Weather", link: "<p><a href='/apps/weather/forecast'>Forecast</a></p>"))
+        case "/apps/weather/forecast":
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.weatherPage("Fake Forecast", link: ""))
         default:
             respond(fd, status: 404)
         }
@@ -440,6 +465,12 @@ final class FakeSeerShip: @unchecked Sendable {
             + "header h1{margin:0;font-size:24px}main{padding:8px 16px}</style></head>"
             + "<body><header><h1>Fake Talk</h1></header><main>\(lines)</main></body></html>"
     }()
+
+    static func weatherPage(_ title: String, link: String) -> String {
+        "<!doctype html><html><head><title>\(title)</title><meta name=viewport content='width=device-width, initial-scale=1'>"
+            + "<style>body{margin:0;padding:16px;font:17px -apple-system}a{font-size:22px}</style></head>"
+            + "<body><h1>\(title)</h1><p>Calm seas.</p>\(link)</body></html>"
+    }
 
     static let charges = #"{"initial":{"seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}}}}"#
 
