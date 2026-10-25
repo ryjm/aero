@@ -1,4 +1,5 @@
 import AeroKit
+import os
 import SwiftUI
 @preconcurrency import WebKit
 
@@ -72,18 +73,40 @@ private struct ShipPageRepresentable: UIViewRepresentable {
     let chrome: AppChrome?
     let insets: WebViewportInsets
 
-    final class Coordinator {
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate {
         var backgroundObservation: NSKeyValueObservation?
+        var loading: OSSignpostIntervalState?
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            settle()
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+            settle()
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+            settle()
+        }
+
+        private func settle() {
+            guard let loading else { return }
+            self.loading = nil
+            Trace.signposter.endInterval("WebLoad", loading)
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> ShipPageView {
+        context.coordinator.loading = Trace.signposter.beginInterval("WebLoad", id: Trace.signposter.makeSignpostID())
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = seed.store
         let view = ShipPageView(frame: .zero, configuration: configuration)
         view.accessibilityIdentifier = "ship-web"
         view.chromeInsets = insets.edgeInsets
+        view.navigationDelegate = context.coordinator
         chrome?.web = view
         context.coordinator.backgroundObservation = view.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak chrome] view, _ in
             Task { @MainActor [weak chrome, weak view] in

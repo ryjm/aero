@@ -1,5 +1,6 @@
 import AeroKit
 import Observation
+import os
 import Security
 import SwiftUI
 
@@ -251,6 +252,7 @@ final class ShipShell {
 
     func open(_ charge: Charge) async {
         guard !disconnecting, case .ready = connection, let session else { return }
+        let trace = Trace.signposter.beginInterval("Open", id: Trace.signposter.makeSignpostID())
         let token = UUID()
         let shown = displayedToken
         openToken = token
@@ -258,6 +260,7 @@ final class ShipShell {
             if openToken == token, displayedToken == shown { openToken = shown }
             if openToken == token, opened == nil { openToken = nil }
             resumeHomeScope()
+            Trace.signposter.endInterval("Open", trace)
         }
         let fetched: NativeManifest?? = try? await session.nativeManifest(for: charge)
         guard openToken == token, self.session === session, case let .ready(address, ship, _) = connection else { return }
@@ -410,24 +413,31 @@ final class ShipShell {
 
     private func authenticate(address: ShipAddress, code: AccessCode, restoring: Bool) async {
         let session = session(for: address)
+        let board = Trace.signposter.beginInterval("Board", id: Trace.signposter.makeSignpostID())
+        let listed = await signIn(session, address: address, code: code, restoring: restoring)
+        Trace.signposter.endInterval("Board", board)
+        if listed { await startHomeScope(session) }
+    }
+
+    private func signIn(_ session: any ShipSession, address: ShipAddress, code: AccessCode, restoring: Bool) async -> Bool {
         do {
             try await session.login(code: code.text)
-            guard self.session === session else { return }
+            guard self.session === session else { return false }
             let authenticatedShip = await session.ship
-            guard self.session === session else { return }
+            guard self.session === session else { return false }
             guard let ship = authenticatedShip else {
                 connection = transition(connection, .rejected(.unreachable))
-                return
+                return false
             }
             if !restoring {
                 try remember(address: address, code: code)
             }
             connection = transition(connection, .accepted(ship))
-            guard case .ready = connection else { return }
+            guard case .ready = connection else { return false }
             if !restoring { adding = false }
-            await loadCharges(session)
+            return await loadCharges(session)
         } catch {
-            guard self.session === session else { return }
+            guard self.session === session else { return false }
             let failure = Self.failure(for: error)
             if restoring, failure == .rejected {
                 do {
@@ -436,23 +446,25 @@ final class ShipShell {
                     fleetStore.save(fleet)
                 } catch {
                     connection = .failed(address, .storage)
-                    return
+                    return false
                 }
             }
             connection = transition(connection, .rejected(failure))
+            return false
         }
     }
 
-    private func loadCharges(_ session: any ShipSession) async {
+    private func loadCharges(_ session: any ShipSession) async -> Bool {
         do {
             let rows = try await session.charges()
-            guard self.session === session else { return }
+            guard self.session === session else { return false }
             connection = transition(connection, .listed(rows))
             recordGlance()
-            await startHomeScope(session)
+            return true
         } catch {
-            guard self.session === session else { return }
+            guard self.session === session else { return false }
             connection = transition(connection, .listFailed)
+            return false
         }
     }
 

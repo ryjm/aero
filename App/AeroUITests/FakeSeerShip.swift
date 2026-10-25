@@ -50,6 +50,7 @@ final class FakeSeerShip: @unchecked Sendable {
     private var channels: [String: Channel] = [:]
     private var recordedActions: [ChannelAction] = []
     private var recordedStacksRequests = 0
+    private var recordedRequests: [String: Int] = [:]
     private let cookie: String
 
     init(minVersion: String = "1.0.0", shipName: String = "~zod", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks, chargesJSON: String = FakeSeerShip.charges, workbenchRoutes: Bool = false) throws {
@@ -120,6 +121,12 @@ final class FakeSeerShip: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         return recordedStacksRequests
+    }
+
+    func requestCount(_ path: String) -> Int {
+        condition.lock()
+        defer { condition.unlock() }
+        return recordedRequests[path, default: 0]
     }
 
     var pokeCount: Int {
@@ -201,6 +208,9 @@ final class FakeSeerShip: @unchecked Sendable {
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noPipe, socklen_t(MemoryLayout<Int32>.size))
         #endif
         guard let request = readRequest(fd) else { return }
+        condition.lock()
+        recordedRequests[request.path, default: 0] += 1
+        condition.unlock()
         if request.method == "POST", request.path == "/~/login" {
             guard String(decoding: request.body, as: UTF8.self) == "password=\(code)" else {
                 respond(fd, status: 403)
@@ -258,6 +268,10 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, body: stacksJSON)
         case "/apps/talk", "/apps/talk/":
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.talkPage)
+        case "/apps/bundle", "/apps/bundle/":
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.bundlePage)
+        case "/apps/bundle/app.js":
+            respond(fd, contentType: "text/javascript", headers: "Cache-Control: public, max-age=31536000, immutable\r\n", body: Self.bundleScript)
         case "/apps/seer", "/apps/seer/":
             respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Fake Seer web</h1></body></html>")
         case "/apps/cover", "/apps/cover/":
@@ -442,6 +456,12 @@ final class FakeSeerShip: @unchecked Sendable {
     }()
 
     static let charges = #"{"initial":{"seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}}}}"#
+
+    static let bundlePage = "<!doctype html><html><head><meta name=viewport content='width=device-width, initial-scale=1'>"
+        + "<script src='/apps/bundle/app.js'></script></head><body><h1 id=title>Loading</h1>"
+        + "<script>document.getElementById('title').textContent = window.aeroBundle;</script></body></html>"
+
+    static let bundleScript = "window.aeroBundle = 'Fake Bundle';/*" + String(repeating: "aero ", count: 300_000) + "*/"
 
     static let workbenchCharges = #"{"initial":{"obelisk":{"title":"Obelisk","href":{"site":"/apps/obelisk"},"chad":{"site":null}},"graph-viz":{"title":"Graph Viz","href":{"site":"/apps/graph-viz"},"chad":{"site":null}},"heathcliff":{"title":"Heathcliff","href":{"site":"/heathcliff"},"chad":{"site":null}}}}"#
 
