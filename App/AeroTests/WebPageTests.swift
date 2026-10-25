@@ -64,3 +64,17 @@ private let page = URL(string: "http://127.0.0.1:8080/apps/weather")!
     #expect(WebFailure(reason: .status(404), url: page).detail.contains("404"))
     #expect(WebFailure(reason: .status(502), url: page).detail.contains("502"))
 }
+
+@Test func linksLeaveTheAppOnlyWhenTheyLeaveTheShip() {
+    let leaves = { (link: String, mainFrame: Bool) in
+        ShipPage.leavesShip(URL(string: link)!, home: page, mainFrame: mainFrame)
+    }
+    #expect(!leaves("http://127.0.0.1:8080/apps/weather/forecast", true))
+    #expect(!leaves("HTTP://127.0.0.1:9090/apps/talk", true))
+    #expect(leaves("https://urbit.org/", true))
+    #expect(!leaves("https://www.youtube.com/embed/x", false))
+    #expect(leaves("mailto:~zod@urbit.org", true))
+    #expect(leaves("tel:+15555550100", false))
+    #expect(!leaves("about:blank", true))
+    #expect(!leaves("blob:http://127.0.0.1:8080/1", true))
+}

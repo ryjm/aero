@@ -288,9 +288,9 @@ final class FakeSeerShip: @unchecked Sendable {
         case "/apps/form", "/apps/form/":
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.page("form"))
         case "/apps/weather", "/apps/weather/":
-            respond(fd, contentType: "text/html; charset=utf-8", body: Self.weatherPage("Fake Weather", link: "<p><a href='/apps/weather/forecast'>Forecast</a></p>"))
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.weatherPage("Fake Weather", content: Self.weatherLinks))
         case "/apps/weather/forecast":
-            respond(fd, contentType: "text/html; charset=utf-8", body: Self.weatherPage("Fake Forecast", link: ""))
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.weatherPage("Fake Forecast", content: ""))
         default:
             respond(fd, status: 404)
         }
@@ -466,10 +466,16 @@ final class FakeSeerShip: @unchecked Sendable {
             + "<body><header><h1>Fake Talk</h1></header><main>\(lines)</main></body></html>"
     }()
 
-    static func weatherPage(_ title: String, link: String) -> String {
+    static let weatherLinks = "<p><a href='/apps/weather/forecast'>Forecast</a></p>"
+        + "<p><a href='/apps/weather/forecast' target='_blank'>Forecast in a new tab</a></p>"
+        + "<p><a href='http://example.invalid/'>Elsewhere</a></p>"
+        + "<p><button onclick=\"document.getElementById('answer').textContent = confirm('Clear the forecast?') ? 'Cleared' : 'Kept'\">Clear</button></p>"
+        + "<p id='answer'></p>"
+
+    static func weatherPage(_ title: String, content: String) -> String {
         "<!doctype html><html><head><title>\(title)</title><meta name=viewport content='width=device-width, initial-scale=1'>"
             + "<style>body{margin:0;padding:16px;font:17px -apple-system}a{font-size:22px}</style></head>"
-            + "<body><h1>\(title)</h1><p>Calm seas.</p>\(link)</body></html>"
+            + "<body><h1>\(title)</h1><p>Calm seas.</p>\(content)</body></html>"
     }
 
     static let charges = #"{"initial":{"seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}}}}"#
