@@ -1,4 +1,5 @@
 import AeroKit
+import CryptoKit
 import os
 import SwiftUI
 @preconcurrency import WebKit
@@ -18,7 +19,21 @@ struct WebSeed {
 
 @MainActor
 final class WebHarbor {
-    let store = WKWebsiteDataStore.nonPersistent()
+    let store: WKWebsiteDataStore
+
+    init(ship: ShipKey, space: String) {
+        store = WKWebsiteDataStore(forIdentifier: Self.identifier(ship: ship, space: space))
+    }
+
+    static func wipe(ship: ShipKey, space: String) async {
+        let store = WKWebsiteDataStore(forIdentifier: identifier(ship: ship, space: space))
+        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+    }
+
+    private static func identifier(ship: ShipKey, space: String) -> UUID {
+        let digest = SHA256.hash(data: Data((space + "\n" + ship.rawValue).utf8))
+        return UUID(uuid: digest.withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) })
+    }
 
     func seed(url: URL, auth: Urbauth) async -> WebSeed? {
         guard let host = url.host, !host.isEmpty else { return nil }

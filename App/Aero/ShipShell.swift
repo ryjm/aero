@@ -151,6 +151,7 @@ final class ShipShell {
     private let codes: any CodeStoring
     private let fleetStore: any FleetStoring
     private let makeSession: @Sendable (URL) -> any ShipSession
+    private let webSpace: String
     private var session: (any ShipSession)?
     private var sessionAddress: ShipAddress?
     @ObservationIgnored private var harbor: WebHarbor?
@@ -166,12 +167,14 @@ final class ShipShell {
         registry: NativeRegistry,
         codes: any CodeStoring,
         fleet: any FleetStoring,
+        webSpace: String = "",
         makeSession: @escaping @Sendable (URL) -> any ShipSession = { LiveShip(AeroSession(shipURL: $0)) }
     ) {
         self.registry = registry
         self.codes = codes
         self.fleetStore = fleet
         self.fleet = fleet.load()
+        self.webSpace = webSpace
         self.makeSession = makeSession
     }
 
@@ -220,7 +223,8 @@ final class ShipShell {
             try codes.delete(account: key.rawValue)
             fleet.forget(key)
             fleetStore.save(fleet)
-        } catch {}
+        } catch { return }
+        await WebHarbor.wipe(ship: key, space: webSpace)
     }
 
     func connect(urlText: String, codeText: String) async {
@@ -324,8 +328,8 @@ final class ShipShell {
 
     private func openWeb(page: URL, charge: Charge, session: any ShipSession, token: UUID) async {
         guard let auth = await session.urbauth() else { return }
-        guard openToken == token, self.session === session, case .ready = connection else { return }
-        let harbor = harbor ?? WebHarbor()
+        guard openToken == token, self.session === session, case let .ready(address, _, _) = connection else { return }
+        let harbor = harbor ?? WebHarbor(ship: ShipKey(address), space: webSpace)
         self.harbor = harbor
         guard let seed = await Trace.span("Seed", { await harbor.seed(url: page, auth: auth) }) else { return }
         guard openToken == token, self.session === session, case .ready = connection else { return }
@@ -399,6 +403,7 @@ final class ShipShell {
             disconnecting = false
             return
         }
+        await WebHarbor.wipe(ship: entry.id, space: webSpace)
         disconnecting = false
         await restore()
     }
