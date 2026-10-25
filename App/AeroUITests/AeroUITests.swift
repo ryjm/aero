@@ -331,6 +331,19 @@ final class AeroUITests: XCTestCase {
         }
     }
 
+    func testReopeningAWebAppKeepsItsSessionAndCachedScript() throws {
+        try withShip(chargesJSON: Self.bundled) { app, ship in
+            connect(app, to: ship)
+            for _ in 0..<2 {
+                app.buttons["Bundle"].tap()
+                XCTAssertTrue(app.webViews.staticTexts["Fake Bundle"].waitForExistence(timeout: 15))
+                returnToApps(app)
+            }
+            XCTAssertEqual(ship.requestCount("/apps/bundle") + ship.requestCount("/apps/bundle/"), 2)
+            XCTAssertEqual(ship.requestCount("/apps/bundle/app.js"), 1)
+        }
+    }
+
     func testOpenedAppsWearTheIslandInsteadOfANavigationBar() throws {
         try withShip(reviewCount: 165, chargesJSON: Self.harbor) { app, ship in
             connect(app, to: ship)
@@ -994,6 +1007,10 @@ final class AeroUITests: XCTestCase {
         + #""groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}},"#
         + #""talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}},"#
         + #""terminal":{"title":"Terminal","color":"0x1a.1a.1a","href":{"site":"/apps/terminal"},"chad":{"site":null}}}}"#
+
+    private static let bundled = #"{"initial":{"#
+        + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
+        + #""bundle":{"title":"Bundle","color":"0xd6.e4.d1","href":{"site":"/apps/bundle"},"chad":{"site":null}}}}"#
 
     private static let marina = #"{"initial":{"#
         + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#

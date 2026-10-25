@@ -141,7 +141,7 @@ final class AeroPerfTests: XCTestCase {
             for count in base..<(base + 200) {
                 ship.emitReview(count)
             }
-            let last = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "\(base + 199) cards due in Seer")).firstMatch
+            let last = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "\((base + 199).formatted()) cards due in Seer")).firstMatch
             XCTAssertTrue(last.waitForExistence(timeout: 30))
             base += 1000
         }

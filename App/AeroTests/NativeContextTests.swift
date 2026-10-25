@@ -285,6 +285,25 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     #expect(await h.ship.events == ["auth", "close"])
 }
 
+@Test(.timeLimit(.minutes(1))) @MainActor func webOpensShareOneSeededStoreUntilTheShipIsLeft() async throws {
+    let h = try await NativeHarness.ready(manifest: nil)
+    await h.shell.open(h.charge)
+    let first = try h.webSeed()
+    await h.shell.closeOpened()
+    await h.shell.open(h.charge)
+    let second = try h.webSeed()
+    #expect(second.token != first.token)
+    #expect(second.store === first.store)
+    let cookies = await second.store.httpCookieStore.allCookies()
+    #expect(cookies.contains { $0.name == "urbauth-~sampel-palnet" && $0.value == "test-cookie" && $0.domain == "ship.example" })
+    await h.shell.disconnect()
+    await h.shell.connect(urlText: "https://ship.example", codeText: "test-code")
+    await h.shell.open(h.charge)
+    let boarded = try h.webSeed()
+    #expect(boarded.store !== first.store)
+    #expect(await boarded.store.httpCookieStore.allCookies().contains { $0.value == "test-cookie" })
+}
+
 @Test(.timeLimit(.minutes(1))) @MainActor func minimumVersionFailureOpensWeb() async throws {
     let manifest = NativeManifest(module: try ModuleID("probe"), minVersion: try ModuleVersion("2.0.0"))
     let h = try await NativeHarness.ready(manifest: manifest)
