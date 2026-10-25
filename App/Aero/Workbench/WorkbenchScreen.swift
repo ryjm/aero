@@ -183,7 +183,7 @@ struct WorkbenchHeader: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                     .background {
                         if selected {
                             shape.fill(Color.tide).matchedGeometryEffect(id: group, in: tab)
