@@ -123,10 +123,10 @@ struct DockAppList: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if isExpanded {
                         panel(at: context.date)
-                            .transition(.opacity)
+                            .transition(.opacity.animation(LogbookMotion.fade))
                     } else {
                         dock(at: context.date)
-                            .transition(.opacity)
+                            .transition(.opacity.animation(LogbookMotion.fade))
                     }
                 }
                 .opacity(stage.failure == nil ? 1 : 0)
