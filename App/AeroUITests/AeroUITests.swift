@@ -344,6 +344,33 @@ final class AeroUITests: XCTestCase {
         }
     }
 
+    func testTheOceanMovesOnHomeAndAgainAfterAnAppCloses() throws {
+        try withShip(chargesJSON: Self.bundled) { app, ship in
+            connect(app, to: ship)
+            XCTAssertTrue(waterMoves(in: app), "The ocean is frozen on the home screen")
+            app.buttons["Bundle"].tap()
+            XCTAssertTrue(app.webViews.staticTexts["Fake Bundle"].waitForExistence(timeout: 15))
+            returnToApps(app)
+            XCTAssertTrue(waterMoves(in: app), "The ocean stayed frozen after the app closed")
+        }
+    }
+
+    private func waterMoves(in app: XCUIApplication) -> Bool {
+        func band() -> Data? {
+            guard let image = app.screenshot().image.cgImage,
+                  let band = image.cropping(to: CGRect(x: 0, y: image.height / 2, width: image.width, height: image.height / 10)) else {
+                return nil
+            }
+            return UIImage(cgImage: band).pngData()
+        }
+        let first = band()
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if let next = band(), next != first { return true }
+        }
+        return false
+    }
+
     func testOpenedAppsWearTheIslandInsteadOfANavigationBar() throws {
         try withShip(reviewCount: 165, chargesJSON: Self.harbor) { app, ship in
             connect(app, to: ship)
