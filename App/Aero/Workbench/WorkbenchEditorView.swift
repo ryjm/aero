@@ -12,7 +12,7 @@ struct WorkbenchEditorView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if !typing {
                         ViewThatFits(in: .horizontal) {
-                            HStack(alignment: .top) { documentTitle; Spacer(minLength: 8); controls }
+                            HStack { documentTitle; Spacer(minLength: 8); controls }.frame(minHeight: 44)
                             VStack(alignment: .leading, spacing: 8) { documentTitle; controls }
                         }
                         if let location = model.problem?.location {
@@ -67,19 +67,22 @@ struct WorkbenchEditorView: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .accessibilityLabel(WorkbenchSpoken.name(model.document?.title ?? "Untitled"))
             .accessibilityIdentifier("workbench-document-title")
     }
 
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 12) {
             if model.document?.editable == false {
-                Label("Read-only", systemImage: "lock").font(.caption)
+                Label("Read-only", systemImage: "lock")
+                    .font(.footnote)
+                    .foregroundStyle(Color.primary.opacity(0.72))
             }
             if model.edited {
-                Text("Edited").font(.caption).foregroundStyle(Color.primary.opacity(0.72))
+                Text("Edited").font(.footnote).foregroundStyle(Color.primary.opacity(0.72))
                 Button("Revert") { model.revert() }
+                    .font(.footnote.weight(.semibold))
                     .frame(minWidth: 44, minHeight: 44)
                     .accessibilityIdentifier("workbench-revert")
             }

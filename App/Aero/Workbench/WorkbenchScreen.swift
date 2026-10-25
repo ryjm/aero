@@ -9,25 +9,11 @@ struct WorkbenchScreen: View {
     @State private var keyboardUp = false
     private var reduceMotion: Bool { systemReduceMotion || forcedReduceMotion }
     private var typing: Bool { keyboardUp && typeSize.isAccessibilitySize }
+    private let look = TaskLook.selected
 
     var body: some View {
-        VStack(spacing: 0) {
-            if !typing {
-                WorkbenchHeader(session: session, model: session.current)
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .transition(.opacity)
-            }
-            ZStack {
-                WorkbenchPager(model: session.current)
-                    .id(session.current.app.id)
-                    .transition(reduceMotion ? .opacity : .asymmetric(
-                        insertion: .offset(x: CGFloat(session.direction) * 70).combined(with: .opacity),
-                        removal: .offset(x: CGFloat(session.direction) * -70).combined(with: .opacity)
-                    ))
-            }
-            .clipped()
+        Group {
+            if look.sheet { sheet } else { floating }
         }
         .background {
             ZStack(alignment: .top) {
@@ -44,6 +30,60 @@ struct WorkbenchScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("workbench-screen")
         .animation(reduceMotion ? LogbookMotion.fade : ChromeMotion.morph, value: session.current.app.id)
+    }
+
+    private var floating: some View {
+        VStack(spacing: 0) {
+            if !typing {
+                header
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .transition(.opacity)
+            }
+            pager
+        }
+    }
+
+    private var sheet: some View {
+        let shape = RoundedRectangle(cornerRadius: 32, style: .continuous)
+        return VStack(spacing: 0) {
+            if !typing {
+                header
+                    .padding(.horizontal, 12)
+                    .padding(.top, 12)
+                    .padding(.bottom, 8)
+                    .transition(.opacity)
+                Rectangle()
+                    .fill(Color.primary.opacity(0.1))
+                    .frame(height: 1)
+                    .accessibilityHidden(true)
+            }
+            pager
+        }
+        .background(Color.shore)
+        .clipShape(shape)
+        .overlay(shape.stroke(Color.primary.opacity(0.12), lineWidth: 1))
+        .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+    }
+
+    private var header: some View {
+        WorkbenchHeader(session: session, model: session.current, look: look)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+
+    private var pager: some View {
+        ZStack {
+            WorkbenchPager(model: session.current)
+                .id(session.current.app.id)
+                .transition(reduceMotion ? .opacity : .asymmetric(
+                    insertion: .offset(x: CGFloat(session.direction) * 70).combined(with: .opacity),
+                    removal: .offset(x: CGFloat(session.direction) * -70).combined(with: .opacity)
+                ))
+        }
+        .clipped()
     }
 }
 
@@ -63,11 +103,16 @@ struct WorkbenchHeader: View {
     @Bindable var session: WorkbenchSession
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var tab
     let model: WorkbenchModel
+    var look = TaskLook.selected
 
     var body: some View {
         Group {
-            if typeSize.isAccessibilitySize {
+            if look.paneTabs {
+                tabbed
+            } else if typeSize.isAccessibilitySize {
                 layout(stacked: true)
             } else {
                 ViewThatFits(in: .horizontal) {
@@ -88,21 +133,65 @@ struct WorkbenchHeader: View {
         .sensoryFeedback(.selection, trigger: session.current.app.id)
     }
 
+    private func backing<S: Shape>(_ shape: S) -> some View {
+        shape.fill(Color.shore)
+            .overlay(shape.stroke(Color.primary.opacity(0.12), lineWidth: 1))
+            .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
+    }
+
+    private var tabbed: some View {
+        VStack(spacing: 6) {
+            if session.ring.canSwipe { tiles }
+            paneControl(paneTabs)
+        }
+        .padding(look.sheet ? 0 : 10)
+        .background {
+            if !look.sheet { backing(RoundedRectangle(cornerRadius: 32, style: .continuous)) }
+        }
+    }
+
+    private var paneTabs: some View {
+        HStack(spacing: 0) {
+            ForEach(WorkbenchPane.allCases, id: \.self) { pane in
+                let selected = pane == model.ring.pane
+                Button { model.ring.jump(to: pane) } label: {
+                    Text(model.app.title(for: pane))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(selected ? Color.shore : Color.primary.opacity(0.72))
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                        .minimumScaleFactor(0.7)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background {
+                            if selected {
+                                Capsule().fill(Color.tide).matchedGeometryEffect(id: "pane", in: tab)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .accessibilityHidden(true)
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(Color.primary.opacity(0.07)))
+        .animation(reduceMotion ? nil : ChromeMotion.morph, value: model.ring.pane)
+    }
+
     private func layout(stacked: Bool) -> some View {
         let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 8))
         let shape = stacked ? AnyShape(RoundedRectangle(cornerRadius: 28, style: .continuous)) : AnyShape(Capsule())
-        return layout { headerContents }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
-            .background {
-                shape.fill(Color.shore)
-                    .overlay(shape.stroke(Color.primary.opacity(0.12), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
-            }
+        return layout {
+            if session.ring.canSwipe { tiles }
+            paneControl(dots)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background { backing(shape) }
     }
 
-    @ViewBuilder private var headerContents: some View {
-        if session.ring.canSwipe { tiles }
+    private var dots: some View {
         VStack(spacing: 0) {
             Text(model.app.title(for: model.ring.pane))
                 .font(.system(.title3, design: .serif))
@@ -115,31 +204,32 @@ struct WorkbenchHeader: View {
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
-                    .accessibilityLabel(model.app.title(for: pane))
-                    .accessibilityAddTraits(pane == model.ring.pane ? .isSelected : [])
                     .accessibilityHidden(true)
-                    .accessibilityIdentifier("workbench-dot-\(pane.rawValue)")
                 }
             }
         }
         .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
-        .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
-            guard abs(value.translation.height) > 28,
-                  abs(value.translation.height) > abs(value.translation.width) * 1.4 else { return }
-            model.stepPane(value.translation.height < 0 ? 1 : -1)
-        })
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(model.app.title) \(model.app.title(for: model.ring.pane))")
-        .accessibilityValue("page \(model.ring.pane.rawValue + 1) of 3")
-        .accessibilityIdentifier("workbench-pane-control")
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: model.stepPane(1)
-            case .decrement: model.stepPane(-1)
-            @unknown default: break
+    }
+
+    private func paneControl<Content: View>(_ content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
+                guard abs(value.translation.height) > 28,
+                      abs(value.translation.height) > abs(value.translation.width) * 1.4 else { return }
+                model.stepPane(value.translation.height < 0 ? 1 : -1)
+            })
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(model.app.title) \(model.app.title(for: model.ring.pane))")
+            .accessibilityValue("page \(model.ring.pane.rawValue + 1) of 3")
+            .accessibilityIdentifier("workbench-pane-control")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: model.stepPane(1)
+                case .decrement: model.stepPane(-1)
+                @unknown default: break
+                }
             }
-        }
     }
 
     private var tiles: some View {

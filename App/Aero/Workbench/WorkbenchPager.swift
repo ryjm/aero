@@ -3,7 +3,8 @@ import SwiftUI
 @MainActor
 struct WorkbenchPager: View {
     nonisolated static let space = "workbench-pager"
-    nonisolated static let inset: CGFloat = 30
+    nonisolated static let inset: CGFloat = TaskLook.selected.sheet ? 0 : 30
+    nonisolated static let gap: CGFloat = TaskLook.selected.sheet ? 0 : 16
     @Bindable var model: WorkbenchModel
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.workbenchReduceMotion) private var forcedReduceMotion
@@ -21,10 +22,10 @@ struct WorkbenchPager: View {
         GeometryReader { geometry in
             ZStack {
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing: 16) {
+                    LazyHStack(spacing: Self.gap) {
                         ForEach(0..<6000, id: \.self) { index in
                             WorkbenchPanel(model: model, pane: PaneRing(position: index).pane, visible: index == model.ring.position, crossfading: outgoingPane != nil)
-                                .frame(width: max(1, geometry.size.width - 60), height: geometry.size.height)
+                                .frame(width: max(1, geometry.size.width - 2 * Self.inset), height: geometry.size.height)
                                 .id(index)
                         }
                     }
@@ -38,14 +39,14 @@ struct WorkbenchPager: View {
                 .opacity(paneOpacity)
                 if let outgoingPane {
                     WorkbenchPanel(model: model, pane: outgoingPane, visible: false, crossfading: true)
-                        .frame(width: max(1, geometry.size.width - 60), height: geometry.size.height)
+                        .frame(width: max(1, geometry.size.width - 2 * Self.inset), height: geometry.size.height)
                         .opacity(1 - paneOpacity)
                 }
             }
             .animation(LogbookMotion.fade, value: paneOpacity)
             .coordinateSpace(name: Self.space)
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, TaskLook.selected.sheet ? 0 : 12)
         .confirmationDialog("Discard edits to \(model.document?.title ?? "Untitled")?", isPresented: Binding(
             get: { model.pendingDiscard != nil },
             set: { if !$0 { model.cancelDiscard() } }
@@ -127,8 +128,8 @@ struct WorkbenchPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.shore)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .shadow(color: .black.opacity(0.16), radius: 12, y: 5)
+        .clipShape(RoundedRectangle(cornerRadius: TaskLook.selected.sheet ? 0 : 28, style: .continuous))
+        .shadow(color: .black.opacity(TaskLook.selected.sheet ? 0 : 0.16), radius: 12, y: 5)
         .onGeometryChange(for: Bool.self) { proxy in
             abs(proxy.frame(in: .named(WorkbenchPager.space)).minX - WorkbenchPager.inset) < 0.5
         } action: { resting = $0 }
