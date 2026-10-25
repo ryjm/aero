@@ -1,0 +1,252 @@
+import XCTest
+
+@MainActor
+final class TaskLookShotTests: XCTestCase {
+    private static let looks = ["before"]
+
+    private static let harbor = #"{"initial":{"#
+        + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
+        + #""groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}},"#
+        + #""talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}}}}"#
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    func testLoginShots() throws {
+        for look in Self.looks {
+            let ship = try FakeSeerShip()
+            defer { ship.stop() }
+            let app = launch(look)
+            let address = element("ship-url", app)
+            XCTAssertTrue(address.waitForExistence(timeout: 10))
+            settle(app.buttons["Connect"])
+            shot(look, "login", app)
+            address.tap()
+            address.typeText(ship.url.absoluteString)
+            let code = element("access-code", app)
+            code.tap()
+            code.typeText("wrong-code")
+            app.buttons["Connect"].tap()
+            let reason = app.staticTexts["That code was rejected."]
+            XCTAssertTrue(reason.waitForExistence(timeout: 10))
+            dismissKeyboard(app)
+            settle(reason)
+            shot(look, "login-rejected", app)
+            app.terminate()
+        }
+    }
+
+    func testWebContainerShots() throws {
+        for look in Self.looks {
+            let ship = try FakeSeerShip(chargesJSON: Self.harbor)
+            defer { ship.stop() }
+            let app = launch(look)
+            connectToFakeShip(app, to: ship)
+            app.buttons["Talk"].tap()
+            XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 10))
+            let island = element("chrome-island", app)
+            settle(island)
+            shot(look, "web", app)
+            island.tap()
+            let dismiss = element("chrome-island-dismiss", app)
+            XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
+            settle(dismiss)
+            shot(look, "web-menu", app)
+            dismiss.tap()
+            back(app)
+            app.buttons["Groups"].tap()
+            XCTAssertTrue(element("ship-web", app).waitForExistence(timeout: 10))
+            settle(element("chrome-island", app))
+            settleWeb(app)
+            shot(look, "web-missing", app)
+            back(app)
+            app.buttons["Seer"].tap()
+            XCTAssertTrue(element("seer-due", app).waitForExistence(timeout: 10))
+            settle(element("chrome-island", app))
+            shot(look, "native", app)
+            back(app)
+            ship.stop()
+            app.buttons["Talk"].tap()
+            XCTAssertTrue(element("ship-web", app).waitForExistence(timeout: 15))
+            settle(element("chrome-island", app))
+            settleWeb(app)
+            shot(look, "web-offline", app)
+            back(app)
+            forget(app)
+            app.terminate()
+        }
+    }
+
+    func testOfflineShots() throws {
+        for look in Self.looks {
+            let ship = try FakeSeerShip()
+            let app = launch(look)
+            connectToFakeShip(app, to: ship)
+            app.terminate()
+            ship.stop()
+            let again = XCUIApplication()
+            again.launchArguments = ["-ryjm.aero.look-task", look]
+            again.launch()
+            let retry = element("ship-retry", again)
+            XCTAssertTrue(retry.waitForExistence(timeout: 15))
+            settle(retry)
+            shot(look, "offline-home", again)
+            forget(again)
+            again.terminate()
+        }
+    }
+
+    func testWorkbenchShots() throws {
+        for look in Self.looks {
+            let app = XCUIApplication()
+            app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.workbench-stage", "obelisk", "-ryjm.aero.look-task", look]
+            app.launch()
+            settledPane("reference", app)
+            shot(look, "wb-reference", app)
+            tap("workbench-ref-scripts/intake/txt", app)
+            settledPane("editor", app)
+            shot(look, "wb-editor", app)
+            tap("workbench-editor", app)
+            element("workbench-editor", app).typeText("x")
+            XCTAssertTrue(element("workbench-revert", app).waitForExistence(timeout: 5))
+            settle(element("workbench-run", app))
+            shot(look, "wb-editor-edited", app)
+            tapDot(0, app)
+            settledPane("reference", app)
+            tap("workbench-ref-scripts/broken/txt", app)
+            let discard = app.buttons["Discard"]
+            XCTAssertTrue(discard.waitForExistence(timeout: 5))
+            settle(discard)
+            shot(look, "wb-discard", app)
+            discard.tap()
+            settledPane("editor", app)
+            tap("workbench-run", app)
+            XCTAssertTrue(element("workbench-problem", app).waitForExistence(timeout: 5))
+            settledPane("result", app)
+            shot(look, "wb-problem", app)
+            tapDot(0, app)
+            settledPane("reference", app)
+            tap("workbench-ref-scripts/intake/txt", app)
+            settledPane("editor", app)
+            tap("workbench-run", app)
+            XCTAssertTrue(element("workbench-result-table", app).waitForExistence(timeout: 5))
+            settledPane("result", app)
+            shot(look, "wb-result-table", app)
+            tap("workbench-app-graph-viz", app)
+            settledPane("reference", app)
+            shot(look, "wb-graphviz-files", app)
+            tap("workbench-ref-hello/txt", app)
+            settledPane("editor", app)
+            tap("workbench-run", app)
+            XCTAssertTrue(element("workbench-result-web", app).waitForExistence(timeout: 5))
+            settledPane("result", app)
+            shot(look, "wb-graphviz-svg", app)
+            tap("workbench-app-heathcliff", app)
+            settledPane("reference", app)
+            tap("workbench-ref-base", app)
+            tap("workbench-ref-base/now/readme/md", app)
+            settledPane("editor", app)
+            shot(look, "wb-heathcliff-source", app)
+            tapDot(2, app)
+            XCTAssertTrue(element("workbench-result-web", app).waitForExistence(timeout: 5))
+            settledPane("result", app)
+            shot(look, "wb-heathcliff-preview", app)
+            element("chrome-island", app).tap()
+            let dismiss = element("chrome-island-dismiss", app)
+            XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
+            settle(dismiss)
+            shot(look, "wb-menu", app)
+            app.terminate()
+        }
+    }
+
+    private func launch(_ look: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.look-task", look]
+        app.launch()
+        return app
+    }
+
+    private func shot(_ look: String, _ surface: String, _ app: XCUIApplication) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = "\(look)-\(surface)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    private func settle(_ target: XCUIElement) {
+        XCTAssertTrue(target.waitForExistence(timeout: 10))
+        var last = target.frame
+        var stable = 0
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline, stable < 3 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            let next = target.frame
+            stable = next == last && target.isHittable ? stable + 1 : 0
+            last = next
+        }
+        XCTAssertEqual(stable, 3, "\(target) never settled")
+    }
+
+    private func settleWeb(_ app: XCUIApplication) {
+        let web = element("ship-web", app)
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.webViews.firstMatch.exists
+        }, object: nil)
+        _ = XCTWaiter.wait(for: [loaded], timeout: 5)
+        settle(web)
+    }
+
+    private func settledPane(_ name: String, _ app: XCUIApplication) {
+        let pane = element("workbench-pane-\(name)", app)
+        XCTAssertTrue(pane.waitForExistence(timeout: 10))
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "settled"), object: pane)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 10), .completed, "pane \(name) never settled")
+    }
+
+    private func tap(_ id: String, _ app: XCUIApplication) {
+        let target = element(id, app)
+        XCTAssertTrue(target.waitForExistence(timeout: 10), id)
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: target)
+        XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed, id)
+        target.tap()
+    }
+
+    private func tapDot(_ index: Int, _ app: XCUIApplication) {
+        let control = element("workbench-pane-control", app)
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+            .withOffset(CGVector(dx: CGFloat(index - 1) * 44, dy: -22)).tap()
+    }
+
+    private func dismissKeyboard(_ app: XCUIApplication) {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return }
+        app.typeText("\n")
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "keyboard stayed up")
+    }
+
+    private func back(_ app: XCUIApplication) {
+        let back = element("chrome-back", app)
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(element("ship-switcher", app).waitForExistence(timeout: 10))
+        settle(element("ship-switcher", app))
+    }
+
+    private func forget(_ app: XCUIApplication) {
+        let pill = element("ship-switcher", app)
+        guard pill.waitForExistence(timeout: 5), pill.isHittable else { return }
+        pill.tap()
+        let disconnect = element("home-disconnect", app)
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
+        disconnect.tap()
+        XCTAssertTrue(element("ship-url", app).waitForExistence(timeout: 10))
+    }
+}
