@@ -451,7 +451,7 @@ private struct AccessOnlyModule: NativeModule {
         let probe = ProbeScreen(id: try ModuleID("probe"), version: try ModuleVersion("1.0.0"))
         ship = ContextShip(manifest: manifest)
         let ship = ship
-        shell = ShipShell(registry: try NativeRegistry([module ?? probe]), codes: ContextCodes(), fleet: ContextFleet(), webSpace: space, makeSession: { _ in ship })
+        shell = ShipShell(registry: try NativeRegistry([module ?? probe]), codes: ContextCodes(), fleet: ContextFleet(), web: WebSpace(name: space), makeSession: { _ in ship })
         let raw = #"{"initial":{"probe":{"title":"Probe","info":"","color":"0x0","href":{"glob":{"base":"probe","glob-reference":{"hash":"0v1","location":{"http":"https://example.com"}}}},"image":null,"version":"1.0.0","license":"MIT","website":"https://example.com","chad":{"glob":null}}}}"#
         let parsed = try charges(in: JSONValue.parse(Data(raw.utf8)))
         charge = try #require(parsed.first)

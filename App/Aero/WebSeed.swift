@@ -18,21 +18,34 @@ struct WebSeed {
 }
 
 @MainActor
+protocol WebStoring {
+    func harbor(for ship: ShipKey) -> WebHarbor
+    func wipe(_ ship: ShipKey) async
+}
+
+struct WebSpace: WebStoring {
+    var name = ""
+
+    func harbor(for ship: ShipKey) -> WebHarbor {
+        WebHarbor(store: store(for: ship))
+    }
+
+    func wipe(_ ship: ShipKey) async {
+        await store(for: ship).removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+    }
+
+    private func store(for ship: ShipKey) -> WKWebsiteDataStore {
+        let digest = SHA256.hash(data: Data((name + "\n" + ship.rawValue).utf8))
+        return WKWebsiteDataStore(forIdentifier: UUID(uuid: digest.withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) }))
+    }
+}
+
+@MainActor
 final class WebHarbor {
     let store: WKWebsiteDataStore
 
-    init(ship: ShipKey, space: String) {
-        store = WKWebsiteDataStore(forIdentifier: Self.identifier(ship: ship, space: space))
-    }
-
-    static func wipe(ship: ShipKey, space: String) async {
-        let store = WKWebsiteDataStore(forIdentifier: identifier(ship: ship, space: space))
-        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-    }
-
-    private static func identifier(ship: ShipKey, space: String) -> UUID {
-        let digest = SHA256.hash(data: Data((space + "\n" + ship.rawValue).utf8))
-        return UUID(uuid: digest.withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) })
+    fileprivate init(store: WKWebsiteDataStore) {
+        self.store = store
     }
 
     func seed(url: URL, auth: Urbauth) async -> WebSeed? {

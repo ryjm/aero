@@ -151,7 +151,8 @@ final class ShipShell {
     private let codes: any CodeStoring
     private let fleetStore: any FleetStoring
     private let makeSession: @Sendable (URL) -> any ShipSession
-    private let webSpace: String
+    private let web: any WebStoring
+    private let now: () -> Date
     private var session: (any ShipSession)?
     private var sessionAddress: ShipAddress?
     @ObservationIgnored private var harbor: WebHarbor?
@@ -167,14 +168,16 @@ final class ShipShell {
         registry: NativeRegistry,
         codes: any CodeStoring,
         fleet: any FleetStoring,
-        webSpace: String = "",
+        web: any WebStoring = WebSpace(),
+        now: @escaping () -> Date = Date.init,
         makeSession: @escaping @Sendable (URL) -> any ShipSession = { LiveShip(AeroSession(shipURL: $0)) }
     ) {
         self.registry = registry
         self.codes = codes
         self.fleetStore = fleet
         self.fleet = fleet.load()
-        self.webSpace = webSpace
+        self.web = web
+        self.now = now
         self.makeSession = makeSession
     }
 
@@ -224,7 +227,7 @@ final class ShipShell {
             fleet.forget(key)
             fleetStore.save(fleet)
         } catch { return }
-        await WebHarbor.wipe(ship: key, space: webSpace)
+        await web.wipe(key)
     }
 
     func connect(urlText: String, codeText: String) async {
@@ -329,7 +332,7 @@ final class ShipShell {
     private func openWeb(page: URL, charge: Charge, session: any ShipSession, token: UUID) async {
         guard let auth = await session.urbauth() else { return }
         guard openToken == token, self.session === session, case let .ready(address, _, _) = connection else { return }
-        let harbor = harbor ?? WebHarbor(ship: ShipKey(address), space: webSpace)
+        let harbor = harbor ?? web.harbor(for: ShipKey(address))
         self.harbor = harbor
         guard let seed = await Trace.span("Seed", { await harbor.seed(url: page, auth: auth) }) else { return }
         guard openToken == token, self.session === session, case .ready = connection else { return }
@@ -403,7 +406,7 @@ final class ShipShell {
             disconnecting = false
             return
         }
-        await WebHarbor.wipe(ship: entry.id, space: webSpace)
+        await web.wipe(entry.id)
         disconnecting = false
         await restore()
     }
@@ -518,7 +521,7 @@ final class ShipShell {
     private func recordGlance() {
         guard case let .ready(address, ship, .loaded(rows)) = connection,
               fleet.active == ShipKey(address) else { return }
-        fleet.record(ShipKey(address), name: ship.name, glance: ShipGlance(apps: rows.count, seerDue: seerDue ?? (rows.contains { $0.desk.value == "seer" } ? fleet.ship(ShipKey(address))?.glance?.seerDue : nil)), at: Date())
+        fleet.record(ShipKey(address), name: ship.name, glance: ShipGlance(apps: rows.count, seerDue: seerDue ?? (rows.contains { $0.desk.value == "seer" } ? fleet.ship(ShipKey(address))?.glance?.seerDue : nil)), at: now())
         fleetStore.save(fleet)
     }
 
