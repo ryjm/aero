@@ -1,0 +1,66 @@
+import Foundation
+import Testing
+@testable import Aero
+
+private let page = URL(string: "http://127.0.0.1:8080/apps/weather")!
+
+@Test func aPageIsLoadingFromTheMomentItIsOpened() {
+    #expect(WebLoad().phase == .loading(0))
+}
+
+@Test func progressTracksTheLoadAndStopsOnceThePageShows() {
+    var load = WebLoad()
+    load.start()
+    load.progress(0.4)
+    #expect(load.phase == .loading(0.4))
+    load.progress(1.7)
+    #expect(load.phase == .loading(1))
+    load.finish(url: page)
+    #expect(load.phase == .shown)
+    load.progress(0.1)
+    #expect(load.phase == .shown)
+}
+
+@Test func aShipErrorStatusEndsInAFailureNamingTheStatus() {
+    var load = WebLoad()
+    load.start()
+    load.respond(status: 404)
+    load.finish(url: page)
+    #expect(load.phase == .failed(WebFailure(reason: .status(404), url: page)))
+    load.start()
+    load.respond(status: 200)
+    load.finish(url: page)
+    #expect(load.phase == .shown)
+}
+
+@Test func aDroppedConnectionFailsAndAStartedRetryClearsIt() {
+    var load = WebLoad()
+    load.start()
+    load.fail(URLError(.networkConnectionLost, userInfo: [NSURLErrorFailingURLErrorKey: page]))
+    #expect(load.phase == .failed(WebFailure(reason: .unreachable, url: page)))
+    load.start()
+    #expect(load.phase == .loading(0))
+}
+
+@Test func aCancelledNavigationIsNotAFailure() {
+    var load = WebLoad()
+    load.start()
+    load.progress(0.3)
+    load.fail(URLError(.cancelled))
+    load.fail(NSError(domain: "WebKitErrorDomain", code: 102))
+    #expect(load.phase == .loading(0.3))
+}
+
+@Test func failuresSayWhatWentWrongInPlainWords() {
+    let offline = WebFailure(error: URLError(.notConnectedToInternet))
+    let slow = WebFailure(error: URLError(.timedOut))
+    let gone = WebFailure(error: URLError(.cannotConnectToHost))
+    #expect(offline?.reason == .offline)
+    #expect(slow?.reason == .timedOut)
+    #expect(gone?.reason == .unreachable)
+    let details = [offline, slow, gone].compactMap { $0?.detail }
+        + [404, 403, 502].map { WebFailure(reason: .status($0), url: page).detail }
+    #expect(Set(details).count == 6)
+    #expect(WebFailure(reason: .status(404), url: page).detail.contains("404"))
+    #expect(WebFailure(reason: .status(502), url: page).detail.contains("502"))
+}
