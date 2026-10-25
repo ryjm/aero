@@ -1,0 +1,90 @@
+import Foundation
+import Testing
+@testable import AeroKit
+
+@Test(.timeLimit(.minutes(1))) func sseParsesAMegabyteLineInSmallChunks() async throws {
+    let payload = Data(repeating: 0x78, count: 1_048_576)
+    var wire = Data("id: large\ndata: ".utf8)
+    wire.append(payload)
+    wire.append(Data("\n\n".utf8))
+    var parser = SSEParser()
+    var frames: [(id: String, data: Data)] = []
+    for offset in stride(from: 0, to: wire.count, by: 64) {
+        try Task.checkCancellation()
+        frames += parser.append(wire[offset..<min(offset + 64, wire.count)])
+        if offset.isMultiple(of: 16_384) { await Task.yield() }
+    }
+    #expect(frames.map(\.id) == ["large"])
+    #expect(frames.map(\.data) == [payload])
+}
+
+@Test func sseFramesSurviveEveryByteSplit() {
+    let wire = Data(": heartbeat\r\nid:  12 \r\nevent: ignored\r\ndata: {\"text\":\"café 🛩️\",\r\ndata: \"n\":12}\r\n\r\nid:13\ndata: [true,null]\n\nid:14\ndata: incomplete".utf8)
+    let payloads = [Data("{\"text\":\"café 🛩️\",\n\"n\":12}".utf8), Data("[true,null]".utf8)]
+    for split in 0...wire.count {
+        var parser = SSEParser()
+        let frames = parser.append(Data(wire.prefix(split))) + parser.append(Data(wire.dropFirst(split)))
+        #expect(frames.map(\.id) == ["12", "13"])
+        #expect(frames.map(\.data) == payloads)
+        let last = parser.append(Data("\n\n".utf8))
+        #expect(last.map(\.id) == ["14"])
+        #expect(last.map(\.data) == [Data("incomplete".utf8)])
+    }
+}
+
+@Test func sseFramesSurviveFragmentationAndRetainTheirPayloads() {
+    let values = (0..<64).map { String(repeating: "é😀", count: $0 + 1) }
+    let wire = Data(values.enumerated().map { "id: \($0.offset)\ndata: \($0.element)\n\n" }.joined().utf8)
+    for width in [1, 2, 7, 31, 256, wire.count] {
+        var parser = SSEParser()
+        var frames: [(id: String, data: Data)] = []
+        for offset in stride(from: 0, to: wire.count, by: width) {
+            frames += parser.append(wire.subdata(in: offset..<min(offset + width, wire.count)))
+        }
+        _ = parser.append(Data("id: 99\ndata: replacement\n\n".utf8))
+        #expect(frames.map(\.id) == values.indices.map(String.init))
+        #expect(frames.map(\.data) == values.map { Data($0.utf8) })
+    }
+}
+
+@Test func sseAcceptsSlicedChunksAndEmptyAppends() {
+    let wire = Data("discardid:7\r\ndata: first\r\ndata: second\r\n\r\n".utf8).dropFirst(7)
+    for split in wire.startIndex...wire.endIndex {
+        var parser = SSEParser()
+        let first = parser.append(wire[..<split])
+        #expect(parser.append(Data()).isEmpty)
+        let last = parser.append(wire[split...])
+        #expect((first + last).map(\.id) == ["7"])
+        #expect((first + last).map(\.data) == [Data("first\nsecond".utf8)])
+    }
+}
+
+@Test func sseIgnoresCommentsAndIncompleteFields() {
+    let wire = Data(": ping\nretry: 10\nid\nid:lost\n\nid:empty\ndata:\n\ndata:orphan\n\nid:old\nid:new\ndata: one\ndata:  two\n\n".utf8)
+    for width in [1, 3, wire.count] {
+        var parser = SSEParser()
+        let frames = stride(from: 0, to: wire.count, by: width).flatMap {
+            parser.append(wire[$0..<min($0 + width, wire.count)])
+        }
+        #expect(frames.map(\.id) == ["new"])
+        #expect(frames.map(\.data) == [Data("one\n two".utf8)])
+    }
+}
+
+@Test func jsonPreservesNestedValuesAndCanonicalWireText() throws {
+    let value = JSONValue.object([
+        "z": .array([.int(.min), .int(.max), .double(-0.0), .bool(false), .null]),
+        "a": .object(["text": .string("é😀\n\t\u{0000}\"\\")]),
+    ])
+    let golden = #"{"a":{"text":"é😀\n\t\u0000\"\\"},"z":[-9223372036854775808,9223372036854775807,-0.0,false,null]}"#
+    #expect(value.jsonText() == golden)
+    #expect(value.utf8() == Data(golden.utf8))
+    #expect(try JSONValue.parse(Data(golden.utf8)) == value)
+    let parsed = try JSONValue.parse(Data(#"{"same":1,"same":2,"escaped":"\uD83D\uDE00","integer":9007199254740993}"#.utf8))
+    #expect(parsed == .object(["same": .int(2), "escaped": .string("😀"), "integer": .int(9_007_199_254_740_993)]))
+}
+
+@Test(arguments: ["-", "1.", "1e", "1e+", "1e999", "-9223372036854775809", "[1,]", "{\"a\":1,}", #""\uDC00""#, #""\uD800\u0041""#])
+func jsonRejectsMalformedBoundaries(_ text: String) {
+    #expect(throws: AeroError.self) { try JSONValue.parse(Data(text.utf8)) }
+}
