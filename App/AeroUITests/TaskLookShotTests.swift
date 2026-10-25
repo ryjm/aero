@@ -137,9 +137,22 @@ final class TaskLookShotTests: XCTestCase {
             element("workbench-editor", app).typeText("x")
             let revert = element("workbench-revert", app)
             XCTAssertTrue(revert.waitForExistence(timeout: 5))
-            for _ in 0..<6 where !revert.isHittable { element("workbench-pane-editor", app).swipeDown() }
+            let editorPane = element("workbench-pane-editor", app)
+            for _ in 0..<6 where !revert.isHittable {
+                let top = editorPane.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05))
+                top.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 240)))
+            }
             settle(revert)
             shot(look, "wb-editor-edited", app)
+            if large {
+                let keyboard = app.keyboards.firstMatch
+                for _ in 0..<3 where keyboard.exists {
+                    let top = editorPane.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05))
+                    top.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
+                }
+                let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+                XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "keyboard stayed up")
+            }
             tapPane(0, strip: strip, in: app)
             settledPane("reference", app)
             tap("workbench-ref-scripts/broken/txt", app)
