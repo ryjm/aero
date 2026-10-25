@@ -473,95 +473,6 @@ final class AeroUITests: XCTestCase {
         }
     }
 
-    func testAPageTheShipDoesNotServeSaysWhyAndRetryRecovers() throws {
-        try withShip(chargesJSON: Self.wharf) { app, ship in
-            connect(app, to: ship)
-            app.buttons["Late"].tap()
-            let failure = element("web-failure", in: app)
-            XCTAssertTrue(failure.waitForExistence(timeout: 15))
-            XCTAssertTrue(app.staticTexts["Page not found"].exists)
-            XCTAssertTrue(app.staticTexts["The ship has nothing at /apps/late."].exists)
-            element("web-retry", in: app).tap()
-            XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 15))
-            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: failure)
-            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
-            element("chrome-back", in: app).tap()
-            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
-        }
-    }
-
-    func testAStoppedShipSaysItCannotBeReachedInsteadOfABlankPage() throws {
-        try withShip(chargesJSON: Self.wharf) { app, ship in
-            connect(app, to: ship)
-            ship.stop()
-            app.buttons["Talk"].tap()
-            XCTAssertTrue(element("web-failure", in: app).waitForExistence(timeout: 30))
-            XCTAssertTrue(app.staticTexts["Can’t reach the ship"].exists)
-            XCTAssertTrue(element("web-retry", in: app).isHittable)
-            element("chrome-back", in: app).tap()
-            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
-        }
-    }
-
-    func testAWebAppShowsLoadProgressUntilThePageArrives() throws {
-        try withShip(chargesJSON: Self.wharf) { app, ship in
-            connect(app, to: ship)
-            app.buttons["Held"].tap()
-            let progress = element("web-progress", in: app)
-            XCTAssertTrue(progress.waitForExistence(timeout: 15))
-            XCTAssertFalse(app.webViews.staticTexts["Fake Talk"].exists)
-            ship.releaseHeld()
-            XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 15))
-            let done = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: progress)
-            XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 5), .completed)
-            XCTAssertFalse(element("web-failure", in: app).exists)
-            element("chrome-back", in: app).tap()
-            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
-        }
-    }
-
-    func testAPageReadsAndTakesTapsWhileAnImageIsStillLoading() throws {
-        try withShip(chargesJSON: Self.voyage) { app, ship in
-            connect(app, to: ship)
-            app.buttons["Slow"].tap()
-            let press = app.webViews.buttons["Press"]
-            XCTAssertTrue(press.waitForExistence(timeout: 15))
-            let lifted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element("web-opening", in: app))
-            XCTAssertEqual(XCTWaiter.wait(for: [lifted], timeout: 5), .completed)
-            let progress = element("web-progress", in: app)
-            XCTAssertTrue(progress.exists)
-            press.tap()
-            XCTAssertTrue(app.webViews.buttons["Pressed"].waitForExistence(timeout: 5))
-            ship.releaseHeld()
-            let done = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: progress)
-            XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 10), .completed)
-            element("chrome-back", in: app).tap()
-            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
-        }
-    }
-
-    func testRetryAfterAFailedHopLoadsTheHopNotThePageBehindIt() throws {
-        try withShip(chargesJSON: Self.voyage) { app, ship in
-            connect(app, to: ship)
-            app.buttons["Trip"].tap()
-            let onward = app.webViews.links["Onward"]
-            XCTAssertTrue(onward.waitForExistence(timeout: 15))
-            onward.tap()
-            let failure = element("web-failure", in: app)
-            XCTAssertTrue(failure.waitForExistence(timeout: 15))
-            let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.webViews.staticTexts["Fake Trip"])
-            XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed, "The page behind the failure stays in the accessibility tree")
-            ship.releaseHeld()
-            element("web-retry", in: app).tap()
-            XCTAssertTrue(app.webViews.staticTexts["Fake Far"].waitForExistence(timeout: 15))
-            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: failure)
-            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
-            XCTAssertFalse(app.webViews.staticTexts["Fake Trip"].exists)
-            element("chrome-back", in: app).tap()
-            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
-        }
-    }
-
     func testEdgeSwipeLeavesAnOpenedAppButCardSwipesStayInSeer() throws {
         try withShip(chargesJSON: Self.harbor) { app, ship in
             connect(app, to: ship)
@@ -1098,17 +1009,6 @@ final class AeroUITests: XCTestCase {
         + #""groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}},"#
         + #""talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}},"#
         + #""terminal":{"title":"Terminal","color":"0x1a.1a.1a","href":{"site":"/apps/terminal"},"chad":{"site":null}}}}"#
-
-    private static let wharf = #"{"initial":{"#
-        + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
-        + #""held":{"title":"Held","color":"0x7a.4e.9c","href":{"site":"/apps/held"},"chad":{"site":null}},"#
-        + #""late":{"title":"Late","color":"0xc4.6b.3d","href":{"site":"/apps/late"},"chad":{"site":null}},"#
-        + #""talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}}}}"#
-
-    private static let voyage = #"{"initial":{"#
-        + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
-        + #""slow":{"title":"Slow","color":"0x2f.6b.4f","href":{"site":"/apps/slow"},"chad":{"site":null}},"#
-        + #""trip":{"title":"Trip","color":"0x8a.3d.35","href":{"site":"/apps/trip"},"chad":{"site":null}}}}"#
 
     private static let marina = #"{"initial":{"#
         + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#

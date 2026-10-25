@@ -12,7 +12,7 @@ final class TaskLookShotTests: XCTestCase {
 
     private static let harbor = #"{"initial":{"#
         + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
-        + #""held":{"title":"Held","color":"0xc4.6b.3d","href":{"site":"/apps/held"},"chad":{"site":null}},"#
+        + #""weather":{"title":"Weather","color":"0x5b.8f.c9","href":{"site":"/apps/weather"},"chad":{"site":null}},"#
         + #""groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}},"#
         + #""talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}}}}"#
 
@@ -74,12 +74,13 @@ final class TaskLookShotTests: XCTestCase {
             settle(element("web-retry", app))
             shot(look, "web-missing", app)
             back(app)
-            app.buttons["Held"].tap()
+            ship.setPage("/apps/weather", .held)
+            app.buttons["Weather"].tap()
             XCTAssertTrue(element("web-progress", app).waitForExistence(timeout: 15))
             settle(element("chrome-island", app))
             shot(look, "web-opening", app)
-            ship.releaseHeld()
-            XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 15))
+            ship.setPage("/apps/weather", nil)
+            XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 15))
             back(app)
             app.buttons["Seer"].tap()
             XCTAssertTrue(element("seer-due", app).waitForExistence(timeout: 10))

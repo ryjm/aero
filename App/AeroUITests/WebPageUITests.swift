@@ -4,7 +4,8 @@ import XCTest
 final class WebPageUITests: XCTestCase {
     private static let deck = #"{"initial":{"#
         + #""weather":{"title":"Weather","color":"0x5b.8f.c9","href":{"site":"/apps/weather"},"chad":{"site":null}},"#
-        + #""groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}}}}"#
+        + #""groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}},"#
+        + #""slow":{"title":"Slow","color":"0x2f.6b.4f","href":{"site":"/apps/slow"},"chad":{"site":null}}}}"#
 
     private var ship: FakeSeerShip!
     private var app: XCUIApplication!
@@ -52,6 +53,60 @@ final class WebPageUITests: XCTestCase {
         XCTAssertTrue(failure.waitForExistence(timeout: 10), "A 404 page left no explanation")
         let detail = failure.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "404")).firstMatch
         XCTAssertTrue(detail.exists)
+    }
+
+    func testAPageTheShipDoesNotServeSaysWhyAndRetryRecovers() {
+        ship.setPage("/apps/weather", .missing)
+        app.buttons["Weather"].tap()
+        let failure = element("web-failure")
+        XCTAssertTrue(failure.waitForExistence(timeout: 15))
+        XCTAssertTrue(failure.staticTexts["Your ship has no page here (404)."].exists)
+        ship.setPage("/apps/weather", nil)
+        element("web-retry").tap()
+        XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 15))
+        gone(failure, "The failure stayed after the retry loaded the page")
+        element("chrome-back").tap()
+        XCTAssertTrue(element("ship-switcher").waitForExistence(timeout: 10))
+    }
+
+    func testAStoppedShipSaysItCannotBeReachedInsteadOfABlankPage() {
+        ship.stop()
+        app.buttons["Weather"].tap()
+        let failure = element("web-failure")
+        XCTAssertTrue(failure.waitForExistence(timeout: 30))
+        XCTAssertTrue(failure.staticTexts["Couldn't reach your ship."].exists)
+        XCTAssertTrue(element("web-retry").isHittable)
+        element("chrome-back").tap()
+        XCTAssertTrue(element("ship-switcher").waitForExistence(timeout: 10))
+    }
+
+    func testAPageReadsAndTakesTapsWhileAnImageIsStillLoading() {
+        ship.setPage("/apps/slow/tide.png", .held)
+        app.buttons["Slow"].tap()
+        let press = app.webViews.buttons["Press"]
+        XCTAssertTrue(press.waitForExistence(timeout: 15))
+        gone(element("web-opening"), "The opening cover stayed over a page that can be read")
+        let progress = element("web-progress")
+        XCTAssertTrue(progress.exists, "Progress ended before the page's image arrived")
+        press.tap()
+        XCTAssertTrue(app.webViews.buttons["Pressed"].waitForExistence(timeout: 5))
+        ship.setPage("/apps/slow/tide.png", nil)
+        gone(progress, "Progress stayed after the image arrived")
+    }
+
+    func testRetryAfterAFailedHopLoadsTheHopNotThePageBehindIt() {
+        app.buttons["Weather"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 10))
+        ship.setPage("/apps/weather/forecast", .dropped)
+        app.webViews.links["Forecast"].tap()
+        let failure = element("web-failure")
+        XCTAssertTrue(failure.waitForExistence(timeout: 15))
+        gone(app.webViews.staticTexts["Fake Weather"], "The page behind the failure stays in the accessibility tree")
+        ship.setPage("/apps/weather/forecast", nil)
+        element("web-retry").tap()
+        XCTAssertTrue(app.webViews.staticTexts["Fake Forecast"].waitForExistence(timeout: 15))
+        gone(failure, "The failure stayed after the retry loaded the page")
+        XCTAssertFalse(app.webViews.staticTexts["Fake Weather"].exists)
     }
 
     func testAFailedPageFillsTheChromeInDarkMode() throws {

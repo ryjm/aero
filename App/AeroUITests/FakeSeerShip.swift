@@ -50,8 +50,6 @@ final class FakeSeerShip: @unchecked Sendable {
     private var channels: [String: Channel] = [:]
     private var recordedActions: [ChannelAction] = []
     private var recordedStacksRequests = 0
-    private var lateRequests = 0
-    private var heldReleased = false
     private let cookie: String
     private var rejectsLogin = false
     private var pageBehaviors: [String: PageBehavior] = [:]
@@ -151,7 +149,7 @@ final class FakeSeerShip: @unchecked Sendable {
     }
 
     enum PageBehavior: Sendable {
-        case held, dropped
+        case held, dropped, missing
     }
 
     func setPage(_ path: String, _ behavior: PageBehavior?) {
@@ -167,7 +165,7 @@ final class FakeSeerShip: @unchecked Sendable {
         return heldRequests[path, default: 0] > 0
     }
 
-    private func passesGate(_ path: String) -> Bool {
+    private func gate(_ path: String) -> PageBehavior? {
         let page = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
         condition.lock()
         defer { condition.unlock() }
@@ -176,26 +174,7 @@ final class FakeSeerShip: @unchecked Sendable {
             while !stopped, pageBehaviors[page] == .held { condition.wait() }
             heldRequests[page, default: 0] -= 1
         }
-        return !stopped && pageBehaviors[page] != .dropped
-    }
-
-    func releaseHeld() {
-        condition.lock()
-        heldReleased = true
-        condition.broadcast()
-        condition.unlock()
-    }
-
-    private var released: Bool {
-        condition.lock()
-        defer { condition.unlock() }
-        return heldReleased
-    }
-
-    private func awaitRelease() {
-        condition.lock()
-        while !heldReleased, !stopped { condition.wait() }
-        condition.unlock()
+        return stopped ? .dropped : pageBehaviors[page]
     }
 
     func stop() {
@@ -310,7 +289,15 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, status: 404)
             return
         }
-        guard passesGate(request.path) else { return }
+        switch gate(request.path) {
+        case .dropped?:
+            return
+        case .missing?:
+            respond(fd, status: 404)
+            return
+        case .held?, nil:
+            break
+        }
         switch request.path {
         case "/~/scry/docket/charges.json":
             respond(fd, body: chargesJSON)
@@ -325,26 +312,8 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, body: stacksJSON)
         case "/apps/talk", "/apps/talk/":
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.talkPage)
-        case "/apps/late", "/apps/late/":
-            condition.lock()
-            lateRequests += 1
-            let first = lateRequests == 1
-            condition.unlock()
-            if first { respond(fd, status: 404) }
-            else { respond(fd, contentType: "text/html; charset=utf-8", body: Self.talkPage) }
-        case "/apps/held", "/apps/held/":
-            awaitRelease()
-            respond(fd, contentType: "text/html; charset=utf-8", body: Self.talkPage)
         case "/apps/slow", "/apps/slow/":
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.slowPage)
-        case "/apps/slow/tide.png":
-            awaitRelease()
-            respond(fd, status: 404)
-        case "/apps/trip", "/apps/trip/":
-            respond(fd, contentType: "text/html; charset=utf-8", body: Self.tripPage)
-        case "/apps/trip/far":
-            guard released else { return }
-            respond(fd, contentType: "text/html; charset=utf-8", body: Self.simplePage("<h1>Fake Far</h1>"))
         case "/apps/seer", "/apps/seer/":
             respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Fake Seer web</h1></body></html>")
         case "/apps/cover", "/apps/cover/":
@@ -551,8 +520,6 @@ final class FakeSeerShip: @unchecked Sendable {
     }
 
     static let slowPage = simplePage("<h1>Fake Slow</h1><button onclick=\"this.textContent='Pressed'\">Press</button><img src='/apps/slow/tide.png' width=1 height=1 alt=''>")
-
-    static let tripPage = simplePage("<h1>Fake Trip</h1><p><a href='/apps/trip/far'>Onward</a></p>")
 
     static let charges = #"{"initial":{"seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}}}}"#
 

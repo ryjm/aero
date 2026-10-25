@@ -6,7 +6,7 @@ final class TaskLookAuditTests: XCTestCase {
     private static let largest = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
     private static let berth = #"{"initial":{"#
         + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
-        + #""held":{"title":"Held","color":"0xc4.6b.3d","href":{"site":"/apps/held"},"chad":{"site":null}},"#
+        + #""weather":{"title":"Weather","color":"0x5b.8f.c9","href":{"site":"/apps/weather"},"chad":{"site":null}},"#
         + #""groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}}}}"#
 
     private var findings: [String] = []
@@ -71,12 +71,13 @@ final class TaskLookAuditTests: XCTestCase {
             defer { ship.stop() }
             let app = launch(look, large: large)
             connectToFakeShip(app, to: ship)
-            open("Held", app)
+            ship.setPage("/apps/weather", .held)
+            open("Weather", app)
             XCTAssertTrue(element("web-progress", app).waitForExistence(timeout: 15))
             settle(element("chrome-island", app))
             try audit("\(tag(look, large))-web-opening", app)
-            ship.releaseHeld()
-            XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 15))
+            ship.setPage("/apps/weather", nil)
+            XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 15))
             back(app)
             open("Groups", app)
             XCTAssertTrue(element("web-failure", app).waitForExistence(timeout: 15))
