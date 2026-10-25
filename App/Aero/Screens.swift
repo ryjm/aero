@@ -14,6 +14,7 @@ struct ShellView: View {
                         if !shell.fleet.ships.isEmpty {
                             ToolbarItem(placement: .cancellationAction) {
                                 Button("Cancel") {
+                                    codeText = ""
                                     Task { await shell.cancelAdding() }
                                 }
                                 .accessibilityIdentifier("connect-cancel")
@@ -21,26 +22,29 @@ struct ShellView: View {
                         }
                     }
             } else if let entry = shell.fleet.activeShip {
-                ChargeListView(shell: shell, entry: entry) {
+                ChargeListView(shell: shell, entry: entry, reconnect: {
+                    urlText = entry.address.url.absoluteString
+                    codeText = ""
+                    shell.beginAdding()
+                }) {
                     urlText = ""
                     codeText = ""
                     shell.beginAdding()
                 }
             }
         }
-        .onChange(of: shell.connection) { _, next in
-            if case let .failed(address, _) = next { urlText = address.url.absoluteString }
+        .onChange(of: showForm) { _, shown in
+            if !shown { codeText = "" }
         }
     }
 
     private var showForm: Bool {
-        if shell.fleet.ships.isEmpty || shell.adding { return true }
-        if case let .failed(_, reason) = shell.connection { return reason == .rejected || reason == .storage }
-        return false
+        shell.fleet.ships.isEmpty || shell.adding
     }
 
     private var failure: ConnectionFailure? {
-        if case let .failed(_, failure) = shell.connection { return failure }
+        if case let .failed(address, failure) = shell.connection,
+           address == ShipAddress(urlText) { return failure }
         return nil
     }
 
@@ -61,16 +65,29 @@ struct ShellView: View {
 }
 
 private struct ConnectForm: View {
+    private enum Input: Hashable {
+        case address, code
+
+        var message: String {
+            switch self {
+            case .address: "Use a full http:// or https:// URL."
+            case .code: "Enter your access code."
+            }
+        }
+    }
+
     let shell: ShipShell
     let failure: ConnectionFailure?
     let busy: Bool
     @Binding var urlText: String
     @Binding var codeText: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var invalid: Input?
+    @FocusState private var focused: Input?
 
     var body: some View {
         OceanPage {
-            Headline(text: "Aero", detail: "Your ship, in your pocket.")
+            Headline(text: "Aero")
         } content: {
             fields
                 .padding(20)
@@ -79,16 +96,32 @@ private struct ConnectForm: View {
         .sensoryFeedback(trigger: failure.map(failureMessage)) { _, next in
             next == nil ? nil : .error
         }
+        .onChange(of: failure) { _, next in
+            guard let next else { return }
+            switch next {
+            case .rejected: focused = .code
+            case .unreachable: focused = .address
+            case .storage: break
+            }
+            AccessibilityNotification.Announcement(failureMessage(next)).post()
+        }
+        .onChange(of: urlText) {
+            if invalid == .address { invalid = nil }
+        }
+        .onChange(of: codeText) {
+            if invalid == .code { invalid = nil }
+        }
     }
 
     private var fields: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let failure {
                 Label(failureMessage(failure), systemImage: "exclamationmark.circle.fill")
+                    .symbolRenderingMode(.multicolor)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
-                    .symbolRenderingMode(.multicolor)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("connection-error")
             }
             Field(title: "Ship URL") {
                 TextField("Ship URL", text: $urlText, prompt: Text(verbatim: "https://sampel-palnet.arvo.network"))
@@ -96,20 +129,44 @@ private struct ConnectForm: View {
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .textContentType(.URL)
+                    .submitLabel(.next)
+                    .focused($focused, equals: .address)
+                    .onSubmit { focused = .code }
+                    .disabled(busy)
                     .accessibilityIdentifier("ship-url")
+                    .accessibilityHint(invalid == .address ? Input.address.message : "")
+            }
+            if invalid == .address {
+                Label(Input.address.message, systemImage: "exclamationmark.circle.fill")
+                    .symbolRenderingMode(.multicolor)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("ship-url-error")
             }
             Field(title: "Access code") {
                 SecureField("Access code", text: $codeText, prompt: Text(verbatim: "sampel-ticlyt-migfun-falmel"))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .textContentType(.password)
+                    .submitLabel(.go)
+                    .focused($focused, equals: .code)
+                    .onSubmit(submit)
+                    .disabled(busy)
                     .accessibilityIdentifier("access-code")
+                    .accessibilityHint(invalid == .code ? Input.code.message : "")
             }
-            Button {
-                let submittedURL = urlText
-                let submittedCode = codeText
-                codeText = ""
-                Task { await shell.connect(urlText: submittedURL, codeText: submittedCode) }
-            } label: {
+            if invalid == .code {
+                Label(Input.code.message, systemImage: "exclamationmark.circle.fill")
+                    .symbolRenderingMode(.multicolor)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("access-code-error")
+            }
+            Text("Run +code in your ship's terminal.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: submit) {
                 HStack(spacing: 10) {
                     if busy {
                         ProgressView()
@@ -128,17 +185,38 @@ private struct ConnectForm: View {
             .buttonBorderShape(.capsule)
             .disabled(busy)
             .accessibilityLabel("Connect")
+            .accessibilityValue(busy ? "Connecting" : "")
         }
+    }
+
+    private func submit() {
+        guard !busy else { return }
+        if ShipAddress(urlText) == nil {
+            invalid = .address
+        } else if AccessCode(codeText) == nil {
+            invalid = .code
+        } else {
+            invalid = nil
+        }
+        if let invalid {
+            focused = invalid
+            AccessibilityNotification.Announcement(invalid.message).post()
+            return
+        }
+        focused = nil
+        let submittedURL = urlText
+        let submittedCode = codeText
+        Task { await shell.connect(urlText: submittedURL, codeText: submittedCode) }
     }
 
     private func failureMessage(_ failure: ConnectionFailure) -> String {
         switch failure {
         case .rejected:
-            return "That code was rejected."
+            return "Code rejected."
         case .unreachable:
-            return "The ship could not be reached."
+            return "Can't reach the ship. Check the URL and your connection."
         case .storage:
-            return "The saved code could not be removed."
+            return "Code storage is unavailable. Try again."
         }
     }
 }
@@ -164,28 +242,23 @@ private struct Field<Content: View>: View {
 
 private struct Headline: View {
     let text: String
-    let detail: String
     @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 46
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            RevealText(text: text)
-                .font(.system(size: size, design: .serif))
-                .tracking(-0.5)
-                .accessibilityAddTraits(.isHeader)
-            Text(detail)
-                .font(.headline.weight(.regular))
-        }
-        .foregroundStyle(.white)
-        .shadow(color: .black.opacity(0.35), radius: 12, y: 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            RoundedRectangle(cornerRadius: OceanScrim.spread, style: .continuous)
-                .fill(Color.black.opacity(OceanScrim.opacity))
-                .padding(-OceanScrim.spread)
-                .blur(radius: OceanScrim.blur)
-                .accessibilityHidden(true)
-        }
+        RevealText(text: text)
+            .font(.system(size: size, design: .serif))
+            .tracking(-0.5)
+            .accessibilityAddTraits(.isHeader)
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.35), radius: 12, y: 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                RoundedRectangle(cornerRadius: OceanScrim.spread, style: .continuous)
+                    .fill(Color.black.opacity(OceanScrim.opacity))
+                    .padding(-OceanScrim.spread)
+                    .blur(radius: OceanScrim.blur)
+                    .accessibilityHidden(true)
+            }
     }
 }
 
@@ -242,15 +315,6 @@ struct OceanPage<Header: View, Content: View>: View {
 
 private extension View {
     @ViewBuilder
-    func hiddenTitle() -> some View {
-        if #available(iOS 18.0, *) {
-            toolbar(removing: .title)
-        } else {
-            navigationBarTitleDisplayMode(.inline)
-        }
-    }
-
-    @ViewBuilder
     func glassPanel() -> some View {
         if #available(iOS 26.0, *) {
             background(Color.shore, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
@@ -260,19 +324,6 @@ private extension View {
                 .shadow(color: .black.opacity(0.25), radius: 18, y: 6)
         }
     }
-}
-
-extension Color {
-    static let shore = Color(UIColor { traits in
-        let shore = traits.userInterfaceStyle == .dark ? DocketColor.shoreDark : DocketColor.shoreLight
-        return UIColor(red: shore.red, green: shore.green, blue: shore.blue, alpha: 1)
-    })
-
-    static let tide = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.62, green: 0.89, blue: 0.84, alpha: 1)
-            : UIColor(red: 0.05, green: 0.31, blue: 0.36, alpha: 1)
-    })
 }
 
 struct HomeStage: Equatable {
@@ -290,7 +341,7 @@ struct HomeStage: Equatable {
             switch self {
             case .connection(.unreachable): "The ship could not be reached."
             case .connection(.rejected): "Needs a new code"
-            case .connection(.storage): "The saved code could not be removed."
+            case .connection(.storage): "Code storage is unavailable."
             case .apps: "The app list could not be loaded."
             }
         }
@@ -346,6 +397,7 @@ struct HomeStage: Equatable {
         case .boarding where !sessionReady: "Boarding…"
         case .boarding, .live: "Live via \(entry.address.url.host() ?? entry.address.url.absoluteString)"
         case .failed(.connection(.unreachable)): "Can't reach · seen \(entry.seen)"
+        case .failed(.connection(.rejected)), .failed(.connection(.storage)): "Saved · seen \(entry.seen)"
         case let .failed(failure): failure.message
         }
     }
@@ -359,6 +411,7 @@ private struct HomeUpdate: Equatable {
 struct ChargeListView: View {
     let shell: ShipShell
     let entry: SavedShip
+    let reconnect: () -> Void
     let add: () -> Void
     @State private var opening = 0
     @State private var chrome = AppChrome()
@@ -404,7 +457,11 @@ struct ChargeListView: View {
                     .frame(maxWidth: .infinity)
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pillRoom = $0 }
                     ShipLogbook(stage: visibleStage, sentence: statusSentence, concealed: expanded || closing) {
-                        Task { await shell.board(entry.id) }
+                        if stage.failure == .connection(.rejected) || stage.failure == .connection(.storage) {
+                            reconnect()
+                        } else {
+                            Task { await shell.board(entry.id) }
+                        }
                     }
                     .mask {
                         Rectangle().padding(-2 * OceanScrim.spread).opacity(expanded ? 0 : 1).accessibilityHidden(true)

@@ -254,12 +254,9 @@ private struct ShipRollCell: View, Animatable {
 }
 
 enum OceanSpring {
-    static let sweep = Animation.interpolatingSpring(mass: 0.5, stiffness: 400, damping: 35)
     static let press = Animation.spring(duration: 0.35, bounce: 0.35)
     static let morph = Animation.spring(duration: 0.3, bounce: 0)
     static let fade = Animation.easeOut(duration: 0.2)
-    static let staggerStep = 0.04
-    static let staggerLead = 0.1
 
     static func revealDuration(characters: Int) -> Double {
         min(0.2 + 0.02 * Double(characters), 0.9)
@@ -317,27 +314,6 @@ struct RevealText: View {
             let animation = reduceMotion ? OceanSpring.fade : .linear(duration: OceanSpring.revealDuration(characters: text.count))
             withAnimation(animation) { shown = true }
         }
-    }
-}
-
-struct SweepIn: ViewModifier {
-    let index: Int
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var shown = false
-
-    func body(content: Content) -> some View {
-        content
-            .mask {
-                Rectangle().opacity(shown ? 1 : 0).accessibilityHidden(true)
-            }
-            .offset(x: shown || reduceMotion ? 0 : 10, y: shown || reduceMotion ? 0 : 15)
-            .rotationEffect(.degrees(shown || reduceMotion ? 0 : 1), anchor: .bottomTrailing)
-            .onAppear {
-                let animation = reduceMotion
-                    ? OceanSpring.fade
-                    : OceanSpring.sweep.delay(OceanSpring.staggerLead + OceanSpring.staggerStep * Double(index))
-                withAnimation(animation) { shown = true }
-            }
     }
 }
 
