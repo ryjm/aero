@@ -53,10 +53,32 @@ final class FakeSeerShip: @unchecked Sendable {
     private let cookie: String
     private var rejectsLogin = false
 
-    func rejectLogins() {
+    private var holdsCharges = false
+    private var waitingForCharges = false
+
+    func setRejectsLogins(_ rejected: Bool) {
         condition.lock()
-        rejectsLogin = true
+        rejectsLogin = rejected
         condition.unlock()
+    }
+
+    func holdCharges() {
+        condition.lock()
+        holdsCharges = true
+        condition.unlock()
+    }
+
+    func releaseCharges() {
+        condition.lock()
+        holdsCharges = false
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    var isWaitingForCharges: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return waitingForCharges
     }
 
     init(minVersion: String = "1.0.0", shipName: String = "~zod", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks, chargesJSON: String = FakeSeerShip.charges, workbenchRoutes: Bool = false) throws {
@@ -260,6 +282,13 @@ final class FakeSeerShip: @unchecked Sendable {
         }
         switch request.path {
         case "/~/scry/docket/charges.json":
+            condition.lock()
+            waitingForCharges = true
+            while holdsCharges && !stopped { condition.wait() }
+            waitingForCharges = false
+            let cancelled = stopped
+            condition.unlock()
+            guard !cancelled else { return }
             respond(fd, body: chargesJSON)
         case "/apps/seer/aero.json":
             let manifest = ["module": "seer", "minVersion": minVersion]
