@@ -164,10 +164,10 @@ struct ShipLogbook: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(sentence)
             .accessibilityHidden(concealed)
-            if stage.failure == .connection(.unreachable) {
-                Button("Try again", action: retry)
+            if case .connection? = stage.failure {
+                Button(stage.failure == .connection(.rejected) ? "Enter code" : "Try again", action: retry)
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Color(.label))
                     .padding(.horizontal, 20)
                     .frame(minHeight: 44)
                     .background(Color.shore, in: Capsule())

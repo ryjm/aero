@@ -29,23 +29,23 @@ final class ConnectionAuditTests: XCTestCase {
             XCUIDevice.shared.appearance = .light
         }
         XCTAssertTrue(element("ship-url", app).waitForExistence(timeout: 10))
-        shot("\(name)-01-first-run", app)
+        shot("\(name)-01-first-run", app, settling: app.buttons["Connect"])
         tap(app.buttons["Connect"], app)
-        shot("\(name)-02-empty-submit", app)
+        shot("\(name)-02-empty-submit", app, settling: app.buttons["Connect"])
         fill("ship-url", first.url.absoluteString, app)
         fill("access-code", "wrong-code", app)
         tap(app.buttons["Connect"], app)
         let rejected = app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] 'code' AND label CONTAINS[c] 'reject'")).firstMatch
         XCTAssertTrue(rejected.waitForExistence(timeout: 10))
-        shot("\(name)-03-rejected", app)
+        shot("\(name)-03-rejected", app, settling: app.buttons["Connect"])
         fill("access-code", first.code, app)
         tap(app.buttons["Connect"], app)
         waitForShip("~zod", app)
-        shot("\(name)-04-connected", app)
+        shot("\(name)-04-connected", app, settling: element("ship-switcher", app))
         tap(element("ship-switcher", app), app)
         tap(element("ship-add", app), app)
         XCTAssertTrue(element("ship-url", app).waitForExistence(timeout: 5))
-        shot("\(name)-05-add-ship", app)
+        shot("\(name)-05-add-ship", app, settling: app.buttons["Connect"])
         tap(element("connect-cancel", app), app)
         waitForShip("~zod", app)
         tap(element("ship-switcher", app), app)
@@ -56,20 +56,20 @@ final class ConnectionAuditTests: XCTestCase {
         waitForShip("~nec", app)
         tap(element("ship-switcher", app), app)
         XCTAssertTrue(element("ship-row-1", app).waitForExistence(timeout: 5))
-        shot("\(name)-06-two-ships", app)
+        shot("\(name)-06-two-ships", app, settling: element("ship-row-0", app))
         tap(element("ship-row-1", app), app)
         waitForShip("~zod", app)
         second.stop()
         tap(element("ship-switcher", app), app)
         tap(element("ship-row-1", app), app)
         XCTAssertTrue(element("ship-retry", app).waitForExistence(timeout: 20))
-        shot("\(name)-07-unreachable", app)
+        shot("\(name)-07-unreachable", app, settling: element("ship-retry", app))
         tap(element("ship-retry", app), app)
         XCTAssertTrue(element("ship-retry", app).waitForExistence(timeout: 20))
         tap(element("ship-switcher", app), app)
         tap(element("ship-row-1", app), app)
         waitForShip("~zod", app)
-        shot("\(name)-08-recovered-by-switching", app)
+        shot("\(name)-08-recovered-by-switching", app, settling: element("ship-switcher", app))
         XCTAssertEqual(first.pokeCount + second.pokeCount, 0)
     }
 
@@ -98,7 +98,16 @@ final class ConnectionAuditTests: XCTestCase {
         XCTAssertTrue(app.buttons["Seer"].waitForExistence(timeout: 15))
     }
 
-    private func shot(_ name: String, _ app: XCUIApplication) {
+    private func shot(_ name: String, _ app: XCUIApplication, settling target: XCUIElement) {
+        var previous = target.frame
+        var unchanged = 0
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let frame = target.frame
+            unchanged = frame == previous ? unchanged + 1 : 0
+            previous = frame
+            return unchanged >= 2
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 10), .completed)
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways

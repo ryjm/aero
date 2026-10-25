@@ -452,7 +452,7 @@ final class AeroUITests: XCTestCase {
             code.tap()
             code.typeText("wrong-code")
             app.buttons["Connect"].tap()
-            let reason = app.staticTexts["That code was rejected."]
+            let reason = app.staticTexts["connection-error"]
             XCTAssertTrue(reason.waitForExistence(timeout: 10))
             XCTAssertEqual(address.value as? String, ship.url.absoluteString)
             if app.keyboards.firstMatch.exists {

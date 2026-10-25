@@ -32,7 +32,7 @@ struct AeroApp: App {
 
 `restore` reads the ship URL from `UserDefaults` and the +code from the Keychain, then calls `login` again. The actor starts signed out. The package will not accept a saved cookie.
 
-The connect form takes a ship URL and a code. The code is cleared from the field before the task runs. A second tap while `connecting` does nothing.
+The connect form validates the ship URL and code before starting login. Invalid input shows a correction beside its field, moves keyboard focus there, and announces the error. Return advances from the URL to the code, then submits. The form preserves the code through validation and connection failures and clears it on success or cancellation. Fields and submission are disabled while connecting. The access-code field explains where to find `+code`.
 
 The list shows `charges()`. A tap calls `open`. A module that conforms to `NativeScreen` shows that module's view. Nil opens the web view at `charge.pageURL(on:)`. A glob page uses the glob base, not the desk. A site page uses the site path. Install, suspend, hung, unknown, and a mismatched href do not open.
 
@@ -53,7 +53,7 @@ The shipping registry is empty. `AeroTests` registers `ProbeScreen` and calls th
 - `signedOut` means the form is empty of a session.
 - `connecting(ShipAddress)` means one login is in flight for that address.
 - `ready(ShipAddress, Ship, ChargeList)` means login succeeded.
-- `failed(ShipAddress, ConnectionFailure)` means the form is back, with fixed copy for the failure.
+- `failed(ShipAddress, ConnectionFailure)` identifies the failed ship and reason. First-run and add-ship failures stay in the form. A saved ship stays on its home screen so switching and removal remain available.
 
 `ChargeList` is `loading`, `loaded([Charge])`, or `failed`. It lives inside `ready` because a list failure is not a signed-out ship. `ConnectionFailure` is `rejected`, `unreachable`, or `storage`. It stores no string. `AeroError.invalidShip` carries the raw `Set-Cookie`, and that string must not reach the UI or a log.
 
@@ -71,7 +71,7 @@ The shipping registry is empty. `AeroTests` registers `ProbeScreen` and calls th
 
 `connect` parses a `ShipAddress` first. A string that is not `http` or `https`, that has no host, or that has userinfo does not change the phase and does not touch the Keychain. The +code must not travel in the URL. When `transition` returns the same value, `connect` returns before `login`. Otherwise it stores `connecting` and logs in. The address and the code are written only after `AeroSession.login` succeeds. A rejected code is not stored. `loginRejected` is a credential rejection only for status 400, 401, or 403, and that becomes `rejected`. A 429, a 5xx, and `invalidShip` become `unreachable`. Every other error becomes `unreachable`. A Keychain error becomes `storage`. The `AeroError` value is dropped.
 
-`restore` reads the address and the code. If either is missing it stays `signedOut`. On `rejected` during restore, it deletes the stored address and code so the next launch shows the form. If that Keychain delete fails, the address and code stay and the form shows `storage`. On `unreachable` it keeps both, so the next launch retries.
+`restore` reads the active ship from the saved fleet and its code from the Keychain. Missing credentials produce `rejected`. A credential rejection during restore deletes the saved code and marks the ship as needing a code. A Keychain failure produces `storage`. An unreachable ship keeps its credentials. The home screen offers **Enter code** for rejection and **Try again** for other connection failures. Code entry preloads the saved URL. Cancel returns to the home screen without hiding the ship switcher.
 
 The session is created when a login starts and replaced when the address changes. The same address reuses the actor. A failed `login` leaves any previous cookie in place inside AeroKit, and this shell does not call `login` again while `ready`. Disconnect drops the actor.
 
@@ -159,8 +159,8 @@ The cookie-store protocol and the scheme-handler proxy were rejected in both ske
 - We accept that app unit tests run on the iOS job and not on Linux, in exchange for keeping SwiftUI and WebKit out of AeroKit. `pageURL(on:)` and `urbauth()` run in `AeroKitTests` on Linux.
 - We accept that the app job compiles AeroKit with Xcode 26.6's Swift while the package jobs pin Swift 6.2.1, in exchange for the simulator, the Keychain, and `WKWebView`.
 - We accept `NSAllowsArbitraryLoads`, in exchange for a ship URL the user typed as `http`.
-- We accept no second ship and no settings screen, in exchange for one `disconnect` on the ready list. Disconnect deletes the stored URL and code and returns to `signedOut`. If the Keychain delete fails, the address and code stay and the form shows `storage`.
-- We accept that a tap during `connecting` ignores a corrected code, in exchange for one in-flight login. The user submits again from `failed`.
+- The saved fleet retains ships that need a new code. Disconnect deletes the active ship's code and fleet entry, then restores the next active ship if one remains. A failed Keychain delete keeps the entry and shows a storage failure on its home screen.
+- One login runs at a time. The form keeps its submitted draft until success or cancellation, and the user can correct it after failure.
 - We accept that a web view already on screen is not reseeded after AeroKit's silent re-login, in exchange for seeding at each open. The next open reads `urbauth()` again.
 - We accept that SVG icons and auth-only icons may not appear, in exchange for not adding an image parser or a second HTTP client.
 - We accept an empty production registry, in exchange for proving the native path in the unit-test bundle.
