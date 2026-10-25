@@ -41,7 +41,7 @@ final class TaskLookShotTests: XCTestCase {
             code.tap()
             code.typeText("wrong-code")
             app.buttons["Connect"].tap()
-            let reason = app.staticTexts["That code was rejected."]
+            let reason = app.staticTexts["connection-error"]
             XCTAssertTrue(reason.waitForExistence(timeout: 10))
             dismissKeyboard(app)
             settle(reason)
