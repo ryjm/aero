@@ -2,6 +2,22 @@ import Foundation
 import Testing
 @testable import AeroKit
 
+@Test(.timeLimit(.minutes(1))) func sseParsesAMegabyteLineInSmallChunks() async throws {
+    let payload = Data(repeating: 0x78, count: 1_048_576)
+    var wire = Data("id: large\ndata: ".utf8)
+    wire.append(payload)
+    wire.append(Data("\n\n".utf8))
+    var parser = SSEParser()
+    var frames: [(id: String, data: Data)] = []
+    for offset in stride(from: 0, to: wire.count, by: 64) {
+        try Task.checkCancellation()
+        frames += parser.append(wire[offset..<min(offset + 64, wire.count)])
+        if offset.isMultiple(of: 16_384) { await Task.yield() }
+    }
+    #expect(frames.map(\.id) == ["large"])
+    #expect(frames.map(\.data) == [payload])
+}
+
 @Test func sseFramesSurviveEveryByteSplit() {
     let wire = Data(": heartbeat\r\nid:  12 \r\nevent: ignored\r\ndata: {\"text\":\"café 🛩️\",\r\ndata: \"n\":12}\r\n\r\nid:13\ndata: [true,null]\n\nid:14\ndata: incomplete".utf8)
     let payloads = [Data("{\"text\":\"café 🛩️\",\n\"n\":12}".utf8), Data("[true,null]".utf8)]

@@ -14,7 +14,12 @@ final class SDKPerformanceTests: XCTestCase, @unchecked Sendable {
             throw XCTSkip("Set AERO_PERF=1 to run SDK performance workloads")
         }
         let info = ProcessInfo.processInfo
-        print("PERF environment os=\(info.operatingSystemVersionString) cores=\(info.processorCount) memory=\(info.physicalMemory) mode=debug-runner samples=7 warmup=1")
+        #if DEBUG
+        let mode = "debug"
+        #else
+        let mode = "release"
+        #endif
+        print("PERF environment os=\(info.operatingSystemVersionString) cores=\(info.processorCount) memory=\(info.physicalMemory) mode=\(mode) samples=7 warmup=1")
         var load = [Double](repeating: 0, count: 3)
         if getloadavg(&load, 3) == 3 {
             print("PERF environment load1=\(load[0]) load5=\(load[1]) load15=\(load[2])")
@@ -38,7 +43,7 @@ final class SDKPerformanceTests: XCTestCase, @unchecked Sendable {
         let eventValue = try JSONValue.parse(event)
         for count in [500, 2_000] {
             let wire = Data((0..<count).map { "id: \($0)\ndata: \(String(decoding: event, as: UTF8.self))\n\n" }.joined().utf8)
-            for width in [31, 4_096, wire.count] {
+            for width in [31, 4_096, 16_384, wire.count] {
                 let chunks = stride(from: 0, to: wire.count, by: width).map { wire.subdata(in: $0..<min($0 + width, wire.count)) }
                 let name = "sse_\(count)_chunk_\(width == wire.count ? "whole" : String(width))"
                 try measureSamples(name, bytes: wire.count, operations: count, body: {
@@ -65,14 +70,16 @@ final class SDKPerformanceTests: XCTestCase, @unchecked Sendable {
             var wire = Data("id: 1\ndata: ".utf8)
             wire.append(body)
             wire.append(Data("\n\n".utf8))
-            let chunks = stride(from: 0, to: wire.count, by: 64).map { wire.subdata(in: $0..<min($0 + 64, wire.count)) }
-            try measureSamples("sse_long_\(size)", bytes: wire.count, operations: 1, body: {
-                var parser = SSEParser()
-                return chunks.flatMap { parser.append($0) }
-            }, verify: { frames in
-                XCTAssertEqual(frames.map(\.id), ["1"])
-                XCTAssertEqual(frames.map(\.data), [body])
-            })
+            for width in [64, 16_384] {
+                let chunks = stride(from: 0, to: wire.count, by: width).map { wire.subdata(in: $0..<min($0 + width, wire.count)) }
+                try measureSamples("sse_long_\(size)_chunk_\(width)", bytes: wire.count, operations: 1, body: {
+                    var parser = SSEParser()
+                    return chunks.flatMap { parser.append($0) }
+                }, verify: { frames in
+                    XCTAssertEqual(frames.map(\.id), ["1"])
+                    XCTAssertEqual(frames.map(\.data), [body])
+                })
+            }
         }
         try await measureTransport(rows: rows, encoded: encoded)
     }
@@ -139,19 +146,17 @@ final class SDKPerformanceTests: XCTestCase, @unchecked Sendable {
             }
             record("poke_10", start: start, iteration: iteration, samples: &samples)
             XCTAssertEqual(fake.pokeExecutions().count, 10)
+            let reconnectGets = fake.requests().filter { $0.method == "GET" && $0.path.hasPrefix("/~/channel/") }.count
             start = .now
             for index in 0..<5 {
-                let gets = fake.requests().filter { $0.method == "GET" && $0.path.hasPrefix("/~/channel/") }.count
                 fake.dropStreams()
-                try await waitFor(timeout: .seconds(10)) {
-                    fake.requests().filter { $0.method == "GET" && $0.path.hasPrefix("/~/channel/") }.count > gets
-                }
                 fake.pushFact(.int(Int64(index)))
                 let received = try await receive(1, from: subscription)
                 XCTAssertEqual(received, [.fact(id: 1, json: .int(Int64(index)), mark: nil)])
             }
             record("reconnect_5", start: start, iteration: iteration, samples: &samples)
             let requests = fake.requests()
+            XCTAssertEqual(requests.filter { $0.method == "GET" && $0.path.hasPrefix("/~/channel/") }.count, reconnectGets + 5)
             XCTAssertEqual(requests.filter { $0.path == "/~/login" }.count, 1)
             XCTAssertEqual(requests.filter { $0.body.contains("\"action\":\"subscribe\"") }.count, 1)
             try await session.close()
