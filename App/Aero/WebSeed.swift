@@ -143,7 +143,8 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var followed: Set<WKBackForwardListItem> = []
     @ObservationIgnored private var following = false
-    @ObservationIgnored private var adopting = false
+    @ObservationIgnored private var followNext = false
+    @ObservationIgnored private var failedFollowing = false
 
     init(home: URL) {
         self.home = home
@@ -184,12 +185,19 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     func retry() {
         guard let view else { return }
         if case let .failed(failure) = load.phase, let url = failure.url {
+            followNext = failedFollowing
             view.load(URLRequest(url: url))
         } else if view.url == nil {
             view.load(URLRequest(url: home))
         } else {
             view.reload()
         }
+    }
+
+    private func uncover() {
+        guard load.uncover() else { return }
+        historyChanged()
+        paint()
     }
 
     private func paint() {
@@ -204,7 +212,9 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private func historyChanged() {
         guard let view, let chrome, chrome.web === self else { return }
         let list = view.backForwardList
-        if let current = list.currentItem, followed.contains(current), let item = list.backItem {
+        if load.covering, let current = list.currentItem {
+            chrome.inner = InnerBack(title: current.title ?? "") { [weak self] in self?.uncover() }
+        } else if let current = list.currentItem, followed.contains(current), let item = list.backItem {
             chrome.inner = InnerBack(title: item.title ?? "") { [weak view] in view?.goBack() }
         } else {
             chrome.inner = nil
@@ -213,6 +223,7 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     private func settle(_ webView: WKWebView) {
         if following, let current = webView.backForwardList.currentItem { followed.insert(current) }
+        failedFollowing = following
         following = false
         historyChanged()
         paint()
@@ -220,6 +231,7 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         load.start()
+        historyChanged()
         paint()
     }
 
@@ -228,8 +240,8 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         let mainFrame = navigationAction.targetFrame?.isMainFrame != false
         guard let url = navigationAction.request.url, ShipPage.leavesShip(url, home: home, mainFrame: mainFrame) else {
             if mainFrame, navigationAction.targetFrame != nil {
-                following = adopting || [.linkActivated, .formSubmitted].contains(navigationAction.navigationType)
-                adopting = false
+                following = followNext || [.linkActivated, .formSubmitted].contains(navigationAction.navigationType)
+                followNext = false
             }
             decisionHandler(.allow)
             return
@@ -249,7 +261,7 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard navigationAction.targetFrame == nil else { return nil }
-        adopting = true
+        followNext = true
         webView.load(navigationAction.request)
         return nil
     }
@@ -304,8 +316,10 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
-        load.fail(error, showing: webView.backForwardList.currentItem != nil && !webView.isLoading)
+        load.failBeforeCommit(error, over: webView.backForwardList.currentItem != nil && !webView.isLoading)
+        failedFollowing = following
         following = false
+        historyChanged()
         paint()
     }
 

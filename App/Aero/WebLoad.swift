@@ -56,10 +56,12 @@ struct WebLoad: Equatable, Sendable {
     }
 
     private(set) var phase: Phase = .loading(0)
+    private(set) var covering = false
     private var status: Int?
 
     mutating func start() {
         phase = .loading(0)
+        covering = false
         status = nil
     }
 
@@ -75,14 +77,28 @@ struct WebLoad: Equatable, Sendable {
     mutating func finish(url: URL?) {
         phase = status.map { .failed(WebFailure(reason: .status($0), url: url)) } ?? .shown
         status = nil
+        covering = false
     }
 
     mutating func fail(_ error: any Error, showing: Bool = false) {
         status = nil
+        covering = false
         if let failure = WebFailure(error: error) {
             phase = .failed(failure)
         } else if showing {
             phase = .shown
         }
+    }
+
+    mutating func failBeforeCommit(_ error: any Error, over shown: Bool) {
+        fail(error, showing: shown)
+        if case .failed = phase { covering = shown }
+    }
+
+    mutating func uncover() -> Bool {
+        guard covering else { return false }
+        phase = .shown
+        covering = false
+        return true
     }
 }
