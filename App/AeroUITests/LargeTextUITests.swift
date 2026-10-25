@@ -44,6 +44,27 @@ final class LargeTextUITests: XCTestCase {
         XCTAssertGreaterThan(keyboard.frame.minY - editor.frame.minY, 88, "Less than two lines of the script show above the keyboard")
     }
 
+    func testTheKeyboardCanBePutAwayToRunTheScript() {
+        let script = element("workbench-ref-scripts/intake/txt")
+        XCTAssertTrue(script.waitForExistence(timeout: 10))
+        for _ in 0..<6 where !script.isHittable { element("workbench-pane-reference").swipeUp() }
+        script.tap()
+        let editor = element("workbench-editor")
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "Nothing on screen puts the keyboard away")
+        done.tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
+        let run = element("workbench-run")
+        XCTAssertTrue(run.waitForExistence(timeout: 5))
+        run.tap()
+        XCTAssertTrue(element("workbench-result-table").waitForExistence(timeout: 10))
+    }
+
     private func element(_ id: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
