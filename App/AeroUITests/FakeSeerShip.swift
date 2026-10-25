@@ -462,7 +462,7 @@ final class FakeSeerShip: @unchecked Sendable {
         + "<script>document.getElementById('title').textContent = window.aeroBundle;"
         + "document.getElementById('depth').textContent = 'history ' + history.length;</script></body></html>"
 
-    static let bundleScript = "window.aeroBundle = 'Fake Bundle';/*" + String(repeating: "aero ", count: 300_000) + "*/"
+    static let bundleScript = "window.aeroBundle = 'Fake Bundle';window.aeroBundlePadding = '" + String(repeating: "aero ", count: 300_000) + "';"
 
     static let workbenchCharges = #"{"initial":{"obelisk":{"title":"Obelisk","href":{"site":"/apps/obelisk"},"chad":{"site":null}},"graph-viz":{"title":"Graph Viz","href":{"site":"/apps/graph-viz"},"chad":{"site":null}},"heathcliff":{"title":"Heathcliff","href":{"site":"/heathcliff"},"chad":{"site":null}}}}"#
 
