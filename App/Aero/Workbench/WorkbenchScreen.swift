@@ -71,7 +71,7 @@ struct WorkbenchScreen: View {
 
     private var header: some View {
         WorkbenchHeader(session: session, model: session.current, look: look)
-            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .dynamicTypeSize(look.paneTabs ? ...DynamicTypeSize.accessibility5 : ...DynamicTypeSize.accessibility2)
     }
 
     private var pager: some View {
@@ -151,21 +151,29 @@ struct WorkbenchHeader: View {
     }
 
     private var paneTabs: some View {
-        HStack(spacing: 0) {
+        ViewThatFits(in: .horizontal) {
+            tabStrip(AnyLayout(HStackLayout(spacing: 0)), shape: AnyShape(Capsule()), group: "row")
+            tabStrip(AnyLayout(VStackLayout(spacing: 0)), shape: AnyShape(RoundedRectangle(cornerRadius: 22, style: .continuous)), group: "column")
+        }
+        .animation(reduceMotion ? nil : ChromeMotion.morph, value: model.ring.pane)
+    }
+
+    private func tabStrip(_ layout: AnyLayout, shape: AnyShape, group: String) -> some View {
+        layout {
             ForEach(WorkbenchPane.allCases, id: \.self) { pane in
                 let selected = pane == model.ring.pane
                 Button { model.ring.jump(to: pane) } label: {
                     Text(model.app.title(for: pane))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(selected ? Color.shore : Color.primary.opacity(0.72))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 8)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 4)
                         .frame(maxWidth: .infinity, minHeight: 38)
                         .background {
                             if selected {
-                                Capsule().fill(Color.tide).matchedGeometryEffect(id: "pane", in: tab)
+                                shape.fill(Color.tide).matchedGeometryEffect(id: group, in: tab)
                             }
                         }
                         .contentShape(Rectangle())
@@ -174,8 +182,7 @@ struct WorkbenchHeader: View {
             }
         }
         .padding(3)
-        .background(Capsule().fill(Color.primary.opacity(0.07)))
-        .animation(reduceMotion ? nil : ChromeMotion.morph, value: model.ring.pane)
+        .background(shape.fill(Color.primary.opacity(0.07)))
     }
 
     private func layout(stacked: Bool) -> some View {
