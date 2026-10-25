@@ -188,6 +188,14 @@ A long-lived session that stays across a failed login to a new URL would keep th
 
 Linux tests can prove `pageURL(on:)`, `urbauth()`, and the phase function once the iOS job exists for the phase function. They cannot prove that a `WKWebView` stayed logged in. A device is not part of this change. The ship at `~master-littel-wolfur` needs a manual pass for login, the charge list, a glob page, a site page, and a reload that does not pick up a guest cookie.
 
+## Home appearance
+
+`AeroTheme.swift` owns the adaptive `Color.shore` and `Color.tide` colors, fixed-light `Color.shoreLight`, and the Dynamic Type roles in `AeroTypography`. The ship panel and dock share `HomeSurface`. The ship identity uses the pale shore color with black text in both appearances, retaining a distinct high-contrast control over the ocean. Connection metadata uses the system subheadline style; logbook counts retain the serif title style.
+
+Harbor uses opaque sea-green surfaces. The dock and ship panel adapt to dark appearance and share a 28-point expanded-panel radius. A 0.12-opacity primary-color hairline separates these surfaces from the ocean. Increase Contrast makes the outline fully opaque. At accessibility text sizes, the ship pill becomes a rounded rectangle so multiline names stay inside its surface. All logbook icon columns scale with text and use the same width and font weight. The dock retains its original transition transaction so row reordering uses stable geometry.
+
+`LookShotTests` is an opt-in capture suite. Set `LOOK_SHOT=1` in the test runner environment to capture home, expanded apps, ship panels, and completed ship switches in light and dark appearances. Its largest-text case checks that the last app remains reachable and captures the long ship name. Normal test runs skip both capture cases.
+
 ## Connection audit captures
 
 `ConnectionFormTests` runs the behavioral regressions in the normal UI suite. `ConnectionAuditTests` captures light, dark, and AX5 journeys only when `AUDIT_SHOTS=1`. The shared scheme passes that build setting into the test environment. To capture the journeys, pass `AUDIT_SHOTS=1 -only-testing:AeroUITests/ConnectionAuditTests` to `xcodebuild test` or `test-without-building`. Without the setting, all three capture tests skip.
