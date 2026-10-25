@@ -10,12 +10,18 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   linux:
     name: Linux
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: swift-actions/setup-swift@v2
         with:
           swift-version: "6.2.1"
@@ -29,6 +35,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Runner info
         run: |
           set -euo pipefail
@@ -41,9 +49,9 @@ jobs:
     name: iOS
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, granite]
-    timeout-minutes: 75
+    timeout-minutes: 100
     env:
-      SIMULATOR_NAME: aero-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      SIMULATOR_BASE: 2D6669D2-2951-4D82-8428-1A75007C6BBA
       SIMULATOR_CLEANUP: |
         import json
         import os
@@ -52,9 +60,10 @@ jobs:
         import sys
         import time
 
-        base = "2D6669D2-2951-4D82-8428-1A75007C6BBA"
-        name = os.environ["SIMULATOR_NAME"]
-        pattern = r"aero-ci-[0-9]+-[0-9]+" if sys.argv[1] == "sweep" else re.escape(name)
+        base = os.environ["SIMULATOR_BASE"].upper()
+        prefix = "aero-ci-" + os.environ["RUNNER_NAME"]
+        name = os.environ.get("SIMULATOR_NAME") or f"{prefix}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+        pattern = re.escape(prefix) + r"-[0-9]+-[0-9]+" if sys.argv[1] == "sweep" else re.escape(name)
         sets = [([], pattern), (["--set", "testing"], r"Clone [0-9]+ of " + pattern)]
 
         def devices(device_set):
@@ -68,12 +77,14 @@ jobs:
                     listed.check_returncode()
                 return {}
             listed.check_returncode()
-            return {d["udid"]: d for rows in json.loads(listed.stdout)["devices"].values()
+            return {d["udid"].upper(): d for rows in json.loads(listed.stdout)["devices"].values()
                     for d in rows}
 
-        def delete(device_set, udid):
-            if udid.upper() == base:
+        def delete(device_set, udid, device_name):
+            if udid == base:
                 raise RuntimeError("Refusing to delete the base simulator")
+            if not re.fullmatch(r"(Clone [0-9]+ of )?aero-ci-.+", device_name):
+                raise RuntimeError(f"Refusing to delete {device_name}")
             command = ["xcrun", "simctl", *device_set]
             subprocess.run([*command, "shutdown", udid], check=False, stderr=subprocess.DEVNULL)
             deadline = time.monotonic() + 60
@@ -95,7 +106,7 @@ jobs:
             for udid, device in devices(device_set).items():
                 if re.fullmatch(pattern, device.get("name", "")):
                     print(f"deleting {device['name']} {udid}")
-                    delete(device_set, udid)
+                    delete(device_set, udid, device["name"])
 
         left = [f"{d['name']} {u}" for device_set, pattern in sets
                 for u, d in devices(device_set).items()
@@ -104,18 +115,34 @@ jobs:
             sys.exit("simulators left behind: " + ", ".join(left))
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Runner info
         run: |
           set -euo pipefail
           xcodebuild -version
           echo "$RUNNER_NAME"
+      - name: Name simulator
+        timeout-minutes: 1
+        run: echo "SIMULATOR_NAME=aero-ci-$RUNNER_NAME-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - name: Sweep stale CI simulators
         timeout-minutes: 10
         run: python3 -c "$SIMULATOR_CLEANUP" sweep
       - name: Clone simulator
+        timeout-minutes: 5
         run: |
           set -euo pipefail
-          udid="$(xcrun simctl clone 2D6669D2-2951-4D82-8428-1A75007C6BBA "$SIMULATOR_NAME")"
+          name="${SIMULATOR_NAME:-aero-ci-$RUNNER_NAME-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT}"
+          state="$(xcrun simctl list devices -j | python3 -c 'import json, os, sys; base = os.environ["SIMULATOR_BASE"].upper(); print(next((d["state"] for rows in json.load(sys.stdin)["devices"].values() for d in rows if d["udid"].upper() == base), "Missing"))')"
+          if [ "$state" = "Missing" ]; then
+            echo "::error::base simulator $SIMULATOR_BASE not found"
+            exit 1
+          fi
+          if [ "$state" != "Shutdown" ]; then
+            echo "::error::base simulator is $state; shut it down or use a dedicated base"
+            exit 1
+          fi
+          udid="$(xcrun simctl clone "$SIMULATOR_BASE" "$name")"
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
       - name: Prepare simulator
         timeout-minutes: 10
@@ -127,6 +154,7 @@ jobs:
           xcrun simctl ui "$udid" appearance light
           xcrun simctl ui "$udid" content_size large
       - name: Test
+        timeout-minutes: 55
         run: |
           set -euo pipefail
           udid="$SIMULATOR_UDID"
@@ -192,6 +220,7 @@ jobs:
           PY
       - name: Upload test results
         if: failure()
+        timeout-minutes: 5
         uses: actions/upload-artifact@v4
         with:
           name: Aero-xcresult
