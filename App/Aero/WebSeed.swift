@@ -9,13 +9,18 @@ struct WebSeed {
     let url: URL
     let store: WKWebsiteDataStore
 
-    private init(url: URL, store: WKWebsiteDataStore) {
+    fileprivate init(url: URL, store: WKWebsiteDataStore) {
         token = UUID()
         self.url = url
         self.store = store
     }
+}
 
-    static func make(url: URL, auth: Urbauth) async -> WebSeed? {
+@MainActor
+final class WebHarbor {
+    let store = WKWebsiteDataStore.nonPersistent()
+
+    func seed(url: URL, auth: Urbauth) async -> WebSeed? {
         guard let host = url.host, !host.isEmpty else { return nil }
         var properties: [HTTPCookiePropertyKey: Any] = [
             .name: auth.name,
@@ -27,7 +32,6 @@ struct WebSeed {
             properties[.secure] = "TRUE"
         }
         guard let cookie = HTTPCookie(properties: properties) else { return nil }
-        let store = WKWebsiteDataStore.nonPersistent()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             store.httpCookieStore.setCookie(cookie) {
                 continuation.resume()

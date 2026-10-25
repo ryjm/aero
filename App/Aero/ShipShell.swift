@@ -153,6 +153,7 @@ final class ShipShell {
     private let makeSession: @Sendable (URL) -> any ShipSession
     private var session: (any ShipSession)?
     private var sessionAddress: ShipAddress?
+    @ObservationIgnored private var harbor: WebHarbor?
     private var openToken: UUID?
     private var displayedToken: UUID?
     private var scope: ModuleScope?
@@ -324,7 +325,9 @@ final class ShipShell {
     private func openWeb(page: URL, charge: Charge, session: any ShipSession, token: UUID) async {
         guard let auth = await session.urbauth() else { return }
         guard openToken == token, self.session === session, case .ready = connection else { return }
-        guard let seed = await Trace.span("Seed", { await WebSeed.make(url: page, auth: auth) }) else { return }
+        let harbor = harbor ?? WebHarbor()
+        self.harbor = harbor
+        guard let seed = await Trace.span("Seed", { await harbor.seed(url: page, auth: auth) }) else { return }
         guard openToken == token, self.session === session, case .ready = connection else { return }
         await Trace.span("Unwatch") { await endHomeScope() }
         guard openToken == token, self.session === session, case .ready = connection else { return }
@@ -372,6 +375,7 @@ final class ShipShell {
         let old = session
         session = nil
         sessionAddress = nil
+        harbor = nil
         _ = await endScope()
         await endHomeScope()
         try? await old?.close()
