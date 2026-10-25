@@ -331,16 +331,33 @@ final class AeroUITests: XCTestCase {
         }
     }
 
-    func testReopeningAWebAppKeepsItsSessionAndCachedScript() throws {
+    func testWebAppsKeepTheirCacheAcrossOpensAndRelaunchesUntilSignOut() throws {
         try withShip(chargesJSON: Self.bundled) { app, ship in
-            connect(app, to: ship)
-            for _ in 0..<2 {
+            @MainActor func openBundle(in app: XCUIApplication) {
                 app.buttons["Bundle"].tap()
                 XCTAssertTrue(app.webViews.staticTexts["Fake Bundle"].waitForExistence(timeout: 15))
                 returnToApps(app)
             }
+            connect(app, to: ship)
+            openBundle(in: app)
+            openBundle(in: app)
             XCTAssertEqual(ship.requestCount("/apps/bundle") + ship.requestCount("/apps/bundle/"), 2)
             XCTAssertEqual(ship.requestCount("/apps/bundle/app.js"), 1)
+            app.terminate()
+            let again = XCUIApplication()
+            again.launch()
+            XCTAssertTrue(again.buttons["Bundle"].waitForExistence(timeout: 15))
+            openBundle(in: again)
+            XCTAssertEqual(ship.requestCount("/apps/bundle/app.js"), 1)
+            openShipPanel(again)
+            element("home-disconnect", in: again).tap()
+            connect(again, to: ship)
+            openBundle(in: again)
+            XCTAssertEqual(ship.requestCount("/apps/bundle/app.js"), 2)
+            openShipPanel(again)
+            element("home-disconnect", in: again).tap()
+            XCTAssertTrue(element("ship-url", in: again).waitForExistence(timeout: 10))
+            again.terminate()
         }
     }
 

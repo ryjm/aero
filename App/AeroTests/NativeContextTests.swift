@@ -285,7 +285,7 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     #expect(await h.ship.events == ["auth", "close"])
 }
 
-@Test(.timeLimit(.minutes(1))) @MainActor func webOpensShareOneSeededStoreUntilTheShipIsLeft() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func webOpensKeepOneSeededStoreForTheShip() async throws {
     let h = try await NativeHarness.ready(manifest: nil)
     await h.shell.open(h.charge)
     let first = try h.webSeed()
@@ -294,14 +294,50 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     let second = try h.webSeed()
     #expect(second.token != first.token)
     #expect(second.store === first.store)
+    #expect(first.store.isPersistent)
     let cookies = await second.store.httpCookieStore.allCookies()
     #expect(cookies.contains { $0.name == "urbauth-~sampel-palnet" && $0.value == "test-cookie" && $0.domain == "ship.example" })
+    let ship = ShipKey(try #require(ShipAddress("https://ship.example")))
+    let other = ShipKey(try #require(ShipAddress("https://other.example")))
+    #expect(WebHarbor(ship: ship, space: h.space).store.identifier == first.store.identifier)
+    #expect(WebHarbor(ship: other, space: h.space).store.identifier != first.store.identifier)
+    #expect(WebHarbor(ship: ship, space: UUID().uuidString).store.identifier != first.store.identifier)
     await h.shell.disconnect()
-    await h.shell.connect(urlText: "https://ship.example", codeText: "test-code")
-    await h.shell.open(h.charge)
-    let boarded = try h.webSeed()
-    #expect(boarded.store !== first.store)
-    #expect(await boarded.store.httpCookieStore.allCookies().contains { $0.value == "test-cookie" })
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func disconnectWipesTheShipsWebData() async throws {
+    let h = try await NativeHarness.ready(manifest: nil)
+    let store = try await h.markKeptWebData()
+    #expect(await keptMarker(in: store))
+    await h.shell.disconnect()
+    #expect(await !keptMarker(in: store))
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func forgettingASavedShipWipesItsWebData() async throws {
+    let h = try await NativeHarness.ready(manifest: nil)
+    let store = try await h.markKeptWebData()
+    await h.shell.connect(urlText: "https://other.example", codeText: "test-code")
+    #expect(await keptMarker(in: store))
+    await h.shell.forget(ShipKey(try #require(ShipAddress("https://ship.example"))))
+    #expect(await !keptMarker(in: store))
+}
+
+@MainActor private func keptMarker(in store: WKWebsiteDataStore) async -> Bool {
+    #expect(store.identifier.map { WKWebsiteDataStore(forIdentifier: $0) } === store)
+    return await store.httpCookieStore.allCookies().contains { $0.name == "aero-kept" }
+}
+
+extension NativeHarness {
+    func markKeptWebData() async throws -> WKWebsiteDataStore {
+        await shell.open(charge)
+        let store = try webSeed().store
+        let marker = try #require(HTTPCookie(properties: [
+            .name: "aero-kept", .value: "1", .domain: "ship.example", .path: "/",
+            .expires: Date().addingTimeInterval(3600),
+        ]))
+        await store.httpCookieStore.setCookie(marker)
+        return store
+    }
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor func minimumVersionFailureOpensWeb() async throws {
@@ -407,12 +443,13 @@ private struct AccessOnlyModule: NativeModule {
     let shell: ShipShell
     let ship: ContextShip
     let charge: Charge
+    let space = UUID().uuidString
 
     init(module: (any NativeModule)? = nil, manifest: NativeManifest? = NativeManifest(module: try! ModuleID("probe"), minVersion: try! ModuleVersion("1.0.0"))) throws {
         let probe = ProbeScreen(id: try ModuleID("probe"), version: try ModuleVersion("1.0.0"))
         ship = ContextShip(manifest: manifest)
         let ship = ship
-        shell = ShipShell(registry: try NativeRegistry([module ?? probe]), codes: ContextCodes(), fleet: ContextFleet(), makeSession: { _ in ship })
+        shell = ShipShell(registry: try NativeRegistry([module ?? probe]), codes: ContextCodes(), fleet: ContextFleet(), webSpace: space, makeSession: { _ in ship })
         let raw = #"{"initial":{"probe":{"title":"Probe","info":"","color":"0x0","href":{"glob":{"base":"probe","glob-reference":{"hash":"0v1","location":{"http":"https://example.com"}}}},"image":null,"version":"1.0.0","license":"MIT","website":"https://example.com","chad":{"glob":null}}}}"#
         let parsed = try charges(in: JSONValue.parse(Data(raw.utf8)))
         charge = try #require(parsed.first)
