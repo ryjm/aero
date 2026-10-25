@@ -9,7 +9,7 @@ enum TaskLook: String, CaseIterable {
             return look
         }
         #endif
-        return .pier
+        return .slab
     }()
 
     var paneTabs: Bool { self != .quiet }
@@ -18,8 +18,8 @@ enum TaskLook: String, CaseIterable {
     var opening: WebOpening {
         switch self {
         case .quiet: .none
-        case .pier: .tile
-        case .slab: .flood
+        case .pier: .flood
+        case .slab: .tile
         }
     }
 }

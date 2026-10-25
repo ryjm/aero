@@ -158,8 +158,7 @@ struct WorkbenchHeader: View {
                     Text(model.app.title(for: pane))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(selected ? Color.shore : Color.primary.opacity(0.72))
-                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                        .minimumScaleFactor(0.7)
+                        .fixedSize(horizontal: false, vertical: true)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
@@ -214,10 +213,10 @@ struct WorkbenchHeader: View {
     private func paneControl<Content: View>(_ content: Content) -> some View {
         content
             .contentShape(Rectangle())
-            .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
-                guard abs(value.translation.height) > 28,
-                      abs(value.translation.height) > abs(value.translation.width) * 1.4 else { return }
-                model.stepPane(value.translation.height < 0 ? 1 : -1)
+            .highPriorityGesture(DragGesture(minimumDistance: 10).onEnded { value in
+                let rise = value.predictedEndTranslation.height
+                guard abs(rise) > 28, abs(rise) > abs(value.predictedEndTranslation.width) * 1.4 else { return }
+                model.stepPane(rise < 0 ? 1 : -1)
             })
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(model.app.title) \(model.app.title(for: model.ring.pane))")
