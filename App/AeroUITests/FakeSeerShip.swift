@@ -51,6 +51,13 @@ final class FakeSeerShip: @unchecked Sendable {
     private var recordedActions: [ChannelAction] = []
     private var recordedStacksRequests = 0
     private let cookie: String
+    private var rejectsLogin = false
+
+    func rejectLogins() {
+        condition.lock()
+        rejectsLogin = true
+        condition.unlock()
+    }
 
     init(minVersion: String = "1.0.0", shipName: String = "~zod", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks, chargesJSON: String = FakeSeerShip.charges, workbenchRoutes: Bool = false) throws {
         self.shipName = shipName
@@ -202,6 +209,13 @@ final class FakeSeerShip: @unchecked Sendable {
         #endif
         guard let request = readRequest(fd) else { return }
         if request.method == "POST", request.path == "/~/login" {
+            condition.lock()
+            let rejected = rejectsLogin
+            condition.unlock()
+            if rejected {
+                respond(fd, status: 403)
+                return
+            }
             guard String(decoding: request.body, as: UTF8.self) == "password=\(code)" else {
                 respond(fd, status: 403)
                 return
