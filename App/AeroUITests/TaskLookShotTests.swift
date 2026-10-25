@@ -43,7 +43,7 @@ final class TaskLookShotTests: XCTestCase {
             app.buttons["Connect"].tap()
             let reason = app.staticTexts["connection-error"]
             XCTAssertTrue(reason.waitForExistence(timeout: 10))
-            dismissKeyboard(app)
+            focusedOnCode(code, app)
             settle(reason)
             shot(look, "login-rejected", app)
             app.terminate()
@@ -258,12 +258,10 @@ final class TaskLookShotTests: XCTestCase {
         }
     }
 
-    private func dismissKeyboard(_ app: XCUIApplication) {
-        let keyboard = app.keyboards.firstMatch
-        guard keyboard.exists else { return }
-        app.typeText("\n")
-        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
-        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "keyboard stayed up")
+    private func focusedOnCode(_ code: XCUIElement, _ app: XCUIApplication) {
+        let focused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: code)
+        let keyboard = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true"), object: app.keyboards.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for: [focused, keyboard], timeout: 10), .completed, "a rejected code did not return focus to the code field")
     }
 
     private func back(_ app: XCUIApplication) {
