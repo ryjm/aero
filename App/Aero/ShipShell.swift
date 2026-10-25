@@ -198,7 +198,7 @@ final class ShipShell {
         guard !disconnecting, let entry = fleet.ship(key) else { return }
         if fleet.active == key, case .ready = connection { return }
         disconnecting = true
-        await leave()
+        await Trace.span("Leave") { await leave() }
         fleet.board(entry.address)
         if entry.credential == .needsCode { fleet.markNeedsCode(key) }
         fleetStore.save(fleet)
@@ -262,7 +262,7 @@ final class ShipShell {
             resumeHomeScope()
             Trace.signposter.endInterval("Open", trace)
         }
-        let fetched: NativeManifest?? = try? await session.nativeManifest(for: charge)
+        let fetched: NativeManifest?? = await Trace.span("Manifest") { try? await session.nativeManifest(for: charge) }
         guard openToken == token, self.session === session, case let .ready(address, ship, _) = connection else { return }
         let manifest: NativeManifest? = fetched ?? nil
         let module = registry.resolve(charge: charge, manifest: manifest)
@@ -324,9 +324,9 @@ final class ShipShell {
     private func openWeb(page: URL, charge: Charge, session: any ShipSession, token: UUID) async {
         guard let auth = await session.urbauth() else { return }
         guard openToken == token, self.session === session, case .ready = connection else { return }
-        guard let seed = await WebSeed.make(url: page, auth: auth) else { return }
+        guard let seed = await Trace.span("Seed", { await WebSeed.make(url: page, auth: auth) }) else { return }
         guard openToken == token, self.session === session, case .ready = connection else { return }
-        await endHomeScope()
+        await Trace.span("Unwatch") { await endHomeScope() }
         guard openToken == token, self.session === session, case .ready = connection else { return }
         let ended = await endScope()
         guard openToken == token, self.session === session, case .ready = connection else {
@@ -413,9 +413,7 @@ final class ShipShell {
 
     private func authenticate(address: ShipAddress, code: AccessCode, restoring: Bool) async {
         let session = session(for: address)
-        let board = Trace.signposter.beginInterval("Board", id: Trace.signposter.makeSignpostID())
-        let listed = await signIn(session, address: address, code: code, restoring: restoring)
-        Trace.signposter.endInterval("Board", board)
+        let listed = await Trace.span("Board") { await signIn(session, address: address, code: code, restoring: restoring) }
         if listed { await startHomeScope(session) }
     }
 

@@ -51,11 +51,7 @@ final class AeroPerfTests: XCTestCase {
         connectToFakeShip(first, to: ship)
         first.terminate()
         let app = XCUIApplication()
-        let metrics: [any XCTMetric] = [
-            XCTApplicationLaunchMetric(waitUntilResponsive: true),
-            signpost("Board"),
-            XCTClockMetric(),
-        ]
+        let metrics: [any XCTMetric] = [XCTApplicationLaunchMetric(waitUntilResponsive: true), signpost("Board")]
         measure(metrics: metrics, options: Self.options(manualStop: true)) {
             app.launch()
             XCTAssertTrue(app.buttons["Bundle"].waitForExistence(timeout: 15))
@@ -70,12 +66,8 @@ final class AeroPerfTests: XCTestCase {
         let app = isolatedApp()
         defer { app.terminate() }
         connectToFakeShip(app, to: ship)
-        let metrics: [any XCTMetric] = [
-            signpost("Open"),
-            signpost("WebLoad"),
-            XCTClockMetric(),
-            XCTMemoryMetric(application: app),
-        ]
+        let spans: [any XCTMetric] = ["Open", "Manifest", "Seed", "Unwatch", "WebLoad"].map { signpost($0) }
+        let metrics = spans + [XCTMemoryMetric(application: app)]
         measure(metrics: metrics, options: Self.options(manualStop: true)) {
             app.buttons["Bundle"].tap()
             XCTAssertTrue(app.webViews.staticTexts["Fake Bundle"].waitForExistence(timeout: 15))
@@ -112,7 +104,7 @@ final class AeroPerfTests: XCTestCase {
         element("ship-add", in: app).tap()
         connectToFakeShip(app, to: nec)
         var landing = "Bundle"
-        let metrics: [any XCTMetric] = [signpost("Board"), XCTClockMetric()]
+        let metrics: [any XCTMetric] = [signpost("Leave"), signpost("Board")]
         measure(metrics: metrics, options: Self.options(manualStop: true)) {
             pill.tap()
             let other = element("ship-row-1", in: app)
@@ -144,17 +136,14 @@ final class AeroPerfTests: XCTestCase {
         connectToFakeShip(app, to: ship)
         let subscribed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in ship.seertileSubscriptionCount > 0 }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [subscribed], timeout: 10), .completed)
-        element("ship-switcher", in: app).tap()
-        XCTAssertTrue(element("ship-switcher-dismiss", in: app).waitForExistence(timeout: 5))
-        var base = 100
-        let metrics: [any XCTMetric] = [XCTCPUMetric(application: app), XCTClockMetric()]
-        measure(metrics: metrics, options: Self.options()) {
-            for count in base..<(base + 20) {
+        var base = 1000
+        measure(metrics: [XCTCPUMetric(application: app)], options: Self.options()) {
+            for count in base..<(base + 200) {
                 ship.emitReview(count)
             }
-            let last = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "\(base + 19) cards due in Seer")).firstMatch
-            XCTAssertTrue(last.waitForExistence(timeout: 15))
-            base += 100
+            let last = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "\(base + 199) cards due in Seer")).firstMatch
+            XCTAssertTrue(last.waitForExistence(timeout: 30))
+            base += 1000
         }
     }
 
