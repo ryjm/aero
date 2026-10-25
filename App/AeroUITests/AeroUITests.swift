@@ -503,6 +503,23 @@ final class AeroUITests: XCTestCase {
         }
     }
 
+    func testAWebAppShowsLoadProgressUntilThePageArrives() throws {
+        try withShip(chargesJSON: Self.wharf) { app, ship in
+            connect(app, to: ship)
+            app.buttons["Held"].tap()
+            let progress = element("web-progress", in: app)
+            XCTAssertTrue(progress.waitForExistence(timeout: 15))
+            XCTAssertFalse(app.webViews.staticTexts["Fake Talk"].exists)
+            ship.releaseHeldPage()
+            XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 15))
+            let done = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: progress)
+            XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 5), .completed)
+            XCTAssertFalse(element("web-failure", in: app).exists)
+            element("chrome-back", in: app).tap()
+            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
+        }
+    }
+
     func testEdgeSwipeLeavesAnOpenedAppButCardSwipesStayInSeer() throws {
         try withShip(chargesJSON: Self.harbor) { app, ship in
             connect(app, to: ship)
@@ -1042,6 +1059,7 @@ final class AeroUITests: XCTestCase {
 
     private static let wharf = #"{"initial":{"#
         + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
+        + #""held":{"title":"Held","color":"0x7a.4e.9c","href":{"site":"/apps/held"},"chad":{"site":null}},"#
         + #""late":{"title":"Late","color":"0xc4.6b.3d","href":{"site":"/apps/late"},"chad":{"site":null}},"#
         + #""talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}}}}"#
 
