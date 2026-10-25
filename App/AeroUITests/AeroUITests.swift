@@ -336,6 +336,7 @@ final class AeroUITests: XCTestCase {
             @MainActor func openBundle(in app: XCUIApplication) {
                 app.buttons["Bundle"].tap()
                 XCTAssertTrue(app.webViews.staticTexts["Fake Bundle"].waitForExistence(timeout: 15))
+                XCTAssertTrue(app.webViews.staticTexts["history 1"].exists, "The page opened with history behind it")
                 returnToApps(app)
             }
             connect(app, to: ship)

@@ -458,8 +458,9 @@ final class FakeSeerShip: @unchecked Sendable {
     static let charges = #"{"initial":{"seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}}}}"#
 
     static let bundlePage = "<!doctype html><html><head><meta name=viewport content='width=device-width, initial-scale=1'>"
-        + "<script src='/apps/bundle/app.js'></script></head><body><h1 id=title>Loading</h1>"
-        + "<script>document.getElementById('title').textContent = window.aeroBundle;</script></body></html>"
+        + "<script src='/apps/bundle/app.js'></script></head><body><h1 id=title>Loading</h1><p id=depth></p>"
+        + "<script>document.getElementById('title').textContent = window.aeroBundle;"
+        + "document.getElementById('depth').textContent = 'history ' + history.length;</script></body></html>"
 
     static let bundleScript = "window.aeroBundle = 'Fake Bundle';/*" + String(repeating: "aero ", count: 300_000) + "*/"
 
