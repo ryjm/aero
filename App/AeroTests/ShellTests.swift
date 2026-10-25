@@ -477,6 +477,47 @@ func unsuccessfulOpenKeepsHomeSeerFactsLive(missingAuth: Bool) async throws {
     await shell.disconnect()
 }
 
+@Test(.timeLimit(.minutes(1))) @MainActor func repeatedSeerCountsRecordTheLatestContactOncePerMinute() async throws {
+    let ship = ScriptedShip()
+    ship.shipValue = try planet()
+    ship.rows = [try charge("seer")]
+    let address = try shipAddress()
+    let fleet = MemoryFleet()
+    let clock = TestClock()
+    let start = clock.now
+    let screen = ProbeScreen(id: try ModuleID("seer"), version: try ModuleVersion("1.0.0"))
+    let shell = ShipShell(registry: try NativeRegistry([screen]), codes: MemoryCodes(), fleet: fleet, now: { clock.now }, makeSession: { _ in ship })
+    let connecting = Task { await shell.connect(urlText: address.url.absoluteString, codeText: "test-code") }
+    await ship.waitUntilEntered("seer")
+    ship.finish("seer", manifest: try manifest("seer"))
+    await connecting.value
+    try await ship.scopedAccess.subscriptionEntered.wait()
+    func due(_ id: Int, _ count: Int) async {
+        await ship.scopedAccess.emit(.fact(id: id, json: .object(["review": .int(Int64(count))]), mark: nil))
+    }
+    await due(1, 17)
+    while shell.seerDue != 17 {
+        try Task.checkCancellation()
+        await Task.yield()
+    }
+    let saved = fleet.saves.count
+    clock.now = start.addingTimeInterval(30)
+    await due(2, 17)
+    clock.now = start.addingTimeInterval(61)
+    await due(3, 17)
+    await due(4, 17)
+    await due(5, 18)
+    while shell.seerDue != 18 {
+        try Task.checkCancellation()
+        await Task.yield()
+    }
+    #expect(fleet.saves.count == saved + 2)
+    let contact = try #require(fleet.saves.dropLast().last?.activeShip)
+    #expect(contact.lastSeen == start.addingTimeInterval(61))
+    #expect(contact.glance == ShipGlance(apps: 1, seerDue: 17))
+    await shell.disconnect()
+}
+
 @Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
 func homeSeerScopeEndsForAppAndResumesOnReturn(web: Bool) async throws {
     let ship = ScriptedShip()
@@ -768,6 +809,10 @@ private final class MemoryFleet: FleetStoring, @unchecked Sendable {
         saves.append(fleet)
         saved = fleet
     }
+}
+
+private final class TestClock: @unchecked Sendable {
+    var now = Date(timeIntervalSince1970: 1_800_000_000)
 }
 
 @MainActor
