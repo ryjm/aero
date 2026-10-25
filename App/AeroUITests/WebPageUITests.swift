@@ -62,11 +62,13 @@ final class WebPageUITests: XCTestCase {
         XCTAssertTrue(failure.waitForExistence(timeout: 10))
         let island = element("chrome-island")
         XCTAssertTrue(island.waitForExistence(timeout: 5))
-        let shot = app.screenshot().image
-        let body = try XCTUnwrap(brightness(shot, at: CGPoint(x: 6, y: failure.frame.minY + 40)))
-        let bar = try XCTUnwrap(brightness(shot, at: CGPoint(x: 6, y: island.frame.midY)))
-        let status = try XCTUnwrap(brightness(shot, at: CGPoint(x: 6, y: island.frame.minY - 10)))
-        XCTAssertLessThan(body, 0.2, "The failure screen is not dark")
+        let points = [
+            CGPoint(x: 6, y: failure.frame.minY + 40),
+            CGPoint(x: 6, y: island.frame.midY),
+            CGPoint(x: 6, y: island.frame.minY - 10),
+        ]
+        let samples = try XCTUnwrap(settledSamples(at: points, within: 20) { $0[0] < 0.2 }, "The failure screen is not dark")
+        let (body, bar, status) = (samples[0], samples[1], samples[2])
         XCTAssertEqual(bar, body, accuracy: 0.08, "The band behind the island does not match the failure screen")
         XCTAssertEqual(status, body, accuracy: 0.08, "The status bar band does not match the failure screen")
     }
@@ -164,6 +166,18 @@ final class WebPageUITests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 5), "confirm() showed nothing")
         alert.buttons["OK"].tap()
         XCTAssertTrue(app.webViews.staticTexts["Cleared"].waitForExistence(timeout: 5))
+    }
+
+    private func settledSamples(at points: [CGPoint], within timeout: TimeInterval, until accepted: ([CGFloat]) -> Bool) -> [CGFloat]? {
+        let deadline = Date().addingTimeInterval(timeout)
+        var last: [CGFloat]?
+        repeat {
+            let image = app.screenshot().image
+            let values = points.compactMap { brightness(image, at: $0) }
+            if values.count == points.count, values == last, accepted(values) { return values }
+            last = values
+        } while Date() < deadline
+        return nil
     }
 
     private func brightness(_ image: UIImage, at point: CGPoint) -> CGFloat? {
