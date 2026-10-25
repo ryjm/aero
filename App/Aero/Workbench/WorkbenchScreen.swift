@@ -70,7 +70,7 @@ struct WorkbenchScreen: View {
     }
 
     @ViewBuilder private var header: some View {
-        if look.paneTabs {
+        if look.paneTabs, !typeSize.isAccessibilitySize {
             WorkbenchHeader(session: session, model: session.current, look: look)
         } else {
             WorkbenchHeader(session: session, model: session.current, look: look)
@@ -115,7 +115,7 @@ struct WorkbenchHeader: View {
 
     var body: some View {
         Group {
-            if look.paneTabs {
+            if look.paneTabs, !typeSize.isAccessibilitySize {
                 tabbed
             } else if typeSize.isAccessibilitySize {
                 layout(stacked: true)
@@ -155,25 +155,19 @@ struct WorkbenchHeader: View {
         }
     }
 
-    @ViewBuilder private var paneTabs: some View {
-        Group {
-            if typeSize.isAccessibilitySize {
-                tabStrip(AnyLayout(VStackLayout(spacing: 0)), shape: AnyShape(RoundedRectangle(cornerRadius: 22, style: .continuous)), group: "column")
-            } else {
-                ScrollView(.horizontal) {
-                    tabStrip(AnyLayout(HStackLayout(spacing: 0)), shape: AnyShape(Capsule()), group: "row")
-                        .frame(minWidth: stripWidth)
-                }
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .scrollIndicators(.hidden)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stripWidth = $0 }
-            }
+    private var paneTabs: some View {
+        ScrollView(.horizontal) {
+            tabStrip
+                .frame(minWidth: stripWidth)
         }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .scrollIndicators(.hidden)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stripWidth = $0 }
         .animation(reduceMotion ? nil : ChromeMotion.morph, value: model.ring.pane)
     }
 
-    private func tabStrip(_ layout: AnyLayout, shape: AnyShape, group: String) -> some View {
-        layout {
+    private var tabStrip: some View {
+        HStack(spacing: 0) {
             ForEach(WorkbenchPane.allCases, id: \.self) { pane in
                 let selected = pane == model.ring.pane
                 Text(model.app.title(for: pane))
@@ -186,7 +180,7 @@ struct WorkbenchHeader: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .background {
                         if selected {
-                            shape.fill(Color.tide).matchedGeometryEffect(id: group, in: tab)
+                            Capsule().fill(Color.tide).matchedGeometryEffect(id: "tab", in: tab)
                         }
                     }
                     .contentShape(Rectangle())
@@ -195,7 +189,7 @@ struct WorkbenchHeader: View {
             }
         }
         .padding(3)
-        .background(shape.fill(Color.primary.opacity(0.07)))
+        .background(Capsule().fill(Color.primary.opacity(0.07)))
     }
 
     private func layout(stacked: Bool) -> some View {
@@ -207,7 +201,7 @@ struct WorkbenchHeader: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
-        .background { backing(shape) }
+        .background { if !look.sheet { backing(shape) } }
     }
 
     private var dots: some View {
