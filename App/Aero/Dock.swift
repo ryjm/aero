@@ -123,10 +123,10 @@ struct DockAppList: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if isExpanded {
                         panel(at: context.date)
-                            .transition(.opacity.animation(LogbookMotion.fade))
+                            .transition(.opacity)
                     } else {
                         dock(at: context.date)
-                            .transition(.opacity.animation(LogbookMotion.fade))
+                            .transition(.opacity)
                     }
                 }
                 .opacity(stage.failure == nil ? 1 : 0)
@@ -142,10 +142,10 @@ struct DockAppList: View {
         }
         .coordinateSpace(name: "dock-reorder")
         .background {
-            RoundedRectangle(cornerRadius: isExpanded ? 28 : 34, style: .continuous)
-                .fill(Color.shore)
-                .shadow(color: .black.opacity(0.28), radius: 18, y: 6)
-                .accessibilityHidden(true)
+            HomeSurface(shape: RoundedRectangle(
+                cornerRadius: isExpanded ? HomeStyle.panelRadius : HomeStyle.dockRadius,
+                style: .continuous
+            ))
         }
         .frame(maxWidth: .infinity)
         .disabled(!stage.isLive || !facesUp)
@@ -273,9 +273,9 @@ struct DockAppList: View {
     private func panel(at date: Date) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(stage.isBoarding ? "Boarding…" : "Apps")
-                        .font(.system(.title2, design: .serif))
+                        .font(AeroTypography.sectionTitle)
                     Text("\(stage.isLive ? stage.charges.count : slots)")
                         .font(.subheadline.monospacedDigit())
                         .contentTransition(reduceMotion ? .opacity : .numericText())

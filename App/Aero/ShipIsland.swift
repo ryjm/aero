@@ -102,18 +102,21 @@ struct ShipPill: View {
     var room: CGFloat = .infinity
     let open: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorSchemeContrast) private var contrast
     @ScaledMetric(relativeTo: .caption) private var chevron: CGFloat = 12
 
     var body: some View {
         Button(action: open) {
             HStack(spacing: 8) {
                 ShipNameRoll(text: entry.displayName, room: room - 28 - 8 - chevron)
-                    .font(.subheadline.weight(.semibold))
+                    .font(AeroTypography.control)
                 Image(systemName: "chevron.down")
                     .font(.caption.weight(.bold))
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 14)
+            .padding(.vertical, typeSize.isAccessibilitySize ? 12 : 0)
             .frame(minHeight: 44)
             .background {
                 if !expanded {
@@ -134,10 +137,23 @@ struct ShipPill: View {
     }
 
     private var surface: some View {
-        Capsule().fill(Color(white: 0.97))
-            .overlay(Capsule().stroke(Color.black.opacity(0.12), lineWidth: 1))
-            .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
-            .accessibilityHidden(true)
+        let shore = DocketColor.shoreLight
+        let fill = Color(red: shore.red, green: shore.green, blue: shore.blue)
+        return Group {
+            if typeSize.isAccessibilitySize {
+                RoundedRectangle(cornerRadius: HomeStyle.panelRadius, style: .continuous)
+                    .fill(fill)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: HomeStyle.panelRadius, style: .continuous)
+                            .strokeBorder(Color.black.opacity(contrast == .increased ? 1 : 0.12), lineWidth: 1)
+                    }
+            } else {
+                Capsule().fill(fill)
+                    .overlay(Capsule().strokeBorder(Color.black.opacity(contrast == .increased ? 1 : 0.12), lineWidth: 1))
+            }
+        }
+        .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
+        .accessibilityHidden(true)
     }
 }
 
@@ -147,6 +163,7 @@ struct ShipLogbook: View {
     let concealed: Bool
     let retry: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 24
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -160,6 +177,7 @@ struct ShipLogbook: View {
                 Image(systemName: "antenna.radiowaves.left.and.right").accessibilityHidden(true)
             }
             .clipped()
+            .font(.subheadline)
             .animation(reduceMotion ? LogbookMotion.fade : LogbookMotion.roll.delay(0.10), value: sentence)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(sentence)
@@ -175,8 +193,9 @@ struct ShipLogbook: View {
                     .accessibilityHidden(concealed)
             }
         }
-        .font(.system(.title3, design: .serif))
+        .font(AeroTypography.sectionTitle)
         .foregroundStyle(.white)
+        .multilineTextAlignment(.leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             RoundedRectangle(cornerRadius: OceanScrim.spread, style: .continuous)
@@ -196,7 +215,10 @@ struct ShipLogbook: View {
                 LogbookRoll(text: text)
             }
         } icon: {
-            Image(systemName: symbol).accessibilityHidden(true)
+            Image(systemName: symbol)
+                .font(.body.weight(.medium))
+                .frame(width: iconWidth)
+                .accessibilityHidden(true)
         }
         .clipped()
         .animation(reduceMotion ? LogbookMotion.fade : LogbookMotion.roll.delay(0.05 * Double(index)), value: stage)
@@ -232,7 +254,7 @@ struct ShipPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("Ships").font(.system(.title3, design: .serif)).accessibilityAddTraits(.isHeader)
+                Text("Ships").font(AeroTypography.sectionTitle).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button(action: close) {
                     Image(systemName: "xmark").frame(width: 44, height: 44)
@@ -273,10 +295,7 @@ struct ShipPanel: View {
     }
 
     private var surface: some View {
-        RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Color.shore)
-            .overlay(RoundedRectangle(cornerRadius: 30).stroke(Color.primary.opacity(0.12), lineWidth: 1))
-            .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
-            .accessibilityHidden(true)
+        HomeSurface(shape: RoundedRectangle(cornerRadius: HomeStyle.panelRadius, style: .continuous))
     }
 
     @ViewBuilder

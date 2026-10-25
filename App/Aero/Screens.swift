@@ -262,18 +262,6 @@ private extension View {
     }
 }
 
-extension Color {
-    static let shore = Color(UIColor { traits in
-        let shore = traits.userInterfaceStyle == .dark ? DocketColor.shoreDark : DocketColor.shoreLight
-        return UIColor(red: shore.red, green: shore.green, blue: shore.blue, alpha: 1)
-    })
-
-    static let tide = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.62, green: 0.89, blue: 0.84, alpha: 1)
-            : UIColor(red: 0.05, green: 0.31, blue: 0.36, alpha: 1)
-    })
-}
 
 struct HomeStage: Equatable {
     enum Phase: Equatable {
