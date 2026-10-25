@@ -10,17 +10,19 @@ struct WorkbenchEditorView: View {
         GeometryReader { geometry in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .top) { documentTitle; Spacer(minLength: 8); controls }
-                        VStack(alignment: .leading, spacing: 8) { documentTitle; controls }
-                    }
-                    if let location = model.problem?.location {
-                        Label(location, systemImage: "exclamationmark.triangle")
-                            .font(.callout)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if !typing {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .top) { documentTitle; Spacer(minLength: 8); controls }
+                            VStack(alignment: .leading, spacing: 8) { documentTitle; controls }
+                        }
+                        if let location = model.problem?.location {
+                            Label(location, systemImage: "exclamationmark.triangle")
+                                .font(.callout)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     WorkbenchSourceEditor(model: model, active: active)
-                        .frame(minHeight: max(160, geometry.size.height - 180))
+                        .frame(minHeight: typing ? max(0, geometry.size.height - 40) : max(160, geometry.size.height - 180))
                     if model.document?.editable == false, WorkbenchLimits.sourcePreview(model.draft).truncated {
                         Text("Showing first 2000 lines").font(.footnote).foregroundStyle(Color.primary.opacity(0.72))
                     }
