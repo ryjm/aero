@@ -23,10 +23,15 @@ final class AeroPerfTests: XCTestCase {
     private static let necCharges = #"{"initial":{"pals":{"title":"Pals","color":"0x35.5f.8a","href":{"site":"/apps/pals"},"chad":{"site":null}},"terminal":{"title":"Terminal","color":"0x1a.1a.1a","href":{"site":"/apps/terminal"},"chad":{"site":null}}}}"#
 
     override func setUp() async throws {
-        guard ProcessInfo.processInfo.environment["AERO_PERF"] == "1" else {
-            throw XCTSkip("Perf suite runs only with AERO_PERF=1 (TEST_RUNNER_AERO_PERF=1 for xcodebuild)")
+        guard Self.enabled else {
+            throw XCTSkip("Perf suite runs only with AERO_PERF=1 in the runner environment or an App/AeroUITests/.aero-perf file")
         }
         continueAfterFailure = false
+    }
+
+    private static var enabled: Bool {
+        let marker = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(".aero-perf")
+        return ProcessInfo.processInfo.environment["AERO_PERF"] == "1" || FileManager.default.fileExists(atPath: marker.path)
     }
 
     func testColdLaunchToConnectForm() throws {
