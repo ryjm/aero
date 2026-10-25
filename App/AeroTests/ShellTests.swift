@@ -417,6 +417,39 @@ func unsuccessfulOpenKeepsHomeSeerFactsLive(missingAuth: Bool) async throws {
     await shell.disconnect()
 }
 
+@Test(.timeLimit(.minutes(1))) @MainActor func repeatedSeerCountsLeaveTheSavedFleetAlone() async throws {
+    let ship = ScriptedShip()
+    ship.shipValue = try planet()
+    ship.rows = [try charge("seer")]
+    let address = try shipAddress()
+    let fleet = MemoryFleet()
+    let screen = ProbeScreen(id: try ModuleID("seer"), version: try ModuleVersion("1.0.0"))
+    let shell = ShipShell(registry: try NativeRegistry([screen]), codes: MemoryCodes(), fleet: fleet, makeSession: { _ in ship })
+    let connecting = Task { await shell.connect(urlText: address.url.absoluteString, codeText: "test-code") }
+    await ship.waitUntilEntered("seer")
+    ship.finish("seer", manifest: try manifest("seer"))
+    await connecting.value
+    try await ship.scopedAccess.subscriptionEntered.wait()
+    func due(_ id: Int, _ count: Int) async {
+        await ship.scopedAccess.emit(.fact(id: id, json: .object(["review": .int(Int64(count))]), mark: nil))
+    }
+    await due(1, 17)
+    while shell.seerDue != 17 {
+        try Task.checkCancellation()
+        await Task.yield()
+    }
+    let saved = fleet.saves.count
+    for id in 2...6 { await due(id, 17) }
+    await due(7, 18)
+    while shell.seerDue != 18 {
+        try Task.checkCancellation()
+        await Task.yield()
+    }
+    #expect(fleet.saves.count == saved + 1)
+    #expect(fleet.saves.last?.activeShip?.glance == ShipGlance(apps: 1, seerDue: 18))
+    await shell.disconnect()
+}
+
 @Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
 func homeSeerScopeEndsForAppAndResumesOnReturn(web: Bool) async throws {
     let ship = ScriptedShip()
