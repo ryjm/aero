@@ -62,7 +62,7 @@ final class FlowShotTests: XCTestCase {
             ship.setPage("/apps/weather", .held)
             open("Weather", app)
             settle(element("chrome-island", app))
-            _ = element("web-progress", app).waitForExistence(timeout: 3)
+            XCTAssertTrue(element("web-progress", app).waitForExistence(timeout: 10))
             shot("web-held", app, tree: true)
             ship.setPage("/apps/weather", nil)
             XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 10))
@@ -70,21 +70,31 @@ final class FlowShotTests: XCTestCase {
             XCTAssertTrue(app.webViews.staticTexts["Fake Forecast"].waitForExistence(timeout: 10))
             shot("web-deeper", app, tree: true)
             element("chrome-back", app).tap()
-            _ = app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 3)
+            XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 10))
+            settle(element("chrome-back", app))
             shot("web-deeper-back", app)
-            if element("chrome-back", app).exists, !element("ship-switcher", app).exists { back(app) }
+            ship.setPage("/apps/weather/forecast", .dropped)
+            app.webViews.links["Forecast"].tap()
+            XCTAssertTrue(element("web-failure", app).waitForExistence(timeout: 15))
+            settle(element("web-retry", app))
+            shot("web-link-dropped", app, tree: true)
+            ship.setPage("/apps/weather/forecast", nil)
+            element("chrome-back", app).tap()
+            let uncovered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element("web-failure", app))
+            XCTAssertEqual(XCTWaiter.wait(for: [uncovered], timeout: 10), .completed, "back left the failed link over the page")
+            back(app)
 
             ship.setPage("/apps/weather", .dropped)
             open("Weather", app)
             settle(element("chrome-island", app))
-            _ = element("web-failure", app).waitForExistence(timeout: 8)
+            XCTAssertTrue(element("web-failure", app).waitForExistence(timeout: 15))
             shot("web-dropped", app, tree: true)
             ship.setPage("/apps/weather", nil)
             back(app)
 
             open("Groups", app)
             settle(element("chrome-island", app))
-            _ = element("web-failure", app).waitForExistence(timeout: 5)
+            XCTAssertTrue(element("web-failure", app).waitForExistence(timeout: 10))
             shot("web-missing", app, tree: true)
             back(app)
 
@@ -171,11 +181,6 @@ final class FlowShotTests: XCTestCase {
         add(text)
     }
 
-    private func linger(_ seconds: TimeInterval) {
-        let never = XCTNSPredicateExpectation(predicate: NSPredicate(value: false), object: nil)
-        _ = XCTWaiter.wait(for: [never], timeout: seconds)
-    }
-
     private func open(_ title: String, _ app: XCUIApplication) {
         let button = app.buttons[title]
         let toggle = app.buttons["All apps"]
@@ -235,15 +240,9 @@ final class FlowShotTests: XCTestCase {
     }
 
     private func settle(_ target: XCUIElement, hittable: Bool = true) {
-        XCTAssertTrue(target.waitForExistence(timeout: 10))
-        var last = target.frame
-        for _ in 0..<20 {
-            linger(0.25)
-            let next = target.frame
-            if next == last, !hittable || target.isHittable { return }
-            last = next
-        }
-        XCTFail("\(target) never settled")
+        let ready = NSPredicate(format: hittable ? "exists == true AND hittable == true" : "exists == true")
+        let settled = XCTNSPredicateExpectation(predicate: ready, object: target)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 10), .completed, "\(target) never settled")
     }
 
     private func settled(_ pane: String, _ app: XCUIApplication) {
