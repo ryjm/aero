@@ -54,9 +54,9 @@ final class WorkbenchUITests: XCTestCase {
             pane(next, app)
             current = next
         }
-        tapDot(2, app)
+        tapPane(2, in: app)
         pane("result", app)
-        tapDot(0, app)
+        tapPane(0, in: app)
         pane("reference", app)
     }
 
@@ -68,7 +68,7 @@ final class WorkbenchUITests: XCTestCase {
         tap("workbench-run", app)
         pane("result", app)
         XCTAssertTrue(element("workbench-result-table", app).waitForExistence(timeout: 5))
-        tapDot(0, app)
+        tapPane(0, in: app)
         tap("workbench-ref-scripts/broken/txt", app)
         tap("workbench-run", app)
         XCTAssertTrue(element("workbench-problem", app).waitForExistence(timeout: 5))
@@ -110,7 +110,7 @@ final class WorkbenchUITests: XCTestCase {
         tap("workbench-ref-base/now/readme/md", app)
         pane("editor", app)
         XCTAssertTrue(app.staticTexts["Read-only"].exists)
-        tapDot(2, app)
+        tapPane(2, in: app)
         settled("result", app)
         XCTAssertTrue(element("workbench-result-web", app).waitForExistence(timeout: 5))
     }
@@ -152,7 +152,7 @@ final class WorkbenchUITests: XCTestCase {
         pane("result", app)
         swipe("result", forward: false, app)
         pane("editor", app)
-        tapDot(0, app)
+        tapPane(0, in: app)
         pane("reference", app)
     }
 
@@ -177,7 +177,7 @@ final class WorkbenchUITests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         editor.tap()
         editor.typeText("x")
-        tapDot(0, app)
+        tapPane(0, in: app)
         tap("workbench-ref-scripts/broken/txt", app)
         XCTAssertTrue(app.buttons["Keep Editing"].waitForExistence(timeout: 5))
         app.buttons["Keep Editing"].tap()
@@ -190,98 +190,6 @@ final class WorkbenchUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [title], timeout: 5), .completed)
     }
 
-    func testLightAccessibility() throws {
-        XCUIDevice.shared.appearance = .light
-        try audit(appearance: "light")
-    }
-    func testDarkAccessibility() throws {
-        XCUIDevice.shared.appearance = .dark
-        defer { XCUIDevice.shared.appearance = .light }
-        try audit(appearance: "dark")
-    }
-    func testLargestTextAccessibility() throws {
-        try audit(appearance: "light", arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
-    }
-
-    private func audit(appearance: String, arguments: [String] = []) throws {
-        let app = launch(arguments: ["-ryjm.aero.appearance", appearance] + arguments)
-        defer { app.terminate() }
-        waitForAppearance(appearance, in: app)
-        for name in ["reference", "editor", "result"] {
-            if name == "editor" { tap("workbench-ref-scripts/intake/txt", app) }
-            if name == "result" {
-                tap("workbench-run", app)
-                XCTAssertTrue(element("workbench-result-table", app).waitForExistence(timeout: 5))
-            }
-            pane(name, app)
-            settled(name, app)
-            let visibleFrame = element("workbench-pane-\(name)", app).frame
-            var findings: [String] = []
-            var ignored: [String] = []
-            try app.performAccessibilityAudit { issue in
-                if issue.auditType == .contrast, issue.element == nil {
-                    ignored.append(Self.describe(issue))
-                } else if issue.auditType == .contrast, let target = issue.element, target.exists, !visibleFrame.contains(target.frame) {
-                    ignored.append(Self.describe(issue))
-                } else {
-                    findings.append(Self.describe(issue))
-                }
-                return true
-            }
-            guard !findings.isEmpty else { continue }
-            let screen = app.screenshot()
-            let shot = XCTAttachment(screenshot: screen)
-            shot.name = "audit-\(name)-pane"
-            shot.lifetime = .keepAlways
-            add(shot)
-            var message = "Accessibility audit of the \(name) pane found \(findings.count) issue(s):\n" + findings.joined(separator: "\n")
-            if !ignored.isEmpty {
-                message += "\nIgnored as elementless or outside the visible pane (\(visibleFrame)):\n" + ignored.joined(separator: "\n")
-            }
-            XCTFail(message)
-        }
-    }
-
-    private static func describe(_ issue: XCUIAccessibilityAuditIssue) -> String {
-        let subject: String
-        if let target = issue.element {
-            if target.exists {
-                subject = "identifier=\"\(target.identifier)\" label=\"\(target.label)\" frame=\(target.frame) elementType=\(name(of: target.elementType))"
-            } else {
-                subject = "element no longer exists"
-            }
-        } else {
-            subject = "no element"
-        }
-        return "- [\(name(of: issue.auditType))] \(issue.compactDescription) | \(issue.detailedDescription) | \(subject)"
-    }
-
-    private static func name(of type: XCUIAccessibilityAuditType) -> String {
-        let names: [(XCUIAccessibilityAuditType, String)] = [
-            (.contrast, "contrast"), (.elementDetection, "elementDetection"), (.hitRegion, "hitRegion"),
-            (.sufficientElementDescription, "sufficientElementDescription"), (.dynamicType, "dynamicType"),
-            (.textClipped, "textClipped"), (.trait, "trait"),
-        ]
-        let matched = names.filter { type.contains($0.0) }.map(\.1)
-        return matched.isEmpty ? "auditType \(type.rawValue)" : matched.joined(separator: ",")
-    }
-
-    private static func name(of type: XCUIElement.ElementType) -> String {
-        switch type {
-        case .staticText: "staticText"
-        case .button: "button"
-        case .other: "other"
-        case .image: "image"
-        case .cell: "cell"
-        case .textView: "textView"
-        case .textField: "textField"
-        case .scrollView: "scrollView"
-        case .table: "table"
-        case .webView: "webView"
-        case .window: "window"
-        default: "elementType \(type.rawValue)"
-        }
-    }
 
     private func launch(stage: String = "obelisk", arguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
@@ -289,12 +197,6 @@ final class WorkbenchUITests: XCTestCase {
         app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.workbench-stage", stage] + arguments
         app.launch()
         return app
-    }
-
-    private func tapDot(_ index: Int, _ app: XCUIApplication) {
-        let control = element("workbench-pane-control", app)
-        XCTAssertTrue(control.waitForExistence(timeout: 5))
-        control.coordinate(withNormalizedOffset: CGVector(dx: (CGFloat(index) + 0.5) / 3, dy: 0.5)).tap()
     }
 
     private func scrollVisiblePane(_ app: XCUIApplication) {

@@ -7,6 +7,8 @@ final class TaskLookShotTests: XCTestCase {
     private static let passes: [(String, XCUIDevice.Appearance)] = appearances.flatMap { appearance in
         looks.map { look in (look, appearance) }
     }
+    private static let largest = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+    private var size = ""
 
     private static let harbor = #"{"initial":{"#
         + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
@@ -117,10 +119,14 @@ final class TaskLookShotTests: XCTestCase {
     }
 
     func testWorkbenchShots() throws {
-        for (look, appearance) in Self.passes {
+        let workbenchPasses = Self.passes.map { ($0.0, $0.1, false) } + Self.looks.map { ($0, XCUIDevice.Appearance.light, true) }
+        for (look, appearance, large) in workbenchPasses {
             XCUIDevice.shared.appearance = appearance
+            size = large ? "-axxxl" : ""
+            let strip = PaneStrip(look: look, accessibilitySize: large)
             let app = XCUIApplication()
             app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.workbench-stage", "obelisk", "-ryjm.aero.look-task", look]
+                + (large ? Self.largest : [])
             app.launch()
             settledPane("reference", app)
             shot(look, "wb-reference", app)
@@ -129,10 +135,12 @@ final class TaskLookShotTests: XCTestCase {
             shot(look, "wb-editor", app)
             tap("workbench-editor", app)
             element("workbench-editor", app).typeText("x")
-            XCTAssertTrue(element("workbench-revert", app).waitForExistence(timeout: 5))
-            settle(element("workbench-run", app))
+            let revert = element("workbench-revert", app)
+            XCTAssertTrue(revert.waitForExistence(timeout: 5))
+            for _ in 0..<6 where !revert.isHittable { element("workbench-pane-editor", app).swipeDown() }
+            settle(revert)
             shot(look, "wb-editor-edited", app)
-            tapDot(0, look, app)
+            tapPane(0, strip: strip, in: app)
             settledPane("reference", app)
             tap("workbench-ref-scripts/broken/txt", app)
             let discard = app.buttons["Discard"]
@@ -145,7 +153,7 @@ final class TaskLookShotTests: XCTestCase {
             XCTAssertTrue(element("workbench-problem", app).waitForExistence(timeout: 5))
             settledPane("result", app)
             shot(look, "wb-problem", app)
-            tapDot(0, look, app)
+            tapPane(0, strip: strip, in: app)
             settledPane("reference", app)
             tap("workbench-ref-scripts/intake/txt", app)
             settledPane("editor", app)
@@ -168,7 +176,7 @@ final class TaskLookShotTests: XCTestCase {
             tap("workbench-ref-base/now/readme/md", app)
             settledPane("editor", app)
             shot(look, "wb-heathcliff-source", app)
-            tapDot(2, look, app)
+            tapPane(2, strip: strip, in: app)
             XCTAssertTrue(element("workbench-result-web", app).waitForExistence(timeout: 5))
             settledPane("result", app)
             shot(look, "wb-heathcliff-preview", app)
@@ -190,7 +198,7 @@ final class TaskLookShotTests: XCTestCase {
 
     private func shot(_ look: String, _ surface: String, _ app: XCUIApplication) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = "\(look)-\(XCUIDevice.shared.appearance == .dark ? "dark" : "light")-\(surface)"
+        attachment.name = "\(look)-\(XCUIDevice.shared.appearance == .dark ? "dark" : "light")\(size)-\(surface)"
         attachment.lifetime = .keepAlways
         add(attachment)
     }
@@ -223,19 +231,16 @@ final class TaskLookShotTests: XCTestCase {
     private func tap(_ id: String, _ app: XCUIApplication) {
         let target = element(id, app)
         XCTAssertTrue(target.waitForExistence(timeout: 10), id)
+        for _ in 0..<6 where !target.isHittable { scrollVisiblePane(app) }
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: target)
         XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed, id)
         target.tap()
     }
 
-    private func tapDot(_ index: Int, _ look: String, _ app: XCUIApplication) {
-        let control = element("workbench-pane-control", app)
-        XCTAssertTrue(control.waitForExistence(timeout: 5))
-        if look == "quiet" {
-            control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
-                .withOffset(CGVector(dx: CGFloat(index - 1) * 44, dy: -22)).tap()
-        } else {
-            control.coordinate(withNormalizedOffset: CGVector(dx: (CGFloat(index) + 0.5) / 3, dy: 0.5)).tap()
+    private func scrollVisiblePane(_ app: XCUIApplication) {
+        for name in ["reference", "editor", "result"] {
+            let pane = element("workbench-pane-\(name)", app)
+            if pane.exists { pane.swipeUp(); return }
         }
     }
 

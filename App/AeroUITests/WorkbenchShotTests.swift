@@ -36,7 +36,7 @@ final class WorkbenchShotTests: XCTestCase {
             tap("workbench-ref-base/now/readme/md", app)
             wait("workbench-pane-editor", app)
             shot("editor", directory)
-            tapDot(2, app)
+            tapPane(2, in: app)
             wait("workbench-result-web", app)
             shot("heathcliff-preview", directory)
         default:
@@ -47,7 +47,7 @@ final class WorkbenchShotTests: XCTestCase {
             tap("workbench-run", app)
             wait("workbench-result-table", app)
             shot("result-table", directory)
-            tapDot(0, app)
+            tapPane(0, in: app)
             tap("workbench-ref-scripts/broken/txt", app)
             tap("workbench-run", app)
             wait("workbench-problem", app)
@@ -63,7 +63,7 @@ final class WorkbenchShotTests: XCTestCase {
                 tap("workbench-app-heathcliff", app)
                 tap("workbench-ref-base", app)
                 tap("workbench-ref-base/now/readme/md", app)
-                tapDot(2, app)
+                tapPane(2, in: app)
                 wait("workbench-result-web", app)
                 shot("heathcliff-preview", directory)
             }
@@ -78,12 +78,6 @@ final class WorkbenchShotTests: XCTestCase {
         for _ in 0..<6 where !revert.isHittable { element("workbench-pane-editor", app).swipeDown() }
         shot("editor-edited", directory)
         tap("workbench-revert", app)
-    }
-
-    private func tapDot(_ index: Int, _ app: XCUIApplication) {
-        let control = element("workbench-pane-control", app)
-        XCTAssertTrue(control.waitForExistence(timeout: 5))
-        control.coordinate(withNormalizedOffset: CGVector(dx: (CGFloat(index) + 0.5) / 3, dy: 0.5)).tap()
     }
 
     private func scrollVisiblePane(_ app: XCUIApplication) {
