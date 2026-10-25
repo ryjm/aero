@@ -128,6 +128,20 @@ final class AeroPerfTests: XCTestCase {
         }
     }
 
+    func testIdleWebApp() throws {
+        let ship = try FakeSeerShip(chargesJSON: Self.fleetCharges)
+        defer { ship.stop() }
+        let app = isolatedApp()
+        defer { app.terminate() }
+        connectToFakeShip(app, to: ship)
+        app.buttons["Bundle"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Fake Bundle"].waitForExistence(timeout: 15))
+        let metrics: [any XCTMetric] = [XCTCPUMetric(application: app), XCTMemoryMetric(application: app)]
+        measure(metrics: metrics, options: Self.options()) {
+            _ = XCTWaiter.wait(for: [XCTestExpectation(description: "idle window")], timeout: 5)
+        }
+    }
+
     func testSeertileBurst() throws {
         let ship = try FakeSeerShip(chargesJSON: Self.fleetCharges)
         defer { ship.stop() }
