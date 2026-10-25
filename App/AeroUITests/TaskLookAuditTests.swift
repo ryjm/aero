@@ -90,9 +90,11 @@ final class TaskLookAuditTests: XCTestCase {
     }
 
     private func launch(_ look: String, large: Bool, extra: [String] = []) -> XCUIApplication {
+        let scheme = XCUIDevice.shared.appearance == .dark ? "dark" : "light"
         let app = XCUIApplication()
-        app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.look-task", look] + extra + (large ? Self.largest : [])
+        app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.look-task", look, "-ryjm.aero.appearance", scheme] + extra + (large ? Self.largest : [])
         app.launch()
+        waitForAppearance(scheme, in: app)
         return app
     }
 
