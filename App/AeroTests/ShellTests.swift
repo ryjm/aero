@@ -289,6 +289,33 @@ private func protectionStatus(account: String, accessible: CFString) -> OSStatus
     #expect(h.codes.read(account: h.first.url.absoluteString) == nil)
 }
 
+@Test(.timeLimit(.minutes(1)), arguments: ["forget", "disconnect"]) @MainActor
+func removedShipStaysSavedAndUnboardableUntilItsWebDataIsWiped(path: String) async throws {
+    let wipes = HeldWipes()
+    let h = try fleetShell(web: wipes)
+    await h.connectBoth()
+    let removed = path == "forget" ? h.first : h.second
+    let kept = path == "forget" ? h.second : h.first
+    let removing = Task {
+        if path == "forget" { await h.shell.forget(ShipKey(removed)) } else { await h.shell.disconnect() }
+    }
+    try await wipes.entered.wait()
+    let relaunched = h.store.load()
+    #expect(relaunched.ship(ShipKey(removed)) != nil)
+    #expect(h.codes.read(account: removed.url.absoluteString) != nil)
+    let events = h.events.recorded
+    await h.shell.board(ShipKey(removed))
+    await h.shell.connect(urlText: removed.url.absoluteString, codeText: "again-code")
+    #expect(h.events.recorded == events)
+    await wipes.release.open()
+    await removing.value
+    #expect(wipes.wiped == [ShipKey(removed)])
+    #expect(h.store.load().ship(ShipKey(removed)) == nil)
+    #expect(h.codes.read(account: removed.url.absoluteString) == nil)
+    #expect(h.store.load().ship(ShipKey(kept)) != nil)
+    #expect(h.shell.fleet.active == ShipKey(kept))
+}
+
 @Test @MainActor func loadedChargesRecordGlanceForActiveShipOnly() async throws {
     let h = try fleetShell()
     await h.shell.connect(urlText: h.first.url.absoluteString, codeText: "first-code")
@@ -606,7 +633,7 @@ private struct FleetHarness {
 }
 
 @MainActor
-private func fleetShell() throws -> FleetHarness {
+private func fleetShell(web: any WebStoring = WebSpace()) throws -> FleetHarness {
     let first = try #require(ShipAddress("https://first.example"))
     let second = try #require(ShipAddress("https://second.example"))
     let firstShip = ScriptedShip()
@@ -624,7 +651,7 @@ private func fleetShell() throws -> FleetHarness {
     let store = MemoryFleet()
     let sessions = [first.url: firstShip, second.url: secondShip]
     let screen = ProbeScreen(id: try ModuleID("fast"), version: try ModuleVersion("1.0.0"))
-    let shell = ShipShell(registry: try NativeRegistry([screen]), codes: codes, fleet: store, makeSession: { sessions[$0]! })
+    let shell = ShipShell(registry: try NativeRegistry([screen]), codes: codes, fleet: store, web: web, makeSession: { sessions[$0]! })
     return FleetHarness(shell: shell, first: first, second: second, firstShip: firstShip, secondShip: secondShip, codes: codes, store: store, events: events)
 }
 
@@ -740,6 +767,23 @@ private final class MemoryFleet: FleetStoring, @unchecked Sendable {
     func save(_ fleet: Fleet) {
         saves.append(fleet)
         saved = fleet
+    }
+}
+
+@MainActor
+private final class HeldWipes: WebStoring {
+    let space = WebSpace(name: UUID().uuidString)
+    let entered = ContextGate()
+    let release = ContextGate()
+    private(set) var wiped: [ShipKey] = []
+
+    func harbor(for ship: ShipKey) -> WebHarbor { space.harbor(for: ship) }
+
+    func wipe(_ ship: ShipKey) async {
+        await entered.open()
+        try? await release.wait()
+        await space.wipe(ship)
+        wiped.append(ship)
     }
 }
 
