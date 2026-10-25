@@ -496,7 +496,9 @@ final class AeroUITests: XCTestCase {
         for (appearance, arguments) in [(XCUIDevice.Appearance.light, []), (.dark, []), (.light, largest)] {
             XCUIDevice.shared.appearance = appearance
             defer { XCUIDevice.shared.appearance = .light }
-            try withShip(chargesJSON: Self.harbor, arguments: arguments) { app, ship in
+            let scheme = appearance == .dark ? "dark" : "light"
+            try withShip(chargesJSON: Self.harbor, arguments: ["-ryjm.aero.appearance", scheme] + arguments) { app, ship in
+                waitForAppearance(scheme, in: app)
                 XCTAssertTrue(element("ship-url", in: app).waitForExistence(timeout: 10))
                 try waitForSettledFrame(of: app.buttons["Connect"])
                 try auditOverMovingWater(app)
@@ -1246,6 +1248,13 @@ final class AeroUITests: XCTestCase {
     private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any)[identifier].firstMatch
     }
+}
+
+@MainActor
+func waitForAppearance(_ appearance: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+    let probe = app.descendants(matching: .any).matching(identifier: "aero-appearance").firstMatch
+    let resolved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", appearance), object: probe)
+    XCTAssertEqual(XCTWaiter.wait(for: [resolved], timeout: 10), .completed, "The app never reported the \(appearance) colour scheme", file: file, line: line)
 }
 
 @MainActor

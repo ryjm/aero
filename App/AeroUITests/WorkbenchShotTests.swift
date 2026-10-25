@@ -9,8 +9,17 @@ final class WorkbenchShotTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.workbench-stage", stage]
+        let appearance = environment["WB_SHOT_APPEARANCE"].flatMap { $0.isEmpty ? nil : $0 }
+        if let appearance {
+            guard ["light", "dark"].contains(appearance) else {
+                XCTFail("WB_SHOT_APPEARANCE must be light or dark, not \(appearance)")
+                return
+            }
+            app.launchArguments += ["-ryjm.aero.appearance", appearance]
+        }
         app.launch()
         defer { app.terminate() }
+        if let appearance { waitForAppearance(appearance, in: app) }
         wait("workbench-pane-reference", app)
         shot("reference", directory)
         switch stage {
