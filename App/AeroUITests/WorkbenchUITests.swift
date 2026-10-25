@@ -191,20 +191,21 @@ final class WorkbenchUITests: XCTestCase {
 
     func testLightAccessibility() throws {
         XCUIDevice.shared.appearance = .light
-        try audit(arguments: [])
+        try audit(appearance: "light")
     }
     func testDarkAccessibility() throws {
         XCUIDevice.shared.appearance = .dark
         defer { XCUIDevice.shared.appearance = .light }
-        try audit(arguments: [])
+        try audit(appearance: "dark")
     }
     func testLargestTextAccessibility() throws {
-        try audit(arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        try audit(appearance: "light", arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
     }
 
-    private func audit(arguments: [String]) throws {
-        let app = launch(arguments: arguments)
+    private func audit(appearance: String, arguments: [String] = []) throws {
+        let app = launch(arguments: ["-ryjm.aero.appearance", appearance] + arguments)
         defer { app.terminate() }
+        waitForAppearance(appearance, in: app)
         for name in ["reference", "editor", "result"] {
             if name == "editor" { tap("workbench-ref-scripts/intake/txt", app) }
             if name == "result" {
