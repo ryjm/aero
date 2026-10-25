@@ -3,17 +3,16 @@ import XCTest
 @MainActor
 final class FlowShotTests: XCTestCase {
     private struct Variant {
-        let name: String
-        let appearance: XCUIDevice.Appearance
-        let arguments: [String]
-        var large: Bool { !arguments.isEmpty }
+        let large: Bool
+        var arguments: [String] {
+            large ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : []
+        }
+        var name: String {
+            (XCUIDevice.shared.appearance == .dark ? "dark" : "light") + (large ? "-ax5" : "")
+        }
     }
 
-    private static let variants = [
-        Variant(name: "light", appearance: .light, arguments: []),
-        Variant(name: "dark", appearance: .dark, arguments: []),
-        Variant(name: "ax5", appearance: .light, arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]),
-    ]
+    private static let variants = [Variant(large: false), Variant(large: true)]
 
     private static let deck = #"{"initial":{"#
         + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
@@ -26,16 +25,10 @@ final class FlowShotTests: XCTestCase {
 
     private var variant = variants[0]
 
-    override func tearDown() {
-        XCUIDevice.shared.appearance = .light
-        super.tearDown()
-    }
-
     func testHomeDockIslandAndWebShots() throws {
         continueAfterFailure = false
         for variant in Self.variants {
             self.variant = variant
-            XCUIDevice.shared.appearance = variant.appearance
             let ship = try FakeSeerShip(chargesJSON: Self.deck)
             defer { ship.stop() }
             let app = XCUIApplication()
@@ -43,7 +36,7 @@ final class FlowShotTests: XCTestCase {
             app.launch()
             defer { app.terminate() }
             connectToFakeShip(app, to: ship)
-            settle(app.buttons["Seer"])
+            settle(element("ship-switcher", app))
             shot("home", app, tree: true)
             if variant.large {
                 reveal(app.buttons["Terminal"], app)
@@ -63,7 +56,7 @@ final class FlowShotTests: XCTestCase {
             shot("web-talk", app, tree: true)
             openIsland(app)
             shot("island-web", app, tree: true)
-            element("chrome-island-dismiss", app).tap()
+            closeIsland(app)
             back(app)
 
             ship.setPage("/apps/weather", .held)
@@ -101,7 +94,7 @@ final class FlowShotTests: XCTestCase {
             shot("native-seer", app)
             openIsland(app)
             shot("island-native", app, tree: true)
-            element("chrome-island-dismiss", app).tap()
+            closeIsland(app)
             back(app)
         }
     }
@@ -110,7 +103,6 @@ final class FlowShotTests: XCTestCase {
         continueAfterFailure = false
         for variant in Self.variants {
             self.variant = variant
-            XCUIDevice.shared.appearance = variant.appearance
             let app = XCUIApplication()
             app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.workbench-stage", "obelisk"] + variant.arguments
             app.launch()
@@ -125,6 +117,7 @@ final class FlowShotTests: XCTestCase {
             XCTAssertTrue(element("workbench-revert", app).waitForExistence(timeout: 5))
             shot("wb-editor-typing", app)
             tap("workbench-revert", app)
+            app.buttons["Done"].tap()
             tap("workbench-run", app)
             XCTAssertTrue(element("workbench-result-table", app).waitForExistence(timeout: 5))
             settled("result", app)
@@ -142,8 +135,9 @@ final class FlowShotTests: XCTestCase {
             shot("wb-show-in-editor", app)
             openIsland(app)
             shot("wb-island", app, tree: true)
-            element("chrome-island-dismiss", app).tap()
-            element("workbench-header", app).swipeLeft()
+            closeIsland(app)
+            if app.buttons["Done"].exists { app.buttons["Done"].tap() }
+            swipeModule(to: "graph-viz", app)
             XCTAssertTrue(element("workbench-ref-hello/txt", app).waitForExistence(timeout: 5))
             settled("reference", app)
             shot("wb-graphviz-files", app)
@@ -153,7 +147,7 @@ final class FlowShotTests: XCTestCase {
             XCTAssertTrue(element("workbench-result-web", app).waitForExistence(timeout: 5))
             settled("result", app)
             shot("wb-graphviz-svg", app)
-            element("workbench-header", app).swipeLeft()
+            swipeModule(to: "heathcliff", app)
             tap("workbench-ref-base", app)
             tap("workbench-ref-base/now/readme/md", app)
             settled("editor", app)
@@ -170,7 +164,7 @@ final class FlowShotTests: XCTestCase {
         image.name = "\(variant.name)-\(name)"
         image.lifetime = .keepAlways
         add(image)
-        guard tree, variant.name != "dark" else { return }
+        guard tree, !variant.name.hasPrefix("dark") else { return }
         let text = XCTAttachment(string: app.debugDescription)
         text.name = "\(variant.name)-\(name)-tree"
         text.lifetime = .keepAlways
@@ -198,8 +192,9 @@ final class FlowShotTests: XCTestCase {
         let back = element("chrome-back", app)
         XCTAssertTrue(back.waitForExistence(timeout: 5))
         back.tap()
-        XCTAssertTrue(element("ship-switcher", app).waitForExistence(timeout: 10))
-        settle(element("ship-switcher", app))
+        let left = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: back)
+        XCTAssertEqual(XCTWaiter.wait(for: [left], timeout: 10), .completed, "back never left the app")
+        settle(element("ship-switcher", app), hittable: false)
     }
 
     private func reveal(_ target: XCUIElement, _ app: XCUIApplication) {
@@ -217,13 +212,35 @@ final class FlowShotTests: XCTestCase {
         settle(element("chrome-island-dismiss", app))
     }
 
-    private func settle(_ target: XCUIElement) {
+    private func closeIsland(_ app: XCUIApplication) {
+        let dismiss = element("chrome-island-dismiss", app)
+        dismiss.tap()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: dismiss)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "island menu never closed")
+        settle(element("chrome-island", app))
+    }
+
+    private func swipeModule(to id: String, _ app: XCUIApplication) {
+        let tile = element("workbench-app-\(id)", app)
+        XCTAssertTrue(tile.waitForExistence(timeout: 5))
+        for attempt in 0..<3 {
+            element("workbench-header", app).swipeLeft()
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: tile)
+            if XCTWaiter.wait(for: [selected], timeout: 2) == .completed {
+                if attempt > 0 { XCTContext.runActivity(named: "header swipe to \(id) took \(attempt + 1) tries") { _ in } }
+                return
+            }
+        }
+        XCTFail("header swipe never reached \(id)")
+    }
+
+    private func settle(_ target: XCUIElement, hittable: Bool = true) {
         XCTAssertTrue(target.waitForExistence(timeout: 10))
         var last = target.frame
         for _ in 0..<20 {
             linger(0.25)
             let next = target.frame
-            if next == last, target.isHittable { return }
+            if next == last, !hittable || target.isHittable { return }
             last = next
         }
         XCTFail("\(target) never settled")
@@ -252,7 +269,10 @@ final class FlowShotTests: XCTestCase {
     private func tap(_ id: String, _ app: XCUIApplication) {
         let target = element(id, app)
         XCTAssertTrue(target.waitForExistence(timeout: 5))
-        for _ in 0..<6 where !target.isHittable { visiblePane(app)?.swipeUp() }
+        for _ in 0..<6 where !target.isHittable {
+            guard let pane = visiblePane(app) else { break }
+            if target.frame.midY > pane.frame.midY { pane.swipeUp() } else { pane.swipeDown() }
+        }
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: target)
         XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed, "\(id) is not hittable")
         target.tap()
