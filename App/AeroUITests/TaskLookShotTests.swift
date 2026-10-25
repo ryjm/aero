@@ -76,7 +76,7 @@ final class TaskLookShotTests: XCTestCase {
             XCTAssertTrue(element("web-progress", app).waitForExistence(timeout: 15))
             settle(element("chrome-island", app))
             shot(look, "web-opening", app)
-            ship.releaseHeldPage()
+            ship.releaseHeld()
             XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 15))
             back(app)
             app.buttons["Seer"].tap()

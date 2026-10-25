@@ -510,11 +510,52 @@ final class AeroUITests: XCTestCase {
             let progress = element("web-progress", in: app)
             XCTAssertTrue(progress.waitForExistence(timeout: 15))
             XCTAssertFalse(app.webViews.staticTexts["Fake Talk"].exists)
-            ship.releaseHeldPage()
+            ship.releaseHeld()
             XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 15))
             let done = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: progress)
             XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 5), .completed)
             XCTAssertFalse(element("web-failure", in: app).exists)
+            element("chrome-back", in: app).tap()
+            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
+        }
+    }
+
+    func testAPageReadsAndTakesTapsWhileAnImageIsStillLoading() throws {
+        try withShip(chargesJSON: Self.voyage) { app, ship in
+            connect(app, to: ship)
+            app.buttons["Slow"].tap()
+            let press = app.webViews.buttons["Press"]
+            XCTAssertTrue(press.waitForExistence(timeout: 15))
+            let lifted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element("web-opening", in: app))
+            XCTAssertEqual(XCTWaiter.wait(for: [lifted], timeout: 5), .completed)
+            let progress = element("web-progress", in: app)
+            XCTAssertTrue(progress.exists)
+            press.tap()
+            XCTAssertTrue(app.webViews.buttons["Pressed"].waitForExistence(timeout: 5))
+            ship.releaseHeld()
+            let done = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: progress)
+            XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 10), .completed)
+            element("chrome-back", in: app).tap()
+            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
+        }
+    }
+
+    func testRetryAfterAFailedHopLoadsTheHopNotThePageBehindIt() throws {
+        try withShip(chargesJSON: Self.voyage) { app, ship in
+            connect(app, to: ship)
+            app.buttons["Trip"].tap()
+            let onward = app.webViews.links["Onward"]
+            XCTAssertTrue(onward.waitForExistence(timeout: 15))
+            onward.tap()
+            let failure = element("web-failure", in: app)
+            XCTAssertTrue(failure.waitForExistence(timeout: 15))
+            XCTAssertFalse(app.webViews.staticTexts["Fake Trip"].exists)
+            ship.releaseHeld()
+            element("web-retry", in: app).tap()
+            XCTAssertTrue(app.webViews.staticTexts["Fake Far"].waitForExistence(timeout: 15))
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: failure)
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
+            XCTAssertFalse(app.webViews.staticTexts["Fake Trip"].exists)
             element("chrome-back", in: app).tap()
             XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
         }
@@ -1062,6 +1103,11 @@ final class AeroUITests: XCTestCase {
         + #""held":{"title":"Held","color":"0x7a.4e.9c","href":{"site":"/apps/held"},"chad":{"site":null}},"#
         + #""late":{"title":"Late","color":"0xc4.6b.3d","href":{"site":"/apps/late"},"chad":{"site":null}},"#
         + #""talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}}}}"#
+
+    private static let voyage = #"{"initial":{"#
+        + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
+        + #""slow":{"title":"Slow","color":"0x2f.6b.4f","href":{"site":"/apps/slow"},"chad":{"site":null}},"#
+        + #""trip":{"title":"Trip","color":"0x8a.3d.35","href":{"site":"/apps/trip"},"chad":{"site":null}}}}"#
 
     private static let marina = #"{"initial":{"#
         + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#

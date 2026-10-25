@@ -179,10 +179,22 @@ final class FakeSeerShip: @unchecked Sendable {
         return !stopped && pageBehaviors[page] != .dropped
     }
 
-    func releaseHeldPage() {
+    func releaseHeld() {
         condition.lock()
         heldReleased = true
         condition.broadcast()
+        condition.unlock()
+    }
+
+    private var released: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return heldReleased
+    }
+
+    private func awaitRelease() {
+        condition.lock()
+        while !heldReleased, !stopped { condition.wait() }
         condition.unlock()
     }
 
@@ -321,10 +333,18 @@ final class FakeSeerShip: @unchecked Sendable {
             if first { respond(fd, status: 404) }
             else { respond(fd, contentType: "text/html; charset=utf-8", body: Self.talkPage) }
         case "/apps/held", "/apps/held/":
-            condition.lock()
-            while !heldReleased, !stopped { condition.wait() }
-            condition.unlock()
+            awaitRelease()
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.talkPage)
+        case "/apps/slow", "/apps/slow/":
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.slowPage)
+        case "/apps/slow/tide.png":
+            awaitRelease()
+            respond(fd, status: 404)
+        case "/apps/trip", "/apps/trip/":
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.tripPage)
+        case "/apps/trip/far":
+            guard released else { return }
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.simplePage("<h1>Fake Far</h1>"))
         case "/apps/seer", "/apps/seer/":
             respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Fake Seer web</h1></body></html>")
         case "/apps/cover", "/apps/cover/":
@@ -523,6 +543,16 @@ final class FakeSeerShip: @unchecked Sendable {
             + "<style>body{margin:0;padding:16px;font:17px -apple-system}a{font-size:22px}</style></head>"
             + "<body><h1>\(title)</h1><p>Calm seas.</p>\(content)</body></html>"
     }
+
+    private static func simplePage(_ body: String) -> String {
+        "<!doctype html><html><head><meta name=viewport content='width=device-width, initial-scale=1'>"
+            + "<style>body{margin:0;padding:16px;font:20px -apple-system}button,a{font:22px -apple-system}button{padding:12px 24px}</style></head>"
+            + "<body>\(body)</body></html>"
+    }
+
+    static let slowPage = simplePage("<h1>Fake Slow</h1><button onclick=\"this.textContent='Pressed'\">Press</button><img src='/apps/slow/tide.png' width=1 height=1 alt=''>")
+
+    static let tripPage = simplePage("<h1>Fake Trip</h1><p><a href='/apps/trip/far'>Onward</a></p>")
 
     static let charges = #"{"initial":{"seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}}}}"#
 
