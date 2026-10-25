@@ -32,7 +32,9 @@ struct AeroApp: App {
 
 `restore` reads the ship URL from `UserDefaults` and the +code from the Keychain, then calls `login` again. The actor starts signed out. The package will not accept a saved cookie.
 
-The connect form validates the ship URL and code before starting login. Invalid input shows a correction beside its field, moves keyboard focus there, and announces the error. Return advances from the URL to the code, then submits. The form preserves the code through validation and connection failures and clears it on success or cancellation. Fields and submission are disabled while connecting. The access-code field explains where to find `+code`.
+The connect form validates the ship URL and code before starting login. Invalid input shows an error symbol and correction beside its field, moves keyboard focus there, and announces the error. The field's accessibility hint retains the correction. Return advances from the URL to the code, then submits. Rejection restores code focus; an unreachable ship restores URL focus. Fields and submission are disabled while connecting. The access-code field explains where to find `+code`.
+
+The form preserves the code through validation and connection failures. Closing the form after success or cancellation clears the secure draft. Saved-ship connection updates cannot rewrite a separate Add ship draft. The form displays a connection failure only when its address matches the draft URL.
 
 The list shows `charges()`. A tap calls `open`. A module that conforms to `NativeScreen` shows that module's view. Nil opens the web view at `charge.pageURL(on:)`. A glob page uses the glob base, not the desk. A site page uses the site path. Install, suspend, hung, unknown, and a mismatched href do not open.
 
@@ -71,7 +73,7 @@ The shipping registry is empty. `AeroTests` registers `ProbeScreen` and calls th
 
 `connect` parses a `ShipAddress` first. A string that is not `http` or `https`, that has no host, or that has userinfo does not change the phase and does not touch the Keychain. The +code must not travel in the URL. When `transition` returns the same value, `connect` returns before `login`. Otherwise it stores `connecting` and logs in. The address and the code are written only after `AeroSession.login` succeeds. A rejected code is not stored. `loginRejected` is a credential rejection only for status 400, 401, or 403, and that becomes `rejected`. A 429, a 5xx, and `invalidShip` become `unreachable`. Every other error becomes `unreachable`. A Keychain error becomes `storage`. The `AeroError` value is dropped.
 
-`restore` reads the active ship from the saved fleet and its code from the Keychain. Missing credentials produce `rejected`. A credential rejection during restore deletes the saved code and marks the ship as needing a code. A Keychain failure produces `storage`. An unreachable ship keeps its credentials. The home screen offers **Enter code** for rejection and **Try again** for other connection failures. Code entry preloads the saved URL. Cancel returns to the home screen without hiding the ship switcher.
+`restore` reads the active ship from the saved fleet and its code from the Keychain. Missing credentials produce `rejected`. A credential rejection during restore deletes the saved code and marks the ship as needing a code. A Keychain failure produces `storage`. An unreachable ship keeps its credentials. The home screen offers **Enter code** for rejection or storage failure and **Try again** for an unreachable ship. Code entry preloads the saved URL. Cancel returns to the home screen without hiding the ship switcher. The logbook shows the age of saved data; the dock shows the failure.
 
 The session is created when a login starts and replaced when the address changes. The same address reuses the actor. A failed `login` leaves any previous cookie in place inside AeroKit, and this shell does not call `login` again while `ready`. Disconnect drops the actor.
 
@@ -185,3 +187,7 @@ A long-lived session that stays across a failed login to a new URL would keep th
 ## What a real ship still has to prove
 
 Linux tests can prove `pageURL(on:)`, `urbauth()`, and the phase function once the iOS job exists for the phase function. They cannot prove that a `WKWebView` stayed logged in. A device is not part of this change. The ship at `~master-littel-wolfur` needs a manual pass for login, the charge list, a glob page, a site page, and a reload that does not pick up a guest cookie.
+
+## Connection audit captures
+
+`ConnectionFormTests` runs the behavioral regressions in the normal UI suite. `ConnectionAuditTests` captures light, dark, and AX5 journeys only when `AUDIT_SHOTS=1`. The shared scheme passes that build setting into the test environment. To capture the journeys, pass `AUDIT_SHOTS=1 -only-testing:AeroUITests/ConnectionAuditTests` to `xcodebuild test` or `test-without-building`. Without the setting, all three capture tests skip.

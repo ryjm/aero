@@ -455,11 +455,7 @@ final class AeroUITests: XCTestCase {
             let reason = app.staticTexts["connection-error"]
             XCTAssertTrue(reason.waitForExistence(timeout: 10))
             XCTAssertEqual(address.value as? String, ship.url.absoluteString)
-            if app.keyboards.firstMatch.exists {
-                app.typeText("\n")
-            }
-            let keyboardGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
-            XCTAssertEqual(XCTWaiter().wait(for: [keyboardGone], timeout: 5), .completed)
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
             try waitForSettledFrame(of: reason)
             try auditOverMovingWater(app)
         }

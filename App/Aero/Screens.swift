@@ -33,9 +33,8 @@ struct ShellView: View {
                 }
             }
         }
-        .onChange(of: shell.connection) { _, next in
-            if case let .failed(address, _) = next { urlText = address.url.absoluteString }
-            if case .ready = next { codeText = "" }
+        .onChange(of: showForm) { _, shown in
+            if !shown { codeText = "" }
         }
     }
 
@@ -44,7 +43,8 @@ struct ShellView: View {
     }
 
     private var failure: ConnectionFailure? {
-        if case let .failed(_, failure) = shell.connection { return failure }
+        if case let .failed(address, failure) = shell.connection,
+           address == ShipAddress(urlText) { return failure }
         return nil
     }
 
@@ -97,7 +97,13 @@ private struct ConnectForm: View {
             next == nil ? nil : .error
         }
         .onChange(of: failure) { _, next in
-            if let next { AccessibilityNotification.Announcement(failureMessage(next)).post() }
+            guard let next else { return }
+            switch next {
+            case .rejected: focused = .code
+            case .unreachable: focused = .address
+            case .storage: break
+            }
+            AccessibilityNotification.Announcement(failureMessage(next)).post()
         }
         .onChange(of: urlText) {
             if invalid == .address { invalid = nil }
@@ -110,7 +116,8 @@ private struct ConnectForm: View {
     private var fields: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let failure {
-                Text(failureMessage(failure))
+                Label(failureMessage(failure), systemImage: "exclamationmark.circle.fill")
+                    .symbolRenderingMode(.multicolor)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -127,9 +134,11 @@ private struct ConnectForm: View {
                     .onSubmit { focused = .code }
                     .disabled(busy)
                     .accessibilityIdentifier("ship-url")
+                    .accessibilityHint(invalid == .address ? Input.address.message : "")
             }
             if invalid == .address {
-                Text(Input.address.message)
+                Label(Input.address.message, systemImage: "exclamationmark.circle.fill")
+                    .symbolRenderingMode(.multicolor)
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("ship-url-error")
@@ -144,9 +153,11 @@ private struct ConnectForm: View {
                     .onSubmit(submit)
                     .disabled(busy)
                     .accessibilityIdentifier("access-code")
+                    .accessibilityHint(invalid == .code ? Input.code.message : "")
             }
             if invalid == .code {
-                Text(Input.code.message)
+                Label(Input.code.message, systemImage: "exclamationmark.circle.fill")
+                    .symbolRenderingMode(.multicolor)
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("access-code-error")
@@ -408,6 +419,7 @@ struct HomeStage: Equatable {
         case .boarding where !sessionReady: "Boarding…"
         case .boarding, .live: "Live via \(entry.address.url.host() ?? entry.address.url.absoluteString)"
         case .failed(.connection(.unreachable)): "Can't reach · seen \(entry.seen)"
+        case .failed(.connection(.rejected)), .failed(.connection(.storage)): "Saved · seen \(entry.seen)"
         case let .failed(failure): failure.message
         }
     }
@@ -467,7 +479,7 @@ struct ChargeListView: View {
                     .frame(maxWidth: .infinity)
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pillRoom = $0 }
                     ShipLogbook(stage: visibleStage, sentence: statusSentence, concealed: expanded || closing) {
-                        if stage.failure == .connection(.rejected) {
+                        if stage.failure == .connection(.rejected) || stage.failure == .connection(.storage) {
                             reconnect()
                         } else {
                             Task { await shell.board(entry.id) }
