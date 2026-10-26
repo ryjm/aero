@@ -229,7 +229,8 @@ extension CommitPage {
         guard nextOffset == offset + commits.count else {
             throw nextOffsetCursor.error("nextOffset must equal offset plus the number of commits")
         }
-        let next = hasMore ? CommitCursor(repository: repository, revision: revision, offset: nextOffset) : nil
+        let reachable = hasMore && nextOffset <= Routes.offsetLimit
+        let next = reachable ? CommitCursor(repository: repository, revision: revision, offset: nextOffset) : nil
         return CommitPage(commits: commits, offset: offset, total: total, next: next)
     }
 }

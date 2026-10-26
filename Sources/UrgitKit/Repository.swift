@@ -35,7 +35,7 @@ public enum IssueState: String, Hashable, Sendable {
 
 public struct PullSource: Hashable, Sendable {
     public let ship: Ship
-    public let repository: RepositoryName
+    public let repository: String
     public let ref: RefName
 }
 
@@ -147,7 +147,7 @@ extension PullSummary: WireDecodable {
     static func decode(_ cursor: WireCursor) throws(UrgitError) -> PullSummary {
         let number = try cursor.field("number").decode(ItemNumber.self)
         let ship = try cursor.field("sourceShip").decode(Ship.self)
-        let repository = try cursor.field("sourceRepository").decode(RepositoryName.self)
+        let repository = try cursor.field("sourceRepository").string()
         let ref = try cursor.field("sourceRef").decode(RefName.self)
         let target = try cursor.field("targetRef").decode(RefName.self)
         let title = try cursor.field("title").string()
@@ -221,7 +221,12 @@ extension GitHubOrigin: WireDecodable {
 
 extension Repository: WireDecodable {
     static func decodeList(_ cursor: WireCursor) throws(UrgitError) -> [Repository] {
-        try cursor.field("repositories").elements(of: Repository.self).sorted { $0.name < $1.name }
+        var repositories: [Repository] = []
+        for element in try cursor.field("repositories").array() {
+            guard RepositoryName(try element.field("name").string()) != nil else { continue }
+            repositories.append(try Repository.decode(element))
+        }
+        return repositories.sorted { $0.name < $1.name }
     }
 
     static func decode(_ cursor: WireCursor) throws(UrgitError) -> Repository {

@@ -108,14 +108,21 @@ public struct ClayRevision: Hashable, Sendable, Comparable {
     }
 }
 
-public enum CommitID: Hashable, Sendable {
+public enum CommitID: Hashable, Sendable, CustomStringConvertible {
     case git(GitOID)
     case clay(ClayRevision)
 
-    var wire: String {
+    public var description: String {
         switch self {
         case let .git(oid): return oid.hex
-        case let .clay(revision): return revision.wire
+        case let .clay(revision): return "r\(revision.number)"
+        }
+    }
+
+    var pathSegment: String {
+        switch self {
+        case let .git(oid): return oid.hex
+        case let .clay(revision): return revision.wire + "."
         }
     }
 }

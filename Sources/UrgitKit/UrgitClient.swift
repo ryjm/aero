@@ -41,7 +41,11 @@ public struct UrgitClient: Sendable {
     }
 
     public func commit(_ repo: RepositoryName, _ id: CommitID) async throws -> CommitDetail {
-        try CommitDetail.decode(try await fetch(Routes.commit(repo, id)))
+        let detail = try CommitDetail.decode(try await fetch(Routes.commit(repo, id)))
+        guard detail.commit.id == id else {
+            throw UrgitError.wrongCommit(requested: id, received: detail.commit.id)
+        }
+        return detail
     }
 
     public func compare(_ repo: RepositoryName, base: GitRevision, head: GitRevision) async throws -> Comparison {
@@ -102,6 +106,7 @@ public struct UrgitClient: Sendable {
 
 enum Routes {
     static let pageLimit = 50
+    static let offsetLimit = 10_000
 
     static func repositories() throws -> ShipRoute {
         try api().appending("repositories")
@@ -134,7 +139,7 @@ enum Routes {
     }
 
     static func commit(_ name: RepositoryName, _ id: CommitID) throws -> ShipRoute {
-        try repository(name, ["commit", id.wire])
+        try repository(name, ["commit", id.pathSegment])
     }
 
     static func compare(_ name: RepositoryName, base: GitRevision, head: GitRevision) throws -> ShipRoute {

@@ -6,7 +6,7 @@ public struct PeerActivity: Hashable, Sendable {
     public let kind: Kind
     public let direction: Direction
     public let ship: Ship
-    public let repository: RepositoryName
+    public let repository: String
     public let status: Status
     public let message: String
     public let when: Date
@@ -49,7 +49,7 @@ extension PeerActivity: WireDecodable {
         let kind = try cursor.field("kind").rawValue(Kind.self)
         let direction = try cursor.field("direction").rawValue(Direction.self)
         let ship = try cursor.field("ship").decode(Ship.self)
-        let repository = try cursor.field("repository").decode(RepositoryName.self)
+        let repository = try cursor.field("repository").string()
         let status = try cursor.field("status").rawValue(Status.self)
         let message = try cursor.field("message").string()
         let when = try cursor.field("when").hoonDate()

@@ -12,7 +12,8 @@ public enum Blob: Hashable, Sendable {
     }
 
     init(_ data: Data) {
-        if !data.contains(0), let text = String(validating: data, as: UTF8.self) {
+        let text = String(decoding: data, as: UTF8.self)
+        if !data.contains(0), text.utf8.elementsEqual(data) {
             self = .text(text)
         } else {
             self = .binary(data)

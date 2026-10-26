@@ -56,9 +56,9 @@ public struct Blame: Hashable, Sendable {
 public struct SearchMatch: Hashable, Sendable {
     public let path: FilePath
     public let line: Int
-    public let column: Int
+    public let byteColumn: Int
     public let preview: String
-    public let previewOffset: Int
+    public let previewByteOffset: Int
 }
 
 public struct SearchResults: Hashable, Sendable {
@@ -206,10 +206,10 @@ extension SearchMatch: WireDecodable {
     static func decode(_ cursor: WireCursor) throws(UrgitError) -> SearchMatch {
         let path = try cursor.field("path").decode(FilePath.self)
         let line = try cursor.field("line").count()
-        let column = try cursor.field("column").count()
+        let byteColumn = try cursor.field("column").count()
         let preview = try cursor.field("preview").string()
-        let previewOffset = try cursor.field("previewOffset").count()
-        return SearchMatch(path: path, line: line, column: column, preview: preview, previewOffset: previewOffset)
+        let previewByteOffset = try cursor.field("previewOffset").count()
+        return SearchMatch(path: path, line: line, byteColumn: byteColumn, preview: preview, previewByteOffset: previewByteOffset)
     }
 }
 
