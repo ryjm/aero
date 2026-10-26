@@ -158,6 +158,11 @@ func forgeHistoryReportsEmptyAndFailedScenes() async throws {
     #expect(try await loadHistory(.historyFailed) == .failed(.notUrgit(status: 500)))
     #expect(HistoryState.empty.rows == nil)
     #expect(HistoryState.failed(.transport).rows == nil)
+    #expect(HistoryState.idle.phase == .idle)
+    #expect(HistoryState.loading.phase == .loading)
+    #expect(HistoryState.empty.phase == .empty)
+    #expect(HistoryState.failed(.transport).phase == .failed)
+    #expect((try await loadHistory(.history)).phase == .loaded)
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor

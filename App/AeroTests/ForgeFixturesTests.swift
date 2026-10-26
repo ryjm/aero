@@ -323,7 +323,7 @@ func forgeStagePresetsEachScene() async throws {
     #expect(endings.stack.commit?.detail.value?.files[0].diff == .endingsOnly(lineCount: 40))
     let exceeded = await ForgeStage.initialState(.diffExceeded)
     #expect(exceeded.stack.top?.route == .diff(aero, routes, routesPath))
-    #expect(exceeded.stack.commit?.detail.value?.files[0].diff == .exceeded(.steps(20_000_000)))
+    #expect(exceeded.stack.commit?.detail.value?.files[0].diff == .exceeded(.steps(20_000_000), oldLineCount: 40, newLineCount: 40))
     let withheld = await ForgeStage.initialState(.diffWithheld)
     #expect(withheld.stack.top?.route == .diff(aero, routes, bigPath))
     #expect(withheld.stack.commit?.detail.value?.files[3].diff == .tooLarge(byteCount: 300_000))

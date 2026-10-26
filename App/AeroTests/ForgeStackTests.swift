@@ -219,6 +219,38 @@ func forgeStackFileWithoutAFolderBacksToTheRepository() async throws {
 }
 
 @Test(.timeLimit(.minutes(1)))
+func forgeStackBacksOutOfHistoryInOneStep() async throws {
+    let repository = try await aero()
+    let sources = try #require(DirectoryPath("Sources"))
+    let app = try #require(DirectoryPath("Sources/App"))
+    var stack = ForgeStack()
+    stack.openRepo(repository, at: .ref(repository.head))
+    stack.enter(app)
+    #expect(stack.backTitle == "Sources")
+    stack.update(route: .repo(repository.name)) { $0.repo?.select(.history) }
+    #expect(stack.backTitle == "Forge")
+    stack.openCommit(try routesID())
+    #expect(stack.backTitle == "aero")
+    stack.pop()
+    #expect(stack.top?.route == .repo(repository.name))
+    #expect(stack.repo?.tab == .history)
+    #expect(stack.repo?.directory == app)
+    #expect(stack.backTitle == "Forge")
+    stack.pop()
+    #expect(stack.isEmpty)
+
+    var code = ForgeStack()
+    code.openRepo(repository, at: .ref(repository.head))
+    code.enter(app)
+    code.update(route: .repo(repository.name)) { $0.repo?.select(.history) }
+    code.update(route: .repo(repository.name)) { $0.repo?.select(.code) }
+    #expect(code.backTitle == "Sources")
+    code.pop()
+    #expect(code.repo?.directory == sources)
+    #expect(code.routes == [.repo(repository.name)])
+}
+
+@Test(.timeLimit(.minutes(1)))
 func forgeStackUpdatesOnlyTheLevelWithThatRoute() async throws {
     let repository = try await aero()
     let tree = FileTree(try await UrgitClient(ForgeStageAccess(scene: .repo)).files(repository.name, at: .ref(repository.head)))

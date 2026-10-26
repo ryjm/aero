@@ -96,7 +96,7 @@ final class ForgeUITests: XCTestCase {
         XCTAssertFalse(element("forge-history-more", app).exists, "the end of history still shows a loading row")
         XCTAssertFalse(element("forge-history-more-failed", app).exists)
         XCTAssertFalse(element("forge-history-capped", app).exists)
-        _ = reveal("forge-commit-row-a1a1a1a", app, upward: false)
+        _ = scrollBack(to: "forge-commit-row-a1a1a1a", app)
         tap("forge-commit-row-a1a1a1a", app)
         XCTAssertTrue(element("forge-commit", app).waitForExistence(timeout: 10))
         back(to: "aero", app)
@@ -117,11 +117,15 @@ final class ForgeUITests: XCTestCase {
         XCTAssertFalse(element("forge-commit-row-0320320", app).exists, "a row from the failed page is on screen")
         XCTAssertFalse(element("forge-history-end", app).exists, "a failed page reads as the end of history")
         retry.tap()
+        XCTAssertTrue(element("forge-history-more", app).waitForExistence(timeout: 5), "Retry did not ask for the page again")
+        XCTAssertFalse(failed.exists, "the failed footer stayed on screen while the page was loading")
         let failedAgain = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true"), object: element("forge-history-more-failed", app))
         XCTAssertEqual(XCTWaiter.wait(for: [failedAgain], timeout: 10), .completed, "the page did not fail again after Retry")
         XCTAssertTrue(element("forge-commit-row-0310310", app).exists, "Retry dropped the rows above the failed page")
-        _ = reveal("forge-commit-row-a1a1a1a", app, upward: false)
-        XCTAssertTrue(first.isHittable, "the first row is gone after a failed page")
+        XCTAssertFalse(element("forge-commit-row-0320320", app).exists, "a row from the failed page landed after Retry")
+        let back = scrollBack(to: "forge-commit-row-a1a1a1a", app)
+        XCTAssertTrue(back.isHittable, "the first row is gone after a failed page")
+        XCTAssertEqual(back.label, "Add ShipRoute, Jake, 3 h, a1a1a1a")
     }
 
     func testCommitToDiffAndBack() {
@@ -327,11 +331,22 @@ final class ForgeUITests: XCTestCase {
                 XCTAssertEqual(target.label, "import AeroKit")
                 XCTAssertEqual(target.value as? String, "old 1, new 1")
                 XCTAssertEqual(element("forge-diff-hunk-1", app).label, "Hunk 1, old lines 1 to 7, new lines 1 to 7")
+                let change = element("forge-caption-change-diff", app)
+                XCTAssertTrue(change.waitForExistence(timeout: 5), "the diff header has no change kind, so the audit never sees it")
+                XCTAssertEqual(change.label, "modified")
+                let counts = element("forge-caption-counts-diff", app)
+                XCTAssertTrue(counts.waitForExistence(timeout: 5), "the diff header has no counts, so the audit never sees them")
+                XCTAssertEqual(counts.label, "6 added, 6 deleted", "the counts read \(counts.label), so VoiceOver hears signs instead of words")
             }
             if scene == "diff-added" {
                 XCTAssertEqual(target.label, "added, # Notes")
                 XCTAssertEqual(target.value as? String, "new 1")
                 XCTAssertEqual(element("forge-diff-hunk-1", app).label, "Hunk 1, no old lines, new lines 1 to 4")
+                XCTAssertEqual(element("forge-caption-counts-diff", app).label, "4 added, 0 deleted")
+            }
+            if scene == "diff-withheld" {
+                XCTAssertEqual(element("forge-caption-change-diff", app).label, "modified")
+                XCTAssertFalse(element("forge-caption-counts-diff", app).exists, "a withheld diff shows counts it never computed")
             }
             if scene == "binary" {
                 let toggle = element("forge-blame-toggle", app)
@@ -390,6 +405,12 @@ final class ForgeUITests: XCTestCase {
             if let reach {
                 let footer = reveal(reach, app)
                 settle(footer)
+                if let pane, let clip = Self.clippedContent[pane] {
+                    let content = element(clip, app)
+                    XCTAssertTrue(content.exists, "no clipped content \(clip) bounds the scrolled \(scene) audit")
+                    XCTAssertTrue(visible.map { $0.contains(content.frame) } ?? false, "the content \(content.frame) is not inside its pane \(String(describing: visible))")
+                    visible = content.frame
+                }
                 if reach == "forge-history-end" {
                     XCTAssertEqual(footer.label, scene == "history" ? "120 commits" : "12 commits")
                 }
@@ -479,6 +500,10 @@ final class ForgeUITests: XCTestCase {
 
     private static let blankLineContrastFalsePositive = "Blank code lines draw a single space; there is no glyph whose contrast could be measured."
 
+    private static let clippedContent = [
+        "forge-repo": "forge-history", "forge-file": "forge-file-lines", "forge-diff": "forge-diff-lines", "forge-commit": "forge-commit",
+    ]
+
     private static func ignoredReason(_ issue: XCUIAccessibilityAuditIssue, visible: CGRect?) -> String? {
         guard issue.auditType == .contrast else { return nil }
         guard let target = issue.element else { return elementlessContrastFalsePositive }
@@ -533,12 +558,21 @@ final class ForgeUITests: XCTestCase {
         target.tap()
     }
 
-    private func reveal(_ id: String, _ app: XCUIApplication, upward: Bool = true) -> XCUIElement {
+    private func reveal(_ id: String, _ app: XCUIApplication) -> XCUIElement {
         let target = element(id, app)
         for _ in 0..<40 where !onScreen(target, app) {
-            if upward { app.swipeUp() } else { app.swipeDown() }
+            app.swipeUp()
         }
         XCTAssertTrue(onScreen(target, app), "\(id) never came on screen")
+        return target
+    }
+
+    private func scrollBack(to id: String, _ app: XCUIApplication) -> XCUIElement {
+        let target = element(id, app)
+        for _ in 0..<40 where !(target.exists && target.isHittable) {
+            app.swipeDown()
+        }
+        XCTAssertTrue(target.isHittable, "\(id) never came back out from under the header")
         return target
     }
 

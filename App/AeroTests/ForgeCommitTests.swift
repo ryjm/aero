@@ -37,9 +37,15 @@ func forgeCommitPublishesPendingRowsThenTheirCounts() async throws {
     #expect(!first.row.isMerge)
     #expect(first.parents == [.git(try #require(GitOID(ForgeFixtures.addRouteOID)))])
     #expect(first.body == "Routes.swift now builds every ship route; the notes move into NOTES.md.")
+    #expect(updates.count == 1)
 
-    #expect(updates.count == 4)
-    let last = try #require(updates.last?.value)
+    var last = first
+    var order: [FilePath] = []
+    await ForgeLoader.diffs(first.files, limits: .standard) { path, diff in
+        order.append(path)
+        last.set(diff, at: path)
+    }
+    #expect(order.map(slashed) == ["Sources/Kit/Routes.swift", "NOTES.md", ".gitignore"])
     #expect(last.files.map(\.id) == first.files.map(\.id))
     let counts = try #require(last.files[0].counts)
     #expect(counts.added == 6)
@@ -84,8 +90,6 @@ func forgeCommitPublishesPendingRowsThenTheirCounts() async throws {
     #expect(ignore.deleted == 2)
     #expect(last.files[3].diff == .tooLarge(byteCount: 300_000))
     #expect(last.files[4].diff == .binary(oldBytes: nil, newBytes: 8))
-    #expect(updates[1].value?.files.map(\.diff).dropFirst() == first.files.map(\.diff).dropFirst())
-    #expect(updates[2].value?.files[2].diff == .pending)
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
@@ -159,7 +163,11 @@ func forgeCommitReadsMergeAndClayDetails() async throws {
     #expect(clay.body.isEmpty)
     #expect(clay.parents == [.clay(try #require(ClayRevision(11)))])
     #expect(clay.files.map(\.kind) == [.modified, .added, .modified])
-    #expect(updates.last?.value?.files.allSatisfy { $0.counts != nil } == true)
+    #expect(clay.files.allSatisfy { $0.diff == .pending })
+    #expect(updates.count == 1)
+    var compared = clay
+    await ForgeLoader.diffs(clay.files, limits: .standard) { path, diff in compared.set(diff, at: path) }
+    #expect(compared.files.allSatisfy { $0.counts != nil })
 }
 
 @Test(.timeLimit(.minutes(1)))
@@ -170,6 +178,8 @@ func forgeCommitBodyDropsOnlyASubjectParagraph() {
     #expect(CommitDisplay.body(of: "Subject\n", subject: "Subject") == "")
     #expect(CommitDisplay.body(of: "Other\n\nBody\n", subject: "Subject") == "Other\n\nBody")
     #expect(CommitDisplay.body(of: "", subject: "Subject") == "")
+    #expect(CommitDisplay.body(of: "Subject\r\n\r\nBody line one.\r\n\r\nBody line two.\r\n", subject: "Subject") == "Body line one.\n\nBody line two.")
+    #expect(CommitDisplay.body(of: "Subject\r\n", subject: "Subject") == "")
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
@@ -202,11 +212,20 @@ func fileChangeRowClassifiesSidesWithoutDiffing() async throws {
 
 @Test(.timeLimit(.minutes(1)))
 func diffDisplayMapsEveryOutcome() {
-    #expect(DiffDisplay(LineDiff.compare(old: "a\nb\n", new: "a\nb\n")) == .identical(lineCount: 2))
-    #expect(DiffDisplay(LineDiff.compare(old: "a\nb\n", new: "a\r\nb\r\n")) == .endingsOnly(lineCount: 2))
+    #expect(DiffDisplay(LineDiff.compare(old: "a\nb\n", new: "a\nb\n"), old: "a\nb\n", new: "a\nb\n") == .identical(lineCount: 2))
+    #expect(DiffDisplay(LineDiff.compare(old: "a\nb\n", new: "a\r\nb\r\n"), old: "a\nb\n", new: "a\r\nb\r\n") == .endingsOnly(lineCount: 2))
     let tight = LineDiff.Limits(maxLines: 1, maxBytes: 1_000, maxSteps: 1_000)
-    #expect(DiffDisplay(LineDiff.compare(old: "a\nb\n", new: "c\n", limits: tight)) == .exceeded(.lines(2)))
-    guard case let .patch(patch) = DiffDisplay(LineDiff.compare(old: "a\n", new: "b\n")) else {
+    let exceeded = DiffDisplay(LineDiff.compare(old: "a\nb\n", new: "c\n", limits: tight), old: "a\nb\n", new: "c\n")
+    #expect(exceeded == .exceeded(.lines(2), oldLineCount: 2, newLineCount: 1))
+    let forward = (1...30).map(String.init).joined(separator: "\n") + "\n"
+    let backward = (1...30).reversed().map(String.init).joined(separator: "\n")
+    let budget = LineDiff.Limits(maxLines: 1_000, maxBytes: 1_000_000, maxSteps: 1)
+    let tangled = DiffDisplay(LineDiff.compare(old: forward, new: backward, limits: budget), old: forward, new: backward)
+    guard case .exceeded(.steps, oldLineCount: 30, newLineCount: 30) = tangled else {
+        Issue.record("Expected a step overrun carrying both line counts, got \(tangled)")
+        return
+    }
+    guard case let .patch(patch) = DiffDisplay(LineDiff.compare(old: "a\n", new: "b\n"), old: "a\n", new: "b\n") else {
         Issue.record("Expected a patch")
         return
     }
