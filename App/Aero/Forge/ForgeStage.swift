@@ -157,5 +157,6 @@ struct ForgeStage: View {
 #Preview("History") { ForgeStage(scene: .history) }
 #Preview("Commit") { ForgeStage(scene: .commit) }
 #Preview("Diff") { ForgeStage(scene: .diff) }
+#Preview("Blame") { ForgeStage(scene: .blame) }
 #Preview("Failed") { ForgeStage(scene: .failed) }
 #endif

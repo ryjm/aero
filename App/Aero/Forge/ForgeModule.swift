@@ -120,8 +120,11 @@ struct ForgeScreen: View {
             )
             .transition(slide)
         case let .file(file):
-            ForgeFileView(file: file, retry: retry, openWeb: openWeb)
-                .transition(slide)
+            ForgeFileView(
+                file: file, attempt: attempt, now: now, toggleBlame: toggleBlame, retryBlame: retryBlame, loadBlame: loadBlame,
+                openCommit: openCommit, retry: retry, openWeb: openWeb
+            )
+            .transition(slide)
         case let .commit(commit):
             ForgeCommitView(commit: commit, now: now, openDiff: openDiff, retry: retry, openWeb: openWeb)
                 .transition(slide)
@@ -236,9 +239,45 @@ struct ForgeScreen: View {
         case let .file(file):
             state.stack.update(route: .file(file.repository, file.path)) { level in
                 level.file?.body = .loading
+                level.file?.blame = .off
             }
         }
         attempt += 1
+    }
+
+    private func loadBlame() async {
+        guard case let .file(file)? = state.stack.top, case .loading = file.blame,
+              case let .text(lines, omitted)? = file.body.value
+        else {
+            return
+        }
+        let route = ForgeRoute.file(file.repository, file.path)
+        await ForgeLoader.blame(
+            client: client, repo: file.repository, path: file.path, at: file.revision, shownLines: lines.count, omitted: omitted
+        ) { loaded in
+            state.stack.update(route: route) { level in
+                guard level.file?.blame == .loading, level.file?.revision == file.revision else { return }
+                level.file?.blame = loaded
+            }
+        }
+    }
+
+    private func toggleBlame() {
+        guard case let .file(file)? = state.stack.top else { return }
+        let route = ForgeRoute.file(file.repository, file.path)
+        withAnimation(motion) {
+            state.stack.update(route: route) { level in
+                level.file?.toggleBlame()
+            }
+            return
+        }
+    }
+
+    private func retryBlame() {
+        guard case let .file(file)? = state.stack.top else { return }
+        state.stack.update(route: .file(file.repository, file.path)) { level in
+            level.file?.retryBlame()
+        }
     }
 
     private func selectTab(_ tab: ForgeTab) {

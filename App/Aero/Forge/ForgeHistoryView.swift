@@ -200,12 +200,20 @@ struct ForgeHistoryView: View {
 }
 
 struct CommitFactStrip: View {
-    let row: CommitRow
-    let age: String?
+    let facts: [CommitFact]
+    let scope: String
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    init(row: CommitRow, age: String?) {
+        self.init(facts: row.facts(age: age), scope: "commit-\(row.label)")
+    }
+
+    init(facts: [CommitFact], scope: String) {
+        self.facts = facts
+        self.scope = scope
+    }
+
     var body: some View {
-        let facts = row.facts(age: age)
         if typeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(facts) { fact in
@@ -234,7 +242,7 @@ struct CommitFactStrip: View {
             .monospacedDigit()
             .fixedSize(horizontal: fact.kind != .author, vertical: true)
             .foregroundStyle(Color.primary.opacity(0.8))
-            .accessibilityIdentifier("forge-caption-\(fact.kind.rawValue)-commit-\(row.label)")
+            .accessibilityIdentifier("forge-caption-\(fact.kind.rawValue)-\(scope)")
     }
 }
 

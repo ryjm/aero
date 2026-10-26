@@ -272,10 +272,26 @@ struct RepoState: Equatable, Sendable {
 }
 
 enum BlameState: Equatable, Sendable {
+    enum Phase: Equatable, Sendable {
+        case off
+        case loading
+        case loaded
+        case failed
+    }
+
     case off
     case loading
     case loaded(BlameDisplay)
     case failed(ForgeProblem)
+
+    var phase: Phase {
+        switch self {
+        case .off: .off
+        case .loading: .loading
+        case .loaded: .loaded
+        case .failed: .failed
+        }
+    }
 }
 
 struct BlameDisplay: Equatable, Sendable {
@@ -358,6 +374,24 @@ struct FileState: Equatable, Sendable {
     let revision: GitRevision
     var body: Loadable<FileDisplay> = .loading
     var blame: BlameState = .off
+
+    var canBlame: Bool {
+        if case .text? = body.value { return true }
+        return false
+    }
+
+    mutating func toggleBlame() {
+        switch blame {
+        case .off:
+            if canBlame { blame = .loading }
+        case .loading, .loaded, .failed:
+            blame = .off
+        }
+    }
+
+    mutating func retryBlame() {
+        if case .failed = blame { blame = .loading }
+    }
 }
 
 enum DiffDisplay: Equatable, Sendable {
