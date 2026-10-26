@@ -123,7 +123,7 @@ func cancelledReaderDuringExplicitUnsubscribeDoesNotRestoreOwnership(_ failures:
 
 actor CountingShipAccess: ShipAccess {
     private(set) var requests: [ShipRequest] = []
-    private(set) var requestPaths: [ShipPath] = []
+    private(set) var requestRoutes: [ShipRoute] = []
     private let requestResponse: ShipResponse
     private let requestError: AeroError?
     private var holdSubscribe: Bool
@@ -155,9 +155,9 @@ actor CountingShipAccess: ShipAccess {
         self.unsubscribeFailures = unsubscribeFailures
     }
 
-    func request(_ request: ShipRequest, path: ShipPath) async throws -> ShipResponse {
+    func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
         requests.append(request)
-        requestPaths.append(path)
+        requestRoutes.append(route)
         if let requestError { throw requestError }
         return requestResponse
     }

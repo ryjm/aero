@@ -131,17 +131,56 @@ final class EyreTransport: Sendable {
     }
 }
 
-func shipRequestURL(_ shipURL: URL, path: String) -> URL? {
+func shipRequestURL(_ shipURL: URL, path target: String) -> URL? {
     guard var components = URLComponents(url: shipURL, resolvingAgainstBaseURL: false),
           components.scheme == "http" || components.scheme == "https",
           components.host?.isEmpty == false
     else {
         return nil
     }
-    components.path = path
-    components.query = nil
+    let path: Substring
+    let query: Substring?
+    if let mark = target.firstIndex(of: "?") {
+        path = target[..<mark]
+        query = target[target.index(after: mark)...]
+    } else {
+        path = target[...]
+        query = nil
+    }
+    guard path.hasPrefix("/"), isPercentEncoded(path, allowing: [UInt8(ascii: "/")]) else { return nil }
+    if let query, !isPercentEncoded(query, allowing: [UInt8(ascii: "="), UInt8(ascii: "&")]) {
+        return nil
+    }
+    components.percentEncodedPath = String(path)
+    components.percentEncodedQuery = query.map(String.init)
     components.fragment = nil
     return components.url
+}
+
+private func isPercentEncoded(_ text: Substring, allowing extra: Set<UInt8>) -> Bool {
+    var pendingHex = 0
+    for byte in text.utf8 {
+        if pendingHex > 0 {
+            guard isHexDigit(byte) else { return false }
+            pendingHex -= 1
+        } else if byte == UInt8(ascii: "%") {
+            pendingHex = 2
+        } else if !ShipRoute.isUnreserved(byte), !extra.contains(byte) {
+            return false
+        }
+    }
+    return pendingHex == 0
+}
+
+private func isHexDigit(_ byte: UInt8) -> Bool {
+    switch byte {
+    case UInt8(ascii: "0")...UInt8(ascii: "9"),
+         UInt8(ascii: "A")...UInt8(ascii: "F"),
+         UInt8(ascii: "a")...UInt8(ascii: "f"):
+        return true
+    default:
+        return false
+    }
 }
 
 enum SSESignal: Sendable {

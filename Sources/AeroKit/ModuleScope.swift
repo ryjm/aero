@@ -13,9 +13,9 @@ public actor ModuleScope: ShipAccess {
         self.access = access
     }
 
-    public func request(_ request: ShipRequest, path: ShipPath) async throws -> ShipResponse {
+    public func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
         try admit()
-        return try await access.request(request, path: path)
+        return try await access.request(request, route: route)
     }
 
     public func scry(app: Term, path: ShipPath) async throws -> JSONValue {
