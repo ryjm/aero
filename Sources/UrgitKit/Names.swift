@@ -122,7 +122,9 @@ public enum CommitID: Hashable, Sendable, CustomStringConvertible {
     var pathSegment: String {
         switch self {
         case let .git(oid): return oid.hex
-        case let .clay(revision): return revision.wire + "."
+        case let .clay(revision):
+            let wire = revision.wire
+            return wire.contains(".") ? wire + "." : wire
         }
     }
 }

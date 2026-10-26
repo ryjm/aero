@@ -33,7 +33,7 @@ public struct PeerActivity: Hashable, Sendable {
 public struct ForgeNotification: Hashable, Sendable {
     public let id: String
     public let event: String
-    public let repository: RepositoryName
+    public let repository: String
     public let message: String
     public let when: Date
 }
@@ -61,7 +61,7 @@ extension ForgeNotification: WireDecodable {
     static func decode(_ cursor: WireCursor) throws(UrgitError) -> ForgeNotification {
         let id = try cursor.field("id").string()
         let event = try cursor.field("event").string()
-        let repository = try cursor.field("repository").decode(RepositoryName.self)
+        let repository = try cursor.field("repository").string()
         let message = try cursor.field("message").string()
         let when = try cursor.field("when").hoonDate()
         return ForgeNotification(id: id, event: event, repository: repository, message: message, when: when)
