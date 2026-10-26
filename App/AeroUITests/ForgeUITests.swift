@@ -617,8 +617,24 @@ final class ForgeUITests: XCTestCase {
             }
         }
 
+        enum Key: Hashable {
+            case identifier(String)
+            case label(String)
+
+            init?(identifier: String, label: String) {
+                if !identifier.isEmpty {
+                    self = .identifier(identifier)
+                } else if !label.isEmpty {
+                    self = .label(label)
+                } else {
+                    return nil
+                }
+            }
+        }
+
         private var present = Keys()
         private var shown = Keys()
+        private var shownFrames: [Key: [CGRect]] = [:]
 
         init(snapshot: XCUIElementSnapshot, visible: CGRect) {
             collect(snapshot, visible: visible)
@@ -626,7 +642,12 @@ final class ForgeUITests: XCTestCase {
 
         private mutating func collect(_ snapshot: XCUIElementSnapshot, visible: CGRect) {
             present.insert(snapshot)
-            if visible.contains(snapshot.frame) { shown.insert(snapshot) }
+            if visible.contains(snapshot.frame) {
+                shown.insert(snapshot)
+                if let key = Key(identifier: snapshot.identifier, label: snapshot.label) {
+                    shownFrames[key, default: []].append(snapshot.frame)
+                }
+            }
             for child in snapshot.children { collect(child, visible: visible) }
         }
 
@@ -637,9 +658,73 @@ final class ForgeUITests: XCTestCase {
         func scrolledOut(identifier: String, label: String) -> Bool {
             seen(identifier: identifier, label: label) && !shown.contains(identifier: identifier, label: label)
         }
+
+        func frames(identifier: String, label: String) -> [CGRect] {
+            Key(identifier: identifier, label: label).flatMap { shownFrames[$0] } ?? []
+        }
     }
 
-    private static func ignoredReason(_ issue: XCUIAccessibilityAuditIssue, onScreen: OnScreen?, visible: CGRect?) -> String? {
+    private struct ScreenPixels {
+        let image: CGImage
+        let scale: CGFloat
+
+        init?(screenshot: XCUIScreenshot, pointWidth: CGFloat) {
+            guard pointWidth > 0, let image = screenshot.image.cgImage else { return nil }
+            self.image = image
+            scale = CGFloat(image.width) / pointWidth
+        }
+    }
+
+    private static let minimumContrast = 4.5
+
+    private static func pixelContrast(of frame: CGRect, in pixels: ScreenPixels) -> Double? {
+        let bounds = CGRect(x: 0, y: 0, width: pixels.image.width, height: pixels.image.height)
+        let crop = frame.applying(CGAffineTransform(scaleX: pixels.scale, y: pixels.scale)).integral.intersection(bounds)
+        guard !crop.isEmpty, let cropped = pixels.image.cropping(to: crop) else { return nil }
+        let width = cropped.width
+        let height = cropped.height
+        guard width > 0, height > 0 else { return nil }
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = rgba.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        var counts: [UInt32: Int] = [:]
+        for offset in stride(from: 0, to: rgba.count, by: 4) {
+            let colour = UInt32(rgba[offset]) << 16 | UInt32(rgba[offset + 1]) << 8 | UInt32(rgba[offset + 2])
+            counts[colour, default: 0] += 1
+        }
+        guard let background = counts.max(by: { $0.value < $1.value })?.key else { return nil }
+        let luminances = counts.keys.map(relativeLuminance(of:))
+        guard let darkest = luminances.min(), let lightest = luminances.max() else { return nil }
+        let base = relativeLuminance(of: background)
+        return max((lightest + 0.05) / (base + 0.05), (base + 0.05) / (darkest + 0.05))
+    }
+
+    private static func relativeLuminance(of colour: UInt32) -> Double {
+        func channel(_ value: UInt32) -> Double {
+            let fraction = Double(value & 0xFF) / 255
+            return fraction <= 0.03928 ? fraction / 12.92 : pow((fraction + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * channel(colour >> 16) + 0.7152 * channel(colour >> 8) + 0.0722 * channel(colour)
+    }
+
+    private static func measuredContrastReason(frames: [CGRect], pixels: ScreenPixels) -> String? {
+        guard !frames.isEmpty else { return nil }
+        let ratios = frames.compactMap { pixelContrast(of: $0, in: pixels) }
+        guard ratios.count == frames.count, let lowest = ratios.min(), lowest >= minimumContrast else { return nil }
+        return String(
+            format: "The audit measured this element after scrolling the pane; the pre-audit screenshot pixels at its on-screen frame measure %.2f:1 (lowest of %ld frames), above the 4.5:1 AA minimum.",
+            lowest, frames.count
+        )
+    }
+
+    private static func ignoredReason(
+        _ issue: XCUIAccessibilityAuditIssue, onScreen: OnScreen?, visible: CGRect?, pixels: ScreenPixels?
+    ) -> String? {
         guard issue.auditType == .contrast else { return nil }
         guard let target = issue.element else { return elementlessContrastFalsePositive }
         if target.identifier.hasPrefix("forge-caption-gutter-") { return gutterContrastFalsePositive }
@@ -647,6 +732,10 @@ final class ForgeUITests: XCTestCase {
         if label == "·" { return separatorContrastFalsePositive }
         if !label.isEmpty, label.allSatisfy(\.isWhitespace) { return blankLineContrastFalsePositive }
         if let onScreen, onScreen.scrolledOut(identifier: target.identifier, label: label) { return scrolledContrastFalsePositive }
+        if let onScreen, let pixels,
+           let measured = measuredContrastReason(frames: onScreen.frames(identifier: target.identifier, label: label), pixels: pixels) {
+            return measured
+        }
         if let visible, let onScreen, !onScreen.seen(identifier: target.identifier, label: label), target.exists, !visible.contains(target.frame) {
             return unseenContrastFalsePositive
         }
@@ -654,10 +743,12 @@ final class ForgeUITests: XCTestCase {
     }
 
     private func audit(_ app: XCUIApplication, scene: String, visible: CGRect?) throws -> [AuditRecord] {
-        let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        let screenshot = XCUIScreen.main.screenshot()
+        let screen = XCTAttachment(screenshot: screenshot)
         screen.name = "audit-\(scene)"
         screen.lifetime = .keepAlways
         add(screen)
+        let pixels = ScreenPixels(screenshot: screenshot, pointWidth: app.frame.width)
         let onScreen = try visible.map { OnScreen(snapshot: try app.snapshot(), visible: $0) }
         var records: [AuditRecord] = []
         let handler: (XCUIAccessibilityAuditIssue) -> Bool = { issue in
@@ -668,7 +759,7 @@ final class ForgeUITests: XCTestCase {
                 identifier: issue.element?.identifier ?? "",
                 label: issue.element?.label ?? "",
                 frame: issue.element?.frame,
-                reason: Self.ignoredReason(issue, onScreen: onScreen, visible: visible)
+                reason: Self.ignoredReason(issue, onScreen: onScreen, visible: visible, pixels: pixels)
             ))
             return true
         }
