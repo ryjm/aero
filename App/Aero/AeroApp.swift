@@ -2,7 +2,7 @@ import AeroKit
 import SwiftUI
 
 func aeroRegistry() throws -> NativeRegistry {
-    try NativeRegistry([try SeerModule(), try ObeliskModule(), try GraphVizModule(), try HeathcliffModule()])
+    try NativeRegistry([try SeerModule(), try ObeliskModule(), try GraphVizModule(), try HeathcliffModule(), try ForgeModule()])
 }
 
 @main
