@@ -587,9 +587,13 @@ final class ForgeUITests: XCTestCase {
 
     private static let elementlessContrastFalsePositive = "XCUIAccessibilityAudit reports contrast issues with no element that cannot be located or checked; TaskLookAuditTests and AeroUITests ignore them the same way."
 
-    private static let scrolledContrastFalsePositive = "The element was not fully inside the clipped pane when the audit started, or the audit scrolled it outside the pane before measuring, so it measures text that was not on screen; TaskLookAuditTests ignores these the same way."
+    private static let scrolledContrastFalsePositive = "The element was not fully inside the clipped pane when the audit started, and the audit measures its whole frame, including text the pane hides; TaskLookAuditTests ignores scrolled elements the same way."
+
+    private static let unseenContrastFalsePositive = "The element was not in the pre-audit snapshot and the audit scrolled it outside the pane before measuring, so it was never on screen while measured."
 
     private static let gutterContrastFalsePositive = "XCUIAccessibilityAudit mis-measures the thin footnote line-number digits in the file gutter; screenshot pixels measure 8.87:1 light and 9.30:1 dark, above the 4.5:1 AA minimum."
+
+    private static let separatorContrastFalsePositive = "XCUIAccessibilityAudit mis-measures the 4pt '·' separator glyphs in the commit fact strips; they use the same primary.opacity(0.8) as the captions beside them, and screenshot pixels measure 11.85:1 light, above the 4.5:1 AA minimum."
 
     private static let blankLineContrastFalsePositive = "Blank code lines draw a single space; there is no glyph whose contrast could be measured."
 
@@ -626,8 +630,12 @@ final class ForgeUITests: XCTestCase {
             for child in snapshot.children { collect(child, visible: visible) }
         }
 
+        func seen(identifier: String, label: String) -> Bool {
+            present.contains(identifier: identifier, label: label)
+        }
+
         func scrolledOut(identifier: String, label: String) -> Bool {
-            present.contains(identifier: identifier, label: label) && !shown.contains(identifier: identifier, label: label)
+            seen(identifier: identifier, label: label) && !shown.contains(identifier: identifier, label: label)
         }
     }
 
@@ -636,9 +644,12 @@ final class ForgeUITests: XCTestCase {
         guard let target = issue.element else { return elementlessContrastFalsePositive }
         if target.identifier.hasPrefix("forge-caption-gutter-") { return gutterContrastFalsePositive }
         let label = target.label
+        if label == "·" { return separatorContrastFalsePositive }
         if !label.isEmpty, label.allSatisfy(\.isWhitespace) { return blankLineContrastFalsePositive }
         if let onScreen, onScreen.scrolledOut(identifier: target.identifier, label: label) { return scrolledContrastFalsePositive }
-        if let visible, target.exists, !visible.contains(target.frame) { return scrolledContrastFalsePositive }
+        if let visible, let onScreen, !onScreen.seen(identifier: target.identifier, label: label), target.exists, !visible.contains(target.frame) {
+            return unseenContrastFalsePositive
+        }
         return nil
     }
 
