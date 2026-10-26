@@ -11,6 +11,12 @@ struct ForgeStage: View {
 
     static let now = Date(timeIntervalSince1970: 1_793_059_385)
 
+    static let heldDiffs: ForgeDiffWork = { _, _ in
+        while !Task.isCancelled {
+            _ = try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
     var body: some View {
         NavigationStack {
             if let initial, let ship = Ship("~zod"), let site = URL(string: "http://localhost") {
@@ -19,7 +25,8 @@ struct ForgeStage: View {
                     ship: ship,
                     openWeb: {},
                     initial: initial,
-                    now: { Self.now }
+                    now: { Self.now },
+                    diffs: scene == .commitPending ? Self.heldDiffs : ForgeDiffs.standard
                 )
                 .modifier(IslandChrome(chrome: chrome, actions: actions(site: site)))
             } else {
@@ -148,5 +155,7 @@ struct ForgeStage: View {
 #Preview("Repo") { ForgeStage(scene: .repo) }
 #Preview("File") { ForgeStage(scene: .file) }
 #Preview("History") { ForgeStage(scene: .history) }
+#Preview("Commit") { ForgeStage(scene: .commit) }
+#Preview("Diff") { ForgeStage(scene: .diff) }
 #Preview("Failed") { ForgeStage(scene: .failed) }
 #endif

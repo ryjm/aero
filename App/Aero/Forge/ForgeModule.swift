@@ -16,11 +16,20 @@ struct ForgeModule: NativeScreen {
     }
 }
 
+typealias ForgeDiffWork = @MainActor (_ files: [FileChangeRow], _ update: @MainActor (FilePath, DiffDisplay) -> Void) async -> Void
+
+@MainActor enum ForgeDiffs {
+    static let standard: ForgeDiffWork = { files, update in
+        await ForgeLoader.diffs(files, limits: .standard, update: update)
+    }
+}
+
 struct ForgeScreen: View {
     let ship: Ship
     let openWeb: @MainActor () async -> Void
     private let client: UrgitClient
     private let now: @MainActor () -> Date
+    private let diffs: ForgeDiffWork
     @State private var state: ForgeScreenState
     @State private var direction = 1
     @State private var attempt = 0
@@ -32,12 +41,14 @@ struct ForgeScreen: View {
         ship: Ship,
         openWeb: @escaping @MainActor () async -> Void,
         initial: ForgeScreenState = ForgeScreenState(),
-        now: @escaping @MainActor () -> Date = { Date() }
+        now: @escaping @MainActor () -> Date = { Date() },
+        diffs: @escaping ForgeDiffWork = ForgeDiffs.standard
     ) {
         client = UrgitClient(access)
         self.ship = ship
         self.openWeb = openWeb
         self.now = now
+        self.diffs = diffs
         _state = State(initialValue: initial)
     }
 
@@ -111,15 +122,41 @@ struct ForgeScreen: View {
         case let .file(file):
             ForgeFileView(file: file, retry: retry, openWeb: openWeb)
                 .transition(slide)
-        case .commit, .diff:
-            EmptyView()
+        case let .commit(commit):
+            ForgeCommitView(commit: commit, now: now, openDiff: openDiff, retry: retry, openWeb: openWeb)
+                .transition(slide)
+        case let .diff(diff):
+            ForgeDiffView(diff: diff, row: changeRow(for: diff), openWeb: openWeb)
+                .transition(slide)
         }
+    }
+
+    private func changeRow(for diff: DiffState) -> FileChangeRow? {
+        guard let commit = state.stack.commit, commit.id == diff.commit else { return nil }
+        return commit.detail.value?.files.first { $0.id == diff.path }
     }
 
     private func load() async {
         switch state.stack.top {
-        case nil, .commit, .diff:
+        case nil:
             return
+        case let .commit(commit):
+            let route = ForgeRoute.commit(commit.repository, commit.id)
+            switch commit.detail {
+            case .loading:
+                await ForgeLoader.commit(client: client, repo: commit.repository, id: commit.id) { loaded in
+                    state.stack.update(route: route) { level in
+                        level.commit?.detail = loaded
+                    }
+                }
+            case let .loaded(display), let .refreshing(display):
+                await resumeDiffs(display, route: route, first: nil)
+            case .failed:
+                return
+            }
+        case let .diff(diff):
+            guard let commit = state.stack.commit, commit.id == diff.commit, let display = commit.detail.value else { return }
+            await resumeDiffs(display, route: .commit(diff.repository, diff.commit), first: diff.path)
         case let .repo(repo):
             let route = ForgeRoute.repo(repo.repository.name)
             if repo.tab == .history {
@@ -140,6 +177,22 @@ struct ForgeScreen: View {
                     guard level.file?.revision == file.revision else { return }
                     level.file?.body = loaded
                 }
+            }
+        }
+    }
+
+    private func resumeDiffs(_ display: CommitDisplay, route: ForgeRoute, first: FilePath?) async {
+        var files = display.files
+        guard files.contains(where: { $0.diff == .pending }) else { return }
+        if let first, let index = files.firstIndex(where: { $0.id == first }) {
+            let open = files.remove(at: index)
+            files.insert(open, at: 0)
+        }
+        await diffs(files) { path, diff in
+            state.stack.update(route: route) { level in
+                guard var detail = level.commit?.detail.value else { return }
+                detail.set(diff, at: path)
+                level.commit?.detail = .loaded(detail)
             }
         }
     }
@@ -166,8 +219,12 @@ struct ForgeScreen: View {
 
     private func retry() {
         switch state.stack.top {
-        case nil, .commit, .diff:
+        case nil, .diff:
             return
+        case let .commit(commit):
+            state.stack.update(route: .commit(commit.repository, commit.id)) { level in
+                level.commit?.detail = .loading
+            }
         case let .repo(repo):
             state.stack.update(route: .repo(repo.repository.name)) { level in
                 if repo.tab == .history, case .failed = repo.history {
@@ -234,6 +291,12 @@ struct ForgeScreen: View {
     private func openCommit(_ id: CommitID) {
         navigate(forward: true) { state in
             state.stack.openCommit(id)
+        }
+    }
+
+    private func openDiff(_ path: FilePath) {
+        navigate(forward: true) { state in
+            state.stack.openDiff(path)
         }
     }
 

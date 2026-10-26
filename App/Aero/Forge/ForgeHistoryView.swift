@@ -10,7 +10,6 @@ struct ForgeHistoryView: View {
     let loadMore: @MainActor () -> Void
     let retry: @MainActor () -> Void
     let openWeb: @MainActor () async -> Void
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     static let pageCap = 10_000
 
@@ -67,34 +66,14 @@ struct ForgeHistoryView: View {
     }
 
     private func rowLabel(_ row: CommitRow, age: String?) -> some View {
-        let large = typeSize.isAccessibilitySize
-        let facts = row.facts(age: age)
-        return HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(row.subject)
                     .font(.body)
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("forge-subject-commit-\(row.label)")
-                if large {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(facts) { fact in
-                            caption(fact, row: row)
-                        }
-                    }
-                } else {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        ForEach(facts.indices, id: \.self) { index in
-                            if index > 0 {
-                                Text("·")
-                                    .font(.footnote)
-                                    .foregroundStyle(Color.primary.opacity(0.8))
-                                    .accessibilityHidden(true)
-                            }
-                            caption(facts[index], row: row)
-                        }
-                    }
-                }
+                CommitFactStrip(row: row, age: age)
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right")
@@ -107,16 +86,6 @@ struct ForgeHistoryView: View {
         .padding(.vertical, 10)
         .frame(minHeight: 44)
         .contentShape(Rectangle())
-    }
-
-    private func caption(_ fact: CommitFact, row: CommitRow) -> some View {
-        Text(fact.text)
-            .font(fact.kind == .label ? .footnote.monospaced() : .footnote)
-            .fontWeight(fact.kind == .author || fact.kind == .merge ? .regular : .medium)
-            .monospacedDigit()
-            .fixedSize(horizontal: fact.kind != .author, vertical: true)
-            .foregroundStyle(Color.primary.opacity(0.8))
-            .accessibilityIdentifier("forge-caption-\(fact.kind.rawValue)-commit-\(row.label)")
     }
 
     @ViewBuilder private func footer(_ more: HistoryState.More, total: HistoryCount) -> some View {
@@ -230,7 +199,46 @@ struct ForgeHistoryView: View {
     }
 }
 
-private struct CommitFact: Identifiable {
+struct CommitFactStrip: View {
+    let row: CommitRow
+    let age: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let facts = row.facts(age: age)
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(facts) { fact in
+                    caption(fact)
+                }
+            }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                ForEach(facts.indices, id: \.self) { index in
+                    if index > 0 {
+                        Text("·")
+                            .font(.footnote)
+                            .foregroundStyle(Color.primary.opacity(0.8))
+                            .accessibilityHidden(true)
+                    }
+                    caption(facts[index])
+                }
+            }
+        }
+    }
+
+    private func caption(_ fact: CommitFact) -> some View {
+        Text(fact.text)
+            .font(fact.kind == .label ? .footnote.monospaced() : .footnote)
+            .fontWeight(fact.kind == .author || fact.kind == .merge ? .regular : .medium)
+            .monospacedDigit()
+            .fixedSize(horizontal: fact.kind != .author, vertical: true)
+            .foregroundStyle(Color.primary.opacity(0.8))
+            .accessibilityIdentifier("forge-caption-\(fact.kind.rawValue)-commit-\(row.label)")
+    }
+}
+
+struct CommitFact: Identifiable {
     enum Kind: String {
         case author
         case age
@@ -244,7 +252,7 @@ private struct CommitFact: Identifiable {
     var id: Kind { kind }
 }
 
-private extension CommitRow {
+extension CommitRow {
     func facts(age: String?) -> [CommitFact] {
         var facts: [CommitFact] = []
         if let author { facts.append(CommitFact(kind: .author, text: author)) }
