@@ -9,6 +9,8 @@
 /* Begin PBXBuildFile section */
 		A1E00000000000000000001E /* AeroKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1E00000000000000000001C /* AeroKit */; };
 		A1E00000000000000000001F /* AeroKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1E00000000000000000001D /* AeroKit */; };
+		A1E00000000000000000002E /* UrgitKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1E00000000000000000002C /* UrgitKit */; };
+		A1E00000000000000000002F /* UrgitKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1E00000000000000000002D /* UrgitKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -71,6 +73,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1E00000000000000000001E /* AeroKit in Frameworks */,
+				A1E00000000000000000002E /* UrgitKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -79,6 +82,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1E00000000000000000001F /* AeroKit in Frameworks */,
+				A1E00000000000000000002F /* UrgitKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -133,6 +137,7 @@
 			name = Aero;
 			packageProductDependencies = (
 				A1E00000000000000000001C /* AeroKit */,
+				A1E00000000000000000002C /* UrgitKit */,
 			);
 			productName = Aero;
 			productReference = A1E000000000000000000004 /* Aero.app */;
@@ -157,6 +162,7 @@
 			name = AeroTests;
 			packageProductDependencies = (
 				A1E00000000000000000001D /* AeroKit */,
+				A1E00000000000000000002D /* UrgitKit */,
 			);
 			productName = AeroTests;
 			productReference = A1E000000000000000000005 /* AeroTests.xctest */;
@@ -537,6 +543,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A1E00000000000000000001B /* XCLocalSwiftPackageReference ".." */;
 			productName = AeroKit;
+		};
+		A1E00000000000000000002C /* UrgitKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1E00000000000000000001B /* XCLocalSwiftPackageReference ".." */;
+			productName = UrgitKit;
+		};
+		A1E00000000000000000002D /* UrgitKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1E00000000000000000001B /* XCLocalSwiftPackageReference ".." */;
+			productName = UrgitKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
