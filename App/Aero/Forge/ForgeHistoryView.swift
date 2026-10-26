@@ -64,7 +64,7 @@ struct ForgeHistoryView: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .coordinateSpace(name: Self.space)
+            .coordinateSpace(.named(Self.space))
         }
     }
 
