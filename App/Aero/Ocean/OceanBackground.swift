@@ -24,10 +24,22 @@ func coverSize(of image: CGSize, in frame: CGSize, overscan: CGFloat) -> CGSize 
     return CGSize(width: image.width * scale, height: image.height * scale)
 }
 
+private struct OceanCoveredKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var oceanCovered: Bool {
+        get { self[OceanCoveredKey.self] }
+        set { self[OceanCoveredKey.self] = newValue }
+    }
+}
+
 struct OceanBackground: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.oceanCovered) private var covered
     @State private var visible = false
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @State private var stage = OceanStage()
@@ -57,15 +69,21 @@ struct OceanBackground: View {
     private var water: some View {
         ZStack {
             still
-            switch motion {
-            case .still:
-                SpriteView(scene: stage.stillScene, preferredFramesPerSecond: motion.framesPerSecond, options: [.allowsTransparency, .shouldCullNonVisibleNodes])
-            case .paused:
-                SpriteView(scene: stage.scene, isPaused: true, preferredFramesPerSecond: motion.framesPerSecond, options: [.allowsTransparency, .shouldCullNonVisibleNodes])
-            case .live:
-                SpriteView(scene: stage.scene, preferredFramesPerSecond: motion.framesPerSecond, options: [.allowsTransparency, .shouldCullNonVisibleNodes])
+            if !covered {
+                Group {
+                    switch motion {
+                    case .still:
+                        SpriteView(scene: stage.stillScene, preferredFramesPerSecond: motion.framesPerSecond, options: [.allowsTransparency, .shouldCullNonVisibleNodes])
+                    case .paused:
+                        SpriteView(scene: stage.scene, isPaused: true, preferredFramesPerSecond: motion.framesPerSecond, options: [.allowsTransparency, .shouldCullNonVisibleNodes])
+                    case .live:
+                        SpriteView(scene: stage.scene, preferredFramesPerSecond: motion.framesPerSecond, options: [.allowsTransparency, .shouldCullNonVisibleNodes])
+                    }
+                }
+                .transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.25), value: covered)
     }
 
     private var still: some View {

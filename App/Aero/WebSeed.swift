@@ -1,4 +1,6 @@
 import AeroKit
+import CryptoKit
+import os
 import SwiftUI
 @preconcurrency import WebKit
 
@@ -8,13 +10,45 @@ struct WebSeed {
     let url: URL
     let store: WKWebsiteDataStore
 
-    private init(url: URL, store: WKWebsiteDataStore) {
+    fileprivate init(url: URL, store: WKWebsiteDataStore) {
         token = UUID()
         self.url = url
         self.store = store
     }
+}
 
-    static func make(url: URL, auth: Urbauth) async -> WebSeed? {
+@MainActor
+protocol WebStoring {
+    func harbor(for ship: ShipKey) -> WebHarbor
+    func wipe(_ ship: ShipKey) async
+}
+
+struct WebSpace: WebStoring {
+    var name = ""
+
+    func harbor(for ship: ShipKey) -> WebHarbor {
+        WebHarbor(store: store(for: ship))
+    }
+
+    func wipe(_ ship: ShipKey) async {
+        await store(for: ship).removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+    }
+
+    private func store(for ship: ShipKey) -> WKWebsiteDataStore {
+        let digest = SHA256.hash(data: Data((name + "\n" + ship.rawValue).utf8))
+        return WKWebsiteDataStore(forIdentifier: UUID(uuid: digest.withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) }))
+    }
+}
+
+@MainActor
+final class WebHarbor {
+    let store: WKWebsiteDataStore
+
+    fileprivate init(store: WKWebsiteDataStore) {
+        self.store = store
+    }
+
+    func seed(url: URL, auth: Urbauth) async -> WebSeed? {
         guard let host = url.host, !host.isEmpty else { return nil }
         var properties: [HTTPCookiePropertyKey: Any] = [
             .name: auth.name,
@@ -26,7 +60,6 @@ struct WebSeed {
             properties[.secure] = "TRUE"
         }
         guard let cookie = HTTPCookie(properties: properties) else { return nil }
-        let store = WKWebsiteDataStore.nonPersistent()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             store.httpCookieStore.setCookie(cookie) {
                 continuation.resume()
@@ -204,6 +237,7 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
     @ObservationIgnored private var following = false
     @ObservationIgnored private var followNext = false
     @ObservationIgnored private var failedFollowing = false
+    @ObservationIgnored private var loading: OSSignpostIntervalState?
 
     init(home: URL, veil: Color? = nil) {
         self.home = home
@@ -233,7 +267,14 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
                 Task { @MainActor [weak self] in self?.historyChanged() }
             },
         ]
+        loading = Trace.signposter.beginInterval("WebLoad", id: Trace.signposter.makeSignpostID())
         view.load(URLRequest(url: home))
+    }
+
+    private func endLoad() {
+        guard let loading else { return }
+        self.loading = nil
+        Trace.signposter.endInterval("WebLoad", loading)
     }
 
     func detach() {
@@ -379,16 +420,19 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         load.finish(url: webView.url)
+        endLoad()
         settle(webView)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
         load.fail(error, showing: !webView.isLoading)
+        endLoad()
         settle(webView)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
         load.failBeforeCommit(error, over: webView.backForwardList.currentItem != nil && !webView.isLoading)
+        endLoad()
         failedFollowing = following
         following = false
         historyChanged()

@@ -1,5 +1,6 @@
 import AeroKit
 import Observation
+import os
 import Security
 import SwiftUI
 
@@ -150,8 +151,11 @@ final class ShipShell {
     private let codes: any CodeStoring
     private let fleetStore: any FleetStoring
     private let makeSession: @Sendable (URL) -> any ShipSession
+    private let web: any WebStoring
+    private let now: () -> Date
     private var session: (any ShipSession)?
     private var sessionAddress: ShipAddress?
+    @ObservationIgnored private var harbor: WebHarbor?
     private var openToken: UUID?
     private var displayedToken: UUID?
     private var scope: ModuleScope?
@@ -164,12 +168,16 @@ final class ShipShell {
         registry: NativeRegistry,
         codes: any CodeStoring,
         fleet: any FleetStoring,
+        web: any WebStoring = WebSpace(),
+        now: @escaping () -> Date = Date.init,
         makeSession: @escaping @Sendable (URL) -> any ShipSession = { LiveShip(AeroSession(shipURL: $0)) }
     ) {
         self.registry = registry
         self.codes = codes
         self.fleetStore = fleet
         self.fleet = fleet.load()
+        self.web = web
+        self.now = now
         self.makeSession = makeSession
     }
 
@@ -197,7 +205,7 @@ final class ShipShell {
         guard !disconnecting, let entry = fleet.ship(key) else { return }
         if fleet.active == key, case .ready = connection { return }
         disconnecting = true
-        await leave()
+        await Trace.span("Leave") { await leave() }
         fleet.board(entry.address)
         if entry.credential == .needsCode { fleet.markNeedsCode(key) }
         fleetStore.save(fleet)
@@ -214,6 +222,9 @@ final class ShipShell {
     func forget(_ key: ShipKey) async {
         if fleet.active == key { await disconnect(); return }
         guard !disconnecting, fleet.ship(key) != nil else { return }
+        disconnecting = true
+        defer { disconnecting = false }
+        await web.wipe(key)
         do {
             try codes.delete(account: key.rawValue)
             fleet.forget(key)
@@ -251,6 +262,7 @@ final class ShipShell {
 
     func open(_ charge: Charge) async {
         guard !disconnecting, case .ready = connection, let session else { return }
+        let trace = Trace.signposter.beginInterval("Open", id: Trace.signposter.makeSignpostID())
         let token = UUID()
         let shown = displayedToken
         openToken = token
@@ -258,8 +270,9 @@ final class ShipShell {
             if openToken == token, displayedToken == shown { openToken = shown }
             if openToken == token, opened == nil { openToken = nil }
             resumeHomeScope()
+            Trace.signposter.endInterval("Open", trace)
         }
-        let fetched: NativeManifest?? = try? await session.nativeManifest(for: charge)
+        let fetched: NativeManifest?? = await Trace.span("Manifest") { try? await session.nativeManifest(for: charge) }
         guard openToken == token, self.session === session, case let .ready(address, ship, _) = connection else { return }
         let manifest: NativeManifest? = fetched ?? nil
         let module = registry.resolve(charge: charge, manifest: manifest)
@@ -320,10 +333,12 @@ final class ShipShell {
 
     private func openWeb(page: URL, charge: Charge, session: any ShipSession, token: UUID) async {
         guard let auth = await session.urbauth() else { return }
+        guard openToken == token, self.session === session, case let .ready(address, _, _) = connection else { return }
+        let harbor = harbor ?? web.harbor(for: ShipKey(address))
+        self.harbor = harbor
+        guard let seed = await Trace.span("Seed", { await harbor.seed(url: page, auth: auth) }) else { return }
         guard openToken == token, self.session === session, case .ready = connection else { return }
-        guard let seed = await WebSeed.make(url: page, auth: auth) else { return }
-        guard openToken == token, self.session === session, case .ready = connection else { return }
-        await endHomeScope()
+        await Trace.span("Unwatch") { await endHomeScope() }
         guard openToken == token, self.session === session, case .ready = connection else { return }
         let ended = await endScope()
         guard openToken == token, self.session === session, case .ready = connection else {
@@ -369,6 +384,7 @@ final class ShipShell {
         let old = session
         session = nil
         sessionAddress = nil
+        harbor = nil
         _ = await endScope()
         await endHomeScope()
         try? await old?.close()
@@ -383,6 +399,7 @@ final class ShipShell {
         guard !disconnecting, let entry = fleet.activeShip else { return }
         disconnecting = true
         await leave()
+        await web.wipe(entry.id)
         do {
             try codes.delete(account: entry.id.rawValue)
             fleet.forget(entry.id)
@@ -410,24 +427,29 @@ final class ShipShell {
 
     private func authenticate(address: ShipAddress, code: AccessCode, restoring: Bool) async {
         let session = session(for: address)
+        let listed = await Trace.span("Board") { await signIn(session, address: address, code: code, restoring: restoring) }
+        if listed { await startHomeScope(session) }
+    }
+
+    private func signIn(_ session: any ShipSession, address: ShipAddress, code: AccessCode, restoring: Bool) async -> Bool {
         do {
             try await session.login(code: code.text)
-            guard self.session === session else { return }
+            guard self.session === session else { return false }
             let authenticatedShip = await session.ship
-            guard self.session === session else { return }
+            guard self.session === session else { return false }
             guard let ship = authenticatedShip else {
                 connection = transition(connection, .rejected(.unreachable))
-                return
+                return false
             }
             if !restoring {
                 try remember(address: address, code: code)
             }
             connection = transition(connection, .accepted(ship))
-            guard case .ready = connection else { return }
+            guard case .ready = connection else { return false }
             if !restoring { adding = false }
-            await loadCharges(session)
+            return await loadCharges(session)
         } catch {
-            guard self.session === session else { return }
+            guard self.session === session else { return false }
             let failure = Self.failure(for: error)
             if restoring, failure == .rejected {
                 do {
@@ -436,23 +458,25 @@ final class ShipShell {
                     fleetStore.save(fleet)
                 } catch {
                     connection = .failed(address, .storage)
-                    return
+                    return false
                 }
             }
             connection = transition(connection, .rejected(failure))
+            return false
         }
     }
 
-    private func loadCharges(_ session: any ShipSession) async {
+    private func loadCharges(_ session: any ShipSession) async -> Bool {
         do {
             let rows = try await session.charges()
-            guard self.session === session else { return }
+            guard self.session === session else { return false }
             connection = transition(connection, .listed(rows))
             recordGlance()
-            await startHomeScope(session)
+            return true
         } catch {
-            guard self.session === session else { return }
+            guard self.session === session else { return false }
             connection = transition(connection, .listFailed)
+            return false
         }
     }
 
@@ -487,8 +511,11 @@ final class ShipShell {
                 let subscription = try await scope.subscribe(app: Term("seer"), path: ShipPath("/seertile"), ship: nil)
                 for try await event in subscription.events {
                     guard !Task.isCancelled, let self, self.session === session, self.homeScope === scope else { return }
-                    if case .fact = event, let tile = try? SeerTile(event) {
+                    guard case .fact = event, let tile = try? SeerTile(event) else { continue }
+                    if tile.review != self.seerDue {
                         self.seerDue = tile.review
+                        self.recordGlance()
+                    } else if self.fleet.activeShip?.lastSeen.map({ self.now().timeIntervalSince($0) >= 60 }) ?? true {
                         self.recordGlance()
                     }
                 }
@@ -499,7 +526,7 @@ final class ShipShell {
     private func recordGlance() {
         guard case let .ready(address, ship, .loaded(rows)) = connection,
               fleet.active == ShipKey(address) else { return }
-        fleet.record(ShipKey(address), name: ship.name, glance: ShipGlance(apps: rows.count, seerDue: seerDue ?? (rows.contains { $0.desk.value == "seer" } ? fleet.ship(ShipKey(address))?.glance?.seerDue : nil)), at: Date())
+        fleet.record(ShipKey(address), name: ship.name, glance: ShipGlance(apps: rows.count, seerDue: seerDue ?? (rows.contains { $0.desk.value == "seer" } ? fleet.ship(ShipKey(address))?.glance?.seerDue : nil)), at: now())
         fleetStore.save(fleet)
     }
 

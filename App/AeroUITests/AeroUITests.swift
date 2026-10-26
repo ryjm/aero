@@ -331,6 +331,78 @@ final class AeroUITests: XCTestCase {
         }
     }
 
+    func testTheLogbookShowsTheLastOfABurstOfSeerCounts() throws {
+        try withShip(chargesJSON: Self.bundled) { app, ship in
+            connect(app, to: ship)
+            let subscribed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in ship.seertileSubscriptionCount > 0 }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [subscribed], timeout: 10), .completed)
+            for round in 1...3 {
+                let counts = (round * 300 - 200)..<(round * 300)
+                for count in counts { ship.emitReview(count) }
+                let last = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "\(counts.last!) cards due in Seer")).firstMatch
+                XCTAssertTrue(last.waitForExistence(timeout: 15), "The logbook stopped short of \(counts.last!)")
+            }
+        }
+    }
+
+    func testWebAppsKeepTheirCacheAcrossOpensAndRelaunchesUntilSignOut() throws {
+        try withShip(chargesJSON: Self.bundled) { app, ship in
+            @MainActor func openBundle(in app: XCUIApplication) {
+                app.buttons["Bundle"].tap()
+                XCTAssertTrue(app.webViews.staticTexts["Fake Bundle"].waitForExistence(timeout: 15))
+                XCTAssertTrue(app.webViews.staticTexts["history 1"].exists, "The page opened with history behind it")
+                returnToApps(app)
+            }
+            connect(app, to: ship)
+            openBundle(in: app)
+            openBundle(in: app)
+            XCTAssertEqual(ship.requestCount("/apps/bundle") + ship.requestCount("/apps/bundle/"), 2)
+            XCTAssertEqual(ship.requestCount("/apps/bundle/app.js"), 1)
+            app.terminate()
+            let again = XCUIApplication()
+            again.launch()
+            XCTAssertTrue(again.buttons["Bundle"].waitForExistence(timeout: 15))
+            openBundle(in: again)
+            XCTAssertEqual(ship.requestCount("/apps/bundle/app.js"), 1)
+            openShipPanel(again)
+            element("home-disconnect", in: again).tap()
+            connect(again, to: ship)
+            openBundle(in: again)
+            XCTAssertEqual(ship.requestCount("/apps/bundle/app.js"), 2)
+            openShipPanel(again)
+            element("home-disconnect", in: again).tap()
+            XCTAssertTrue(element("ship-url", in: again).waitForExistence(timeout: 10))
+            again.terminate()
+        }
+    }
+
+    func testTheOceanMovesOnHomeAndAgainAfterAnAppCloses() throws {
+        try withShip(chargesJSON: Self.bundled) { app, ship in
+            connect(app, to: ship)
+            XCTAssertTrue(waterMoves(in: app), "The ocean is frozen on the home screen")
+            app.buttons["Bundle"].tap()
+            XCTAssertTrue(app.webViews.staticTexts["Fake Bundle"].waitForExistence(timeout: 15))
+            returnToApps(app)
+            XCTAssertTrue(waterMoves(in: app), "The ocean stayed frozen after the app closed")
+        }
+    }
+
+    private func waterMoves(in app: XCUIApplication) -> Bool {
+        func band() -> Data? {
+            guard let image = app.screenshot().image.cgImage,
+                  let band = image.cropping(to: CGRect(x: 0, y: image.height / 2, width: image.width, height: image.height / 10)) else {
+                return nil
+            }
+            return UIImage(cgImage: band).pngData()
+        }
+        let first = band()
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if let next = band(), next != first { return true }
+        }
+        return false
+    }
+
     func testOpenedAppsWearTheIslandInsteadOfANavigationBar() throws {
         try withShip(reviewCount: 165, chargesJSON: Self.harbor) { app, ship in
             connect(app, to: ship)
@@ -1009,6 +1081,10 @@ final class AeroUITests: XCTestCase {
         + #""groups":{"title":"Groups","color":"0xee.ee.ee","href":{"site":"/apps/groups"},"chad":{"site":null}},"#
         + #""talk":{"title":"Talk","color":"0x3d.4e.5c","href":{"site":"/apps/talk"},"chad":{"site":null}},"#
         + #""terminal":{"title":"Terminal","color":"0x1a.1a.1a","href":{"site":"/apps/terminal"},"chad":{"site":null}}}}"#
+
+    private static let bundled = #"{"initial":{"#
+        + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#
+        + #""bundle":{"title":"Bundle","color":"0xd6.e4.d1","href":{"site":"/apps/bundle"},"chad":{"site":null}}}}"#
 
     private static let marina = #"{"initial":{"#
         + #""seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},"#

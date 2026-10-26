@@ -289,6 +289,33 @@ private func protectionStatus(account: String, accessible: CFString) -> OSStatus
     #expect(h.codes.read(account: h.first.url.absoluteString) == nil)
 }
 
+@Test(.timeLimit(.minutes(1)), arguments: ["forget", "disconnect"]) @MainActor
+func removedShipStaysSavedAndUnboardableUntilItsWebDataIsWiped(path: String) async throws {
+    let wipes = HeldWipes()
+    let h = try fleetShell(web: wipes)
+    await h.connectBoth()
+    let removed = path == "forget" ? h.first : h.second
+    let kept = path == "forget" ? h.second : h.first
+    let removing = Task {
+        if path == "forget" { await h.shell.forget(ShipKey(removed)) } else { await h.shell.disconnect() }
+    }
+    try await wipes.entered.wait()
+    let relaunched = h.store.load()
+    #expect(relaunched.ship(ShipKey(removed)) != nil)
+    #expect(h.codes.read(account: removed.url.absoluteString) != nil)
+    let events = h.events.recorded
+    await h.shell.board(ShipKey(removed))
+    await h.shell.connect(urlText: removed.url.absoluteString, codeText: "again-code")
+    #expect(h.events.recorded == events)
+    await wipes.release.open()
+    await removing.value
+    #expect(wipes.wiped == [ShipKey(removed)])
+    #expect(h.store.load().ship(ShipKey(removed)) == nil)
+    #expect(h.codes.read(account: removed.url.absoluteString) == nil)
+    #expect(h.store.load().ship(ShipKey(kept)) != nil)
+    #expect(h.shell.fleet.active == ShipKey(kept))
+}
+
 @Test @MainActor func loadedChargesRecordGlanceForActiveShipOnly() async throws {
     let h = try fleetShell()
     await h.shell.connect(urlText: h.first.url.absoluteString, codeText: "first-code")
@@ -414,6 +441,80 @@ func unsuccessfulOpenKeepsHomeSeerFactsLive(missingAuth: Bool) async throws {
         await Task.yield()
     }
     #expect(shell.fleet.activeShip?.glance?.seerDue == 17)
+    await shell.disconnect()
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func repeatedSeerCountsLeaveTheSavedFleetAlone() async throws {
+    let ship = ScriptedShip()
+    ship.shipValue = try planet()
+    ship.rows = [try charge("seer")]
+    let address = try shipAddress()
+    let fleet = MemoryFleet()
+    let screen = ProbeScreen(id: try ModuleID("seer"), version: try ModuleVersion("1.0.0"))
+    let shell = ShipShell(registry: try NativeRegistry([screen]), codes: MemoryCodes(), fleet: fleet, makeSession: { _ in ship })
+    let connecting = Task { await shell.connect(urlText: address.url.absoluteString, codeText: "test-code") }
+    await ship.waitUntilEntered("seer")
+    ship.finish("seer", manifest: try manifest("seer"))
+    await connecting.value
+    try await ship.scopedAccess.subscriptionEntered.wait()
+    func due(_ id: Int, _ count: Int) async {
+        await ship.scopedAccess.emit(.fact(id: id, json: .object(["review": .int(Int64(count))]), mark: nil))
+    }
+    await due(1, 17)
+    while shell.seerDue != 17 {
+        try Task.checkCancellation()
+        await Task.yield()
+    }
+    let saved = fleet.saves.count
+    for id in 2...6 { await due(id, 17) }
+    await due(7, 18)
+    while shell.seerDue != 18 {
+        try Task.checkCancellation()
+        await Task.yield()
+    }
+    #expect(fleet.saves.count == saved + 1)
+    #expect(fleet.saves.last?.activeShip?.glance == ShipGlance(apps: 1, seerDue: 18))
+    await shell.disconnect()
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func repeatedSeerCountsRecordTheLatestContactOncePerMinute() async throws {
+    let ship = ScriptedShip()
+    ship.shipValue = try planet()
+    ship.rows = [try charge("seer")]
+    let address = try shipAddress()
+    let fleet = MemoryFleet()
+    let clock = TestClock()
+    let start = clock.now
+    let screen = ProbeScreen(id: try ModuleID("seer"), version: try ModuleVersion("1.0.0"))
+    let shell = ShipShell(registry: try NativeRegistry([screen]), codes: MemoryCodes(), fleet: fleet, now: { clock.now }, makeSession: { _ in ship })
+    let connecting = Task { await shell.connect(urlText: address.url.absoluteString, codeText: "test-code") }
+    await ship.waitUntilEntered("seer")
+    ship.finish("seer", manifest: try manifest("seer"))
+    await connecting.value
+    try await ship.scopedAccess.subscriptionEntered.wait()
+    func due(_ id: Int, _ count: Int) async {
+        await ship.scopedAccess.emit(.fact(id: id, json: .object(["review": .int(Int64(count))]), mark: nil))
+    }
+    await due(1, 17)
+    while shell.seerDue != 17 {
+        try Task.checkCancellation()
+        await Task.yield()
+    }
+    let saved = fleet.saves.count
+    clock.now = start.addingTimeInterval(30)
+    await due(2, 17)
+    clock.now = start.addingTimeInterval(61)
+    await due(3, 17)
+    await due(4, 17)
+    await due(5, 18)
+    while shell.seerDue != 18 {
+        try Task.checkCancellation()
+        await Task.yield()
+    }
+    #expect(fleet.saves.count == saved + 2)
+    let contact = try #require(fleet.saves.dropLast().last?.activeShip)
+    #expect(contact.lastSeen == start.addingTimeInterval(61))
+    #expect(contact.glance == ShipGlance(apps: 1, seerDue: 17))
     await shell.disconnect()
 }
 
@@ -573,7 +674,7 @@ private struct FleetHarness {
 }
 
 @MainActor
-private func fleetShell() throws -> FleetHarness {
+private func fleetShell(web: any WebStoring = WebSpace()) throws -> FleetHarness {
     let first = try #require(ShipAddress("https://first.example"))
     let second = try #require(ShipAddress("https://second.example"))
     let firstShip = ScriptedShip()
@@ -591,7 +692,7 @@ private func fleetShell() throws -> FleetHarness {
     let store = MemoryFleet()
     let sessions = [first.url: firstShip, second.url: secondShip]
     let screen = ProbeScreen(id: try ModuleID("fast"), version: try ModuleVersion("1.0.0"))
-    let shell = ShipShell(registry: try NativeRegistry([screen]), codes: codes, fleet: store, makeSession: { sessions[$0]! })
+    let shell = ShipShell(registry: try NativeRegistry([screen]), codes: codes, fleet: store, web: web, makeSession: { sessions[$0]! })
     return FleetHarness(shell: shell, first: first, second: second, firstShip: firstShip, secondShip: secondShip, codes: codes, store: store, events: events)
 }
 
@@ -707,6 +808,27 @@ private final class MemoryFleet: FleetStoring, @unchecked Sendable {
     func save(_ fleet: Fleet) {
         saves.append(fleet)
         saved = fleet
+    }
+}
+
+private final class TestClock: @unchecked Sendable {
+    var now = Date(timeIntervalSince1970: 1_800_000_000)
+}
+
+@MainActor
+private final class HeldWipes: WebStoring {
+    let space = WebSpace(name: UUID().uuidString)
+    let entered = ContextGate()
+    let release = ContextGate()
+    private(set) var wiped: [ShipKey] = []
+
+    func harbor(for ship: ShipKey) -> WebHarbor { space.harbor(for: ship) }
+
+    func wipe(_ ship: ShipKey) async {
+        await entered.open()
+        try? await release.wait()
+        await space.wipe(ship)
+        wiped.append(ship)
     }
 }
 
