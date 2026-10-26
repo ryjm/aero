@@ -616,7 +616,7 @@ actor ContextShip: ShipSession, ShipAccess {
         guard returnsAuth else { return nil }
         return Urbauth(name: "urbauth-~sampel-palnet", value: "test-cookie")
     }
-    func request(_ request: ShipRequest, path: ShipPath) async throws -> ShipResponse {
+    func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
         Issue.record("Unexpected request call")
         throw ContextTestError.unexpectedCall
     }

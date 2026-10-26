@@ -1,0 +1,87 @@
+{
+  "repository": "aero",
+  "head": "refs/heads/main",
+  "path": "/README.md",
+  "historyKind": "clay",
+  "revisionCount": 12,
+  "commits": [
+    {
+      "kind": "clay",
+      "oid": "r12",
+      "parent": "r11",
+      "parents": ["r11"],
+      "subject": "Clay revision 12",
+      "author": {
+        "name": "~zod",
+        "email": "~zod@urbit",
+        "timestamp": "1793048585",
+        "timezone": "+0000"
+      },
+      "committer": {
+        "name": "~zod",
+        "email": "~zod@urbit",
+        "timestamp": "1793048585",
+        "timezone": "+0000"
+      },
+      "revision": 12,
+      "tako": "0v3.abcde.fghij",
+      "timestampCase": "~2026.10.26..21.03.05",
+      "gitCommit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "direction": "clay-to-git",
+      "present": true,
+      "size": 1204
+    },
+    {
+      "kind": "clay",
+      "oid": "r3",
+      "parent": "r2",
+      "parents": ["r2"],
+      "subject": "Clay revision 3",
+      "author": {
+        "name": "~zod",
+        "email": "~zod@urbit",
+        "timestamp": "1791014400",
+        "timezone": "+0000"
+      },
+      "committer": {
+        "name": "~zod",
+        "email": "~zod@urbit",
+        "timestamp": "1791014400",
+        "timezone": "+0000"
+      },
+      "revision": 3,
+      "tako": "0v1.pqrst",
+      "timestampCase": "~2026.10.3..08.00.00",
+      "gitCommit": "",
+      "direction": "",
+      "present": false,
+      "size": 0
+    },
+    {
+      "kind": "clay",
+      "oid": "r1",
+      "parent": "",
+      "parents": [],
+      "subject": "Clay revision 1",
+      "author": {
+        "name": "~zod",
+        "email": "~zod@urbit",
+        "timestamp": "1790812800",
+        "timezone": "+0000"
+      },
+      "committer": {
+        "name": "~zod",
+        "email": "~zod@urbit",
+        "timestamp": "1790812800",
+        "timezone": "+0000"
+      },
+      "revision": 1,
+      "tako": "0v1",
+      "timestampCase": "~2026.10.1",
+      "gitCommit": "",
+      "direction": "",
+      "present": true,
+      "size": 7
+    }
+  ]
+}

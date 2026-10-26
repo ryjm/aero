@@ -1,0 +1,74 @@
+{
+  "repository": "aero",
+  "commit": {
+    "oid": "0707070707070707070707070707070707070707",
+    "parent": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+    "parents": [
+      "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+      "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+    ],
+    "subject": "Merge feat/x",
+    "author": {
+      "name": "Jake",
+      "email": "jake@example.com",
+      "timestamp": "1793048585",
+      "timezone": "+0000"
+    },
+    "committer": {
+      "name": "Jake",
+      "email": "jake@example.com",
+      "timestamp": "1793048585",
+      "timezone": "+0000"
+    }
+  },
+  "tree": "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6",
+  "message": "Merge feat/x\n\nBrings the route builder in.\n",
+  "changedCount": 5,
+  "changes": [
+    {
+      "path": "/NOTES.md",
+      "status": "added",
+      "oldSize": 0,
+      "newSize": 6,
+      "oldContent": "",
+      "newContent": "bm90ZXMK",
+      "truncated": false
+    },
+    {
+      "path": "/README.md",
+      "status": "modified",
+      "oldSize": 6,
+      "newSize": 7,
+      "oldContent": "aGVsbG8K",
+      "newContent": "IyBBZXJvCg==",
+      "truncated": false
+    },
+    {
+      "path": "/.gitignore",
+      "status": "deleted",
+      "oldSize": 8,
+      "newSize": 0,
+      "oldContent": "LmJ1aWxkLwo=",
+      "newContent": "",
+      "truncated": false
+    },
+    {
+      "path": "/data/big.csv",
+      "status": "modified",
+      "oldSize": 6,
+      "newSize": 300000,
+      "oldContent": "aGVsbG8K",
+      "newContent": "",
+      "truncated": true
+    },
+    {
+      "path": "/assets/café.png",
+      "status": "added",
+      "oldSize": 0,
+      "newSize": 8,
+      "oldContent": "",
+      "newContent": "iVBORw0KGgo=",
+      "truncated": false
+    }
+  ]
+}

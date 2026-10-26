@@ -1,0 +1,59 @@
+{
+  "repository": "aero",
+  "head": "refs/heads/main",
+  "historyKind": "clay",
+  "revisionCount": 12,
+  "offset": 0,
+  "nextOffset": 2,
+  "hasMore": true,
+  "commits": [
+    {
+      "kind": "clay",
+      "oid": "r12",
+      "parent": "r11",
+      "parents": ["r11"],
+      "subject": "Clay revision 12",
+      "author": {
+        "name": "~zod",
+        "email": "~zod@urbit",
+        "timestamp": "1793048585",
+        "timezone": "+0000"
+      },
+      "committer": {
+        "name": "~zod",
+        "email": "~zod@urbit",
+        "timestamp": "1793048585",
+        "timezone": "+0000"
+      },
+      "revision": 12,
+      "tako": "0v3.abcde.fghij",
+      "timestampCase": "~2026.10.26..21.03.05",
+      "gitCommit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "direction": "clay-to-git"
+    },
+    {
+      "kind": "clay",
+      "oid": "r11",
+      "parent": "r10",
+      "parents": ["r10"],
+      "subject": "Clay revision 11",
+      "author": {
+        "name": "~zod",
+        "email": "~zod@urbit",
+        "timestamp": "1792929600",
+        "timezone": "+0000"
+      },
+      "committer": {
+        "name": "~zod",
+        "email": "~zod@urbit",
+        "timestamp": "1792929600",
+        "timezone": "+0000"
+      },
+      "revision": 11,
+      "tako": "0v2.klmno",
+      "timestampCase": "~2026.10.25..12.00.00",
+      "gitCommit": "",
+      "direction": ""
+    }
+  ]
+}

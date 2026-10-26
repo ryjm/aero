@@ -1,0 +1,17 @@
+{
+  "bound": true,
+  "repository": "aero",
+  "desk": "aero",
+  "branch": "refs/heads/main",
+  "relation": "in-sync",
+  "contentsMatch": true,
+  "canonicalDifference": false,
+  "clayRevision": 12,
+  "clayTimestamp": "~2026.10.26..21.03.05",
+  "clayTako": "0v3.abcde.fghij",
+  "branchCommit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "mappedRevision": 12,
+  "mappedCommit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "canApply": false,
+  "canPublish": false
+}

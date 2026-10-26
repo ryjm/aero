@@ -1,0 +1,44 @@
+{
+  "repository": "aero",
+  "head": "refs/heads/main",
+  "path": "/README.md",
+  "historyKind": "git",
+  "lineCount": 5,
+  "sourceCount": 2,
+  "truncated": false,
+  "sources": [
+    {
+      "oid": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "parent": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+      "parents": ["d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"],
+      "subject": "Add ShipRoute",
+      "author": {
+        "name": "Jake",
+        "email": "jake@example.com",
+        "timestamp": "1793048585",
+        "timezone": "+0000"
+      },
+      "committer": {
+        "name": "Jake",
+        "email": "jake@example.com",
+        "timestamp": "1793048585",
+        "timezone": "+0200"
+      }
+    },
+    {
+      "oid": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+      "parent": "",
+      "parents": [],
+      "subject": "Initial commit",
+      "author": null,
+      "committer": null
+    }
+  ],
+  "lines": [
+    { "line": 1, "source": 0 },
+    { "line": 2, "source": 0 },
+    { "line": 3, "source": 1 },
+    { "line": 4, "source": 1 },
+    { "line": 5, "source": 0 }
+  ]
+}

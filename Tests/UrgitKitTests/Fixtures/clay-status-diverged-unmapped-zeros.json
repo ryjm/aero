@@ -1,0 +1,17 @@
+{
+  "bound": true,
+  "repository": "aero",
+  "desk": "aero",
+  "branch": "refs/heads/main",
+  "relation": "unmapped",
+  "contentsMatch": false,
+  "canonicalDifference": false,
+  "clayRevision": 0,
+  "clayTimestamp": "",
+  "clayTako": "",
+  "branchCommit": "",
+  "mappedRevision": 0,
+  "mappedCommit": "",
+  "canApply": false,
+  "canPublish": false
+}

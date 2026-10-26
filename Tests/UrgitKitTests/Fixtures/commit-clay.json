@@ -1,0 +1,163 @@
+{
+  "repository": "aero",
+  "historyKind": "clay",
+  "commit": {
+    "kind": "clay",
+    "oid": "r12",
+    "parent": "r11",
+    "parents": ["r11"],
+    "subject": "Clay revision 12",
+    "author": {
+      "name": "~zod",
+      "email": "~zod@urbit",
+      "timestamp": "1793048585",
+      "timezone": "+0000"
+    },
+    "committer": {
+      "name": "~zod",
+      "email": "~zod@urbit",
+      "timestamp": "1793048585",
+      "timezone": "+0000"
+    },
+    "revision": 12,
+    "tako": "0v3.abcde.fghij",
+    "timestampCase": "~2026.10.26..21.03.05",
+    "gitCommit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "direction": "clay-to-git"
+  },
+  "tree": "0v3.abcde.fghij",
+  "message": "Clay revision 12",
+  "revision": 12,
+  "tako": "0v3.abcde.fghij",
+  "timestampCase": "~2026.10.26..21.03.05",
+  "changedCount": 14,
+  "changesTruncated": false,
+  "changes": [
+    {
+      "path": "/app/urgit/hoon",
+      "status": "modified",
+      "oldSize": 6,
+      "newSize": 7,
+      "oldContent": "aGVsbG8K",
+      "newContent": "IyBBZXJvCg==",
+      "truncated": false
+    },
+    {
+      "path": "/lib/git-json/hoon",
+      "status": "added",
+      "oldSize": 0,
+      "newSize": 6,
+      "oldContent": "",
+      "newContent": "bm90ZXMK",
+      "truncated": false
+    },
+    {
+      "path": "/lib/git-clay-view/hoon",
+      "status": "modified",
+      "oldSize": 6,
+      "newSize": 8,
+      "oldContent": "bm90ZXMK",
+      "newContent": "LmJ1aWxkLwo=",
+      "truncated": false
+    },
+    {
+      "path": "/sur/git/hoon",
+      "status": "modified",
+      "oldSize": 6,
+      "newSize": 6,
+      "oldContent": "aGVsbG8K",
+      "newContent": "bm90ZXMK",
+      "truncated": false
+    },
+    {
+      "path": "/mar/git-action/hoon",
+      "status": "added",
+      "oldSize": 0,
+      "newSize": 6,
+      "oldContent": "",
+      "newContent": "aGVsbG8K",
+      "truncated": false
+    },
+    {
+      "path": "/desk/docket-0",
+      "status": "modified",
+      "oldSize": 8,
+      "newSize": 6,
+      "oldContent": "LmJ1aWxkLwo=",
+      "newContent": "aGVsbG8K",
+      "truncated": false
+    },
+    {
+      "path": "/lib/git-http/hoon",
+      "status": "modified",
+      "oldSize": 6,
+      "newSize": 7,
+      "oldContent": "aGVsbG8K",
+      "newContent": "IyBBZXJvCg==",
+      "truncated": false
+    },
+    {
+      "path": "/lib/git-tree/hoon",
+      "status": "added",
+      "oldSize": 0,
+      "newSize": 8,
+      "oldContent": "",
+      "newContent": "LmJ1aWxkLwo=",
+      "truncated": false
+    },
+    {
+      "path": "/gen/urgit-status/hoon",
+      "status": "added",
+      "oldSize": 0,
+      "newSize": 7,
+      "oldContent": "",
+      "newContent": "IyBBZXJvCg==",
+      "truncated": false
+    },
+    {
+      "path": "/ted/urgit-sync/hoon",
+      "status": "modified",
+      "oldSize": 6,
+      "newSize": 6,
+      "oldContent": "bm90ZXMK",
+      "newContent": "aGVsbG8K",
+      "truncated": false
+    },
+    {
+      "path": "/lib/git-blame/hoon",
+      "status": "modified",
+      "oldSize": 6,
+      "newSize": 300000,
+      "oldContent": "aGVsbG8K",
+      "newContent": "",
+      "truncated": true
+    },
+    {
+      "path": "/mar/urgit-update/hoon",
+      "status": "added",
+      "oldSize": 0,
+      "newSize": 6,
+      "oldContent": "",
+      "newContent": "bm90ZXMK",
+      "truncated": false
+    },
+    {
+      "path": "/lib/git-codec/hoon",
+      "status": "modified",
+      "oldSize": 0,
+      "newSize": 0,
+      "oldContent": "",
+      "newContent": "",
+      "truncated": true
+    },
+    {
+      "path": "/old/thing/hoon",
+      "status": "deleted",
+      "oldSize": 6,
+      "newSize": 0,
+      "oldContent": "aGVsbG8K",
+      "newContent": "",
+      "truncated": false
+    }
+  ]
+}

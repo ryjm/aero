@@ -118,7 +118,7 @@ public actor AeroSession {
         try await performLogin(code: code)
     }
 
-    public func request(_ request: ShipRequest, path: ShipPath) async throws -> ShipResponse {
+    public func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
         let method: String
         let body: Data?
         let contentType: String?
@@ -135,12 +135,21 @@ public actor AeroSession {
             method = "POST"
             body = data
             contentType = type
+        case .delete:
+            method = "DELETE"
+            body = nil
+            contentType = nil
+        case let .deleteJSON(json):
+            method = "DELETE"
+            body = json.utf8()
+            contentType = "application/json"
         }
+        let target = route.target
         return try await withReauth(preservingCancellation: true) { auth, attempt in
             let response: HTTPResult
             do {
                 response = try await self.sendAuthed(
-                    path: path.wire,
+                    path: target,
                     method: method,
                     body: body,
                     contentType: contentType,
@@ -158,7 +167,7 @@ public actor AeroSession {
             }
             if (300..<400).contains(response.status),
                let location = response.header("location"),
-               await self.isLoginRedirect(location, from: path.wire) {
+               await self.isLoginRedirect(location, from: target) {
                 throw AeroError.unauthorized
             }
             if response.status == 401 { throw AeroError.unauthorized }
@@ -492,7 +501,7 @@ public actor AeroSession {
     }
 
     private func isLoginRedirect(_ location: String, from path: String) -> Bool {
-        guard let origin = shipRequestURL(transport.shipURL, path: path),
+        guard let origin = shipRequestURL(transport.shipURL, target: path),
               let destination = URL(string: location, relativeTo: origin)?.absoluteURL
         else { return false }
         let originPort = origin.port ?? (origin.scheme == "https" ? 443 : 80)

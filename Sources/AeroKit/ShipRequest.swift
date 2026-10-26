@@ -4,6 +4,8 @@ public enum ShipRequest: Equatable, Sendable {
     case get
     case postJSON(JSONValue)
     case post(Data, contentType: String)
+    case delete
+    case deleteJSON(JSONValue)
 }
 
 public struct ShipResponse: Equatable, Sendable {

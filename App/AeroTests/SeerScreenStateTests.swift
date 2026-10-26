@@ -529,8 +529,8 @@ enum SeerScreenFailure: CaseIterable, Equatable, Sendable {
         }
     }
 
-    func request(_ request: ShipRequest, path: ShipPath) async throws -> ShipResponse {
-        calls.append(.request(request, path.wire))
+    func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
+        calls.append(.request(request, route.target))
         Issue.record("Unexpected request call")
         throw SeerScreenTestError.unexpectedCall
     }

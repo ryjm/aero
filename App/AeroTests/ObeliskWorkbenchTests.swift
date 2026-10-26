@@ -240,7 +240,11 @@ private actor SchemaGateAccess: ShipAccess {
     private var arrivals = 0
     private var waiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
 
-    func request(_ request: ShipRequest, path: ShipPath) async throws -> ShipResponse {
+    func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
+        guard let path = route.shipPath else {
+            Issue.record("Non-path route \(route.target)")
+            throw AeroError.invalidPath(route.target)
+        }
         calls.append(WorkbenchCall(request: request, path: path))
         guard request == .postJSON(.object(["type": .string("schema")])) else {
             return try WorkbenchTestAccess.fixture("Obelisk/obelisk-run-small.json")

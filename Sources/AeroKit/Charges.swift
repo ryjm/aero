@@ -58,7 +58,7 @@ public struct Charge: Equatable, Sendable {
 
     public func pageURL(on ship: URL) -> URL? {
         guard let page = served?.page else { return nil }
-        return shipRequestURL(ship, path: page)
+        return shipRequestURL(ship, target: page)
     }
 
     private var served: (manifest: String, page: String)? {

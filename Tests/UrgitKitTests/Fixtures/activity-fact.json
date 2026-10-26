@@ -1,0 +1,50 @@
+{
+  "activity": [
+    {
+      "id": "0v1.abcde.fghij",
+      "kind": "fork",
+      "direction": "outgoing",
+      "ship": "~sampel-palnet",
+      "repository": "aero",
+      "status": "success",
+      "message": "forked aero from ~sampel-palnet",
+      "when": "~2026.10.26..21.03.05"
+    },
+    {
+      "id": "0v2.klmno.pqrst",
+      "kind": "pull-request",
+      "direction": "incoming",
+      "ship": "~nec",
+      "repository": "aero",
+      "status": "active",
+      "message": "update offered",
+      "when": "~2026.10.26..21.03.05..8000"
+    }
+  ],
+  "notifications": [
+    {
+      "id": "0v3.hijkl",
+      "event": "issue",
+      "repository": "aero",
+      "message": "~bud opened issue #1",
+      "when": "~2026.10.20..09.05.00"
+    }
+  ],
+  "transfers": [
+    {
+      "transfer": "0v4.mnopq",
+      "active": false,
+      "ok": true,
+      "message": "",
+      "repository": "aero",
+      "stage": "complete",
+      "received": 0,
+      "expected": 0,
+      "expectedBytes": 0,
+      "pages": 0,
+      "completedPages": 0,
+      "fineFragmentsReceived": 0,
+      "fineFragmentsTotal": 0
+    }
+  ]
+}

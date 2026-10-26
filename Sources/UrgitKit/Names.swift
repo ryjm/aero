@@ -1,0 +1,214 @@
+func precedesByBytes(_ a: String, _ b: String) -> Bool {
+    a.utf8.lexicographicallyPrecedes(b.utf8)
+}
+
+public struct RepositoryName: Hashable, Sendable, Comparable {
+    public let value: String
+
+    public init?(_ raw: String) {
+        let bytes = raw.utf8
+        guard (1...100).contains(bytes.count), bytes.allSatisfy(Self.isAllowed) else { return nil }
+        value = raw
+    }
+
+    public static func < (a: Self, b: Self) -> Bool {
+        precedesByBytes(a.value, b.value)
+    }
+
+    private static func isAllowed(_ byte: UInt8) -> Bool {
+        switch byte {
+        case UInt8(ascii: "a")...UInt8(ascii: "z"),
+             UInt8(ascii: "A")...UInt8(ascii: "Z"),
+             UInt8(ascii: "0")...UInt8(ascii: "9"),
+             UInt8(ascii: "-"), UInt8(ascii: "_"), UInt8(ascii: "."):
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+public struct RefName: Hashable, Sendable, Comparable {
+    public let full: String
+
+    public enum Kind: Hashable, Sendable {
+        case branch
+        case tag
+        case other
+    }
+
+    private static let branchPrefix = "refs/heads/"
+    private static let tagPrefix = "refs/tags/"
+
+    public init?(_ full: String) {
+        guard !full.isEmpty, !full.utf8.contains(0) else { return nil }
+        self.full = full
+    }
+
+    public static func branch(_ short: String) -> RefName? {
+        guard !short.isEmpty else { return nil }
+        return RefName(branchPrefix + short)
+    }
+
+    public var kind: Kind {
+        if hasNonEmptyRemainder(after: Self.branchPrefix) { return .branch }
+        if hasNonEmptyRemainder(after: Self.tagPrefix) { return .tag }
+        return .other
+    }
+
+    public var short: String {
+        switch kind {
+        case .branch: return String(full.dropFirst(Self.branchPrefix.count))
+        case .tag: return String(full.dropFirst(Self.tagPrefix.count))
+        case .other: return full
+        }
+    }
+
+    public static func < (a: Self, b: Self) -> Bool {
+        precedesByBytes(a.full, b.full)
+    }
+
+    private func hasNonEmptyRemainder(after prefix: String) -> Bool {
+        full.hasPrefix(prefix) && full.count > prefix.count
+    }
+}
+
+public struct GitOID: Hashable, Sendable {
+    public let hex: String
+
+    public init?(_ hex: String) {
+        let bytes = hex.utf8
+        guard bytes.count == 40, bytes.allSatisfy(Self.isLowercaseHex) else { return nil }
+        self.hex = hex
+    }
+
+    public var short: String {
+        String(hex.prefix(7))
+    }
+
+    private static func isLowercaseHex(_ byte: UInt8) -> Bool {
+        (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) || (UInt8(ascii: "a")...UInt8(ascii: "f")).contains(byte)
+    }
+}
+
+public struct ClayRevision: Hashable, Sendable, Comparable {
+    public let number: Int
+
+    public init?(_ number: Int) {
+        guard number >= 1 else { return nil }
+        self.number = number
+    }
+
+    public static func < (a: Self, b: Self) -> Bool {
+        a.number < b.number
+    }
+
+    var wire: String {
+        "r" + HoonDecimal.format(number)
+    }
+}
+
+public enum CommitID: Hashable, Sendable, CustomStringConvertible {
+    case git(GitOID)
+    case clay(ClayRevision)
+
+    public var description: String {
+        switch self {
+        case let .git(oid): return oid.hex
+        case let .clay(revision): return "r\(revision.number)"
+        }
+    }
+
+    var pathSegment: String {
+        switch self {
+        case let .git(oid): return oid.hex
+        case let .clay(revision):
+            let wire = revision.wire
+            return wire.contains(".") ? wire + "." : wire
+        }
+    }
+}
+
+public enum GitRevision: Hashable, Sendable {
+    case ref(RefName)
+    case commit(GitOID)
+
+    var wire: String {
+        switch self {
+        case let .ref(name): return name.full
+        case let .commit(oid): return oid.hex
+        }
+    }
+}
+
+public enum Revision: Hashable, Sendable {
+    case git(GitRevision)
+    case clay(ClayRevision)
+
+    var wire: String {
+        switch self {
+        case let .git(revision): return revision.wire
+        case let .clay(revision): return revision.wire
+        }
+    }
+}
+
+public struct FilePath: Hashable, Sendable, Comparable {
+    public let segments: [String]
+
+    public init?(_ slashed: String) {
+        var body = Substring(slashed)
+        if body.hasPrefix("/") {
+            body = body.dropFirst()
+        }
+        guard !body.isEmpty else { return nil }
+        self.init(segments: body.split(separator: "/", omittingEmptySubsequences: false).map(String.init))
+    }
+
+    public init?(segments: [String]) {
+        guard !segments.isEmpty, segments.allSatisfy(Self.isSegment) else { return nil }
+        self.segments = segments
+    }
+
+    public var name: String {
+        segments.last ?? ""
+    }
+
+    public var parent: [String] {
+        Array(segments.dropLast())
+    }
+
+    public static func < (a: Self, b: Self) -> Bool {
+        for (left, right) in zip(a.segments, b.segments) where left != right {
+            return precedesByBytes(left, right)
+        }
+        return a.segments.count < b.segments.count
+    }
+
+    private static func isSegment(_ segment: String) -> Bool {
+        guard !segment.isEmpty, segment != ".", segment != "..", segment.utf8.count <= 255 else { return false }
+        return !segment.utf8.contains { $0 == 0 || $0 == UInt8(ascii: "/") }
+    }
+}
+
+public struct ItemNumber: Hashable, Sendable, Comparable {
+    public let value: Int
+
+    public init?(_ value: Int) {
+        guard value >= 1 else { return nil }
+        self.value = value
+    }
+
+    public static func < (a: Self, b: Self) -> Bool {
+        a.value < b.value
+    }
+}
+
+public struct SearchQuery: Hashable, Sendable {
+    public let text: String
+
+    public init?(_ text: String) {
+        guard (2...200).contains(text.utf8.count) else { return nil }
+        self.text = text
+    }
+}

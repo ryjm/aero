@@ -43,8 +43,8 @@ private actor RingShip: ShipSession, ShipAccess {
     func login(code: String) async throws {}
     func charges() async throws -> [Charge] { rows }
     nonisolated func access() -> any ShipAccess { self }
-    func request(_ request: ShipRequest, path: ShipPath) async throws -> ShipResponse {
-        paths.append(path.wire)
+    func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
+        paths.append(route.target)
         return WorkbenchTestAccess.json(#"{"ok":true,"entries":[]}"#)
     }
     func scry(app: Term, path: ShipPath) async throws -> JSONValue { try await backend.scry(app: app, path: path) }

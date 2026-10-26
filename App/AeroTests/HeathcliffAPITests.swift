@@ -299,7 +299,11 @@ private actor HeathcliffTestAccess: ShipAccess {
         self.error = error
     }
 
-    func request(_ request: ShipRequest, path: ShipPath) async throws -> ShipResponse {
+    func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
+        guard let path = route.shipPath else {
+            Issue.record("Non-path route \(route.target)")
+            throw AeroError.invalidPath(route.target)
+        }
         calls.append(HeathcliffCall(request: request, path: path))
         if let error { throw error }
         guard !replies.isEmpty else {
