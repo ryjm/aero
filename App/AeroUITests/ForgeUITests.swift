@@ -173,10 +173,53 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(element("forge-repo", app).waitForExistence(timeout: 10))
     }
 
+    func testBlameBandOpensItsCommit() {
+        let app = launch(scene: "blame")
+        defer { app.terminate() }
+        XCTAssertTrue(element("forge-file", app).waitForExistence(timeout: 10))
+        let toggle = element("forge-blame-toggle", app)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        XCTAssertTrue(toggle.isSelected, "the Blame toggle does not read as on while blame is shown")
+        let band = element("forge-blame-band-1", app)
+        XCTAssertTrue(band.waitForExistence(timeout: 10))
+        XCTAssertTrue(band.label.hasPrefix("Add ShipRoute"), "the first band reads \(band.label), so the subject is not first")
+        XCTAssertTrue(band.label.hasSuffix("3 h"), "the first band reads \(band.label), so the age is not last")
+        XCTAssertEqual(band.label, "Add ShipRoute, Jake, 3 h")
+        XCTAssertEqual(band.value as? String, "lines 1 to 3")
+        let second = element("forge-blame-band-4", app)
+        XCTAssertTrue(second.exists, "the second run has no band")
+        XCTAssertEqual(second.label, "Wire up client, Ada Lovelace, 16 h")
+        XCTAssertEqual(second.value as? String, "lines 4 to 11")
+        XCTAssertFalse(element("forge-blame-band-2", app).exists, "a line inside the first run carries its own band")
+        let line = element("forge-line-1", app)
+        XCTAssertTrue(line.exists, "the code left the screen when blame came on")
+        XCTAssertTrue(line.label.hasPrefix("import AeroKit"), "the first line reads \(line.label)")
+        XCTAssertFalse(element("forge-blame-notice", app).exists, "a complete blame shows a notice")
+        tap("forge-blame-band-1", app)
+        XCTAssertTrue(element("forge-commit", app).waitForExistence(timeout: 10))
+        let subject = element("forge-commit-subject", app)
+        XCTAssertTrue(subject.waitForExistence(timeout: 10))
+        XCTAssertEqual(subject.label, "Add ShipRoute", "the band opened \(subject.label), not its own commit")
+        back(to: "Main.swift", app)
+        XCTAssertTrue(element("forge-file", app).waitForExistence(timeout: 10))
+        XCTAssertTrue(band.waitForExistence(timeout: 5), "blame was lost on the way back from the commit")
+        XCTAssertEqual(band.label, "Add ShipRoute, Jake, 3 h")
+        XCTAssertTrue(toggle.isSelected, "the Blame toggle reads as off after coming back")
+        toggle.tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: band)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "turning blame off left the bands on screen")
+        XCTAssertTrue(line.exists, "turning blame off dropped the code")
+        XCTAssertFalse(toggle.isSelected, "the Blame toggle still reads as on after turning blame off")
+        toggle.tap()
+        XCTAssertTrue(band.waitForExistence(timeout: 10), "blame did not come back after turning it on again")
+        XCTAssertTrue(toggle.isSelected)
+    }
+
     func testAccessibilityAudit() throws {
         var records: [AuditRecord] = []
         let scenes: [(scene: String, ready: String, pane: String?, reach: String?)] = [
             ("repos", "forge-card-aero", nil, nil), ("repo", "forge-node-Sources", "forge-repo", nil), ("file", "forge-line-1", "forge-file", nil),
+            ("binary", "forge-withheld", "forge-file", nil),
             ("history", "forge-commit-row-a1a1a1a", "forge-repo", "forge-history-end"),
             ("history-clay", "forge-commit-row-r12", "forge-repo", "forge-history-end"),
             ("history-empty", "forge-history-empty", "forge-repo", nil),
@@ -193,6 +236,10 @@ final class ForgeUITests: XCTestCase {
             ("diff-endings", "forge-diff-withheld", "forge-diff", nil),
             ("diff-exceeded", "forge-diff-withheld", "forge-diff", nil),
             ("diff-withheld", "forge-diff-withheld", "forge-diff", nil),
+            ("blame", "forge-blame-band-1", "forge-file", "forge-blame-band-51"),
+            ("blame-truncated", "forge-blame-notice", "forge-file", nil),
+            ("blame-mismatched", "forge-blame-notice", "forge-file", nil),
+            ("blame-failed", "forge-blame-problem", "forge-file", nil),
         ]
         for (scene, ready, pane, reach) in scenes {
             let app = launch(scene: scene)
@@ -286,6 +333,42 @@ final class ForgeUITests: XCTestCase {
                 XCTAssertEqual(target.value as? String, "new 1")
                 XCTAssertEqual(element("forge-diff-hunk-1", app).label, "Hunk 1, no old lines, new lines 1 to 4")
             }
+            if scene == "binary" {
+                let toggle = element("forge-blame-toggle", app)
+                XCTAssertTrue(toggle.waitForExistence(timeout: 5), "the binary file has no Blame toggle, so the disabled state is unaudited")
+                XCTAssertFalse(toggle.isEnabled, "the Blame toggle is enabled on a binary file")
+                XCTAssertFalse(toggle.isSelected)
+            }
+            if scene == "blame" {
+                XCTAssertEqual(target.label, "Add ShipRoute, Jake, 3 h")
+                XCTAssertEqual(target.value as? String, "lines 1 to 3")
+                let toggle = element("forge-blame-toggle", app)
+                XCTAssertTrue(toggle.waitForExistence(timeout: 5), "the file has no Blame toggle")
+                XCTAssertTrue(toggle.isEnabled)
+                XCTAssertTrue(toggle.isSelected, "the Blame toggle does not read as on while blame is shown")
+                let short = element("forge-blame-band-28", app)
+                XCTAssertTrue(short.waitForExistence(timeout: 5), "the two-line run has no band")
+                XCTAssertEqual(short.label, "Initial commit", "a band without an author or a time reads \(short.label)")
+                XCTAssertEqual(short.value as? String, "lines 28 to 29")
+                XCTAssertFalse(element("forge-blame-notice", app).exists, "a complete blame shows a notice")
+                XCTAssertFalse(element("forge-blame-problem", app).exists)
+            }
+            if scene == "blame-truncated" {
+                XCTAssertEqual(target.label, "Blame stopped early; later lines may be attributed to the wrong commit.")
+                XCTAssertTrue(element("forge-blame-band-1", app).waitForExistence(timeout: 5), "a truncated blame draws no bands")
+            }
+            if scene == "blame-mismatched" {
+                XCTAssertEqual(target.label, "The ship blamed 70 lines but 60 are shown, so bands may not line up with the code.")
+                XCTAssertTrue(element("forge-blame-band-1", app).waitForExistence(timeout: 5), "a mismatched blame draws no bands")
+                XCTAssertTrue(element("forge-blame-band-51", app).exists, "the last band is clipped away instead of to the shown lines")
+            }
+            if scene == "blame-failed" {
+                let retry = target.descendants(matching: .any).matching(identifier: "forge-retry").firstMatch
+                XCTAssertTrue(retry.waitForExistence(timeout: 5), "the failed blame has no Retry")
+                XCTAssertTrue(element("forge-line-1", app).exists, "a failed blame took the code with it")
+                XCTAssertFalse(element("forge-blame-band-1", app).exists, "a failed blame still draws a band")
+                XCTAssertTrue(element("forge-blame-toggle", app).isSelected, "the Blame toggle reads as off while the failure is shown")
+            }
             if let title = ["diff-endings": "Line endings changed", "diff-exceeded": "Not compared", "diff-withheld": "Too large to compare"][scene] {
                 let heading = element("forge-diff-withheld-title", app)
                 XCTAssertTrue(heading.waitForExistence(timeout: 5), "the \(scene) state has no title")
@@ -323,6 +406,11 @@ final class ForgeUITests: XCTestCase {
                 }
                 if reach == "forge-diff-no-newline" {
                     XCTAssertEqual(footer.label, "No newline at end of file")
+                }
+                if reach == "forge-blame-band-51" {
+                    XCTAssertEqual(footer.label, "Wire up client, Ada Lovelace, 16 h")
+                    XCTAssertEqual(footer.value as? String, "lines 51 to 60")
+                    XCTAssertTrue(element("forge-line-60", app).exists, "the last line is missing under the last band")
                 }
                 records += try audit(app, scene: "\(scene) at \(reach)", visible: visible)
             }
