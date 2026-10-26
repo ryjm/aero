@@ -71,14 +71,25 @@ extension FileListing {
     static func decode(_ cursor: WireCursor) throws(UrgitError) -> FileListing {
         let commit = try cursor.field("commit").decode(GitOID.self)
         var files: [FileEntry] = []
-        var seen: Set<FilePath> = []
+        var filePaths: Set<[String]> = []
+        var directoryPaths: Set<[String]> = []
         for entry in try cursor.field("files").array() {
             let pathCursor = try entry.field("path")
             let path = try pathCursor.decode(FilePath.self)
             let size = try entry.field("size").count()
             let lastCommit = try entry.field("lastCommit").nullable(GitCommit.self)
-            guard seen.insert(path).inserted else {
+            guard filePaths.insert(path.segments).inserted else {
                 throw pathCursor.error("duplicate path")
+            }
+            guard !directoryPaths.contains(path.segments) else {
+                throw pathCursor.error("path is both a file and a directory")
+            }
+            for end in 1..<path.segments.count {
+                let prefix = Array(path.segments[..<end])
+                guard !filePaths.contains(prefix) else {
+                    throw pathCursor.error("path is both a file and a directory")
+                }
+                directoryPaths.insert(prefix)
             }
             files.append(FileEntry(path: path, size: size, lastCommit: lastCommit))
         }
