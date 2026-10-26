@@ -225,7 +225,8 @@ struct BlameBandButton: View {
                     .padding(.bottom, last ? 3 : 0)
                 Color.clear
             }
-            .frame(width: width, maxHeight: .infinity)
+            .frame(width: width)
+            .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
