@@ -63,9 +63,33 @@ final class ForgeUITests: XCTestCase {
         for (scene, ready) in [("repos", "forge-card-aero"), ("repo", "forge-node-Sources"), ("file", "forge-line-1")] {
             let app = launch(scene: scene)
             defer { app.terminate() }
-            XCTAssertTrue(element(ready, app).waitForExistence(timeout: 10))
+            let target = element(ready, app)
+            XCTAssertTrue(target.waitForExistence(timeout: 10))
+            if scene == "repos" {
+                waitForCards(app)
+                settle(target)
+            }
             try audit(app)
         }
+    }
+
+    private func waitForCards(_ app: XCUIApplication) {
+        let landed = [("forge-card-seer", "Grade cards in place"), ("forge-card-aero", "Add ShipRoute")].map { id, subject in
+            XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", subject), object: element(id, app))
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: landed, timeout: 10), .completed, "a repository card never received its last commit")
+    }
+
+    private func settle(_ target: XCUIElement) {
+        var previous = CGRect.null
+        var stable = 0
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let frame = target.frame
+            stable = frame == previous ? stable + 1 : 0
+            previous = frame
+            return stable >= 2
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 20), .completed)
     }
 
     private func launch(scene: String? = nil, arguments: [String] = []) -> XCUIApplication {

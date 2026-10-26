@@ -33,8 +33,10 @@ final class ForgeShotTests: XCTestCase {
         let ready = readyElement(scene, app)
         XCTAssertTrue(ready.waitForExistence(timeout: 10), "\(scene) never showed its ready element")
         if scene == "repos" {
-            let upgraded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Add ShipRoute"), object: ready)
-            XCTAssertEqual(XCTWaiter.wait(for: [upgraded], timeout: 10), .completed, "the aero card never received its last commit")
+            let landed = [("forge-card-seer", "Grade cards in place"), ("forge-card-aero", "Add ShipRoute")].map { id, subject in
+                XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", subject), object: element(id, app))
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: landed, timeout: 10), .completed, "a repository card never received its last commit")
         }
         settle(ready)
         shot("forge-\(scene)-\(appearance)\(large ? "-ax5" : "")", directory)
