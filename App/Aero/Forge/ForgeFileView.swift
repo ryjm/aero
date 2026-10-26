@@ -29,13 +29,13 @@ struct ForgeFileView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityLabel("File \(file.path.name)")
                 .accessibilityAddTraits(.isHeader)
-            if !file.path.parent.isEmpty {
-                Text(file.path.parent.joined(separator: " / "))
+            if !file.path.parent.isRoot {
+                Text(file.path.parent.segments.joined(separator: " / "))
                     .font(.footnote.monospaced())
                     .foregroundStyle(Color.primary.opacity(0.8))
                     .lineLimit(2)
                     .truncationMode(.head)
-                    .accessibilityLabel("In \(file.path.parent.joined(separator: ", "))")
+                    .accessibilityLabel("In \(file.path.parent.segments.joined(separator: ", "))")
             }
         }
     }

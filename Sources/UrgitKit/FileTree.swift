@@ -22,7 +22,7 @@ public struct FileTree: Hashable, Sendable {
 
     public struct Directory: Hashable, Sendable {
         public let name: String
-        public let path: [String]
+        public let path: DirectoryPath
         public let children: [Node]
         public let fileCount: Int
         public let lastCommit: GitCommit?
@@ -37,23 +37,23 @@ public struct FileTree: Hashable, Sendable {
         let root = Builder()
         for entry in listing.files {
             var node = root
-            for segment in entry.path.parent {
+            for segment in entry.path.parent.segments {
                 node = node.child(segment)
             }
             node.files.append(entry)
         }
-        let frozen = root.freeze(path: [])
+        let frozen = root.freeze(path: .root)
         commit = listing.commit
         children = frozen.children
         fileCount = frozen.fileCount
         lastCommit = frozen.lastCommit
     }
 
-    public func directory(at path: [String]) -> Directory? {
-        guard !path.isEmpty else { return nil }
+    public func directory(at path: DirectoryPath) -> Directory? {
+        guard !path.isRoot else { return nil }
         var nodes = children
         var found: Directory?
-        for segment in path {
+        for segment in path.segments {
             guard let directory = nodes.lazy.compactMap({ node -> Directory? in
                 if case let .directory(directory) = node, directory.name == segment { return directory }
                 return nil
@@ -64,8 +64,8 @@ public struct FileTree: Hashable, Sendable {
         return found
     }
 
-    public func children(at path: [String]) -> [Node]? {
-        path.isEmpty ? children : directory(at: path)?.children
+    public func children(at path: DirectoryPath) -> [Node]? {
+        path.isRoot ? children : directory(at: path)?.children
     }
 
     static func precedes(_ a: String, _ b: String) -> Bool {
@@ -122,13 +122,13 @@ public struct FileTree: Hashable, Sendable {
             return created
         }
 
-        func freeze(path: [String]) -> (children: [Node], fileCount: Int, lastCommit: GitCommit?) {
+        func freeze(path: DirectoryPath) -> (children: [Node], fileCount: Int, lastCommit: GitCommit?) {
             var nodes: [Node] = []
             nodes.reserveCapacity(directories.count + files.count)
             var count = files.count
             var newest: GitCommit?
             for (name, builder) in directories.sorted(by: { FileTree.precedes($0.key, $1.key) }) {
-                let childPath = path + [name]
+                let childPath = DirectoryPath(validated: path.segments + [name])
                 let frozen = builder.freeze(path: childPath)
                 count += frozen.fileCount
                 newest = FileTree.newer(newest, frozen.lastCommit)

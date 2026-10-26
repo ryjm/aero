@@ -232,8 +232,10 @@ func forgeTreeLoadsTheRootInOrder() async throws {
     #expect(tree.children.map(\.name) == [".github", "assets", "docs", "Sources", "Tests", ".gitignore", "LICENSE", "Package.swift", "README.md"])
     #expect(tree.fileCount == 16)
     #expect(tree.lastCommit?.subject == "Add ShipRoute")
-    #expect(tree.directory(at: ["Sources", "App", "Screens"])?.lastCommit?.subject == "Draw the first screens over the ocean")
-    #expect(tree.children(at: ["Sources", "App"])?.map(\.name) == ["Screens", "Main.swift"])
+    let screens = try #require(DirectoryPath("Sources/App/Screens"))
+    let app = try #require(DirectoryPath("Sources/App"))
+    #expect(tree.directory(at: screens)?.lastCommit?.subject == "Draw the first screens over the ocean")
+    #expect(tree.children(at: app)?.map(\.name) == ["Screens", "Main.swift"])
     let scratch = try #require(RepositoryName("scratch"))
     #expect(await loadTree(client, scratch, at: .ref(main)) == .failed(.gone(message: "not found")))
 }

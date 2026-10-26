@@ -112,7 +112,7 @@ struct ForgeRepoView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         case let .loaded(tree), let .refreshing(tree):
-            let nodes = tree.children(at: directory) ?? []
+            let nodes = DirectoryPath(segments: directory).flatMap { tree.children(at: $0) } ?? []
             ScrollView {
                 if nodes.isEmpty {
                     Text("No files on \(revisionName)")
