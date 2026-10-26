@@ -598,35 +598,46 @@ final class ForgeUITests: XCTestCase {
     ]
 
     private struct OnScreen {
-        var identifiers = Set<String>()
-        var labels = Set<String>()
+        private struct Keys {
+            var identifiers = Set<String>()
+            var labels = Set<String>()
+
+            mutating func insert(_ snapshot: XCUIElementSnapshot) {
+                if !snapshot.identifier.isEmpty { identifiers.insert(snapshot.identifier) }
+                if !snapshot.label.isEmpty { labels.insert(snapshot.label) }
+            }
+
+            func contains(identifier: String, label: String) -> Bool {
+                if !identifier.isEmpty { return identifiers.contains(identifier) }
+                return !label.isEmpty && labels.contains(label)
+            }
+        }
+
+        private var present = Keys()
+        private var shown = Keys()
 
         init(snapshot: XCUIElementSnapshot, visible: CGRect) {
             collect(snapshot, visible: visible)
         }
 
         private mutating func collect(_ snapshot: XCUIElementSnapshot, visible: CGRect) {
-            if visible.contains(snapshot.frame) {
-                if !snapshot.identifier.isEmpty { identifiers.insert(snapshot.identifier) }
-                if !snapshot.label.isEmpty { labels.insert(snapshot.label) }
-            }
+            present.insert(snapshot)
+            if visible.intersects(snapshot.frame) { shown.insert(snapshot) }
             for child in snapshot.children { collect(child, visible: visible) }
         }
 
-        func lacks(identifier: String, label: String) -> Bool {
-            if !identifier.isEmpty { return !identifiers.contains(identifier) }
-            return !label.isEmpty && !labels.contains(label)
+        func scrolledOut(identifier: String, label: String) -> Bool {
+            present.contains(identifier: identifier, label: label) && !shown.contains(identifier: identifier, label: label)
         }
     }
 
-    private static func ignoredReason(_ issue: XCUIAccessibilityAuditIssue, visible: CGRect?, onScreen: OnScreen?) -> String? {
+    private static func ignoredReason(_ issue: XCUIAccessibilityAuditIssue, onScreen: OnScreen?) -> String? {
         guard issue.auditType == .contrast else { return nil }
         guard let target = issue.element else { return elementlessContrastFalsePositive }
         if target.identifier.hasPrefix("forge-caption-gutter-") { return gutterContrastFalsePositive }
         let label = target.label
         if !label.isEmpty, label.allSatisfy(\.isWhitespace) { return blankLineContrastFalsePositive }
-        if let onScreen, onScreen.lacks(identifier: target.identifier, label: label) { return scrolledContrastFalsePositive }
-        if let visible, target.exists, !visible.contains(target.frame) { return scrolledContrastFalsePositive }
+        if let onScreen, onScreen.scrolledOut(identifier: target.identifier, label: label) { return scrolledContrastFalsePositive }
         return nil
     }
 
@@ -645,7 +656,7 @@ final class ForgeUITests: XCTestCase {
                 identifier: issue.element?.identifier ?? "",
                 label: issue.element?.label ?? "",
                 frame: issue.element?.frame,
-                reason: Self.ignoredReason(issue, visible: visible, onScreen: onScreen)
+                reason: Self.ignoredReason(issue, onScreen: onScreen)
             ))
             return true
         }

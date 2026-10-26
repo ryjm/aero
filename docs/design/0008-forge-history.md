@@ -129,7 +129,8 @@ Every row is one VoiceOver element. A commit row reads subject, author, age, lab
 
 - File history, the `/file-history` route, its level, scene and tests, is deferred to PR4. The file header gains only the Blame toggle here.
 - The gate on 06a1e02 traced the three diff code lines the audit flagged over the green row tint, and seven history-row flags, to elements that were off screen when the audit started, pixel-checked at 14 to 19:1, and the audit now judges visibility from a snapshot taken before it runs.
-- Paging relies on the loading row's geometry callback firing once on appear; `WorkbenchPanel` relies on the same behaviour. `coordinateSpace(name:)` may warn as deprecated on newer SDKs; `Dock` and `WorkbenchPager` use the same form against the iOS 17 target.
+- Paging relies on the loading row's geometry callback firing once on appear; `WorkbenchPanel` relies on the same behaviour. `Dock` and `WorkbenchPager` still use `coordinateSpace(name:)`, which may warn as deprecated on newer SDKs; the history list uses `coordinateSpace(_:)`.
+- Rows stay eager up to 1 000 because a `LazyVStack` trips the audit's "Dynamic Type partially unsupported" issue, so the switch to a lazy stack past 1 000 rows changes the list's identity and can reset the scroll position on that page turn.
 - Which refs answer `historyKind: clay` is read from the decoder, not observed; the `history-clay` scene keeps the row code honest either way.
 
 ## Status
