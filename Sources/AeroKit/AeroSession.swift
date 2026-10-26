@@ -501,7 +501,7 @@ public actor AeroSession {
     }
 
     private func isLoginRedirect(_ location: String, from path: String) -> Bool {
-        guard let origin = shipRequestURL(transport.shipURL, path: path),
+        guard let origin = shipRequestURL(transport.shipURL, target: path),
               let destination = URL(string: location, relativeTo: origin)?.absoluteURL
         else { return false }
         let originPort = origin.port ?? (origin.scheme == "https" ? 443 : 80)

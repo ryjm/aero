@@ -110,7 +110,7 @@ final class EyreTransport: Sendable {
         contentType: String?,
         extra: [String: String] = [:]
     ) throws -> URLRequest {
-        guard let url = shipRequestURL(shipURL, path: path) else {
+        guard let url = shipRequestURL(shipURL, target: path) else {
             throw AeroError.invalidURL(shipURL.absoluteString)
         }
         var request = URLRequest(url: url)
@@ -131,7 +131,7 @@ final class EyreTransport: Sendable {
     }
 }
 
-func shipRequestURL(_ shipURL: URL, path target: String) -> URL? {
+func shipRequestURL(_ shipURL: URL, target: String) -> URL? {
     guard var components = URLComponents(url: shipURL, resolvingAgainstBaseURL: false),
           components.scheme == "http" || components.scheme == "https",
           components.host?.isEmpty == false
@@ -148,7 +148,7 @@ func shipRequestURL(_ shipURL: URL, path target: String) -> URL? {
         query = nil
     }
     guard path.hasPrefix("/"), isPercentEncoded(path, allowing: [UInt8(ascii: "/")]) else { return nil }
-    if let query, !isPercentEncoded(query, allowing: [UInt8(ascii: "="), UInt8(ascii: "&")]) {
+    if let query, query.isEmpty || !isPercentEncoded(query, allowing: [UInt8(ascii: "="), UInt8(ascii: "&")]) {
         return nil
     }
     components.percentEncodedPath = String(path)

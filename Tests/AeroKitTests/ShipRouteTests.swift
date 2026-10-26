@@ -33,6 +33,9 @@ func routeTargetEncodesReservedCharactersEverywhere(_ raw: String, _ encoded: St
     let route = try ShipRoute(try ShipPath("/x")).adding(query: "b", "").adding(query: "a", "1").adding(query: "b", "2")
     #expect(route.target == "/x?b=&a=1&b=2")
     #expect(route.query.map(\.name) == ["b", "a", "b"])
+    let extended = try route.appending("y")
+    #expect(extended.target == "/x/y?b=&a=1&b=2")
+    #expect(extended.query == route.query)
 }
 
 @Test func routeTargetOfRootPathIsSlash() throws {
@@ -83,20 +86,22 @@ func routeRejectsInvalidSegments(_ segment: String) throws {
 
 @Test func shipRequestURLSetsEncodedPathAndQuery() throws {
     let ship = try #require(URL(string: "http://127.0.0.1:8080/ignored?x=1#frag"))
-    let url = try #require(shipRequestURL(ship, path: "/a%20b/c?ref=refs%2Fx&empty="))
+    let url = try #require(shipRequestURL(ship, target: "/a%20b/c?ref=refs%2Fx&empty="))
     let parts = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
     #expect(parts.percentEncodedPath == "/a%20b/c")
     #expect(parts.percentEncodedQuery == "ref=refs%2Fx&empty=")
     #expect(parts.fragment == nil)
     #expect(url.absoluteString == "http://127.0.0.1:8080/a%20b/c?ref=refs%2Fx&empty=")
-    let plain = try #require(shipRequestURL(ship, path: "/~/scry/docket/charges.json"))
+    let plain = try #require(shipRequestURL(ship, target: "/~/scry/docket/charges.json"))
     #expect(plain.absoluteString == "http://127.0.0.1:8080/~/scry/docket/charges.json")
-    let bare = try #require(shipRequestURL(ship, path: "/"))
+    let bare = try #require(shipRequestURL(ship, target: "/"))
     #expect(bare.absoluteString == "http://127.0.0.1:8080/")
+    let lowercaseHex = try #require(shipRequestURL(ship, target: "/a%2fb"))
+    #expect(lowercaseHex.absoluteString == "http://127.0.0.1:8080/a%2fb")
 }
 
-@Test(arguments: ["/a b", "/a%2", "/a%zz", "/a?b c", "/a?b=c#d", "relative", "", "/a?b?c", "/a%2fb?c=%"])
+@Test(arguments: ["/a b", "/a%2", "/a%zz", "/a?b c", "/a?b=c#d", "relative", "", "/a?b?c", "/a?c=%", "/a?"])
 func shipRequestURLRejectsUnencodedTargets(_ target: String) throws {
     let ship = try #require(URL(string: "http://127.0.0.1:8080"))
-    #expect(shipRequestURL(ship, path: target) == nil)
+    #expect(shipRequestURL(ship, target: target) == nil)
 }
