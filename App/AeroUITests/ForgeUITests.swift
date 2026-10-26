@@ -78,6 +78,99 @@ final class ForgeUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(age.frame.minY, nameText.frame.maxY - 1, "the age sits beside the name instead of below it: age \(age.frame), name \(nameText.frame)")
     }
 
+    func testLargeTextKeepsHistoryAndBlameReadable() {
+        let history = launch(scene: "history", arguments: Self.largeText)
+        largeTextHistoryReads(history)
+        history.terminate()
+        let blame = launch(scene: "blame", arguments: Self.largeText)
+        defer { blame.terminate() }
+        largeTextBlameReads(blame)
+    }
+
+    private static let largeText = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+
+    private func largeTextHistoryReads(_ app: XCUIApplication) {
+        let sheet = element("forge-repo", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        let first = element("forge-commit-row-a1a1a1a", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        settle(first)
+        let tab = element("forge-tab-history", app)
+        XCTAssertTrue(tab.isSelected, "the History tab does not read as selected at AX XXXL")
+        XCTAssertTrue(sheet.frame.contains(tab.frame), "the History tab left its sheet: \(tab.frame) outside \(sheet.frame)")
+        let rows = captions(prefix: "forge-commit-row-", app).allElementsBoundByIndex
+        XCTAssertFalse(rows.isEmpty)
+        for row in rows {
+            XCTAssertGreaterThanOrEqual(row.frame.height, 44, "\(row.identifier) is \(row.frame.height) pt tall")
+            XCTAssertGreaterThanOrEqual(row.frame.minX, app.frame.minX, "\(row.identifier) leaks off the left edge")
+            XCTAssertLessThanOrEqual(row.frame.maxX, app.frame.maxX, "\(row.identifier) leaks off the right edge")
+        }
+        let subject = element("forge-subject-commit-a1a1a1a", app)
+        let author = element("forge-caption-author-commit-a1a1a1a", app)
+        let age = element("forge-caption-age-commit-a1a1a1a", app)
+        let label = element("forge-caption-label-commit-a1a1a1a", app)
+        let parts = [("subject", subject), ("author", author), ("age", age), ("label", label)]
+        for (name, part) in parts {
+            XCTAssertTrue(part.waitForExistence(timeout: 5), "the first commit row's \(name) is not queryable at AX XXXL")
+            XCTAssertGreaterThanOrEqual(part.frame.height, 1, "the first commit row's \(name) collapsed to \(part.frame.height) pt")
+            XCTAssertTrue(first.frame.contains(part.frame), "the \(name) \(part.frame) left its row \(first.frame)")
+        }
+        XCTAssertEqual(subject.label, "Add ShipRoute")
+        XCTAssertEqual(age.label, "3 h")
+        XCTAssertGreaterThanOrEqual(author.frame.minY, subject.frame.maxY - 1, "the author sits beside the subject instead of under it: author \(author.frame), subject \(subject.frame)")
+        XCTAssertGreaterThanOrEqual(age.frame.minY, author.frame.maxY - 1, "the age sits beside the author instead of under it: age \(age.frame), author \(author.frame)")
+        XCTAssertGreaterThanOrEqual(label.frame.minY, age.frame.maxY - 1, "the label sits beside the age instead of under it: label \(label.frame), age \(age.frame)")
+        let mergeRow = element("forge-commit-row-0020020", app)
+        XCTAssertTrue(mergeRow.exists, "the merge row is gone at AX XXXL")
+        let merge = element("forge-caption-merge-commit-0020020", app)
+        XCTAssertTrue(merge.exists, "the merge word is not queryable at AX XXXL")
+        XCTAssertTrue(mergeRow.frame.contains(merge.frame), "the merge word \(merge.frame) left its row \(mergeRow.frame)")
+        XCTAssertGreaterThanOrEqual(merge.frame.minY, element("forge-caption-label-commit-0020020", app).frame.maxY - 1, "the merge word sits beside the label instead of under it")
+    }
+
+    private func largeTextBlameReads(_ app: XCUIApplication) {
+        let sheet = element("forge-file", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        let first = element("forge-blame-band-1", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        settle(first)
+        let toggle = element("forge-blame-toggle", app)
+        XCTAssertTrue(toggle.isSelected, "the Blame toggle does not read as on at AX XXXL")
+        XCTAssertGreaterThanOrEqual(toggle.frame.height, 44, "the Blame toggle is \(toggle.frame.height) pt tall")
+        XCTAssertTrue(sheet.frame.contains(toggle.frame), "the Blame toggle left its sheet: \(toggle.frame) outside \(sheet.frame)")
+        XCTAssertEqual(first.label, "Add ShipRoute, Jake, 3 h")
+        XCTAssertEqual(first.value as? String, "lines 1 to 3")
+        let bands = captions(prefix: "forge-blame-band-", app).allElementsBoundByIndex
+        XCTAssertEqual(bands.count, 9, "the blame fixture has nine runs but \(bands.count) bands are queryable at AX XXXL")
+        for band in bands {
+            let number = band.identifier.dropFirst("forge-blame-band-".count)
+            let line = element("forge-line-\(number)", app)
+            XCTAssertTrue(line.exists, "no line row forge-line-\(number) starts the run under \(band.identifier)")
+            XCTAssertGreaterThanOrEqual(band.frame.height, 44, "\(band.identifier) is \(band.frame.height) pt tall")
+            XCTAssertGreaterThanOrEqual(band.frame.minX, app.frame.minX, "\(band.identifier) leaks off the left edge")
+            XCTAssertLessThanOrEqual(band.frame.maxX, app.frame.maxX, "\(band.identifier) leaks off the right edge")
+            XCTAssertLessThanOrEqual(band.frame.maxY, line.frame.minY + 1, "\(band.identifier) sits beside its first line instead of above it: band \(band.frame), line \(line.frame)")
+            XCTAssertLessThan(line.frame.minX, band.frame.maxX, "\(band.identifier) is a column to the left of its line: band \(band.frame), line \(line.frame)")
+            XCTAssertGreaterThanOrEqual(line.frame.minX, app.frame.minX, "forge-line-\(number) leaks off the left edge")
+            XCTAssertLessThanOrEqual(line.frame.maxX, app.frame.maxX, "forge-line-\(number) leaks off the right edge")
+        }
+        let subject = element("forge-subject-blame-1", app)
+        let author = element("forge-caption-author-blame-1", app)
+        let age = element("forge-caption-age-blame-1", app)
+        for (name, part) in [("subject", subject), ("author", author), ("age", age)] {
+            XCTAssertTrue(part.waitForExistence(timeout: 5), "the first band's \(name) is not queryable at AX XXXL")
+            XCTAssertGreaterThanOrEqual(part.frame.height, 1, "the first band's \(name) collapsed to \(part.frame.height) pt")
+            XCTAssertTrue(first.frame.contains(part.frame), "the \(name) \(part.frame) left its band \(first.frame)")
+        }
+        XCTAssertEqual(subject.label, "Add ShipRoute")
+        XCTAssertGreaterThanOrEqual(author.frame.minY, subject.frame.maxY - 1, "the author sits beside the subject instead of under it: author \(author.frame), subject \(subject.frame)")
+        XCTAssertGreaterThanOrEqual(age.frame.minY, author.frame.maxY - 1, "the age sits beside the author instead of under it: age \(age.frame), author \(author.frame)")
+        let short = element("forge-blame-band-28", app)
+        XCTAssertTrue(short.exists, "the two-line run has no band at AX XXXL")
+        XCTAssertEqual(short.label, "Initial commit", "the two-line band reads \(short.label)")
+        XCTAssertEqual(element("forge-subject-blame-28", app).label, "Initial commit", "the two-line band shows its label instead of its subject at AX XXXL")
+    }
+
     func testHistoryPagesToTheEnd() {
         let app = launch(scene: "history")
         defer { app.terminate() }
