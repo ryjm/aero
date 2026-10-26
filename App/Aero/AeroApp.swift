@@ -20,6 +20,9 @@ struct AeroApp: App {
                 if let value = UserDefaults.standard.string(forKey: "ryjm.aero.workbench-stage"),
                    value == "solo" || WorkbenchApp.ID(rawValue: value) != nil {
                     WorkbenchStage(start: value)
+                } else if let value = UserDefaults.standard.string(forKey: "ryjm.aero.forge-stage"),
+                          let scene = ForgeScene(rawValue: value) {
+                    ForgeStage(scene: scene)
                 } else {
                     ShellView(shell: shell)
                         .task { await shell.restore() }
