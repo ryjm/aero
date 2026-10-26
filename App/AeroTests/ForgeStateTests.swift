@@ -333,6 +333,9 @@ func fileDisplaySplitsOnLineFeedsAndDropsCarriageReturns() {
     #expect(FileDisplay(.text("")) == .text(lines: [], omitted: 0))
     #expect(FileDisplay(.text("\n")) == .text(lines: [""], omitted: 0))
     #expect(FileDisplay(.text("x\n\ny\n")) == .text(lines: ["x", "", "y"], omitted: 0))
+    #expect(FileDisplay(.text("a\r")) == .text(lines: ["a\r"], omitted: 0))
+    #expect(FileDisplay(.text("a\r\n")) == .text(lines: ["a"], omitted: 0))
+    #expect(FileDisplay(TextLines("a\nb\n")) == FileDisplay(.text("a\nb\n")))
     #expect(FileDisplay(.binary(Data([0, 1, 2]))) == .binary(byteCount: 3))
 }
 
@@ -345,64 +348,6 @@ func fileDisplayCapsLongFilesAndCountsTheRest() {
     }
     #expect(lines.count == FileDisplay.lineCap)
     #expect(omitted == 7)
-}
-
-@Test(.timeLimit(.minutes(1)))
-func forgePathPushesEntersAndPopsInOrder() throws {
-    let aero = try #require(RepositoryName("aero"))
-    let file = try #require(FilePath("Sources/App/Main.swift"))
-    var path = ForgePath()
-    #expect(path.top == nil)
-    #expect(path.isEmpty)
-    #expect(path.backTitle == "Forge")
-    path.pop()
-    #expect(path == ForgePath())
-    path.enter("Sources")
-    #expect(path.directory.isEmpty)
-
-    path.push(.repo(aero))
-    #expect(path.top == .repo(aero))
-    #expect(path.backTitle == "Forge")
-    path.enter("Sources")
-    #expect(path.directory == ["Sources"])
-    #expect(path.backTitle == "aero")
-    path.enter("App")
-    #expect(path.backTitle == "Sources")
-
-    path.push(.file(aero, file))
-    #expect(path.top == .file(aero, file))
-    #expect(path.directory == ["Sources", "App"])
-    #expect(path.backTitle == "App")
-    path.enter("Screens")
-    #expect(path.directory == ["Sources", "App"])
-
-    path.pop()
-    #expect(path.top == .repo(aero))
-    #expect(path.directory == ["Sources", "App"])
-    path.pop()
-    #expect(path.directory == ["Sources"])
-    path.pop()
-    #expect(path.directory.isEmpty)
-    #expect(path.top == .repo(aero))
-    #expect(path.backTitle == "Forge")
-    path.pop()
-    #expect(path.isEmpty)
-    #expect(path.directory.isEmpty)
-}
-
-@Test(.timeLimit(.minutes(1)))
-func forgePathFileWithoutFolderBacksToTheRepository() throws {
-    let aero = try #require(RepositoryName("aero"))
-    let readme = try #require(FilePath("README.md"))
-    var path = ForgePath()
-    path.push(.repo(aero))
-    path.push(.file(aero, readme))
-    #expect(path.backTitle == "aero")
-    path.pop()
-    #expect(path.top == .repo(aero))
-    path.push(.file(aero, readme))
-    path.push(.repo(aero))
-    #expect(path.directory.isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1)))
@@ -429,9 +374,14 @@ func forgeProblemMapsUrgitAndAeroErrors() throws {
 func forgeScreenStateStartsAtTheRepositoryList() {
     let state = ForgeScreenState()
     #expect(state.repos == .loading)
-    #expect(state.repo == nil)
-    #expect(state.file == nil)
-    #expect(state.path.isEmpty)
+    #expect(state.stack.isEmpty)
+    #expect(state.stack.top == nil)
+    #expect(state.stack.repo == nil)
+    #expect(state.stack.file == nil)
+    #expect(state.stack.commit == nil)
+    #expect(state.stack.repository == nil)
+    #expect(state.stack.routes.isEmpty)
+    #expect(state.stack.backTitle == "Forge")
     #expect(ReposState.loaded([]).cards == [])
     #expect(ReposState.loading.cards == nil)
     #expect(Loadable<Int>.refreshing(3).value == 3)

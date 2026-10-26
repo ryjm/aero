@@ -11,11 +11,34 @@ enum ForgeScene: String, CaseIterable, Sendable {
     case failed
     case tooLarge = "too-large"
     case notLoaded = "not-loaded"
+    case history
+    case historyClay = "history-clay"
+    case historyEmpty = "history-empty"
+    case historyFailed = "history-failed"
+    case historyMoreFailed = "history-more-failed"
+    case historyCapped = "history-capped"
+    case commit
+    case commitPending = "commit-pending"
+    case commitMerge = "commit-merge"
+    case commitClay = "commit-clay"
+    case commitGone = "commit-gone"
+    case diff
+    case diffAdded = "diff-added"
+    case diffEndings = "diff-endings"
+    case diffExceeded = "diff-exceeded"
+    case diffWithheld = "diff-withheld"
+    case blame
+    case blameTruncated = "blame-truncated"
+    case blameMismatched = "blame-mismatched"
+    case blameFailed = "blame-failed"
 }
 
 struct ForgeStageAccess: ShipAccess {
     let scene: ForgeScene
     var delay: Duration = .zero
+
+    private static let api = "/apps/urgit/api"
+    private static let main = "?ref=refs%2Fheads%2Fmain"
 
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
         if delay > .zero {
@@ -23,25 +46,58 @@ struct ForgeStageAccess: ShipAccess {
         }
         guard request == .get else { return Self.notFound }
         switch route.target {
-        case "/apps/urgit/api/repositories":
+        case "\(Self.api)/repositories":
             switch scene {
             case .empty:
                 return Self.json(ForgeFixtures.noRepositories)
             case .failed:
-                return ShipResponse(status: 500, contentType: "text/html", body: Data(ForgeFixtures.eyreCrash.utf8))
-            case .repos, .repo, .file, .binary, .tooLarge, .notLoaded:
+                return Self.crash
+            default:
                 return Self.json(ForgeFixtures.repositories)
             }
-        case "/apps/urgit/api/repository/aero":
+        case "\(Self.api)/repository/aero":
             return Self.json(ForgeFixtures.aero)
-        case "/apps/urgit/api/repository/aero/files?ref=refs%2Fheads%2Fmain":
+        case "\(Self.api)/repository/seer":
+            return Self.json(ForgeFixtures.seer)
+        case "\(Self.api)/repository/scratch":
+            return Self.json(ForgeFixtures.scratch)
+        case "\(Self.api)/repository/aero/files\(Self.main)":
             return Self.json(ForgeFixtures.aeroFiles)
-        case "/apps/urgit/api/repository/seer/files?ref=refs%2Fheads%2Fmain":
+        case "\(Self.api)/repository/seer/files\(Self.main)":
             return Self.json(ForgeFixtures.seerFiles)
-        case "/apps/urgit/api/repository/aero/file/Sources/App/Main.swift?ref=refs%2Fheads%2Fmain":
+        case "\(Self.api)/repository/aero/file/Sources/App/Main.swift\(Self.main)":
             return Self.json(ForgeFixtures.mainSwift)
-        case "/apps/urgit/api/repository/aero/file/assets/caf%C3%A9.png?ref=refs%2Fheads%2Fmain":
+        case "\(Self.api)/repository/aero/file/assets/caf%C3%A9.png\(Self.main)":
             return Self.json(ForgeFixtures.cafePNG)
+        case "\(Self.api)/repository/aero/commits\(Self.main)&offset=0&limit=50":
+            return scene == .historyFailed ? Self.crash : Self.json(ForgeFixtures.aeroCommits(offset: 0))
+        case "\(Self.api)/repository/aero/commits\(Self.main)&offset=50&limit=50":
+            return scene == .historyMoreFailed ? Self.crash : Self.json(ForgeFixtures.aeroCommits(offset: 50))
+        case "\(Self.api)/repository/aero/commits\(Self.main)&offset=100&limit=50":
+            return Self.json(ForgeFixtures.aeroCommits(offset: 100))
+        case "\(Self.api)/repository/seer/commits\(Self.main)&offset=0&limit=50":
+            return Self.json(ForgeFixtures.seerCommits)
+        case "\(Self.api)/repository/scratch/commits\(Self.main)&offset=0&limit=50":
+            return Self.json(ForgeFixtures.noCommits)
+        case "\(Self.api)/repository/aero/commit/\(ForgeFixtures.routesOID)":
+            return scene == .commitGone ? Self.json(ForgeFixtures.noSuchCommit, status: 404) : Self.json(ForgeFixtures.routesCommit)
+        case "\(Self.api)/repository/aero/commit/\(ForgeFixtures.mergeOID)":
+            return Self.json(ForgeFixtures.mergeCommit)
+        case "\(Self.api)/repository/aero/commit/\(ForgeFixtures.addRouteOID)":
+            return Self.json(ForgeFixtures.addRouteCommit)
+        case "\(Self.api)/repository/seer/commit/r12":
+            return Self.json(ForgeFixtures.clayCommit)
+        case "\(Self.api)/repository/aero/file-blame/Sources/App/Main.swift\(Self.main)":
+            switch scene {
+            case .blameFailed:
+                return Self.crash
+            case .blameTruncated:
+                return Self.json(ForgeFixtures.mainSwiftBlame(truncated: true))
+            case .blameMismatched:
+                return Self.json(ForgeFixtures.mainSwiftBlame(lineCount: 70))
+            default:
+                return Self.json(ForgeFixtures.mainSwiftBlame())
+            }
         default:
             return Self.notFound
         }
@@ -54,8 +110,10 @@ struct ForgeStageAccess: ShipAccess {
 
     private static let notFound = ShipResponse(status: 404, contentType: "application/json", body: Data(#"{"error":"not found"}"#.utf8))
 
-    private static func json(_ text: String) -> ShipResponse {
-        ShipResponse(status: 200, contentType: "application/json", body: Data(text.utf8))
+    private static let crash = ShipResponse(status: 500, contentType: "text/html", body: Data(ForgeFixtures.eyreCrash.utf8))
+
+    private static func json(_ text: String, status: Int = 200) -> ShipResponse {
+        ShipResponse(status: status, contentType: "application/json", body: Data(text.utf8))
     }
 }
 
@@ -183,16 +241,26 @@ enum ForgeFixtures {
     }
     """#
 
-    static let jake = #"{"name": "Jake", "email": "jake@example.com", "timestamp": "1793048585", "timezone": "+0000"}"#
-    static let ada = #"{"name": "Ada Lovelace", "email": "ada@example.com", "timestamp": "1793000000", "timezone": "-0530"}"#
-    static let mary = #"{"name": "Mary", "email": "mary@example.com", "timestamp": "1790000000", "timezone": "+0100"}"#
-    static let zod = #"{"name": "~zod", "email": "~zod@urbit", "timestamp": "1792900000", "timezone": "+0000"}"#
+    static let jake = signature("Jake", "jake@example.com", 1_793_048_585, "+0000")
+    static let ada = signature("Ada Lovelace", "ada@example.com", 1_793_000_000, "-0530")
+    static let mary = signature("Mary", "mary@example.com", 1_790_000_000, "+0100")
+    static let zod = signature("~zod", "~zod@urbit", 1_792_900_000, "+0000")
 
-    static let addRoute = commit("a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", parent: "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4", subject: "Add ShipRoute", author: jake, committer: jake)
-    static let wireClient = commit("d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4", parent: "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5", subject: "Wire up client", author: ada, committer: ada)
-    static let firstScreens = commit("9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b", parent: "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5", subject: "Draw the first screens over the ocean", author: mary, committer: mary)
-    static let initial = commit("e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5", parent: "", subject: "Initial commit", author: "null", committer: "null")
-    static let gradeCards = commit("7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a", parent: "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c", subject: "Grade cards in place", author: zod, committer: zod)
+    static let addRouteOID = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    static let wireClientOID = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+    static let firstScreensOID = "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b"
+    static let initialOID = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+    static let featureOID = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+    static let seerHeadOID = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+    static let routesOID = "0707070707070707070707070707070707070707"
+    static let mergeOID = "0808080808080808080808080808080808080808"
+    static let mergedBranchOID = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+
+    static let addRoute = historyCommit(0)
+    static let wireClient = historyCommit(1)
+    static let firstScreens = historyCommit(118)
+    static let initial = historyCommit(119)
+    static let gradeCards = commit(seerHeadOID, parent: "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c", subject: "Grade cards in place", author: zod, committer: zod)
 
     static let aeroFiles = """
     {
@@ -300,27 +368,11 @@ enum ForgeFixtures {
 
     """
 
-    static let mainSwift = """
-    {
-      "repository": "aero",
-      "head": "refs/heads/main",
-      "path": "/Sources/App/Main.swift",
-      "size": \(mainSwiftText.utf8.count),
-      "encoding": "base64",
-      "content": "\(Data(mainSwiftText.utf8).base64EncodedString())"
-    }
-    """
+    static let mainSwift = file("aero", "/Sources/App/Main.swift", Data(mainSwiftText.utf8))
 
-    static let cafePNG = #"""
-    {
-      "repository": "aero",
-      "head": "refs/heads/main",
-      "path": "/assets/café.png",
-      "size": 8,
-      "encoding": "base64",
-      "content": "iVBORw0KGgo="
-    }
-    """#
+    static let cafePNG = file("aero", "/assets/café.png", pngSignature)
+
+    static let pngSignature = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
 
     static let eyreCrash = """
     <!doctype html>
@@ -335,13 +387,375 @@ enum ForgeFixtures {
     </html>
     """
 
+    static let noSuchCommit = #"{"error":"no such commit"}"#
+
+    static let historyTotal = 120
+
+    static let historyPageSize = 50
+
+    static func aeroCommits(offset: Int) -> String {
+        let end = min(offset + historyPageSize, historyTotal)
+        let commits = (offset..<end).map(historyCommit).joined(separator: ",\n")
+        return """
+        {
+          "repository": "aero",
+          "head": "refs/heads/main",
+          "historyKind": "git",
+          "commitCount": \(historyTotal),
+          "commitCountExact": true,
+          "offset": \(offset),
+          "nextOffset": \(end),
+          "hasMore": \(end < historyTotal),
+          "commits": [
+        \(commits)
+          ]
+        }
+        """
+    }
+
+    static let noCommits = """
+    {
+      "repository": "scratch",
+      "head": "refs/heads/main",
+      "historyKind": "git",
+      "commitCount": 0,
+      "commitCountExact": true,
+      "offset": 0,
+      "nextOffset": 0,
+      "hasMore": false,
+      "commits": []
+    }
+    """
+
+    static let seerCommits = """
+    {
+      "repository": "seer",
+      "head": "refs/heads/main",
+      "historyKind": "clay",
+      "revisionCount": 12,
+      "offset": 0,
+      "nextOffset": 12,
+      "hasMore": false,
+      "commits": [
+    \((1...12).reversed().map(clayRevision).joined(separator: ",\n"))
+      ]
+    }
+    """
+
+    static func historyOID(_ index: Int) -> String {
+        switch index {
+        case 0: return addRouteOID
+        case 1: return wireClientOID
+        case 118: return firstScreensOID
+        case 119: return initialOID
+        default:
+            let hex = String(index, radix: 16)
+            let head = String(repeating: "0", count: max(0, 3 - hex.count)) + hex
+            return String(String(repeating: head, count: 14).prefix(40))
+        }
+    }
+
+    private static let historySubjects = [
+        "Tighten the route parser", "Fix a crash when the ship sleeps", "Cache the docket colours",
+        "Retry a dropped channel once", "Trim the launch animation", "Let the island chrome own back",
+        "Decode hoon dates without Foundation", "Read the fleet from defaults", "Draw the ocean behind every pane",
+        "Name the ship in the title", "Keep the code field secure", "Move the connect form into a sheet",
+    ]
+
+    private static let historyAuthors: [(name: String, email: String, timezone: String)] = [
+        ("Jake", "jake@example.com", "+0000"), ("Ada Lovelace", "ada@example.com", "-0530"),
+        ("Mary", "mary@example.com", "+0100"), ("~zod", "~zod@urbit", "+0000"),
+    ]
+
+    static func historyCommit(_ index: Int) -> String {
+        let parents: [String]
+        switch index {
+        case 119: parents = []
+        case 2: parents = [historyOID(3), mergedBranchOID]
+        default: parents = [historyOID(index + 1)]
+        }
+        let subject: String
+        switch index {
+        case 0: subject = "Add ShipRoute"
+        case 1: subject = "Wire up client"
+        case 2: subject = "Merge feat/x into main"
+        case 118: subject = "Draw the first screens over the ocean"
+        case 119: subject = "Initial commit"
+        default: subject = historySubjects[index % historySubjects.count]
+        }
+        let identity: String
+        switch index {
+        case 0: identity = jake
+        case 1: identity = ada
+        case 118: identity = mary
+        case 119: identity = "null"
+        default:
+            let author = historyAuthors[index % historyAuthors.count]
+            identity = signature(author.name, author.email, 1_793_000_000 - (index - 1) * 21_600, author.timezone)
+        }
+        return commit(historyOID(index), parents: parents, subject: subject, author: identity, committer: identity)
+    }
+
+    static func clayRevision(_ number: Int) -> String {
+        let day = 14 + number
+        let who = signature("~zod", "~zod@urbit", 1_792_972_800 - (26 - day) * 86_400 + 43_200, "+0000")
+        let parent = number > 1 ? "r\(number - 1)" : ""
+        let parents = number > 1 ? "[\"r\(number - 1)\"]" : "[]"
+        let mapped = number == 12
+            ? "\"gitCommit\": \"\(seerHeadOID)\", \"direction\": \"clay-to-git\""
+            : "\"gitCommit\": \"\", \"direction\": \"\""
+        return "{\"kind\": \"clay\", \"oid\": \"r\(number)\", \"parent\": \"\(parent)\", \"parents\": \(parents), "
+            + "\"subject\": \"Clay revision \(number)\", \"author\": \(who), \"committer\": \(who), \"revision\": \(number), "
+            + "\"tako\": \"0v\(number).abcde.fghij\", \"timestampCase\": \"~2026.10.\(day)..12.00.00\", \(mapped)}"
+    }
+
+    static let routesOldText = """
+    import AeroKit
+
+    enum Routes {
+        static let pageLimit = 50
+
+        static func repositories() throws -> ShipRoute {
+            try api().appending("repositories")
+        }
+
+        static func repository(_ name: RepositoryName) throws -> ShipRoute {
+            try repository(name, [])
+        }
+
+        static func files(_ name: RepositoryName, _ revision: GitRevision?) throws -> ShipRoute {
+            try withRef(repository(name, ["files"]), revision?.wire)
+        }
+
+        static func file(_ name: RepositoryName, _ path: FilePath, _ revision: Revision?) throws -> ShipRoute {
+            try withRef(repository(name, ["file"] + path.segments), revision?.wire)
+        }
+
+        static func commits(_ cursor: CommitCursor) throws -> ShipRoute {
+            try withRef(repository(cursor.repository, ["commits"]), cursor.revision?.wire)
+                .adding(query: "offset", String(cursor.offset))
+                .adding(query: "limit", String(pageLimit))
+        }
+
+        private static func api() throws -> ShipRoute {
+            ShipRoute(try ShipPath("/apps/urgit/api"))
+        }
+
+        private static func repository(_ name: RepositoryName, _ rest: [String]) throws -> ShipRoute {
+            try api().appending(contentsOf: ["repository", name.value] + rest)
+        }
+
+        private static func withRef(_ route: ShipRoute, _ revision: String?) throws -> ShipRoute {
+            guard let revision else { return route }
+            return try route.adding(query: "ref", revision)
+        }
+    }
+
+    """
+
+    static let routesNewText = """
+    import AeroKit
+
+    enum Routes {
+        static let pageLimit = 100
+
+        static func repositories() throws -> ShipRoute {
+            try api().appending("repositories")
+        }
+
+        static func repository(_ name: RepositoryName) throws -> ShipRoute {
+            try repository(name, [])
+        }
+
+        static func files(_ name: RepositoryName, _ revision: GitRevision?) throws -> ShipRoute {
+            try withRef(repository(name, ["tree"]), revision?.wire)
+        }
+
+        static func file(_ name: RepositoryName, _ path: FilePath, _ revision: Revision?) throws -> ShipRoute {
+            try withRef(repository(name, ["file"] + path.segments), revision?.wire)
+        }
+
+        static func commits(_ cursor: CommitCursor) throws -> ShipRoute {
+            try withRef(repository(cursor.repository, ["commits"]), cursor.revision?.wire)
+                .adding(query: "offset", HoonDecimal.format(cursor.offset))
+                .adding(query: "limit", HoonDecimal.format(pageLimit))
+        }
+
+        private static func api() throws -> ShipRoute {
+            ShipRoute(try ShipPath("/apps/urgit/api"))
+        }
+
+        private static func repository(_ name: RepositoryName, _ rest: [String]) throws -> ShipRoute {
+            try api().appending(contentsOf: ["repository", name.value] + rest)
+        }
+
+        private static func withRef(_ route: ShipRoute, _ revision: String?) throws -> ShipRoute {
+            guard let revision, !revision.isEmpty else { return route }
+            return try route.adding(query: "ref", revision)
+        }
+    }
+    """
+
+    static let notesText = """
+    # Notes
+
+    Routes.swift owns every ship route.
+    Keep the page limit at 50 until paging lands.
+
+    """
+
+    static let gitignoreText = """
+    .build/
+    .DS_Store
+
+    """
+
+    static let readmeOldText = """
+    # aero
+
+    """
+
+    static let readmeNewText = """
+    # aero
+
+    Native Urbit client for iPhone.
+
+    """
+
+    static let routesCommitMessage = "Move the routes into one file\\n\\nRoutes.swift now builds every ship route; the notes move into NOTES.md.\\n"
+
+    static let routesCommit = """
+    {
+      "repository": "aero",
+      "commit": \(commit(routesOID, parent: addRouteOID, subject: "Move the routes into one file", author: jake, committer: jake)),
+      "tree": "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6",
+      "message": "\(routesCommitMessage)",
+      "changedCount": 7,
+      "changes": [
+        \(change("/Sources/Kit/Routes.swift", "modified", old: Data(routesOldText.utf8), new: Data(routesNewText.utf8))),
+        \(change("/NOTES.md", "added", old: nil, new: Data(notesText.utf8))),
+        \(change("/.gitignore", "deleted", old: Data(gitignoreText.utf8), new: nil)),
+        \(withheldChange("/data/big.csv", old: Data("hello\n".utf8), newSize: 300000)),
+        \(change("/assets/café.png", "added", old: nil, new: pngSignature))
+      ]
+    }
+    """
+
+    static let mergeCommit = """
+    {
+      "repository": "aero",
+      "commit": \(commit(mergeOID, parents: [addRouteOID, featureOID], subject: "Merge feat/x", author: jake, committer: jake)),
+      "tree": "f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7",
+      "message": "Merge feat/x\\n\\nBrings the route builder in.\\n",
+      "changedCount": 1,
+      "changes": [
+        \(change("/Sources/Kit/Routes.swift", "modified", old: Data(routesOldText.utf8), new: Data(routesNewText.utf8)))
+      ]
+    }
+    """
+
+    static let addRouteCommit = """
+    {
+      "repository": "aero",
+      "commit": \(addRoute),
+      "tree": "f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8",
+      "message": "Add ShipRoute\\n\\nOne value for every path and query the ship accepts.\\n",
+      "changedCount": 2,
+      "changes": [
+        \(change("/README.md", "modified", old: Data(readmeOldText.utf8), new: Data(readmeNewText.utf8))),
+        \(change("/Sources/Kit/Routes.swift", "added", old: nil, new: Data(routesOldText.utf8)))
+      ]
+    }
+    """
+
+    static let clayCommit = """
+    {
+      "repository": "seer",
+      "historyKind": "clay",
+      "commit": \(clayRevision(12)),
+      "tree": "0v12.abcde.fghij",
+      "message": "Clay revision 12",
+      "revision": 12,
+      "tako": "0v12.abcde.fghij",
+      "timestampCase": "~2026.10.26..12.00.00",
+      "changedCount": 3,
+      "changesTruncated": false,
+      "changes": [
+        \(change("/app/seer/hoon", "modified", old: Data(readmeOldText.utf8), new: Data(readmeNewText.utf8))),
+        \(change("/sur/seer/hoon", "added", old: nil, new: Data(notesText.utf8))),
+        \(change("/mar/seer/action/hoon", "modified", old: Data(gitignoreText.utf8), new: Data(notesText.utf8)))
+      ]
+    }
+    """
+
+    static let blameRuns: [(count: Int, source: Int)] = [(3, 0), (8, 1), (6, 0), (10, 2), (2, 3), (9, 2), (7, 1), (5, 0), (10, 1)]
+
+    static func mainSwiftBlame(lineCount: Int = 60, truncated: Bool = false) -> String {
+        var lines: [String] = []
+        var number = 1
+        for run in blameRuns {
+            for _ in 0..<run.count where number <= lineCount {
+                lines.append("{\"line\": \(number), \"source\": \(run.source)}")
+                number += 1
+            }
+        }
+        while number <= lineCount {
+            lines.append("{\"line\": \(number), \"source\": 1}")
+            number += 1
+        }
+        return """
+        {
+          "repository": "aero",
+          "head": "refs/heads/main",
+          "path": "/Sources/App/Main.swift",
+          "historyKind": "git",
+          "lineCount": \(lineCount),
+          "sourceCount": 4,
+          "truncated": \(truncated),
+          "sources": [\(addRoute), \(wireClient), \(firstScreens), \(initial)],
+          "lines": [\(lines.joined(separator: ", "))]
+        }
+        """
+    }
+
+    static func signature(_ name: String, _ email: String, _ timestamp: Int, _ timezone: String) -> String {
+        "{\"name\": \"\(name)\", \"email\": \"\(email)\", \"timestamp\": \"\(timestamp)\", \"timezone\": \"\(timezone)\"}"
+    }
+
     private static func commit(_ oid: String, parent: String, subject: String, author: String, committer: String) -> String {
-        let parents = parent.isEmpty ? "[]" : "[\"\(parent)\"]"
-        return "{\"oid\": \"\(oid)\", \"parent\": \"\(parent)\", \"parents\": \(parents), \"subject\": \"\(subject)\", \"author\": \(author), \"committer\": \(committer)}"
+        commit(oid, parents: parent.isEmpty ? [] : [parent], subject: subject, author: author, committer: committer)
+    }
+
+    private static func commit(_ oid: String, parents: [String], subject: String, author: String, committer: String) -> String {
+        let list = parents.map { "\"\($0)\"" }.joined(separator: ", ")
+        return "{\"oid\": \"\(oid)\", \"parent\": \"\(parents.first ?? "")\", \"parents\": [\(list)], \"subject\": \"\(subject)\", \"author\": \(author), \"committer\": \(committer)}"
     }
 
     private static func entry(_ path: String, _ size: Int, _ lastCommit: String) -> String {
         "{\"path\": \"\(path)\", \"size\": \(size), \"lastCommit\": \(lastCommit)}"
+    }
+
+    private static func file(_ repository: String, _ path: String, _ data: Data) -> String {
+        """
+        {
+          "repository": "\(repository)",
+          "head": "refs/heads/main",
+          "path": "\(path)",
+          "size": \(data.count),
+          "encoding": "base64",
+          "content": "\(data.base64EncodedString())"
+        }
+        """
+    }
+
+    private static func change(_ path: String, _ status: String, old: Data?, new: Data?) -> String {
+        "{\"path\": \"\(path)\", \"status\": \"\(status)\", \"oldSize\": \(old?.count ?? 0), \"newSize\": \(new?.count ?? 0), "
+            + "\"oldContent\": \"\(old?.base64EncodedString() ?? "")\", \"newContent\": \"\(new?.base64EncodedString() ?? "")\", \"truncated\": false}"
+    }
+
+    private static func withheldChange(_ path: String, old: Data, newSize: Int) -> String {
+        "{\"path\": \"\(path)\", \"status\": \"modified\", \"oldSize\": \(old.count), \"newSize\": \(newSize), "
+            + "\"oldContent\": \"\(old.base64EncodedString())\", \"newContent\": \"\", \"truncated\": true}"
     }
 }
 #endif

@@ -33,6 +33,8 @@ func forgeFixtureRepositoriesDecode() async throws {
     #expect(seer.binding == .unbound)
     #expect(seer.branches.count == 1)
     #expect(try await client.repository(aero.name) == aero)
+    #expect(try await client.repository(seer.name) == seer)
+    #expect(try await client.repository(scratch.name) == scratch)
 }
 
 @Test(.timeLimit(.minutes(1)))
@@ -80,32 +82,262 @@ func forgeFixtureScenesAnswerEmptyFailedAndUnknownRoutes() async throws {
     #expect(ContinuousClock().now - started >= .milliseconds(20))
 }
 
+@Test(.timeLimit(.minutes(1)))
+func forgeFixtureHistoryPagesDecode() async throws {
+    let client = UrgitClient(ForgeStageAccess(scene: .history))
+    let aero = try #require(RepositoryName("aero"))
+    let main = try #require(RefName.branch("main"))
+    let first = try await client.commits(aero, at: .ref(main))
+    #expect(first.commits.count == 50)
+    #expect(first.offset == 0)
+    #expect(first.total == .exact(120))
+    guard case let .cursor(second) = first.next else {
+        Issue.record("Expected a cursor after the first page, got \(first.next)")
+        return
+    }
+    let secondPage = try await client.commits(second)
+    #expect(secondPage.commits.count == 50)
+    #expect(secondPage.offset == 50)
+    guard case let .cursor(third) = secondPage.next else {
+        Issue.record("Expected a cursor after the second page, got \(secondPage.next)")
+        return
+    }
+    let thirdPage = try await client.commits(third)
+    #expect(thirdPage.commits.count == 20)
+    #expect(thirdPage.offset == 100)
+    #expect(thirdPage.next == .end)
+    let all = first.commits + secondPage.commits + thirdPage.commits
+    #expect(all.count == ForgeFixtures.historyTotal)
+    #expect(Set(all.map(\.id)).count == 120)
+    #expect(Set(all.map { $0.id.label }).count == 120)
+    for (index, commit) in all.enumerated() {
+        #expect(commit.id == .git(try #require(GitOID(ForgeFixtures.historyOID(index)))))
+    }
+    #expect(all[0].parents == [.git(try #require(GitOID(ForgeFixtures.wireClientOID)))])
+    #expect(all[1].parents == [.git(try #require(GitOID(ForgeFixtures.historyOID(2))))])
+    #expect(all[2].parents.count == 2)
+    #expect(all.filter { $0.parents.count > 1 }.count == 1)
+    #expect(all[118].parents == [.git(try #require(GitOID(ForgeFixtures.initialOID)))])
+    #expect(all[119].parents.isEmpty)
+    #expect(all[119].author == nil)
+    let whens = all.compactMap { $0.committer?.when?.instant }
+    #expect(whens.count == 119)
+    #expect(zip(whens, whens.dropFirst()).allSatisfy { $0 >= $1 })
+
+    let seer = try #require(RepositoryName("seer"))
+    let clay = try await UrgitClient(ForgeStageAccess(scene: .historyClay)).commits(seer, at: .ref(main))
+    #expect(clay.commits.count == 12)
+    #expect(clay.total == .exact(12))
+    #expect(clay.next == .end)
+    guard case let .clay(newest)? = clay.commits.first else {
+        Issue.record("Expected clay summaries")
+        return
+    }
+    #expect(newest.revision == ClayRevision(12))
+    #expect(newest.mapped?.commit.hex == ForgeFixtures.seerHeadOID)
+    #expect(clay.commits.last?.parents.isEmpty == true)
+
+    let scratch = try #require(RepositoryName("scratch"))
+    let none = try await UrgitClient(ForgeStageAccess(scene: .historyEmpty)).commits(scratch, at: .ref(main))
+    #expect(none.commits.isEmpty)
+    #expect(none.next == .end)
+    #expect(none.total == .exact(0))
+
+    await #expect(throws: UrgitError.unexpectedStatus(500)) {
+        try await UrgitClient(ForgeStageAccess(scene: .historyFailed)).commits(aero, at: .ref(main))
+    }
+    let moreFailed = UrgitClient(ForgeStageAccess(scene: .historyMoreFailed))
+    #expect(try await moreFailed.commits(aero, at: .ref(main)).commits.count == 50)
+    await #expect(throws: UrgitError.unexpectedStatus(500)) {
+        try await moreFailed.commits(second)
+    }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func forgeFixtureCommitDetailsDecode() async throws {
+    let client = UrgitClient(ForgeStageAccess(scene: .commit))
+    let aero = try #require(RepositoryName("aero"))
+    let routes = CommitID.git(try #require(GitOID(ForgeFixtures.routesOID)))
+    let detail = try await client.commit(aero, routes)
+    #expect(detail.changes.items.count == 5)
+    #expect(detail.changes.total == 7)
+    #expect(!detail.changes.isComplete)
+    #expect(detail.changes.items.map { $0.path.segments.joined(separator: "/") } == [
+        "Sources/Kit/Routes.swift", "NOTES.md", ".gitignore", "data/big.csv", "assets/café.png",
+    ])
+    #expect(detail.changes.items[0].kind == .modified(old: .inline(.text(ForgeFixtures.routesOldText)), new: .inline(.text(ForgeFixtures.routesNewText))))
+    #expect(detail.changes.items[1].kind == .added(new: .inline(.text(ForgeFixtures.notesText))))
+    #expect(detail.changes.items[2].kind == .deleted(old: .inline(.text(ForgeFixtures.gitignoreText))))
+    #expect(detail.changes.items[3].kind == .modified(old: .inline(.text("hello\n")), new: .tooLarge(byteCount: 300_000)))
+    #expect(detail.changes.items[4].kind == .added(new: .inline(.binary(ForgeFixtures.pngSignature))))
+    #expect(detail.commit.subject == "Move the routes into one file")
+    #expect(detail.message.hasPrefix("Move the routes into one file\n\n"))
+    #expect(TextLines(ForgeFixtures.routesOldText).lines.count == 40)
+    #expect(TextLines(ForgeFixtures.routesNewText).lines.count == 40)
+    #expect(TextLines(ForgeFixtures.routesOldText).lines.last?.ending == .lf)
+    #expect(TextLines(ForgeFixtures.routesNewText).lines.last?.ending == TextLines.Ending.none)
+
+    let merge = try await client.commit(aero, .git(try #require(GitOID(ForgeFixtures.mergeOID))))
+    #expect(merge.commit.parents.count == 2)
+    #expect(merge.changes.items.count == 1)
+    let added = try await client.commit(aero, .git(try #require(GitOID(ForgeFixtures.addRouteOID))))
+    #expect(added.changes.items.count == 2)
+    #expect(added.commit.subject == "Add ShipRoute")
+
+    let seer = try #require(RepositoryName("seer"))
+    let twelve = CommitID.clay(try #require(ClayRevision(12)))
+    let clay = try await UrgitClient(ForgeStageAccess(scene: .commitClay)).commit(seer, twelve)
+    #expect(clay.changes.items.count == 3)
+    #expect(clay.changes.isComplete)
+    guard case let .clay(summary) = clay.commit else {
+        Issue.record("Expected a clay commit")
+        return
+    }
+    #expect(summary.mapped?.direction == .clayToGit)
+
+    await #expect(throws: UrgitError.rejected(status: 404, message: "no such commit")) {
+        try await UrgitClient(ForgeStageAccess(scene: .commitGone)).commit(aero, routes)
+    }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func forgeFixtureBlamesDecode() async throws {
+    let aero = try #require(RepositoryName("aero"))
+    let main = try #require(RefName.branch("main"))
+    let path = try #require(FilePath("Sources/App/Main.swift"))
+    let blame = try await UrgitClient(ForgeStageAccess(scene: .blame)).blame(aero, path, at: .git(.ref(main)))
+    #expect(blame.sources.count == 4)
+    #expect(blame.runs.count == 9)
+    #expect(blame.lineCount == 60)
+    #expect(blame.isComplete)
+    #expect(blame.runs.first?.lines == 1...3)
+    #expect(blame.runs.first?.source == 0)
+    #expect(blame.source(ofLine: 1)?.subject == "Add ShipRoute")
+    #expect(blame.runs.last?.lines == 51...60)
+    let truncated = try await UrgitClient(ForgeStageAccess(scene: .blameTruncated)).blame(aero, path, at: .git(.ref(main)))
+    #expect(!truncated.isComplete)
+    #expect(truncated.runs == blame.runs)
+    let mismatched = try await UrgitClient(ForgeStageAccess(scene: .blameMismatched)).blame(aero, path, at: .git(.ref(main)))
+    #expect(mismatched.lineCount == 70)
+    #expect(mismatched.runs.count == 9)
+    #expect(mismatched.runs.last?.lines == 51...70)
+    await #expect(throws: UrgitError.unexpectedStatus(500)) {
+        try await UrgitClient(ForgeStageAccess(scene: .blameFailed)).blame(aero, path, at: .git(.ref(main)))
+    }
+}
+
 @Test(.timeLimit(.minutes(1))) @MainActor
 func forgeStagePresetsEachScene() async throws {
     let aero = try #require(RepositoryName("aero"))
-    let repos = await ForgeStage.initialState(.repos)
-    #expect(repos == ForgeScreenState())
-    #expect(await ForgeStage.initialState(.empty) == ForgeScreenState())
-    #expect(await ForgeStage.initialState(.failed) == ForgeScreenState())
+    let seer = try #require(RepositoryName("seer"))
+    let scratch = try #require(RepositoryName("scratch"))
+    let mainSwift = try #require(FilePath("Sources/App/Main.swift"))
+    let routesPath = try #require(FilePath("Sources/Kit/Routes.swift"))
+    let notesPath = try #require(FilePath("NOTES.md"))
+    let bigPath = try #require(FilePath("data/big.csv"))
+    let routes = CommitID.git(try #require(GitOID(ForgeFixtures.routesOID)))
+    let merge = CommitID.git(try #require(GitOID(ForgeFixtures.mergeOID)))
+    let twelve = CommitID.clay(try #require(ClayRevision(12)))
+    let app = try #require(DirectoryPath("Sources/App"))
+
+    for scene in [ForgeScene.repos, .empty, .failed] {
+        #expect(await ForgeStage.initialState(scene) == ForgeScreenState())
+    }
 
     let repo = await ForgeStage.initialState(.repo)
-    #expect(repo.path.top == .repo(aero))
-    #expect(repo.repo?.repository.name == aero)
-    #expect(repo.repo?.tree == .loading)
-    #expect(repo.file == nil)
+    #expect(repo.stack.routes == [.repo(aero)])
+    #expect(repo.stack.repo?.tree == .loading)
+    #expect(repo.stack.repo?.tab == .code)
+    #expect(repo.stack.repo?.history == .idle)
+    #expect(repo.stack.repo?.directory == .root)
 
     let file = await ForgeStage.initialState(.file)
-    #expect(file.path.top == .file(aero, try #require(FilePath("Sources/App/Main.swift"))))
-    #expect(file.path.directory == ["Sources", "App"])
-    #expect(file.file?.body == .loading)
+    #expect(file.stack.routes == [.repo(aero), .file(aero, mainSwift)])
+    #expect(file.stack.repo?.directory == app)
+    #expect(file.stack.file?.body == .loading)
+    #expect(file.stack.file?.blame == .off)
 
     let binary = await ForgeStage.initialState(.binary)
-    #expect(binary.path.top == .file(aero, try #require(FilePath("assets/café.png"))))
-    #expect(binary.path.directory == ["assets"])
+    #expect(binary.stack.top?.route == .file(aero, try #require(FilePath("assets/café.png"))))
+    #expect(binary.stack.repo?.directory == DirectoryPath("assets"))
 
     let large = await ForgeStage.initialState(.tooLarge)
-    #expect(large.file?.body == .loaded(.tooLarge(byteCount: 1_310_720)))
+    #expect(large.stack.file?.body == .loaded(.tooLarge(byteCount: 1_310_720)))
     let unsent = await ForgeStage.initialState(.notLoaded)
-    #expect(unsent.file?.body == .loaded(.notLoaded))
-    #expect(unsent.path.directory == ["docs", "design"])
+    #expect(unsent.stack.file?.body == .loaded(.notLoaded))
+    #expect(unsent.stack.repo?.directory == DirectoryPath("docs/design"))
+
+    for scene in [ForgeScene.history, .historyFailed, .historyMoreFailed] {
+        let history = await ForgeStage.initialState(scene)
+        #expect(history.stack.routes == [.repo(aero)])
+        #expect(history.stack.repo?.tab == .history)
+        #expect(history.stack.repo?.history == .loading)
+        #expect(history.stack.repo?.tree == .loading)
+    }
+    let clay = await ForgeStage.initialState(.historyClay)
+    #expect(clay.stack.routes == [.repo(seer)])
+    #expect(clay.stack.repo?.tab == .history)
+    #expect(clay.stack.repo?.history == .loading)
+    let empty = await ForgeStage.initialState(.historyEmpty)
+    #expect(empty.stack.routes == [.repo(scratch)])
+    #expect(empty.stack.repo?.history == .loading)
+    let capped = await ForgeStage.initialState(.historyCapped)
+    #expect(capped.stack.repo?.tab == .history)
+    guard case let .loaded(rows, total, more)? = capped.stack.repo?.history else {
+        Issue.record("Expected a capped history, got \(String(describing: capped.stack.repo?.history))")
+        return
+    }
+    #expect(rows.count == 50)
+    #expect(rows.first?.label == "a1a1a1a")
+    #expect(total == .atLeast(10_000))
+    #expect(more == .capped(beyond: 50))
+
+    for scene in [ForgeScene.commit, .commitGone] {
+        let commit = await ForgeStage.initialState(scene)
+        #expect(commit.stack.routes == [.repo(aero), .commit(aero, routes)])
+        #expect(commit.stack.commit?.detail == .loading)
+    }
+    let pending = await ForgeStage.initialState(.commitPending)
+    #expect(pending.stack.routes == [.repo(aero), .commit(aero, routes)])
+    #expect(pending.stack.commit?.detail.value?.files.map(\.diff) == [.pending, .pending, .pending, .tooLarge(byteCount: 300_000), .binary(oldBytes: nil, newBytes: 8)])
+    let merged = await ForgeStage.initialState(.commitMerge)
+    #expect(merged.stack.routes == [.repo(aero), .commit(aero, merge)])
+    #expect(merged.stack.commit?.detail == .loading)
+    let clayCommit = await ForgeStage.initialState(.commitClay)
+    #expect(clayCommit.stack.routes == [.repo(seer), .commit(seer, twelve)])
+    #expect(clayCommit.stack.commit?.detail == .loading)
+
+    let diff = await ForgeStage.initialState(.diff)
+    #expect(diff.stack.routes == [.repo(aero), .commit(aero, routes), .diff(aero, routes, routesPath)])
+    let diffed = try #require(diff.stack.commit?.detail.value)
+    let counts = try #require(diffed.files[0].counts)
+    #expect(counts.added == 6)
+    #expect(counts.deleted == 6)
+    #expect(diffed.files[1].counts != nil)
+    #expect(diffed.files[2].counts != nil)
+    let added = await ForgeStage.initialState(.diffAdded)
+    #expect(added.stack.top?.route == .diff(aero, routes, notesPath))
+    #expect(added.stack.commit?.detail.value?.files[1].counts != nil)
+    let endings = await ForgeStage.initialState(.diffEndings)
+    #expect(endings.stack.top?.route == .diff(aero, routes, routesPath))
+    #expect(endings.stack.commit?.detail.value?.files[0].diff == .endingsOnly(lineCount: 40))
+    let exceeded = await ForgeStage.initialState(.diffExceeded)
+    #expect(exceeded.stack.top?.route == .diff(aero, routes, routesPath))
+    #expect(exceeded.stack.commit?.detail.value?.files[0].diff == .exceeded(.steps(20_000_000)))
+    let withheld = await ForgeStage.initialState(.diffWithheld)
+    #expect(withheld.stack.top?.route == .diff(aero, routes, bigPath))
+    #expect(withheld.stack.commit?.detail.value?.files[3].diff == .tooLarge(byteCount: 300_000))
+
+    for scene in [ForgeScene.blame, .blameTruncated, .blameMismatched, .blameFailed] {
+        let blame = await ForgeStage.initialState(scene)
+        #expect(blame.stack.routes == [.repo(aero), .file(aero, mainSwift)])
+        #expect(blame.stack.repo?.directory == app)
+        guard case let .loaded(.text(lines, omitted))? = blame.stack.file?.body else {
+            Issue.record("Expected a loaded body for \(scene), got \(String(describing: blame.stack.file?.body))")
+            continue
+        }
+        #expect(lines.count == 60)
+        #expect(omitted == 0)
+        #expect(blame.stack.file?.blame == (scene == .blameFailed ? .failed(.notUrgit(status: 500)) : .loading))
+    }
 }
