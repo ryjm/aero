@@ -634,6 +634,7 @@ final class ForgeUITests: XCTestCase {
 
         private var present = Keys()
         private var shown = Keys()
+        private var presentCounts: [Key: Int] = [:]
         private var shownFrames: [Key: [CGRect]] = [:]
 
         init(snapshot: XCUIElementSnapshot, visible: CGRect) {
@@ -642,11 +643,11 @@ final class ForgeUITests: XCTestCase {
 
         private mutating func collect(_ snapshot: XCUIElementSnapshot, visible: CGRect) {
             present.insert(snapshot)
+            let key = Key(identifier: snapshot.identifier, label: snapshot.label)
+            if let key { presentCounts[key, default: 0] += 1 }
             if visible.contains(snapshot.frame) {
                 shown.insert(snapshot)
-                if let key = Key(identifier: snapshot.identifier, label: snapshot.label) {
-                    shownFrames[key, default: []].append(snapshot.frame)
-                }
+                if let key { shownFrames[key, default: []].append(snapshot.frame) }
             }
             for child in snapshot.children { collect(child, visible: visible) }
         }
@@ -660,7 +661,10 @@ final class ForgeUITests: XCTestCase {
         }
 
         func frames(identifier: String, label: String) -> [CGRect] {
-            Key(identifier: identifier, label: label).flatMap { shownFrames[$0] } ?? []
+            guard let key = Key(identifier: identifier, label: label), let frames = shownFrames[key], presentCounts[key] == frames.count else {
+                return []
+            }
+            return frames
         }
     }
 
@@ -668,18 +672,22 @@ final class ForgeUITests: XCTestCase {
         let image: CGImage
         let scale: CGFloat
 
-        init?(screenshot: XCUIScreenshot, pointWidth: CGFloat) {
-            guard pointWidth > 0, let image = screenshot.image.cgImage else { return nil }
+        init?(screenshot: XCUIScreenshot, pointWidth: CGFloat, pointHeight: CGFloat) {
+            guard pointWidth > 0, pointHeight > 0, let image = screenshot.image.cgImage else { return nil }
+            let scale = CGFloat(image.width) / pointWidth
+            guard abs(CGFloat(image.height) / pointHeight - scale) < 0.01 else { return nil }
             self.image = image
-            scale = CGFloat(image.width) / pointWidth
+            self.scale = scale
         }
     }
 
     private static let minimumContrast = 4.5
 
+    private static let extremePixelCount = 12
+
     private static func pixelContrast(of frame: CGRect, in pixels: ScreenPixels) -> Double? {
         let bounds = CGRect(x: 0, y: 0, width: pixels.image.width, height: pixels.image.height)
-        let crop = frame.applying(CGAffineTransform(scaleX: pixels.scale, y: pixels.scale)).integral.intersection(bounds)
+        let crop = frame.applying(CGAffineTransform(scaleX: pixels.scale, y: pixels.scale)).integral.insetBy(dx: 1, dy: 1).intersection(bounds)
         guard !crop.isEmpty, let cropped = pixels.image.cropping(to: crop) else { return nil }
         let width = cropped.width
         let height = cropped.height
@@ -698,10 +706,22 @@ final class ForgeUITests: XCTestCase {
             counts[colour, default: 0] += 1
         }
         guard let background = counts.max(by: { $0.value < $1.value })?.key else { return nil }
-        let luminances = counts.keys.map(relativeLuminance(of:))
-        guard let darkest = luminances.min(), let lightest = luminances.max() else { return nil }
+        let foreground = counts.filter { $0.key != background }.map { (luminance: relativeLuminance(of: $0.key), count: $0.value) }
+        guard foreground.reduce(0, { $0 + $1.count }) >= extremePixelCount else { return nil }
+        let byLuminance = foreground.sorted { $0.luminance < $1.luminance }
+        guard let darkest = luminance(atRank: extremePixelCount, in: byLuminance),
+              let lightest = luminance(atRank: extremePixelCount, in: byLuminance.reversed()) else { return nil }
         let base = relativeLuminance(of: background)
         return max((lightest + 0.05) / (base + 0.05), (base + 0.05) / (darkest + 0.05))
+    }
+
+    private static func luminance(atRank rank: Int, in pixels: some Sequence<(luminance: Double, count: Int)>) -> Double? {
+        var remaining = rank
+        for pixel in pixels {
+            remaining -= pixel.count
+            if remaining <= 0 { return pixel.luminance }
+        }
+        return nil
     }
 
     private static func relativeLuminance(of colour: UInt32) -> Double {
@@ -717,7 +737,7 @@ final class ForgeUITests: XCTestCase {
         let ratios = frames.compactMap { pixelContrast(of: $0, in: pixels) }
         guard ratios.count == frames.count, let lowest = ratios.min(), lowest >= minimumContrast else { return nil }
         return String(
-            format: "The audit measured this element after scrolling the pane; the pre-audit screenshot pixels at its on-screen frame measure %.2f:1 (lowest of %ld frames), above the 4.5:1 AA minimum.",
+            format: "The audit measured this element after scrolling the pane; the pre-audit screenshot pixels at its on-screen frame measure %.2f:1 (lowest of %ld frames, every instance shown), above the 4.5:1 AA minimum.",
             lowest, frames.count
         )
     }
@@ -743,13 +763,13 @@ final class ForgeUITests: XCTestCase {
     }
 
     private func audit(_ app: XCUIApplication, scene: String, visible: CGRect?) throws -> [AuditRecord] {
+        let onScreen = try visible.map { OnScreen(snapshot: try app.snapshot(), visible: $0) }
         let screenshot = XCUIScreen.main.screenshot()
         let screen = XCTAttachment(screenshot: screenshot)
         screen.name = "audit-\(scene)"
         screen.lifetime = .keepAlways
         add(screen)
-        let pixels = ScreenPixels(screenshot: screenshot, pointWidth: app.frame.width)
-        let onScreen = try visible.map { OnScreen(snapshot: try app.snapshot(), visible: $0) }
+        let pixels = ScreenPixels(screenshot: screenshot, pointWidth: app.frame.width, pointHeight: app.frame.height)
         var records: [AuditRecord] = []
         let handler: (XCUIAccessibilityAuditIssue) -> Bool = { issue in
             records.append(AuditRecord(
