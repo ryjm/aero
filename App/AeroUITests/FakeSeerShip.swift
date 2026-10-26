@@ -41,6 +41,7 @@ final class FakeSeerShip: @unchecked Sendable {
     private let stacksJSON: String
     private let chargesJSON: String
     private let workbenchRoutes: Bool
+    private let urgitRoutes: Bool
     private var recordedManifests: [String: Int] = [:]
     private let condition = NSCondition()
     private var listener: Int32 = -1
@@ -62,7 +63,7 @@ final class FakeSeerShip: @unchecked Sendable {
         condition.unlock()
     }
 
-    init(minVersion: String = "1.0.0", shipName: String = "~zod", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks, chargesJSON: String = FakeSeerShip.charges, workbenchRoutes: Bool = false) throws {
+    init(minVersion: String = "1.0.0", shipName: String = "~zod", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks, chargesJSON: String = FakeSeerShip.charges, workbenchRoutes: Bool = false, urgitRoutes: Bool = false) throws {
         self.shipName = shipName
         self.cookie = "urbauth-\(shipName)=0vfake-seer"
         self.minVersion = minVersion
@@ -70,6 +71,7 @@ final class FakeSeerShip: @unchecked Sendable {
         self.stacksJSON = stacksJSON
         self.chargesJSON = chargesJSON
         self.workbenchRoutes = workbenchRoutes
+        self.urgitRoutes = urgitRoutes
         #if canImport(Glibc)
         let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
         #else
@@ -292,6 +294,19 @@ final class FakeSeerShip: @unchecked Sendable {
             if request.method == "POST", ["/apps/obelisk/files", "/apps/graph-viz/files"].contains(request.path),
                let body = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any], body["op"] as? String == "browse" {
                 respond(fd, body: #"{"ok":true,"entries":[]}"#)
+                return
+            }
+        }
+        if urgitRoutes, request.method == "GET" {
+            if request.path == "/apps/urgit/aero.json" {
+                condition.lock()
+                recordedManifests[request.path, default: 0] += 1
+                condition.unlock()
+                respond(fd, body: #"{"module":"urgit","minVersion":"1.0.0"}"#)
+                return
+            }
+            if request.path == "/apps/urgit/api/repositories" {
+                respond(fd, body: Self.urgitRepositories)
                 return
             }
         }
@@ -545,6 +560,22 @@ final class FakeSeerShip: @unchecked Sendable {
     static let bundleScript = "window.aeroBundle = 'Fake Bundle';window.aeroBundlePadding = '" + String(repeating: "aero ", count: 300_000) + "';"
 
     static let workbenchCharges = #"{"initial":{"obelisk":{"title":"Obelisk","href":{"site":"/apps/obelisk"},"chad":{"site":null}},"graph-viz":{"title":"Graph Viz","href":{"site":"/apps/graph-viz"},"chad":{"site":null}},"heathcliff":{"title":"Heathcliff","href":{"site":"/heathcliff"},"chad":{"site":null}}}}"#
+
+    static let urgitCharges = #"{"initial":{"urgit":{"title":"Forge","color":"0x1f.5a.64","href":{"site":"/apps/urgit"},"chad":{"site":null}}}}"#
+
+    static let urgitRepositories = #"""
+    {"repositories":[
+      {"name":"aero","owner":"~zod","description":"Native Urbit client for iPhone","publicRead":true,"head":"refs/heads/main",
+       "refs":[{"name":"refs/heads/main","oid":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1","targetOid":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1","clayRevision":1234}],
+       "protectedRefs":["refs/heads/main"],"fileCount":16,"commitCount":412,"commitCountExact":true,"branchCount":1,"tagCount":0,
+       "writeTokenSet":true,"writers":["~zod"],"readers":[],"pullRequests":[],"nativeIssues":[],"releases":[],
+       "binding":{"bound":true,"desk":"aero","branch":"refs/heads/main","lastClay":"1.234","lastGit":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"},
+       "peerOrigin":null,"githubOrigin":null},
+      {"name":"scratch","owner":"~zod","description":"","publicRead":false,"head":"refs/heads/main","refs":[],"protectedRefs":[],
+       "fileCount":0,"commitCount":0,"commitCountExact":true,"branchCount":0,"tagCount":0,"writeTokenSet":false,"writers":["~zod"],"readers":[],
+       "pullRequests":[],"nativeIssues":[],"releases":[],"binding":{"bound":false},"peerOrigin":null,"githubOrigin":null}
+    ]}
+    """#
 
     static let stacks = #"""
     {

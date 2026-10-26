@@ -2,7 +2,7 @@ import AeroKit
 import SwiftUI
 
 func aeroRegistry() throws -> NativeRegistry {
-    try NativeRegistry([try SeerModule(), try ObeliskModule(), try GraphVizModule(), try HeathcliffModule()])
+    try NativeRegistry([try SeerModule(), try ObeliskModule(), try GraphVizModule(), try HeathcliffModule(), try ForgeModule()])
 }
 
 @main
@@ -20,6 +20,9 @@ struct AeroApp: App {
                 if let value = UserDefaults.standard.string(forKey: "ryjm.aero.workbench-stage"),
                    value == "solo" || WorkbenchApp.ID(rawValue: value) != nil {
                     WorkbenchStage(start: value)
+                } else if let value = UserDefaults.standard.string(forKey: "ryjm.aero.forge-stage"),
+                          let scene = ForgeScene(rawValue: value) {
+                    ForgeStage(scene: scene)
                 } else {
                     ShellView(shell: shell)
                         .task { await shell.restore() }

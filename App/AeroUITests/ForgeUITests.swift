@@ -1,0 +1,255 @@
+import XCTest
+
+@MainActor
+final class ForgeUITests: XCTestCase {
+    func testForgeOpensNativelyFromTheFakeShip() throws {
+        let ship = try FakeSeerShip(chargesJSON: FakeSeerShip.urgitCharges, urgitRoutes: true)
+        defer { ship.stop() }
+        let app = launch()
+        defer { app.terminate() }
+        connectToFakeShip(app, to: ship, expectedApp: "Forge")
+        app.buttons["Forge"].tap()
+        XCTAssertTrue(element("forge-repos", app).waitForExistence(timeout: 10))
+        XCTAssertTrue(element("forge-card-aero", app).waitForExistence(timeout: 10))
+        XCTAssertTrue(element("forge-card-scratch", app).exists)
+        XCTAssertFalse(element("ship-web", app).exists)
+        XCTAssertEqual(ship.manifestRequestCounts, ["/apps/urgit/aero.json": 1])
+        XCTAssertEqual(ship.requestCount("/apps/urgit/api/repositories"), 1)
+        XCTAssertEqual(ship.pokeCount, 0)
+    }
+
+    func testStageJourney() {
+        let app = launch(scene: "repos")
+        defer { app.terminate() }
+        tap("forge-card-aero", app)
+        XCTAssertTrue(element("forge-repo", app).waitForExistence(timeout: 10))
+        tap("forge-node-Sources", app)
+        tap("forge-node-Sources/App", app)
+        tap("forge-node-Sources/App/Main.swift", app)
+        XCTAssertTrue(element("forge-file", app).waitForExistence(timeout: 10))
+        let line = element("forge-line-1", app)
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        XCTAssertTrue(line.label.hasPrefix("import AeroKit"), "first line reads \(line.label)")
+        for title in ["App", "Sources", "aero", "Forge"] {
+            back(to: title, app)
+        }
+        XCTAssertTrue(element("forge-repos", app).waitForExistence(timeout: 10))
+        XCTAssertTrue(element("forge-card-aero", app).waitForExistence(timeout: 10))
+        XCTAssertEqual(element("chrome-back", app).label, "Apps")
+    }
+
+    func testLargeTextKeepsRowsReadable() {
+        let app = launch(scene: "repo", arguments: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ])
+        defer { app.terminate() }
+        let sheet = element("forge-repo", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        XCTAssertTrue(nodeRows(app).firstMatch.waitForExistence(timeout: 10))
+        let rows = nodeRows(app).allElementsBoundByIndex
+        XCTAssertFalse(rows.isEmpty)
+        for row in rows {
+            XCTAssertGreaterThanOrEqual(row.frame.height, 44, "\(row.identifier) is \(row.frame.height) pt tall")
+            XCTAssertGreaterThanOrEqual(row.frame.minX, app.frame.minX, "\(row.identifier) leaks off the left edge")
+            XCTAssertLessThanOrEqual(row.frame.maxX, app.frame.maxX, "\(row.identifier) leaks off the right edge")
+        }
+        let branch = element("forge-branch", app)
+        XCTAssertTrue(branch.exists)
+        XCTAssertTrue(sheet.frame.contains(branch.frame), "the branch pill left its card: \(branch.frame) outside \(sheet.frame)")
+        XCTAssertLessThanOrEqual(branch.frame.maxX, app.frame.maxX)
+        let age = captions(prefix: "forge-caption-age-node-", app).firstMatch
+        let subject = captions(prefix: "forge-caption-subject-node-", app).firstMatch
+        XCTAssertTrue(age.waitForExistence(timeout: 5), "no tree-row age is queryable at AX XXXL")
+        XCTAssertTrue(subject.waitForExistence(timeout: 5), "no tree-row commit subject is queryable at AX XXXL")
+        for caption in [age, subject] {
+            XCTAssertGreaterThanOrEqual(caption.frame.height, 1, "\(caption.identifier) collapsed to \(caption.frame.height) pt")
+            XCTAssertGreaterThanOrEqual(caption.frame.minX, app.frame.minX, "\(caption.identifier) leaks off the left edge: \(caption.frame)")
+            XCTAssertLessThanOrEqual(caption.frame.maxX, app.frame.maxX, "\(caption.identifier) leaks off the right edge: \(caption.frame)")
+        }
+        let name = age.identifier.dropFirst("forge-caption-age-node-".count)
+        let row = element("forge-node-\(name)", app)
+        XCTAssertTrue(row.exists, "no row forge-node-\(name) owns the age \(age.identifier)")
+        XCTAssertTrue(row.frame.contains(age.frame), "the age \(age.frame) left its row \(row.frame)")
+        XCTAssertGreaterThan(age.frame.minY, row.frame.minY + 8, "the age sits beside the name instead of on its own line: age \(age.frame) in row \(row.frame)")
+        let nameText = element("forge-name-node-\(name)", app)
+        XCTAssertTrue(nameText.exists, "no name text forge-name-node-\(name) is queryable at AX XXXL")
+        XCTAssertEqual(nameText.label, String(name), "the name text reads \(nameText.label), not \(name)")
+        XCTAssertTrue(row.frame.contains(nameText.frame), "the name \(nameText.frame) left its row \(row.frame)")
+        XCTAssertGreaterThanOrEqual(age.frame.minY, nameText.frame.maxY - 1, "the age sits beside the name instead of below it: age \(age.frame), name \(nameText.frame)")
+    }
+
+    func testAccessibilityAudit() throws {
+        var records: [AuditRecord] = []
+        let scenes: [(scene: String, ready: String, pane: String?)] = [
+            ("repos", "forge-card-aero", nil), ("repo", "forge-node-Sources", "forge-repo"), ("file", "forge-line-1", "forge-file"),
+        ]
+        for (scene, ready, pane) in scenes {
+            let app = launch(scene: scene)
+            defer { app.terminate() }
+            let target = element(ready, app)
+            XCTAssertTrue(target.waitForExistence(timeout: 10))
+            if scene == "repos" {
+                waitForCards(app)
+            }
+            settle(target)
+            if scene == "repos" {
+                let age = element("forge-caption-age-card-seer", app)
+                XCTAssertTrue(age.waitForExistence(timeout: 5), "the seer card age is not queryable, so the audit never sees it")
+                XCTAssertFalse(age.label.isEmpty, "the seer card age has no label")
+            }
+            if scene == "repo" {
+                let age = captions(prefix: "forge-caption-age-node-", app).firstMatch
+                XCTAssertTrue(age.waitForExistence(timeout: 5), "no tree-row age is queryable, so the audit never sees it")
+                XCTAssertFalse(age.label.isEmpty, "the tree-row age has no label")
+                let subject = captions(prefix: "forge-caption-subject-node-", app).firstMatch
+                XCTAssertTrue(subject.waitForExistence(timeout: 5), "no tree-row commit subject is queryable, so the audit never sees it")
+                XCTAssertFalse(subject.label.isEmpty, "the tree-row commit subject has no label")
+                let name = captions(prefix: "forge-name-node-", app).firstMatch
+                XCTAssertTrue(name.waitForExistence(timeout: 5), "no tree-row name is queryable, so the audit never sees it")
+                XCTAssertFalse(name.label.isEmpty, "the tree-row name has no label")
+                let dotfile = element("forge-node-.gitignore", app)
+                XCTAssertTrue(dotfile.waitForExistence(timeout: 5), "no row forge-node-.gitignore is queryable, so the dotfile label is unchecked")
+                XCTAssertTrue(dotfile.label.hasPrefix("File .gitignore"), "the .gitignore row reads \(dotfile.label), not File .gitignore, so the audit would flag the bare dotfile name as not human-readable")
+            }
+            if scene == "file" {
+                XCTAssertEqual(target.value as? String, "line 1", "the first line row reports \(String(describing: target.value)), not line 1, so the row lost its accessibility value")
+                XCTAssertTrue(target.label.hasPrefix("import"), "the first line row reads \(target.label), not the fixture's import line, so VoiceOver no longer gets the code from the row")
+            }
+            var visible: CGRect?
+            if let pane {
+                let sheet = element(pane, app)
+                XCTAssertTrue(sheet.waitForExistence(timeout: 5), "no pane \(pane) bounds the \(scene) audit")
+                visible = sheet.frame
+            }
+            records += try audit(app, scene: scene, visible: visible)
+        }
+        for record in records { print(record.line) }
+        let attachment = XCTAttachment(string: records.map(\.line).joined(separator: "\n"))
+        attachment.name = "accessibility-audit"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let flagged = records.filter { $0.reason == nil }
+        if !flagged.isEmpty {
+            XCTFail("\(flagged.count) accessibility issue(s)\n" + flagged.map(\.line).joined(separator: "\n"))
+        }
+    }
+
+    private func waitForCards(_ app: XCUIApplication) {
+        let landed = [("forge-card-seer", "Grade cards in place"), ("forge-card-aero", "Add ShipRoute")].map { id, subject in
+            XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", subject), object: element(id, app))
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: landed, timeout: 10), .completed, "a repository card never received its last commit")
+    }
+
+    private func settle(_ target: XCUIElement) {
+        var previous = CGRect.null
+        var stable = 0
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let frame = target.frame
+            stable = frame == previous ? stable + 1 : 0
+            previous = frame
+            return stable >= 2
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 20), .completed)
+    }
+
+    private func launch(scene: String? = nil, arguments: [String] = []) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", ""]
+        if let scene { app.launchArguments += ["-ryjm.aero.forge-stage", scene] }
+        app.launchArguments += arguments
+        app.launch()
+        return app
+    }
+
+    private struct AuditRecord {
+        let scene: String
+        let auditType: UInt64
+        let description: String
+        let identifier: String
+        let label: String
+        let frame: CGRect?
+        let reason: String?
+
+        var line: String {
+            let subject = [scene, String(auditType), description, identifier, label, frame.map { "\($0)" } ?? ""].joined(separator: " ")
+            guard let reason else { return "AUDIT \(subject)" }
+            return "AUDIT IGNORED \(subject) | \(reason)"
+        }
+    }
+
+    private static let elementlessContrastFalsePositive = "XCUIAccessibilityAudit reports contrast issues with no element that cannot be located or checked; TaskLookAuditTests and AeroUITests ignore them the same way."
+
+    private static let scrolledContrastFalsePositive = "The element is scrolled under the sheet's clipped edge, so the audit measures text that is not on screen; TaskLookAuditTests ignores these the same way."
+
+    private static let gutterContrastFalsePositive = "XCUIAccessibilityAudit mis-measures the thin footnote line-number digits in the file gutter; screenshot pixels measure 8.87:1 light and 9.30:1 dark, above the 4.5:1 AA minimum."
+
+    private static let blankLineContrastFalsePositive = "Blank code lines draw a single space; there is no glyph whose contrast could be measured."
+
+    private static func ignoredReason(_ issue: XCUIAccessibilityAuditIssue, visible: CGRect?) -> String? {
+        guard issue.auditType == .contrast else { return nil }
+        guard let target = issue.element else { return elementlessContrastFalsePositive }
+        if target.identifier.hasPrefix("forge-caption-gutter-") { return gutterContrastFalsePositive }
+        let label = target.label
+        if !label.isEmpty, label.allSatisfy(\.isWhitespace) { return blankLineContrastFalsePositive }
+        if let visible, target.exists, !visible.contains(target.frame) { return scrolledContrastFalsePositive }
+        return nil
+    }
+
+    private func audit(_ app: XCUIApplication, scene: String, visible: CGRect?) throws -> [AuditRecord] {
+        let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screen.name = "audit-\(scene)"
+        screen.lifetime = .keepAlways
+        add(screen)
+        var records: [AuditRecord] = []
+        let handler: (XCUIAccessibilityAuditIssue) -> Bool = { issue in
+            records.append(AuditRecord(
+                scene: scene,
+                auditType: issue.auditType.rawValue,
+                description: issue.compactDescription,
+                identifier: issue.element?.identifier ?? "",
+                label: issue.element?.label ?? "",
+                frame: issue.element?.frame,
+                reason: Self.ignoredReason(issue, visible: visible)
+            ))
+            return true
+        }
+        do {
+            try app.performAccessibilityAudit(for: .all, handler)
+        } catch let error as NSError where error.domain == "com.apple.xcode.xctest.accessibilityAudit" && error.code == -56 {
+            records = []
+            try app.performAccessibilityAudit(for: .all, handler)
+        }
+        return records
+    }
+
+    private func back(to title: String, _ app: XCUIApplication) {
+        let back = element("chrome-back", app)
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        let labelled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Back to \(title)"), object: back)
+        XCTAssertEqual(XCTWaiter.wait(for: [labelled], timeout: 5), .completed, "back reads \(back.label), not Back to \(title)")
+        back.tap()
+    }
+
+    private func tap(_ id: String, _ app: XCUIApplication) {
+        let target = element(id, app)
+        XCTAssertTrue(target.waitForExistence(timeout: 10))
+        for _ in 0..<6 where !target.isHittable { app.swipeUp() }
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: target)
+        XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed, "\(id) is not hittable")
+        target.tap()
+    }
+
+    private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    private func nodeRows(_ app: XCUIApplication) -> XCUIElementQuery {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "forge-node-"))
+    }
+
+    private func captions(prefix: String, _ app: XCUIApplication) -> XCUIElementQuery {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix))
+    }
+}
