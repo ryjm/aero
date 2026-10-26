@@ -32,6 +32,29 @@ func listingFieldRemovalAndWrongTypeAreMalformedAtThatPath(_ path: String) throw
     try checkInvariant("files.json", "$.files[1].path", .string("/README.md")) { try FileListing.decode($0) }
 }
 
+@Test func listingPathCannotBeBothAFileAndADirectory() throws {
+    try checkInvariant("files.json", "$.files[1].path", .string("README.md/Main.swift")) { try FileListing.decode($0) }
+    try checkInvariant("files.json", "$.files[0].path", .string("Sources"), expecting: "$.files[1].path") { try FileListing.decode($0) }
+    try checkInvariant("files.json", "$.files[0].path", .string("Sources/App"), expecting: "$.files[1].path") { try FileListing.decode($0) }
+    let fileUnderFile = try Fixture.json("files.json").replacing("$.files[1].path", with: .string("README.md/Main.swift"))
+    #expect(malformedReason { try FileListing.decode(cursor(fileUnderFile)) } == "path is both a file and a directory")
+    let directoryThenFile = try Fixture.json("files.json").replacing("$.files[0].path", with: .string("Sources/App"))
+    #expect(malformedReason { try FileListing.decode(cursor(directoryThenFile)) } == "path is both a file and a directory")
+    let siblings = try Fixture.json("files.json").replacing("$.files[0].path", with: .string("Sources/README.md"))
+    #expect(try FileListing.decode(cursor(siblings)).files.count == 5)
+}
+
+private func malformedReason<T>(_ body: () throws -> T) -> String? {
+    do {
+        _ = try body()
+        return nil
+    } catch let UrgitError.malformed(_, _, reason) {
+        return reason
+    } catch {
+        return nil
+    }
+}
+
 @Test func listingRejectsInvalidScalars() throws {
     try checkInvariant("files.json", "$.commit", .string("")) { try FileListing.decode($0) }
     try checkInvariant("files.json", "$.files[0].path", .string("/")) { try FileListing.decode($0) }
