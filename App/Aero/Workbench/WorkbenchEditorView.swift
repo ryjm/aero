@@ -1,28 +1,28 @@
 import SwiftUI
-import UIKit
 
 @MainActor
 struct WorkbenchEditorView: View {
     @Bindable var model: WorkbenchModel
     var active = true
-    @State private var keyboardUp = false
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.workbenchTyping) private var typing
 
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .top) { documentTitle; Spacer(minLength: 8); controls }
-                        VStack(alignment: .leading, spacing: 8) { documentTitle; controls }
-                    }
-                    if let location = model.problem?.location {
-                        Label(location, systemImage: "exclamationmark.triangle")
-                            .font(.callout)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if !typing {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .top) { documentTitle; Spacer(minLength: 8); controls }
+                            VStack(alignment: .leading, spacing: 8) { documentTitle; controls }
+                        }
+                        if let location = model.problem?.location {
+                            Label(location, systemImage: "exclamationmark.triangle")
+                                .font(.callout)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     WorkbenchSourceEditor(model: model, active: active)
-                        .frame(minHeight: max(160, geometry.size.height - 180))
+                        .frame(minHeight: typing ? max(0, geometry.size.height - 40) : max(160, geometry.size.height - 180))
                     if model.document?.editable == false, WorkbenchLimits.sourcePreview(model.draft).truncated {
                         Text("Showing first 2000 lines").font(.footnote).foregroundStyle(Color.primary.opacity(0.72))
                     }
@@ -30,10 +30,8 @@ struct WorkbenchEditorView: View {
                 .padding(20)
             }
             .scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom, spacing: 0) { if !(keyboardUp && typeSize.isAccessibilitySize) { runBar } }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if !typing { runBar } }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
     }
 
     @ViewBuilder

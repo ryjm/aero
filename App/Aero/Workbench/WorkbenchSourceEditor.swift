@@ -23,6 +23,10 @@ struct WorkbenchSourceEditor: UIViewRepresentable {
         view.textColor = .label
         view.accessibilityIdentifier = "workbench-editor"
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let accessory = UIToolbar()
+        accessory.items = Self.accessoryItems(for: view, revert: nil)
+        accessory.sizeToFit()
+        view.inputAccessoryView = accessory
         return view
     }
 
@@ -33,6 +37,10 @@ struct WorkbenchSourceEditor: UIViewRepresentable {
         if view.text != text { view.text = text }
         view.isEditable = !readOnly
         view.accessibilityLabel = model.app.editorLanguage + " source"
+        let revert = context.environment.workbenchTyping && model.edited && !readOnly
+        if let accessory = view.inputAccessoryView as? UIToolbar, (accessory.items?.count == 3) != revert {
+            accessory.setItems(Self.accessoryItems(for: view, revert: revert ? model : nil), animated: true)
+        }
         if (!active || model.ring.pane != .editor), view.isFirstResponder {
             Task { @MainActor [weak view] in view?.resignFirstResponder() }
         }
@@ -42,6 +50,14 @@ struct WorkbenchSourceEditor: UIViewRepresentable {
     static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
         coordinator.focusTask?.cancel()
         view.delegate = nil
+    }
+
+    private static func accessoryItems(for view: UITextView, revert model: WorkbenchModel?) -> [UIBarButtonItem] {
+        let done = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak view] _ in view?.resignFirstResponder() })
+        guard let model else { return [UIBarButtonItem(systemItem: .flexibleSpace), done] }
+        let revert = UIBarButtonItem(primaryAction: UIAction(title: "Revert") { [weak model] _ in model?.revert() })
+        revert.accessibilityIdentifier = "workbench-revert"
+        return [revert, UIBarButtonItem(systemItem: .flexibleSpace), done]
     }
 
     @discardableResult

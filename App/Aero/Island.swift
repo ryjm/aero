@@ -1,7 +1,6 @@
 import AeroKit
 import Observation
 import SwiftUI
-@preconcurrency import WebKit
 
 struct InnerBack {
     let title: String
@@ -13,9 +12,12 @@ struct InnerBack {
 final class AppChrome {
     var inner: InnerBack?
     var pageBackground: Color?
-    @ObservationIgnored weak var web: WKWebView?
+    @ObservationIgnored weak var web: ShipPage?
 
-    var backLabel: String { inner.map { "Back to \($0.title)" } ?? "Apps" }
+    var backLabel: String {
+        guard let inner else { return "Apps" }
+        return inner.title.isEmpty ? "Back" : "Back to \(inner.title)"
+    }
 
     func goBack(toApps: () -> Void) {
         if let inner { inner.action() } else { toApps() }
@@ -95,11 +97,13 @@ struct IslandBar: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let large = typeSize.isAccessibilitySize
         HStack(spacing: 8) {
             Button { chrome.goBack(toApps: actions.apps) } label: {
                 Image(systemName: "chevron.backward")
                     .font(.body.weight(.semibold))
-                    .frame(width: 44, height: 44)
+                    .padding(12)
+                    .frame(minWidth: 44, minHeight: 44)
                     .chromeBacking(Circle())
             }
             .accessibilityLabel(chrome.backLabel)
@@ -107,16 +111,16 @@ struct IslandBar: View {
             Spacer(minLength: 0)
             Button(action: toggle) {
                 HStack(spacing: 8) {
-                    ChromeIdentity(actions: actions, size: 28)
+                    if !large { ChromeIdentity(actions: actions, size: 28) }
                     Text(actions.title)
                         .font(.subheadline.weight(.semibold))
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .lineLimit(large ? nil : 1)
                     Image(systemName: "chevron.down")
                         .font(.caption.weight(.bold))
                         .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0)
+                .padding(.vertical, large ? 8 : 0)
                 .frame(minHeight: 44)
                 .chromeBacking(Capsule())
             }
@@ -128,7 +132,7 @@ struct IslandBar: View {
         .foregroundStyle(.primary)
         .buttonStyle(TactilePress())
         .padding(.leading, 12)
-        .padding(.trailing, 64)
+        .padding(.trailing, large ? 12 : 64)
         .padding(.top, 4)
         .padding(.bottom, 8)
     }
@@ -246,12 +250,13 @@ struct IslandChrome: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
     @State private var barHeight: CGFloat = 56
+    @State private var pull: CGFloat?
 
     func body(content: Content) -> some View {
         content
             .accessibilityHidden(expanded)
             .toolbar(.hidden, for: .navigationBar)
-            .background { EdgeSwipeBack().accessibilityHidden(true) }
+            .background { EdgeSwipeBack(chrome: chrome) { pull = $0 }.accessibilityHidden(true) }
             .safeAreaInset(edge: .top, spacing: 0) {
                 Group {
                     if expanded {
@@ -287,11 +292,15 @@ struct IslandChrome: ViewModifier {
                     .transition(.opacity)
                 }
             }
+            .overlay(alignment: .leading) {
+                if let pull { EdgePull(distance: pull) }
+            }
             .environment(chrome)
             .accessibilityAction(.escape) {
                 if expanded { setExpanded(false) } else { chrome.goBack(toApps: actions.apps) }
             }
             .sensoryFeedback(.selection, trigger: expanded)
+            .sensoryFeedback(.impact(weight: .light), trigger: (pull ?? 0) >= EdgeSwipeBack.reach) { _, reached in reached }
     }
 
     private var menuPanel: some View {
@@ -306,29 +315,86 @@ struct IslandChrome: ViewModifier {
     }
 }
 
+private struct EdgePull: View {
+    let distance: CGFloat
+
+    var body: some View {
+        let progress = min(distance / EdgeSwipeBack.reach, 1)
+        Image(systemName: "chevron.backward")
+            .font(.body.weight(.semibold))
+            .frame(width: 44, height: 44)
+            .chromeBacking(Circle())
+            .scaleEffect(0.6 + 0.4 * progress)
+            .opacity(progress)
+            .offset(x: -44 + 60 * progress)
+            .foregroundStyle(progress >= 1 ? Color.tide : Color.primary)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+    }
+}
+
 private struct EdgeSwipeBack: UIViewControllerRepresentable {
+    static let reach: CGFloat = 96
+    let chrome: AppChrome
+    let pull: (CGFloat?) -> Void
+
     func makeUIViewController(context: Context) -> Probe { Probe() }
 
-    func updateUIViewController(_ controller: Probe, context: Context) {}
+    func updateUIViewController(_ controller: Probe, context: Context) {
+        controller.chrome = chrome
+        controller.pull = pull
+    }
 
     final class Probe: UIViewController, UIGestureRecognizerDelegate {
+        weak var chrome: AppChrome?
+        var pull: (CGFloat?) -> Void = { _ in }
         private weak var original: UIGestureRecognizerDelegate?
+        private lazy var edge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(edgePanned))
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            guard let pop = navigationController?.interactivePopGestureRecognizer, pop.delegate !== self else { return }
-            original = pop.delegate
-            pop.delegate = self
+            guard let navigation = navigationController, let pop = navigation.interactivePopGestureRecognizer else { return }
+            if pop.delegate !== self {
+                original = pop.delegate
+                pop.delegate = self
+            }
+            guard edge.view == nil else { return }
+            edge.edges = navigation.view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? .right : .left
+            edge.delegate = self
+            navigation.view.addGestureRecognizer(edge)
         }
 
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
+            edge.view?.removeGestureRecognizer(edge)
             guard let pop = navigationController?.interactivePopGestureRecognizer, pop.delegate === self else { return }
             pop.delegate = original
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            (navigationController?.viewControllers.count ?? 0) > 1
+            if gestureRecognizer === edge { return chrome?.inner != nil }
+            return chrome?.inner == nil && (navigationController?.viewControllers.count ?? 0) > 1
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            gestureRecognizer === edge && otherGestureRecognizer.view is UIScrollView
+        }
+
+        @objc private func edgePanned(_ recognizer: UIScreenEdgePanGestureRecognizer) {
+            guard let host = recognizer.view else { return }
+            let sign: CGFloat = recognizer.edges == .right ? -1 : 1
+            let distance = max(recognizer.translation(in: host).x * sign, 0)
+            switch recognizer.state {
+            case .began, .changed:
+                pull(distance)
+            case .ended:
+                let flung = recognizer.velocity(in: host).x * sign > 700 && distance > 24
+                pull(nil)
+                if distance >= EdgeSwipeBack.reach || flung { chrome?.inner?.action() }
+            default:
+                pull(nil)
+            }
         }
     }
 }
