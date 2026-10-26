@@ -106,7 +106,7 @@ func commitsCursorRendersOffsetsInHoonDecimal(_ offset: Int, _ rendered: String)
     try await route("/repository/aero/commit/\(OIDs.main)") {
         try await $0.commit(try repo("aero"), .git(try oid(OIDs.main)))
     }
-    try await route("/repository/aero/commit/r12.") {
+    try await route("/repository/aero/commit/r12") {
         try await $0.commit(try repo("aero"), .clay(try clay(12)))
     }
     try await route("/repository/aero/commit/r1.234.") {

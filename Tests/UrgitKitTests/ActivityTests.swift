@@ -31,7 +31,7 @@ private func expectedSnapshot() throws -> ActivitySnapshot {
             ForgeNotification(
                 id: "0v3.hijkl",
                 event: "issue",
-                repository: try repo("aero"),
+                repository: "aero",
                 message: "~bud opened issue #1",
                 when: try utc(2026, 10, 20, 9, 5, 0)
             ),
@@ -61,15 +61,17 @@ func activityFieldRemovalAndWrongTypeAreMalformedAtThatPath(_ path: String) thro
     try checkInvariant("activity-fact.json", "$.activity[0].status", .string("pending")) { try ActivitySnapshot.decode($0) }
     try checkInvariant("activity-fact.json", "$.activity[0].ship", .string("sampel")) { try ActivitySnapshot.decode($0) }
     try checkInvariant("activity-fact.json", "$.activity[0].when", .string("yesterday")) { try ActivitySnapshot.decode($0) }
-    try checkInvariant("activity-fact.json", "$.notifications[0].repository", .string("")) { try ActivitySnapshot.decode($0) }
 }
 
-@Test func peerSuppliedRepositoryNamesAreKeptAsSent() throws {
-    let json = try Fixture.json("activity-fact.json").replacing("$.activity[1].repository", with: .string("a b"))
+@Test func unvalidatedRepositoryNamesAreKeptAsSent() throws {
+    let json = try Fixture.json("activity-fact.json")
+        .replacing("$.activity[1].repository", with: .string("a b"))
+        .replacing("$.notifications[0].repository", with: .string("a b"))
     let snapshot = try ActivitySnapshot.decode(cursor(json))
     #expect(snapshot.activity[1].repository == "a b")
     #expect(snapshot.activity[1].message == "update offered")
-    try checkInvariant("activity-fact.json", "$.notifications[0].repository", .string("a b")) { try ActivitySnapshot.decode($0) }
+    #expect(snapshot.notifications[0].repository == "a b")
+    #expect(snapshot.notifications[0].message == "~bud opened issue #1")
 }
 
 @Test func activityStreamYieldsOneSnapshotPerFactAndEndsOnKick() async throws {
