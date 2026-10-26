@@ -124,6 +124,55 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(first.isHittable, "the first row is gone after a failed page")
     }
 
+    func testCommitToDiffAndBack() {
+        let app = launch(scene: "commit")
+        defer { app.terminate() }
+        XCTAssertTrue(element("forge-commit", app).waitForExistence(timeout: 10))
+        let routes = element("forge-change-Sources/Kit/Routes.swift", app)
+        XCTAssertTrue(routes.waitForExistence(timeout: 10))
+        let counted = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "Sources/Kit/Routes.swift, modified, 6 added, 6 deleted"), object: routes
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [counted], timeout: 10), .completed, "the Routes.swift row reads \(routes.label), so its counts never landed")
+        let ignore = element("forge-change-.gitignore", app)
+        let lastCounted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", ".gitignore, deleted, 0 added, 2 deleted"), object: ignore)
+        XCTAssertEqual(XCTWaiter.wait(for: [lastCounted], timeout: 10), .completed, "the .gitignore row reads \(ignore.label), so the last diff never landed")
+        XCTAssertEqual(element("forge-change-NOTES.md", app).label, "NOTES.md, added, 4 added, 0 deleted")
+        XCTAssertEqual(element("forge-change-data/big.csv", app).label, "data/big.csv, modified, too large")
+        XCTAssertEqual(element("forge-change-assets/café.png", app).label, "assets/café.png, added, binary")
+        XCTAssertTrue(element("forge-changes-missing", app).exists, "two withheld changes are not announced")
+        tap("forge-change-Sources/Kit/Routes.swift", app)
+        XCTAssertTrue(element("forge-diff", app).waitForExistence(timeout: 10))
+        let first = element("forge-diff-line-1-1", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertEqual(first.label, "import AeroKit")
+        XCTAssertEqual(first.value as? String, "old 1, new 1")
+        XCTAssertTrue(element("forge-diff-hunk-1", app).exists)
+        let deleted = element("forge-diff-line-1-4", app)
+        XCTAssertTrue(deleted.exists)
+        XCTAssertTrue(deleted.label.hasPrefix("deleted, "), "the deleted line reads \(deleted.label), so VoiceOver never hears that it was deleted")
+        XCTAssertEqual(deleted.value as? String, "old 4")
+        let added = element("forge-diff-line-1-5", app)
+        XCTAssertTrue(added.exists)
+        XCTAssertTrue(added.label.hasPrefix("added, "), "the added line reads \(added.label), so VoiceOver never hears that it was added")
+        XCTAssertEqual(added.value as? String, "new 4")
+        let marker = reveal("forge-diff-no-newline", app)
+        XCTAssertEqual(marker.label, "No newline at end of file")
+        let flagged = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label ENDSWITH %@", "forge-diff-line-", ", No newline at end of file"
+        )).firstMatch
+        XCTAssertTrue(flagged.exists, "no diff line tells VoiceOver about the missing newline")
+        XCTAssertTrue(flagged.label.hasPrefix("added, }"), "the flagged line reads \(flagged.label)")
+        XCTAssertEqual(flagged.value as? String, "new 40")
+        XCTAssertFalse(element("forge-diff-endings", app).exists, "a diff without an endings change announces one")
+        back(to: "0707070", app)
+        XCTAssertTrue(element("forge-commit", app).waitForExistence(timeout: 10))
+        XCTAssertTrue(routes.waitForExistence(timeout: 10))
+        XCTAssertEqual(routes.label, "Sources/Kit/Routes.swift, modified, 6 added, 6 deleted", "the counts were lost on the way back")
+        back(to: "aero", app)
+        XCTAssertTrue(element("forge-repo", app).waitForExistence(timeout: 10))
+    }
+
     func testAccessibilityAudit() throws {
         var records: [AuditRecord] = []
         let scenes: [(scene: String, ready: String, pane: String?, reach: String?)] = [
@@ -134,6 +183,16 @@ final class ForgeUITests: XCTestCase {
             ("history-failed", "forge-problem", "forge-repo", nil),
             ("history-more-failed", "forge-commit-row-a1a1a1a", "forge-repo", "forge-history-more-failed"),
             ("history-capped", "forge-commit-row-a1a1a1a", "forge-repo", "forge-history-capped"),
+            ("commit", "forge-change-Sources/Kit/Routes.swift", "forge-commit", "forge-changes-missing"),
+            ("commit-pending", "forge-change-Sources/Kit/Routes.swift", "forge-commit", nil),
+            ("commit-merge", "forge-change-Sources/Kit/Routes.swift", "forge-commit", nil),
+            ("commit-clay", "forge-change-app/seer/hoon", "forge-commit", nil),
+            ("commit-gone", "forge-problem", "forge-commit", nil),
+            ("diff", "forge-diff-line-1-1", "forge-diff", "forge-diff-no-newline"),
+            ("diff-added", "forge-diff-line-1-1", "forge-diff", nil),
+            ("diff-endings", "forge-diff-withheld", "forge-diff", nil),
+            ("diff-exceeded", "forge-diff-withheld", "forge-diff", nil),
+            ("diff-withheld", "forge-diff-withheld", "forge-diff", nil),
         ]
         for (scene, ready, pane, reach) in scenes {
             let app = launch(scene: scene)
@@ -185,6 +244,56 @@ final class ForgeUITests: XCTestCase {
                 XCTAssertEqual(target.value as? String, "line 1", "the first line row reports \(String(describing: target.value)), not line 1, so the row lost its accessibility value")
                 XCTAssertTrue(target.label.hasPrefix("import"), "the first line row reads \(target.label), not the fixture's import line, so VoiceOver no longer gets the code from the row")
             }
+            if scene == "commit" {
+                let counted = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "label == %@", "Sources/Kit/Routes.swift, modified, 6 added, 6 deleted"), object: target
+                )
+                XCTAssertEqual(XCTWaiter.wait(for: [counted], timeout: 10), .completed, "the Routes.swift row reads \(target.label), so its counts never landed")
+                let subject = element("forge-commit-subject", app)
+                XCTAssertTrue(subject.waitForExistence(timeout: 5), "the commit subject is not queryable, so the audit never sees it")
+                XCTAssertEqual(subject.label, "Move the routes into one file")
+                let body = element("forge-commit-body", app)
+                XCTAssertTrue(body.waitForExistence(timeout: 5), "the commit body is not queryable, so the audit never sees it")
+                XCTAssertEqual(body.label, "Routes.swift now builds every ship route; the notes move into NOTES.md.")
+                let age = element("forge-caption-age-commit-0707070", app)
+                XCTAssertTrue(age.waitForExistence(timeout: 5), "the commit age is not queryable, so the audit never sees it")
+                XCTAssertEqual(age.label, "3 h")
+                let parents = element("forge-caption-parents-commit-0707070", app)
+                XCTAssertTrue(parents.waitForExistence(timeout: 5), "the parent line is not queryable, so the audit never sees it")
+                XCTAssertEqual(parents.label, "Parent a1a1a1a")
+            }
+            if scene == "commit-pending" {
+                XCTAssertEqual(target.label, "Sources/Kit/Routes.swift, modified, comparing")
+            }
+            if scene == "commit-merge" {
+                let merge = element("forge-caption-merge-commit-0808080", app)
+                XCTAssertTrue(merge.waitForExistence(timeout: 5), "the merge word is not queryable, so the audit never sees it")
+                XCTAssertEqual(element("forge-caption-parents-commit-0808080", app).label, "Parents a1a1a1a, b2b2b2b")
+            }
+            if scene == "commit-clay" {
+                let mapped = element("forge-caption-mapped-commit-r12", app)
+                XCTAssertTrue(mapped.waitForExistence(timeout: 5), "the mapped line is not queryable, so the audit never sees it")
+                XCTAssertEqual(mapped.label, "Mapped to 7a7a7a7")
+                XCTAssertFalse(element("forge-commit-body", app).exists, "a message equal to its subject still draws a body")
+            }
+            if scene == "diff" {
+                XCTAssertEqual(target.label, "import AeroKit")
+                XCTAssertEqual(target.value as? String, "old 1, new 1")
+                XCTAssertEqual(element("forge-diff-hunk-1", app).label, "Hunk 1, old lines 1 to 7, new lines 1 to 7")
+            }
+            if scene == "diff-added" {
+                XCTAssertEqual(target.label, "added, # Notes")
+                XCTAssertEqual(target.value as? String, "new 1")
+                XCTAssertEqual(element("forge-diff-hunk-1", app).label, "Hunk 1, no old lines, new lines 1 to 4")
+            }
+            if let title = ["diff-endings": "Line endings changed", "diff-exceeded": "Not compared", "diff-withheld": "Too large to compare"][scene] {
+                let heading = element("forge-diff-withheld-title", app)
+                XCTAssertTrue(heading.waitForExistence(timeout: 5), "the \(scene) state has no title")
+                XCTAssertEqual(heading.label, title)
+                let message = element("forge-diff-withheld-message", app)
+                XCTAssertTrue(message.waitForExistence(timeout: 5), "the \(scene) state has no message")
+                XCTAssertFalse(message.label.isEmpty)
+            }
             var visible: CGRect?
             if let pane {
                 let sheet = element(pane, app)
@@ -192,6 +301,9 @@ final class ForgeUITests: XCTestCase {
                 visible = sheet.frame
             }
             records += try audit(app, scene: scene, visible: visible)
+            if scene == "commit-pending" {
+                XCTAssertEqual(target.label, "Sources/Kit/Routes.swift, modified, comparing", "the pending scene resolved its counts during the audit")
+            }
             if let reach {
                 let footer = reveal(reach, app)
                 settle(footer)
@@ -201,6 +313,16 @@ final class ForgeUITests: XCTestCase {
                 if reach == "forge-history-capped" {
                     let web = footer.descendants(matching: .any).matching(identifier: "forge-history-capped-web").firstMatch
                     XCTAssertTrue(web.exists, "the capped footer offers no way to the rest of the history")
+                }
+                if reach == "forge-changes-missing" {
+                    let text = footer.descendants(matching: .any).matching(identifier: "forge-changes-missing-text").firstMatch
+                    XCTAssertTrue(text.exists, "the missing-changes footer has no sentence")
+                    XCTAssertEqual(text.label, "2 more changed files are not listed.")
+                    let web = footer.descendants(matching: .any).matching(identifier: "forge-changes-missing-web").firstMatch
+                    XCTAssertTrue(web.exists, "the missing-changes footer offers no way to the rest of the commit")
+                }
+                if reach == "forge-diff-no-newline" {
+                    XCTAssertEqual(footer.label, "No newline at end of file")
                 }
                 records += try audit(app, scene: "\(scene) at \(reach)", visible: visible)
             }
