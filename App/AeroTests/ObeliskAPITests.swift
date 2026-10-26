@@ -169,7 +169,10 @@ private actor ObeliskTestAccess: ShipAccess {
     init(error: AeroError) { responses = [.failure(error)] }
 
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
-        guard let path = route.shipPath else { throw AeroError.invalidPath(route.target) }
+        guard let path = route.shipPath else {
+            Issue.record("Non-path route \(route.target)")
+            throw AeroError.invalidPath(route.target)
+        }
         calls.append(ObeliskCall(request: request, path: path))
         guard !responses.isEmpty else {
             Issue.record("Unexpected request to \(path.wire)")

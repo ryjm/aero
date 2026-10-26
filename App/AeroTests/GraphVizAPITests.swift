@@ -192,7 +192,10 @@ private actor GraphVizTestAccess: ShipAccess {
     }
 
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
-        guard let path = route.shipPath else { throw AeroError.invalidPath(route.target) }
+        guard let path = route.shipPath else {
+            Issue.record("Non-path route \(route.target)")
+            throw AeroError.invalidPath(route.target)
+        }
         calls.append(GraphVizCall(request: request, path: path))
         if let error { throw error }
         guard !replies.isEmpty else {
