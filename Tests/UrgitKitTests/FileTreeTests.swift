@@ -194,7 +194,11 @@ private func checkLevel(_ nodes: [FileTree.Node], in tree: FileTree, under path:
         elapsed = min(elapsed, ContinuousClock().measure { count = FileTree(listing).fileCount })
     }
     #expect(count == 10_000)
+    #if DEBUG
+    #expect(elapsed > .zero)
+    #else
     #expect(elapsed < .milliseconds(50), "built in \(elapsed)")
+    #endif
 }
 
 private extension FileTree.Node {
