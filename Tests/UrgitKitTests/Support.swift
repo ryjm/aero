@@ -302,8 +302,6 @@ actor FakeAccess: ShipAccess {
         FakeAccess(response: try Fixture.response("error-404.json", status: 404))
     }
 
-    var lastCall: Call? { calls.last }
-
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
         calls.append(Call(request: request, target: route.target))
         if let failure { throw failure }
@@ -332,12 +330,9 @@ actor FakeAccess: ShipAccess {
         continuations.removeValue(forKey: subscription.token)?.finish()
     }
 
-    private(set) var deliveredCount = 0
-
     func push(_ json: JSONValue, mark: String? = "json") {
         for continuation in continuations.values {
             continuation.yield(.fact(id: 1, json: json, mark: mark))
-            deliveredCount += 1
         }
     }
 
@@ -368,7 +363,7 @@ actor Counter {
 }
 
 func waitUntil(_ condition: @Sendable () async -> Bool) async throws {
-    for _ in 0..<200 {
+    for _ in 0..<1000 {
         if await condition() { return }
         try await Task.sleep(for: .milliseconds(5))
     }

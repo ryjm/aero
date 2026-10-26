@@ -18,7 +18,7 @@
       "path": "/docs/Read Me.md",
       "line": 10,
       "column": 90,
-      "preview": "every route is built under the api base",
+      "preview": "en asks the client for one repository at a time and answers from cache so every route is built under the api base",
       "previewOffset": 9
     }
   ]

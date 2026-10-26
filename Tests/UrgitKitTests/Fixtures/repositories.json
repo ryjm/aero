@@ -36,7 +36,7 @@
       "lfsObjectCount": 0,
       "lfsLockCount": 0,
       "writeTokenSet": true,
-      "writers": ["~nec"],
+      "writers": ["~zod", "~nec"],
       "readers": ["~bud", "~wes"],
       "groupPolicy": null,
       "pullRequests": [
@@ -74,7 +74,7 @@
           "state": "closed",
           "labels": ["bug"],
           "assignees": ["~zod"],
-          "created": "~2026.10.20..9.5.0",
+          "created": "~2026.10.20..09.05.00",
           "updated": "~2026.10.21..18.30.12..8000",
           "commentCount": 4,
           "comments": []
@@ -107,7 +107,7 @@
             "clayRevision": 1234,
             "commit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
             "direction": "clay-to-git",
-            "when": "~2026.10.25..12.0.0"
+            "when": "~2026.10.25..12.00.00"
           }
         ]
       },
@@ -134,7 +134,7 @@
       "lfsObjectCount": 0,
       "lfsLockCount": 0,
       "writeTokenSet": false,
-      "writers": [],
+      "writers": ["~zod"],
       "readers": [],
       "groupPolicy": null,
       "pullRequests": [],

@@ -8,7 +8,7 @@
       "repository": "aero",
       "status": "success",
       "message": "forked aero from ~sampel-palnet",
-      "when": "~2026.10.26..21.3.5"
+      "when": "~2026.10.26..21.03.05"
     },
     {
       "id": "0v2.klmno.pqrst",
@@ -17,22 +17,22 @@
       "ship": "~nec",
       "repository": "aero",
       "status": "active",
-      "message": "",
-      "when": "~2026.10.26..21.3.5..8000"
+      "message": "update offered",
+      "when": "~2026.10.26..21.03.05..8000"
     }
   ],
   "notifications": [
     {
-      "id": "0v3.uvwxy",
+      "id": "0v3.hijkl",
       "event": "issue",
       "repository": "aero",
       "message": "~bud opened issue #1",
-      "when": "~2026.10.20..9.5.0"
+      "when": "~2026.10.20..09.05.00"
     }
   ],
   "transfers": [
     {
-      "transfer": "0v4.zabcd",
+      "transfer": "0v4.mnopq",
       "active": false,
       "ok": true,
       "message": "",

@@ -11,7 +11,7 @@ private func expectedSnapshot() throws -> ActivitySnapshot {
                 kind: .fork,
                 direction: .outgoing,
                 ship: try ship("~sampel-palnet"),
-                repository: try repo("aero"),
+                repository: "aero",
                 status: .success,
                 message: "forked aero from ~sampel-palnet",
                 when: try utc(2026, 10, 26, 21, 3, 5)
@@ -21,15 +21,15 @@ private func expectedSnapshot() throws -> ActivitySnapshot {
                 kind: .pullRequest,
                 direction: .incoming,
                 ship: try ship("~nec"),
-                repository: try repo("aero"),
+                repository: "aero",
                 status: .active,
-                message: "",
+                message: "update offered",
                 when: try utc(2026, 10, 26, 21, 3, 5, fraction: 0.5)
             ),
         ],
         notifications: [
             ForgeNotification(
-                id: "0v3.uvwxy",
+                id: "0v3.hijkl",
                 event: "issue",
                 repository: try repo("aero"),
                 message: "~bud opened issue #1",
@@ -64,6 +64,14 @@ func activityFieldRemovalAndWrongTypeAreMalformedAtThatPath(_ path: String) thro
     try checkInvariant("activity-fact.json", "$.notifications[0].repository", .string("")) { try ActivitySnapshot.decode($0) }
 }
 
+@Test func peerSuppliedRepositoryNamesAreKeptAsSent() throws {
+    let json = try Fixture.json("activity-fact.json").replacing("$.activity[1].repository", with: .string("a b"))
+    let snapshot = try ActivitySnapshot.decode(cursor(json))
+    #expect(snapshot.activity[1].repository == "a b")
+    #expect(snapshot.activity[1].message == "update offered")
+    try checkInvariant("activity-fact.json", "$.notifications[0].repository", .string("a b")) { try ActivitySnapshot.decode($0) }
+}
+
 @Test func activityStreamYieldsOneSnapshotPerFactAndEndsOnKick() async throws {
     let fake = FakeAccess()
     let feed = try await UrgitClient(fake).activity()
@@ -74,7 +82,41 @@ func activityFieldRemovalAndWrongTypeAreMalformedAtThatPath(_ path: String) thro
     #expect(try await iterator.next() == ActivitySnapshot(activity: [], notifications: []))
     await fake.kick()
     #expect(try await iterator.next() == nil)
+}
+
+@Test func kickUnsubscribesExactlyOnceThroughModuleScope() async throws {
+    let fake = FakeAccess()
+    let scope = ModuleScope(fake)
+    let feed = try await UrgitClient(scope).activity()
+    var iterator = feed.makeAsyncIterator()
+    await fake.push(try Fixture.json("activity-fact.json"))
+    #expect(try await iterator.next() == expectedSnapshot())
     #expect(await fake.unsubscribed.isEmpty)
+    await fake.kick()
+    #expect(try await iterator.next() == nil)
+    try await waitUntil { await fake.unsubscribed.count == 1 }
+    try await waitUntil { await scope.subscriptionCount == 0 }
+    await scope.end()
+    #expect(await fake.unsubscribed.count == 1)
+}
+
+@Test func cancelUnsubscribesExactlyOnceThroughModuleScope() async throws {
+    let fake = FakeAccess()
+    let scope = ModuleScope(fake)
+    let feed = try await UrgitClient(scope).activity()
+    let seen = Counter()
+    let consumer = Task {
+        for try await _ in feed { await seen.bump() }
+    }
+    await fake.push(try Fixture.json("activity-fact.json"))
+    try await waitUntil { await seen.value == 1 }
+    #expect(await fake.unsubscribed.isEmpty)
+    consumer.cancel()
+    try await waitUntil { await fake.unsubscribed.count == 1 }
+    try await waitUntil { await scope.subscriptionCount == 0 }
+    await scope.end()
+    #expect(await fake.unsubscribed.count == 1)
+    #expect(await seen.value == 1)
 }
 
 @Test func activityStreamIgnoresAcks() async throws {
@@ -133,7 +175,6 @@ func activityFieldRemovalAndWrongTypeAreMalformedAtThatPath(_ path: String) thro
         Issue.record("consumer threw \(error)")
     }
     #expect(await seen.value == 1)
-    #expect(await fake.unsubscribed.isEmpty)
 }
 
 @Test func subscribeFailurePassesThrough() async throws {

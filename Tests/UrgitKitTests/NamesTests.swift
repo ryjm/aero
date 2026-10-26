@@ -99,9 +99,11 @@ func filePathRejectsInvalidInput(_ raw: String) {
 }
 
 @Test func commitIdentifiersRenderForTheWire() throws {
-    #expect(CommitID.git(try oid(OIDs.main)).wire == OIDs.main)
-    #expect(CommitID.clay(try clay(12)).wire == "r12")
-    #expect(CommitID.clay(try clay(1000)).wire == "r1.000")
+    #expect(CommitID.git(try oid(OIDs.main)).pathSegment == OIDs.main)
+    #expect(CommitID.clay(try clay(12)).pathSegment == "r12.")
+    #expect(CommitID.clay(try clay(1000)).pathSegment == "r1.000.")
+    #expect(CommitID.git(try oid(OIDs.main)).description == OIDs.main)
+    #expect(CommitID.clay(try clay(1000)).description == "r1000")
     #expect(GitRevision.ref(try ref("refs/heads/main")).wire == "refs/heads/main")
     #expect(GitRevision.commit(try oid(OIDs.main)).wire == OIDs.main)
     #expect(Revision.git(.ref(try ref("refs/heads/main"))).wire == "refs/heads/main")

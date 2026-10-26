@@ -19,14 +19,14 @@ private func expectedAero() throws -> Repository {
         fileCount: 14,
         history: .atLeast(10000),
         writeTokenSet: true,
-        writers: [try ship("~nec")],
+        writers: [try ship("~zod"), try ship("~nec")],
         readers: [try ship("~bud"), try ship("~wes")],
         pulls: [
             PullSummary(
                 number: try #require(ItemNumber(3)),
                 title: "Add route",
                 state: .open,
-                source: PullSource(ship: try ship("~nec"), repository: try repo("aero-fork"), ref: try ref("refs/heads/feat/x")),
+                source: PullSource(ship: try ship("~nec"), repository: "aero-fork", ref: try ref("refs/heads/feat/x")),
                 target: try ref("refs/heads/main"),
                 head: try oid(OIDs.feature),
                 base: try oid(OIDs.main),
@@ -36,7 +36,7 @@ private func expectedAero() throws -> Repository {
                 number: try #require(ItemNumber(2)),
                 title: "Old attempt",
                 state: .merged,
-                source: PullSource(ship: try ship("~zod"), repository: try repo("aero"), ref: try ref("refs/heads/feat/x")),
+                source: PullSource(ship: try ship("~zod"), repository: "aero", ref: try ref("refs/heads/feat/x")),
                 target: try ref("refs/heads/main"),
                 head: try oid(OIDs.second),
                 base: try oid(OIDs.root),
@@ -77,7 +77,7 @@ private func expectedScratch() throws -> Repository {
         fileCount: 0,
         history: .exact(0),
         writeTokenSet: false,
-        writers: [],
+        writers: [try ship("~zod")],
         readers: [],
         pulls: [],
         issues: [],
@@ -149,7 +149,6 @@ func repositoryFieldRemovalAndWrongTypeAreMalformedAtThatPath(_ path: String) th
 
 @Test func repositoryRejectsInvalidScalars() throws {
     let decode: (WireCursor) throws -> [Repository] = { try Repository.decodeList($0) }
-    try checkInvariant("repositories.json", "$.repositories[0].name", .string("a b"), decode)
     try checkInvariant("repositories.json", "$.repositories[0].owner", .string("~zodd"), decode)
     try checkInvariant("repositories.json", "$.repositories[0].head", .string(""), decode)
     try checkInvariant("repositories.json", "$.repositories[0].refs[0].oid", .string("abc"), decode)
@@ -163,6 +162,25 @@ func repositoryFieldRemovalAndWrongTypeAreMalformedAtThatPath(_ path: String) th
     try checkInvariant("repositories.json", "$.repositories[0].binding.lastClay", .string("1234"), decode)
     try checkInvariant("repositories.json", "$.repositories[0].binding.lastGit", .string("zz"), decode)
     try checkInvariant("repositories.json", "$.repositories[0].peerOrigin.ship", .string("sampel-palnet"), decode)
+}
+
+@Test func listSkipsRepositoriesWithInvalidNamesAndSingleDecodeStaysStrict() throws {
+    let json = try Fixture.json("repositories.json").replacing("$.repositories[0].name", with: .string("a b"))
+    #expect(try Repository.decodeList(cursor(json)) == [try expectedScratch()])
+    let single = try json.value(at: "$.repositories[0]")
+    #expect(malformedPath { try Repository.decode(cursor(single)) } == "$.name")
+    let bothInvalid = try json.replacing("$.repositories[1].name", with: .string(""))
+    #expect(try Repository.decodeList(cursor(bothInvalid)).isEmpty)
+    let otherwiseMalformed = try json.replacing("$.repositories[1].owner", with: .string("zod"))
+    #expect(malformedPath { try Repository.decodeList(cursor(otherwiseMalformed)) } == "$.repositories[1].owner")
+}
+
+@Test func peerSuppliedSourceRepositoryIsKeptAsSent() throws {
+    let json = try Fixture.json("repositories.json").replacing("$.repositories[0].pullRequests[0].sourceRepository", with: .string("a b"))
+    let decoded = try Repository.decodeList(cursor(json))
+    #expect(decoded[0].pulls[0].source.repository == "a b")
+    #expect(try Repository.decode(cursor(try json.value(at: "$.repositories[0]"))).pulls[0].source.repository == "a b")
+    try checkInvariant("repositories.json", "$.repositories[0].peerOrigin.repository", .string("a b")) { try Repository.decodeList($0) }
 }
 
 @Test func branchCountMismatchIsMalformed() throws {

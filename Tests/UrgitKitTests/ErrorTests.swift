@@ -70,11 +70,14 @@ private func thrown(_ fake: FakeAccess) async -> (any Error)? {
     #expect(await thrown(fake) is CancellationError)
 }
 
-@Test func urgitErrorDescribesItself() {
+@Test func urgitErrorDescribesItself() throws {
     #expect(UrgitError.rejected(status: 404, message: "ref not found").description.contains("404"))
     #expect(UrgitError.rejected(status: 404, message: "ref not found").description.contains("ref not found"))
     #expect(UrgitError.unexpectedStatus(500).description.contains("500"))
     let malformed = UrgitError.malformed(status: 200, path: "$.changes[3].oldContent", reason: "invalid base64")
     #expect(malformed.description.contains("$.changes[3].oldContent"))
     #expect(malformed.description.contains("invalid base64"))
+    let wrong = UrgitError.wrongCommit(requested: .clay(try clay(1234)), received: .clay(try clay(1)))
+    #expect(wrong.description.contains("r1234"))
+    #expect(wrong.description.hasSuffix("r1"))
 }

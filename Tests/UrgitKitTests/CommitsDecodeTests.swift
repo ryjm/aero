@@ -84,6 +84,20 @@ func clayPageFieldRemovalAndWrongTypeAreMalformedAtThatPath(_ path: String) thro
     try checkFieldShape("commits-clay.json", path, decodePage)
 }
 
+@Test func pagingStopsAtTheServerOffsetLimit() throws {
+    let atLimit = try Fixture.json("commits-git.json")
+        .replacing("$.offset", with: .int(9_998))
+        .replacing("$.nextOffset", with: .int(10_000))
+    #expect(try decodePage(cursor(atLimit)).next?.offset == 10_000)
+    let pastLimit = try Fixture.json("commits-git.json")
+        .replacing("$.offset", with: .int(9_999))
+        .replacing("$.nextOffset", with: .int(10_001))
+    let page = try decodePage(cursor(pastLimit))
+    #expect(page.next == nil)
+    #expect(page.offset == 9_999)
+    #expect(page.commits.count == 2)
+}
+
 @Test func nextOffsetMustEqualOffsetPlusCount() throws {
     try checkInvariant("commits-git.json", "$.nextOffset", .int(3), decodePage)
     try checkInvariant("commits-clay.json", "$.nextOffset", .int(1), decodePage)
@@ -167,13 +181,24 @@ func clayPageFieldRemovalAndWrongTypeAreMalformedAtThatPath(_ path: String) thro
         message: "Clay revision 12",
         tree: "0v3.abcde.fghij",
         changes: ChangeSet(items: [
-            FileChange(path: try file("NOTES.md"), kind: .added(new: textBody("notes\n"))),
-            FileChange(path: try file("README.md"), kind: .modified(old: textBody("hello\n"), new: textBody("# Aero\n"))),
-            FileChange(path: try file("sur/git.hoon"), kind: .modified(old: .notLoaded, new: .notLoaded)),
-            FileChange(path: try file("old/thing.hoon"), kind: .deleted(old: .notLoaded)),
-        ], total: 4)
+            FileChange(path: try file("app/urgit/hoon"), kind: .modified(old: textBody("hello\n"), new: textBody("# Aero\n"))),
+            FileChange(path: try file("lib/git-json/hoon"), kind: .added(new: textBody("notes\n"))),
+            FileChange(path: try file("lib/git-clay-view/hoon"), kind: .modified(old: textBody("notes\n"), new: textBody(".build/\n"))),
+            FileChange(path: try file("sur/git/hoon"), kind: .modified(old: textBody("hello\n"), new: textBody("notes\n"))),
+            FileChange(path: try file("mar/git-action/hoon"), kind: .added(new: textBody("hello\n"))),
+            FileChange(path: try file("desk/docket-0"), kind: .modified(old: textBody(".build/\n"), new: textBody("hello\n"))),
+            FileChange(path: try file("lib/git-http/hoon"), kind: .modified(old: textBody("hello\n"), new: textBody("# Aero\n"))),
+            FileChange(path: try file("lib/git-tree/hoon"), kind: .added(new: textBody(".build/\n"))),
+            FileChange(path: try file("gen/urgit-status/hoon"), kind: .added(new: textBody("# Aero\n"))),
+            FileChange(path: try file("ted/urgit-sync/hoon"), kind: .modified(old: textBody("notes\n"), new: textBody("hello\n"))),
+            FileChange(path: try file("lib/git-blame/hoon"), kind: .modified(old: textBody("hello\n"), new: .tooLarge(byteCount: 300000))),
+            FileChange(path: try file("mar/urgit-update/hoon"), kind: .added(new: textBody("notes\n"))),
+            FileChange(path: try file("lib/git-codec/hoon"), kind: .modified(old: .notLoaded, new: .notLoaded)),
+            FileChange(path: try file("old/thing/hoon"), kind: .deleted(old: textBody("hello\n"))),
+        ], total: 14)
     )
     #expect(detail == expected)
+    #expect(detail.changes.isComplete)
 }
 
 @Test func comparisonDecodes() throws {
@@ -218,7 +243,7 @@ func gitDetailFieldRemovalAndWrongTypeAreMalformedAtThatPath(_ path: String) thr
 
 private let clayDetailPaths = [
     "$.commit", "$.commit.kind", "$.commit.revision", "$.tree", "$.message", "$.changedCount",
-    "$.changesTruncated", "$.changes", "$.changes[2].truncated", "$.changes[3].status",
+    "$.changesTruncated", "$.changes", "$.changes[10].newSize", "$.changes[12].truncated", "$.changes[13].status",
 ]
 
 @Test func clayDetailHistoryKindMustBeAString() throws {

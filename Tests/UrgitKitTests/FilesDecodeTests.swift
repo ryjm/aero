@@ -124,8 +124,11 @@ func clayHistoryFieldRemovalAndWrongTypeAreMalformedAtThatPath(_ path: String) t
     try checkInvariant("file-history-clay.json", "$.commits[1].size", .int(3)) { try FileHistory.decode($0) }
 }
 
-@Test func historyKindMustBeKnown() throws {
+@Test func clayHistoryKindMustBeKnown() throws {
     try checkInvariant("file-history-clay.json", "$.historyKind", .string("git")) { try FileHistory.decode($0) }
+}
+
+@Test func clayHistoryParentsMustBeThePreviousRevision() throws {
     try checkInvariant("file-history-clay.json", "$.commits[2].parents", .array([.string("r1")])) { try FileHistory.decode($0) }
     try checkInvariant("file-history-clay.json", "$.commits[2].parents", .array([.string("r0")]), expecting: "$.commits[2].parents[0]") { try FileHistory.decode($0) }
 }
@@ -198,11 +201,19 @@ func clayBlameFieldRemovalAndWrongTypeAreMalformedAtThatPath(_ path: String) thr
 
 @Test func searchResultsDecode() throws {
     let results = try SearchResults.decode(try Fixture.cursor("search.json"))
+    let secondLine = "Each screen asks the client for one repository at a time and answers from cache so every route is built under the api base"
     let expected = SearchResults(matches: [
-        SearchMatch(path: try file("Sources/App/Main.swift"), line: 3, column: 5, preview: "let route = Routes.files", previewOffset: 0),
-        SearchMatch(path: try file("docs/Read Me.md"), line: 10, column: 90, preview: "every route is built under the api base", previewOffset: 9),
+        SearchMatch(path: try file("Sources/App/Main.swift"), line: 3, byteColumn: 5, preview: "let route = Routes.files", previewByteOffset: 0),
+        SearchMatch(path: try file("docs/Read Me.md"), line: 10, byteColumn: 90, preview: String(secondLine.dropFirst(9)), previewByteOffset: 9),
     ], filesScanned: 14, isComplete: true)
     #expect(results == expected)
+    let second = results.matches[1]
+    let lineBytes = Array(secondLine.utf8)
+    let hit = second.byteColumn - 1
+    #expect(Array(lineBytes[hit..<(hit + 5)]) == Array("route".utf8))
+    let previewBytes = Array(second.preview.utf8)
+    let previewHit = hit - second.previewByteOffset
+    #expect(Array(previewBytes[previewHit..<(previewHit + 5)]) == Array("route".utf8))
 }
 
 private let searchPaths = [

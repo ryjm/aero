@@ -106,12 +106,43 @@ func commitsCursorRendersOffsetsInHoonDecimal(_ offset: Int, _ rendered: String)
     try await route("/repository/aero/commit/\(OIDs.main)") {
         try await $0.commit(try repo("aero"), .git(try oid(OIDs.main)))
     }
-    try await route("/repository/aero/commit/r12") {
+    try await route("/repository/aero/commit/r12.") {
         try await $0.commit(try repo("aero"), .clay(try clay(12)))
     }
-    try await route("/repository/aero/commit/r1.234") {
+    try await route("/repository/aero/commit/r1.234.") {
         try await $0.commit(try repo("aero"), .clay(try clay(1234)))
     }
+}
+
+private func wrongCommit(_ fake: FakeAccess, _ id: CommitID) async -> UrgitError? {
+    do {
+        _ = try await UrgitClient(fake).commit(try repo("aero"), id)
+        Issue.record("expected the reply for another commit to be refused")
+        return nil
+    } catch let error as UrgitError {
+        return error
+    } catch {
+        Issue.record("unexpected error \(error)")
+        return nil
+    }
+}
+
+@Test func commitRefusesAReplyForAnotherCommit() async throws {
+    let merge = try oid("0707070707070707070707070707070707070707")
+    let git = FakeAccess(response: try Fixture.response("commit-git.json"))
+    #expect(await wrongCommit(git, .git(try oid(OIDs.main))) == .wrongCommit(requested: .git(try oid(OIDs.main)), received: .git(merge)))
+    let clayDetail = FakeAccess(response: try Fixture.response("commit-clay.json"))
+    #expect(await wrongCommit(clayDetail, .clay(try clay(1234))) == .wrongCommit(requested: .clay(try clay(1234)), received: .clay(try clay(12))))
+    let mixed = FakeAccess(response: try Fixture.response("commit-clay.json"))
+    #expect(await wrongCommit(mixed, .git(merge)) == .wrongCommit(requested: .git(merge), received: .clay(try clay(12))))
+}
+
+@Test func commitAcceptsTheReplyForTheRequestedCommit() async throws {
+    let merge = try oid("0707070707070707070707070707070707070707")
+    let git = FakeAccess(response: try Fixture.response("commit-git.json"))
+    #expect(try await UrgitClient(git).commit(try repo("aero"), .git(merge)).commit.id == .git(merge))
+    let clayDetail = FakeAccess(response: try Fixture.response("commit-clay.json"))
+    #expect(try await UrgitClient(clayDetail).commit(try repo("aero"), .clay(try clay(12))).commit.id == .clay(try clay(12)))
 }
 
 @Test func compareRoute() async throws {
