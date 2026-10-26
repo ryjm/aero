@@ -4,10 +4,9 @@ import UrgitKit
 
 struct ForgeRepoView: View {
     let repo: RepoState
-    let directory: [String]
     let now: @MainActor () -> Date
     let selectTab: @MainActor (ForgeTab) -> Void
-    let enter: @MainActor (String) -> Void
+    let enter: @MainActor (DirectoryPath) -> Void
     let openFile: @MainActor (FilePath) -> Void
     let retry: @MainActor () -> Void
     let openWeb: @MainActor () async -> Void
@@ -44,17 +43,20 @@ struct ForgeRepoView: View {
                     .foregroundStyle(Color.primary.opacity(0.8))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 10) {
+            let strip = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                : AnyLayout(HStackLayout(spacing: 10))
+            strip {
                 branch
-                if ForgeTab.allCases.count > 1 { tabs }
+                tabs
             }
-            if !directory.isEmpty {
-                Text(directory.joined(separator: " / "))
+            if !repo.directory.isRoot {
+                Text(repo.directory.segments.joined(separator: " / "))
                     .font(.footnote.monospaced())
                     .foregroundStyle(Color.primary.opacity(0.8))
                     .lineLimit(2)
                     .truncationMode(.head)
-                    .accessibilityLabel("Folder \(directory.joined(separator: ", "))")
+                    .accessibilityLabel("Folder \(repo.directory.segments.joined(separator: ", "))")
             }
         }
     }
@@ -79,7 +81,11 @@ struct ForgeRepoView: View {
     }
 
     private var tabs: some View {
-        HStack(spacing: 0) {
+        let large = typeSize.isAccessibilitySize
+        let layout = large
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
             ForEach(ForgeTab.allCases, id: \.self) { tab in
                 let selected = tab == repo.tab
                 Text(tab.title)
@@ -87,18 +93,25 @@ struct ForgeRepoView: View {
                     .foregroundStyle(selected ? Color.shore : Color.primary.opacity(0.8))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
-                    .frame(minHeight: 44)
+                    .frame(maxWidth: large ? CGFloat.infinity : nil, minHeight: 44, alignment: .leading)
                     .background {
-                        if selected { Capsule().fill(Color.tide) }
+                        if selected {
+                            Capsule().fill(Color.tide)
+                        } else if large {
+                            Capsule().fill(Color.primary.opacity(0.07))
+                        }
                     }
                     .contentShape(Rectangle())
                     .onTapGesture { selectTab(tab) }
                     .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
                     .accessibilityLabel(tab.title)
+                    .accessibilityIdentifier("forge-tab-\(tab.rawValue)")
             }
         }
-        .padding(3)
-        .background(Capsule().fill(Color.primary.opacity(0.07)))
+        .padding(large ? 0 : 3)
+        .background {
+            if !large { Capsule().fill(Color.primary.opacity(0.07)) }
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -112,7 +125,7 @@ struct ForgeRepoView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         case let .loaded(tree), let .refreshing(tree):
-            let nodes = DirectoryPath(segments: directory).flatMap { tree.children(at: $0) } ?? []
+            let nodes = tree.children(at: repo.directory) ?? []
             ScrollView {
                 if nodes.isEmpty {
                     Text("No files on \(revisionName)")
@@ -130,7 +143,7 @@ struct ForgeRepoView: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .id(directory)
+            .id(repo.directory)
             .transition(slide)
         }
     }
@@ -159,7 +172,7 @@ struct ForgeRepoView: View {
     }
 
     private func row(_ node: FileTree.Node) -> some View {
-        let path = (directory + [node.name]).joined(separator: "/")
+        let path = (repo.directory.segments + [node.name]).joined(separator: "/")
         let isDirectory: Bool
         if case .directory = node { isDirectory = true } else { isDirectory = false }
         let when = node.lastCommit.flatMap { $0.committer?.when?.instant ?? $0.author?.when?.instant }
@@ -167,7 +180,7 @@ struct ForgeRepoView: View {
         return VStack(spacing: 0) {
             Button {
                 switch node {
-                case .directory: enter(node.name)
+                case let .directory(directory): enter(directory.path)
                 case let .file(file): openFile(file.path)
                 }
             } label: {

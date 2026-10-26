@@ -30,36 +30,103 @@ struct ForgeStage: View {
 
     static func initialState(_ scene: ForgeScene) async -> ForgeScreenState {
         var state = ForgeScreenState()
-        switch scene {
-        case .repos, .empty, .failed:
-            return state
-        case .repo, .file, .binary, .tooLarge, .notLoaded:
-            break
-        }
+        guard let repositoryName = repositoryName(for: scene) else { return state }
         let client = UrgitClient(ForgeStageAccess(scene: scene))
-        guard let name = RepositoryName("aero"), let repository = try? await client.repository(name) else { return state }
-        let revision = GitRevision.ref(repository.head)
-        state.repo = RepoState(repository: repository, revision: revision)
-        state.path.push(.repo(name))
-        func open(_ folder: [String], _ slashed: String, body: Loadable<FileDisplay>) {
-            guard let path = FilePath(slashed) else { return }
-            for segment in folder { state.path.enter(segment) }
-            state.file = FileState(path: path, revision: revision, body: body)
-            state.path.push(.file(name, path))
+        guard let name = RepositoryName(repositoryName), let repository = try? await client.repository(name) else { return state }
+        guard let routes = GitOID(ForgeFixtures.routesOID), let merge = GitOID(ForgeFixtures.mergeOID), let twelve = ClayRevision(12),
+              let mainSwift = FilePath("Sources/App/Main.swift"), let routesPath = FilePath("Sources/Kit/Routes.swift"),
+              let notesPath = FilePath("NOTES.md"), let bigPath = FilePath("data/big.csv")
+        else {
+            return state
         }
+        let revision = GitRevision.ref(repository.head)
+        state.stack.openRepo(repository, at: revision)
         switch scene {
-        case .file:
-            open(["Sources", "App"], "Sources/App/Main.swift", body: .loading)
-        case .binary:
-            open(["assets"], "assets/café.png", body: .loading)
-        case .tooLarge:
-            open(["assets"], "assets/Icon.png", body: .loaded(.tooLarge(byteCount: 1_310_720)))
-        case .notLoaded:
-            open(["docs", "design"], "docs/design/0001-shell.md", body: .loaded(.notLoaded))
-        case .repos, .repo, .empty, .failed:
+        case .repos, .empty, .failed, .repo:
             break
+        case .file:
+            openFile(&state, mainSwift, body: .loading)
+        case .binary:
+            if let path = FilePath("assets/café.png") { openFile(&state, path, body: .loading) }
+        case .tooLarge:
+            if let path = FilePath("assets/Icon.png") { openFile(&state, path, body: .loaded(.tooLarge(byteCount: 1_310_720))) }
+        case .notLoaded:
+            if let path = FilePath("docs/design/0001-shell.md") { openFile(&state, path, body: .loaded(.notLoaded)) }
+        case .history, .historyClay, .historyEmpty, .historyFailed, .historyMoreFailed:
+            state.stack.update(route: .repo(name)) { $0.repo?.select(.history) }
+        case .historyCapped:
+            let rows = ((try? await client.commits(name, at: revision))?.commits ?? []).map(CommitRow.init)
+            state.stack.update(route: .repo(name)) { level in
+                level.repo?.select(.history)
+                level.repo?.history = .loaded(rows: rows, total: .atLeast(10_000), more: .capped(beyond: rows.count))
+            }
+        case .commit, .commitGone:
+            state.stack.openCommit(.git(routes))
+        case .commitMerge:
+            state.stack.openCommit(.git(merge))
+        case .commitClay:
+            state.stack.openCommit(.clay(twelve))
+        case .commitPending:
+            await openCommit(&state, client: client, id: .git(routes), diffs: false)
+        case .diff:
+            await openCommit(&state, client: client, id: .git(routes), diffs: true)
+            state.stack.openDiff(routesPath)
+        case .diffAdded:
+            await openCommit(&state, client: client, id: .git(routes), diffs: true)
+            state.stack.openDiff(notesPath)
+        case .diffEndings, .diffExceeded:
+            await openCommit(&state, client: client, id: .git(routes), diffs: false)
+            let display: DiffDisplay = scene == .diffEndings ? .endingsOnly(lineCount: 40) : .exceeded(.steps(20_000_000))
+            state.stack.update(route: .commit(name, .git(routes))) { level in
+                guard var detail = level.commit?.detail.value else { return }
+                detail.set(display, at: routesPath)
+                level.commit?.detail = .loaded(detail)
+            }
+            state.stack.openDiff(routesPath)
+        case .diffWithheld:
+            await openCommit(&state, client: client, id: .git(routes), diffs: false)
+            state.stack.openDiff(bigPath)
+        case .blame, .blameTruncated, .blameMismatched, .blameFailed:
+            let body: Loadable<FileDisplay>
+            if let content = try? await client.file(name, mainSwift, at: .git(revision)) {
+                body = .loaded(FileDisplay(content.blob))
+            } else {
+                body = .loading
+            }
+            openFile(&state, mainSwift, body: body)
+            state.stack.update(route: .file(name, mainSwift)) { level in
+                level.file?.blame = scene == .blameFailed ? .failed(.notUrgit(status: 500)) : .loading
+            }
         }
         return state
+    }
+
+    private static func repositoryName(for scene: ForgeScene) -> String? {
+        switch scene {
+        case .repos, .empty, .failed: nil
+        case .historyClay, .commitClay: "seer"
+        case .historyEmpty: "scratch"
+        default: "aero"
+        }
+    }
+
+    private static func openFile(_ state: inout ForgeScreenState, _ path: FilePath, body: Loadable<FileDisplay>) {
+        guard let name = state.stack.repository else { return }
+        state.stack.enter(path.parent)
+        state.stack.openFile(path)
+        state.stack.update(route: .file(name, path)) { $0.file?.body = body }
+    }
+
+    private static func openCommit(_ state: inout ForgeScreenState, client: UrgitClient, id: CommitID, diffs: Bool) async {
+        guard let name = state.stack.repository, let detail = try? await client.commit(name, id) else { return }
+        var display = CommitDisplay(detail)
+        if diffs {
+            await ForgeLoader.diffs(display.files, limits: .standard) { path, diff in
+                display.set(diff, at: path)
+            }
+        }
+        state.stack.openCommit(id)
+        state.stack.update(route: .commit(name, id)) { $0.commit?.detail = .loaded(display) }
     }
 
     private var charge: Charge? {
