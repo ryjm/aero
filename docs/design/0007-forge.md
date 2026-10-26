@@ -28,8 +28,10 @@ A listing becomes a tree in UrgitKit, so the Linux tests own the grouping and th
 
     let listing = try await urgit.files(name, at: .ref(head))
     let tree = FileTree(listing)
-    tree.children(at: ["Sources", "App"])
-    tree.directory(at: ["Sources"])?.lastCommit
+    if let app = DirectoryPath("Sources/App"), let sources = DirectoryPath("Sources") {
+        tree.children(at: app)
+        tree.directory(at: sources)?.lastCommit
+    }
 
 The DEBUG stage opens the screen on fixtures at any level.
 
@@ -89,7 +91,6 @@ History, Pulls and Issues are not drawn. `ForgeTab` has one case and the strip r
 
 ## Follow-ups
 
-- `FileTree.Directory.path`, `directory(at:)` and `children(at:)` take `[String]`. Every caller passes segments that came out of the tree, so this is safe today, but a dedicated directory path type would keep arbitrary strings out of the lookup. Deferred to PR3.
 - The branch pill is a label and can be shorter than 44 pt. When PR4 makes it a button for the branch sheet, give it `.frame(minHeight: 44)`.
 
 ## Status
