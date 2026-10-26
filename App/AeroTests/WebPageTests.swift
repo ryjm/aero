@@ -132,3 +132,59 @@ private let page = URL(string: "http://127.0.0.1:8080/apps/weather")!
     #expect(!leaves("about:blank", true))
     #expect(!leaves("blob:http://127.0.0.1:8080/1", true))
 }
+
+@Test func aPageCanBeReadBeforeItsImagesArriveAndKeepsShowingProgress() {
+    var load = WebLoad()
+    #expect(load.opening)
+    load.start()
+    load.progress(0.5)
+    load.respond(status: 200)
+    load.commit(url: page)
+    #expect(load.opening)
+    load.ready()
+    #expect(!load.opening)
+    #expect(load.phase == .loading(0.5))
+    load.finish(url: page)
+    #expect(load.phase == .shown)
+}
+
+@Test func readinessBeforeTheNewDocumentCommitsIsIgnored() {
+    var load = WebLoad()
+    load.start()
+    load.ready()
+    #expect(load.opening)
+}
+
+@Test func anErrorStatusFailsAsSoonAsItsPageCommitsAndStaysFailed() {
+    var load = WebLoad()
+    load.start()
+    load.respond(status: 404)
+    load.commit(url: page)
+    #expect(load.phase == .failed(WebFailure(reason: .status(404), url: page)))
+    load.ready()
+    load.finish(url: page)
+    #expect(load.phase == .failed(WebFailure(reason: .status(404), url: page)))
+}
+
+@Test func progressNeverRunsBackwardWithinALoadAndResetsOnTheNext() {
+    var load = WebLoad()
+    load.start()
+    load.progress(0.6)
+    load.progress(0.3)
+    #expect(load.phase == .loading(0.6))
+    load.finish(url: page)
+    load.start()
+    #expect(load.phase == .loading(0))
+}
+
+@Test func theOpeningCoverReturnsAfterAFailedFirstLoadButNotOnceAPageHasShown() {
+    var load = WebLoad()
+    load.start()
+    load.fail(URLError(.timedOut))
+    #expect(!load.opening)
+    load.start()
+    #expect(load.opening)
+    load.finish(url: page)
+    load.start()
+    #expect(!load.opening)
+}

@@ -461,6 +461,18 @@ final class AeroUITests: XCTestCase {
         }
     }
 
+    func testReturnWalksFromTheAddressToTheCodeAndConnects() throws {
+        try withShip { app, ship in
+            let address = element("ship-url", in: app)
+            XCTAssertTrue(address.waitForExistence(timeout: 10))
+            address.tap()
+            address.typeText(ship.url.absoluteString + "\n")
+            app.typeText(ship.code + "\n")
+            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 15))
+            XCTAssertFalse(address.exists)
+        }
+    }
+
     func testEdgeSwipeLeavesAnOpenedAppButCardSwipesStayInSeer() throws {
         try withShip(chargesJSON: Self.harbor) { app, ship in
             connect(app, to: ship)

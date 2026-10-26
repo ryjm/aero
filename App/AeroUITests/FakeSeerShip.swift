@@ -149,7 +149,7 @@ final class FakeSeerShip: @unchecked Sendable {
     }
 
     enum PageBehavior: Sendable {
-        case held, dropped
+        case held, dropped, missing
     }
 
     func setPage(_ path: String, _ behavior: PageBehavior?) {
@@ -165,7 +165,7 @@ final class FakeSeerShip: @unchecked Sendable {
         return heldRequests[path, default: 0] > 0
     }
 
-    private func passesGate(_ path: String) -> Bool {
+    private func gate(_ path: String) -> PageBehavior? {
         let page = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
         condition.lock()
         defer { condition.unlock() }
@@ -174,7 +174,7 @@ final class FakeSeerShip: @unchecked Sendable {
             while !stopped, pageBehaviors[page] == .held { condition.wait() }
             heldRequests[page, default: 0] -= 1
         }
-        return !stopped && pageBehaviors[page] != .dropped
+        return stopped ? .dropped : pageBehaviors[page]
     }
 
     func stop() {
@@ -289,7 +289,15 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, status: 404)
             return
         }
-        guard passesGate(request.path) else { return }
+        switch gate(request.path) {
+        case .dropped?:
+            return
+        case .missing?:
+            respond(fd, status: 404)
+            return
+        case .held?, nil:
+            break
+        }
         switch request.path {
         case "/~/scry/docket/charges.json":
             respond(fd, body: chargesJSON)
@@ -304,6 +312,8 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, body: stacksJSON)
         case "/apps/talk", "/apps/talk/":
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.talkPage)
+        case "/apps/slow", "/apps/slow/":
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.slowPage)
         case "/apps/seer", "/apps/seer/":
             respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Fake Seer web</h1></body></html>")
         case "/apps/cover", "/apps/cover/":
@@ -502,6 +512,14 @@ final class FakeSeerShip: @unchecked Sendable {
             + "<style>body{margin:0;padding:16px;font:17px -apple-system}a{font-size:22px}</style></head>"
             + "<body><h1>\(title)</h1><p>Calm seas.</p>\(content)</body></html>"
     }
+
+    private static func simplePage(_ body: String) -> String {
+        "<!doctype html><html><head><meta name=viewport content='width=device-width, initial-scale=1'>"
+            + "<style>body{margin:0;padding:16px;font:20px -apple-system}button,a{font:22px -apple-system}button{padding:12px 24px}</style></head>"
+            + "<body>\(body)</body></html>"
+    }
+
+    static let slowPage = simplePage("<h1>Fake Slow</h1><button onclick=\"this.textContent='Pressed'\">Press</button><img src='/apps/slow/tide.png' width=1 height=1 alt=''>")
 
     static let charges = #"{"initial":{"seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}}}}"#
 

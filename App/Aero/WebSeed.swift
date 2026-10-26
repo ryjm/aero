@@ -41,21 +41,32 @@ struct ShipWebView: View {
     let seed: WebSeed
     let chrome: AppChrome?
     @State private var page: ShipPage
+    private let veil: WebOpeningVeil?
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(seed: WebSeed, chrome: AppChrome? = nil) {
+    init(seed: WebSeed, chrome: AppChrome? = nil, charge: Charge? = nil, ship: URL? = nil) {
         self.seed = seed
         self.chrome = chrome
-        _page = State(initialValue: ShipPage(home: seed.url))
+        let opening = TaskLook.selected.opening
+        var veil: WebOpeningVeil?
+        if opening != .none, let charge, let ship { veil = WebOpeningVeil(opening: opening, charge: charge, ship: ship) }
+        self.veil = veil
+        _page = State(initialValue: ShipPage(home: seed.url, veil: veil?.fill))
     }
 
     var body: some View {
+        let load = page.load
+        let veiled = load.opening && veil != nil
+        let failure = load.failure
         GeometryReader { proxy in
             let safe = proxy.safeAreaInsets
             ShipPageRepresentable(
                 seed: seed,
                 page: page,
                 chrome: chrome,
+                covered: veiled || failure != nil,
+                failed: failure != nil,
                 insets: WebViewportInsets(
                     top: safe.top,
                     leading: safe.leading,
@@ -67,13 +78,21 @@ struct ShipWebView: View {
             .ignoresSafeArea()
         }
         .overlay {
-            if case let .failed(failure) = page.load.phase {
-                WebFailureView(failure: failure, retry: page.retry)
+            ZStack {
+                if veiled, let veil {
+                    veil.transition(.opacity)
+                }
+                if let failure {
+                    WebFailureView(failure: failure, retry: page.retry)
+                        .transition(.opacity)
+                }
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: veiled)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: failure)
         }
         .overlay(alignment: .top) {
-            if case let .loading(value) = page.load.phase {
-                WebProgressBar(value: value)
+            if case let .loading(value) = load.phase {
+                WebProgressLine(progress: value)
             }
         }
         .ignoresSafeArea(.keyboard)
@@ -81,16 +100,43 @@ struct ShipWebView: View {
     }
 }
 
-private struct WebProgressBar: View {
-    let value: Double
+private struct WebOpeningVeil: View {
+    let opening: WebOpening
+    let charge: Charge
+    let ship: URL
+
+    var fill: Color {
+        guard opening == .flood, let docket = DocketColor(charge.color) else { return .shore }
+        return Color(red: docket.red, green: docket.green, blue: docket.blue)
+    }
+
+    var body: some View {
+        DocketTile(charge: charge, ship: ship, size: 72)
+            .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+            .padding(.bottom, 64)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(fill.ignoresSafeArea())
+            .allowsHitTesting(false)
+            .accessibilityElement()
+            .accessibilityLabel("Opening \(charge.title)")
+            .accessibilityIdentifier("web-opening")
+    }
+}
+
+private struct WebProgressLine: View {
+    let progress: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ProgressView(value: max(value, 0.08))
-            .progressViewStyle(.linear)
-            .tint(.tide)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: value)
+        Rectangle()
+            .fill(Color.tide)
+            .frame(height: 2)
+            .scaleEffect(x: max(0.06, progress), y: 1, anchor: .leading)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: progress)
+            .allowsHitTesting(false)
+            .accessibilityElement()
             .accessibilityLabel("Loading page")
+            .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
             .accessibilityIdentifier("web-progress")
     }
 }
@@ -100,33 +146,44 @@ private struct WebFailureView: View {
     let retry: () -> Void
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Label(failure.title, systemImage: "exclamationmark.triangle")
-                    .font(.system(.title3, design: .serif))
-                    .accessibilityAddTraits(.isHeader)
-                Text(failure.detail)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button(action: retry) {
-                    Text("Retry")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(Color.shore)
-                        .padding(.horizontal, 28)
-                        .frame(minHeight: 44)
-                        .background(Color.tide, in: Capsule())
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(spacing: 12) {
+                    Image(systemName: failure.symbol)
+                        .font(.system(.largeTitle))
+                        .foregroundStyle(Color.tide)
+                        .padding(.bottom, 4)
+                        .accessibilityHidden(true)
+                    Text(failure.title)
+                        .font(.system(.title2, design: .serif))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(failure.detail)
+                        .font(.body)
+                        .foregroundStyle(Color.primary.opacity(0.72))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(action: retry) {
+                        TideCapsule(title: "Retry")
+                    }
+                    .buttonStyle(TactilePress())
+                    .frame(maxWidth: 240)
+                    .padding(.top, 12)
+                    .accessibilityIdentifier("web-retry")
                 }
-                .buttonStyle(TactilePress())
-                .padding(.top, 8)
-                .accessibilityIdentifier("web-retry")
+                .padding(.horizontal, 32)
+                .padding(.vertical, 24)
+                .frame(maxWidth: 440)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(24)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .scrollBounceBehavior(.basedOnSize)
         .foregroundStyle(.primary)
-        .background(Color(.systemBackground).ignoresSafeArea())
+        .background(Color.shore.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("web-failure")
+        .sensoryFeedback(.error, trigger: failure)
         .onAppear {
             AccessibilityNotification.Announcement("\(failure.title). \(failure.detail)").post()
         }
@@ -135,9 +192,11 @@ private struct WebFailureView: View {
 
 @Observable
 @MainActor
-final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
+final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    nonisolated static let readiness = "aeroReady"
     private(set) var load = WebLoad()
     @ObservationIgnored private let home: URL
+    @ObservationIgnored private let veil: Color?
     @ObservationIgnored private weak var view: WKWebView?
     @ObservationIgnored private weak var chrome: AppChrome?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
@@ -146,8 +205,9 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     @ObservationIgnored private var followNext = false
     @ObservationIgnored private var failedFollowing = false
 
-    init(home: URL) {
+    init(home: URL, veil: Color? = nil) {
         self.home = home
+        self.veil = veil
     }
 
     func attach(_ view: WKWebView, chrome: AppChrome?) {
@@ -202,8 +262,10 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     private func paint() {
         guard let view, let chrome, chrome.web === self else { return }
-        if case .failed = load.phase {
-            chrome.pageBackground = Color(.systemBackground)
+        if load.failure != nil {
+            chrome.pageBackground = .shore
+        } else if load.opening, let veil {
+            chrome.pageBackground = veil
         } else {
             chrome.pageBackground = Color(uiColor: view.underPageBackgroundColor)
         }
@@ -305,6 +367,16 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         decisionHandler(.allow)
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        load.commit(url: webView.url)
+        paint()
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        load.ready()
+        paint()
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         load.finish(url: webView.url)
         settle(webView)
@@ -332,11 +404,20 @@ private struct ShipPageRepresentable: UIViewRepresentable {
     let seed: WebSeed
     let page: ShipPage
     let chrome: AppChrome?
+    let covered: Bool
+    let failed: Bool
     let insets: WebViewportInsets
 
     func makeUIView(context: Context) -> ShipPageView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = seed.store
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: "webkit.messageHandlers.\(ShipPage.readiness).postMessage(0)",
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true,
+            in: .defaultClient
+        ))
+        configuration.userContentController.add(page, contentWorld: .defaultClient, name: ShipPage.readiness)
         let view = ShipPageView(frame: .zero, configuration: configuration)
         view.accessibilityIdentifier = "ship-web"
         view.chromeInsets = insets.edgeInsets
@@ -346,6 +427,8 @@ private struct ShipPageRepresentable: UIViewRepresentable {
 
     func updateUIView(_ view: ShipPageView, context: Context) {
         view.chromeInsets = insets.edgeInsets
+        view.isUserInteractionEnabled = !covered
+        view.scrollView.isHidden = failed
     }
 }
 
