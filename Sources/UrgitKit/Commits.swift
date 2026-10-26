@@ -94,10 +94,16 @@ public struct CommitCursor: Hashable, Sendable {
 }
 
 public struct CommitPage: Hashable, Sendable {
+    public enum Next: Hashable, Sendable {
+        case cursor(CommitCursor)
+        case end
+        case capped
+    }
+
     public let commits: [CommitSummary]
     public let offset: Int
     public let total: HistoryCount
-    public let next: CommitCursor?
+    public let next: Next
 }
 
 public struct CommitDetail: Hashable, Sendable {
@@ -229,8 +235,14 @@ extension CommitPage {
         guard nextOffset == offset + commits.count else {
             throw nextOffsetCursor.error("nextOffset must equal offset plus the number of commits")
         }
-        let reachable = hasMore && nextOffset <= Routes.offsetLimit
-        let next = reachable ? CommitCursor(repository: repository, revision: revision, offset: nextOffset) : nil
+        let next: Next
+        if !hasMore {
+            next = .end
+        } else if nextOffset <= Routes.offsetLimit {
+            next = .cursor(CommitCursor(repository: repository, revision: revision, offset: nextOffset))
+        } else {
+            next = .capped
+        }
         return CommitPage(commits: commits, offset: offset, total: total, next: next)
     }
 }
