@@ -185,7 +185,7 @@ private struct ForgeRepoCard: View {
                         Text(Age.describe(when, from: now))
                             .font(.footnote)
                             .monospacedDigit()
-                            .foregroundStyle(Color.primary.opacity(0.72))
+                            .foregroundStyle(.primary)
                     }
                 }
                 .padding(.top, 4)
