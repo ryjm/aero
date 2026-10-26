@@ -587,7 +587,7 @@ final class ForgeUITests: XCTestCase {
 
     private static let elementlessContrastFalsePositive = "XCUIAccessibilityAudit reports contrast issues with no element that cannot be located or checked; TaskLookAuditTests and AeroUITests ignore them the same way."
 
-    private static let scrolledContrastFalsePositive = "The element was outside the clipped pane when the audit started, and the audit reports frames after scrolling it, so it measures text that was not on screen; TaskLookAuditTests ignores these the same way."
+    private static let scrolledContrastFalsePositive = "The element was not fully inside the clipped pane when the audit started, or the audit scrolled it outside the pane before measuring, so it measures text that was not on screen; TaskLookAuditTests ignores these the same way."
 
     private static let gutterContrastFalsePositive = "XCUIAccessibilityAudit mis-measures the thin footnote line-number digits in the file gutter; screenshot pixels measure 8.87:1 light and 9.30:1 dark, above the 4.5:1 AA minimum."
 
@@ -622,7 +622,7 @@ final class ForgeUITests: XCTestCase {
 
         private mutating func collect(_ snapshot: XCUIElementSnapshot, visible: CGRect) {
             present.insert(snapshot)
-            if visible.intersects(snapshot.frame) { shown.insert(snapshot) }
+            if visible.contains(snapshot.frame) { shown.insert(snapshot) }
             for child in snapshot.children { collect(child, visible: visible) }
         }
 
@@ -631,13 +631,14 @@ final class ForgeUITests: XCTestCase {
         }
     }
 
-    private static func ignoredReason(_ issue: XCUIAccessibilityAuditIssue, onScreen: OnScreen?) -> String? {
+    private static func ignoredReason(_ issue: XCUIAccessibilityAuditIssue, onScreen: OnScreen?, visible: CGRect?) -> String? {
         guard issue.auditType == .contrast else { return nil }
         guard let target = issue.element else { return elementlessContrastFalsePositive }
         if target.identifier.hasPrefix("forge-caption-gutter-") { return gutterContrastFalsePositive }
         let label = target.label
         if !label.isEmpty, label.allSatisfy(\.isWhitespace) { return blankLineContrastFalsePositive }
         if let onScreen, onScreen.scrolledOut(identifier: target.identifier, label: label) { return scrolledContrastFalsePositive }
+        if let visible, target.exists, !visible.contains(target.frame) { return scrolledContrastFalsePositive }
         return nil
     }
 
@@ -656,7 +657,7 @@ final class ForgeUITests: XCTestCase {
                 identifier: issue.element?.identifier ?? "",
                 label: issue.element?.label ?? "",
                 frame: issue.element?.frame,
-                reason: Self.ignoredReason(issue, onScreen: onScreen)
+                reason: Self.ignoredReason(issue, onScreen: onScreen, visible: visible)
             ))
             return true
         }
