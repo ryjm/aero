@@ -163,12 +163,12 @@ private struct ForgeRepoCard: View {
             if !card.description.isEmpty {
                 Text(card.description)
                     .font(.subheadline)
-                    .foregroundStyle(Color.primary.opacity(0.72))
+                    .foregroundStyle(Color.primary.opacity(0.8))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Text(card.facts(ship: ship))
                 .font(.footnote)
-                .foregroundStyle(Color.primary.opacity(0.72))
+                .foregroundStyle(Color.primary.opacity(0.8))
                 .fixedSize(horizontal: false, vertical: true)
             if let subject = card.lastSubject {
                 let large = typeSize.isAccessibilitySize
@@ -184,8 +184,11 @@ private struct ForgeRepoCard: View {
                     if let when = card.lastWhen {
                         Text(Age.describe(when, from: now))
                             .font(.footnote)
+                            .fontWeight(.medium)
                             .monospacedDigit()
-                            .foregroundStyle(Color.primary.opacity(0.72))
+                            .fixedSize()
+                            .foregroundStyle(Color.primary.opacity(0.8))
+                            .accessibilityIdentifier("forge-caption-age-card-\(card.name.value)")
                     }
                 }
                 .padding(.top, 4)
@@ -233,7 +236,7 @@ struct ForgeProblemView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text(problem.message)
                 .font(.subheadline)
-                .foregroundStyle(Color.primary.opacity(0.72))
+                .foregroundStyle(Color.primary.opacity(0.8))
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
                 Button { retrying = true } label: {

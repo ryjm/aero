@@ -41,7 +41,7 @@ struct ForgeRepoView: View {
             if !repo.repository.description.isEmpty {
                 Text(repo.repository.description)
                     .font(.subheadline)
-                    .foregroundStyle(Color.primary.opacity(0.72))
+                    .foregroundStyle(Color.primary.opacity(0.8))
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
@@ -51,7 +51,7 @@ struct ForgeRepoView: View {
             if !directory.isEmpty {
                 Text(directory.joined(separator: " / "))
                     .font(.footnote.monospaced())
-                    .foregroundStyle(Color.primary.opacity(0.72))
+                    .foregroundStyle(Color.primary.opacity(0.8))
                     .lineLimit(2)
                     .truncationMode(.head)
                     .accessibilityLabel("Folder \(directory.joined(separator: ", "))")
@@ -84,7 +84,7 @@ struct ForgeRepoView: View {
                 let selected = tab == repo.tab
                 Text(tab.title)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(selected ? Color.shore : Color.primary.opacity(0.72))
+                    .foregroundStyle(selected ? Color.shore : Color.primary.opacity(0.8))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
                     .frame(minHeight: 44)
@@ -117,11 +117,11 @@ struct ForgeRepoView: View {
                 if nodes.isEmpty {
                     Text("No files on \(revisionName)")
                         .font(.subheadline)
-                        .foregroundStyle(Color.primary.opacity(0.72))
+                        .foregroundStyle(Color.primary.opacity(0.8))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(20)
                 } else {
-                    LazyVStack(spacing: 0) {
+                    VStack(spacing: 0) {
                         ForEach(nodes, id: \.rowKey) { node in
                             row(node)
                         }
@@ -174,7 +174,11 @@ struct ForgeRepoView: View {
                 rowLabel(node, isDirectory: isDirectory, age: age)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel([node.name, node.lastCommit?.subject, age].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityLabel(
+                ["\(isDirectory ? "Folder" : "File") \(node.name)", node.lastCommit?.subject, age]
+                    .compactMap { $0 }
+                    .joined(separator: ", ")
+            )
             .accessibilityHint(isDirectory ? "Opens the folder" : "Opens the file")
             .accessibilityIdentifier("forge-node-\(path)")
             ForgeRule().padding(.leading, 20)
@@ -185,7 +189,7 @@ struct ForgeRepoView: View {
         let large = typeSize.isAccessibilitySize
         return HStack(alignment: .top, spacing: 12) {
             Image(systemName: isDirectory ? "folder.fill" : "doc.text")
-                .foregroundStyle(isDirectory ? Color.tide : Color.primary.opacity(0.72))
+                .foregroundStyle(isDirectory ? Color.tide : Color.primary.opacity(0.8))
                 .frame(width: iconWidth)
                 .padding(.top, 2)
                 .accessibilityHidden(true)
@@ -195,24 +199,26 @@ struct ForgeRepoView: View {
                         .font(.body.monospaced())
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("forge-name-node-\(node.name)")
                     Spacer(minLength: 0)
-                    if let age {
-                        Text(age)
-                            .font(.footnote)
-                            .monospacedDigit()
-                            .foregroundStyle(Color.primary.opacity(0.72))
+                    if let age, !large {
+                        ageCaption(age, node: node)
                     }
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Color.primary.opacity(0.4))
                         .accessibilityHidden(true)
                 }
+                if let age, large {
+                    ageCaption(age, node: node)
+                }
                 if let subject = node.lastCommit?.subject {
                     Text(subject)
                         .font(.footnote)
-                        .foregroundStyle(Color.primary.opacity(0.72))
-                        .lineLimit(large ? nil : 1)
+                        .foregroundStyle(Color.primary.opacity(0.8))
+                        .lineLimit(large ? nil : 2)
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("forge-caption-subject-node-\(node.name)")
                 }
             }
         }
@@ -220,6 +226,16 @@ struct ForgeRepoView: View {
         .padding(.vertical, 10)
         .frame(minHeight: 44)
         .contentShape(Rectangle())
+    }
+
+    private func ageCaption(_ age: String, node: FileTree.Node) -> some View {
+        Text(age)
+            .font(.footnote)
+            .fontWeight(.medium)
+            .monospacedDigit()
+            .fixedSize()
+            .foregroundStyle(Color.primary.opacity(0.8))
+            .accessibilityIdentifier("forge-caption-age-node-\(node.name)")
     }
 }
 
