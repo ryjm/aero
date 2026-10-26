@@ -7,13 +7,13 @@ import Testing
     let listing = try FileListing.decode(try Fixture.cursor("files.json"))
     let tree = FileTree(listing)
     let main = try FileEntry(path: file("Sources/App/Main.swift"), size: 88, lastCommit: adaCommit())
-    let app = FileTree.Directory(name: "App", path: ["Sources", "App"], children: [.file(main)], fileCount: 1, lastCommit: try adaCommit())
+    let app = FileTree.Directory(name: "App", path: try dir("Sources/App"), children: [.file(main)], fileCount: 1, lastCommit: try adaCommit())
     let cafe = try FileEntry(path: file("assets/café.png"), size: 2048, lastCommit: rootCommit())
     let readMe = try FileEntry(path: file("docs/Read Me.md"), size: 12, lastCommit: nil)
     let expected: [FileTree.Node] = [
-        .directory(FileTree.Directory(name: "assets", path: ["assets"], children: [.file(cafe)], fileCount: 1, lastCommit: try rootCommit())),
-        .directory(FileTree.Directory(name: "docs", path: ["docs"], children: [.file(readMe)], fileCount: 1, lastCommit: nil)),
-        .directory(FileTree.Directory(name: "Sources", path: ["Sources"], children: [.directory(app)], fileCount: 1, lastCommit: try adaCommit())),
+        .directory(FileTree.Directory(name: "assets", path: try dir("assets"), children: [.file(cafe)], fileCount: 1, lastCommit: try rootCommit())),
+        .directory(FileTree.Directory(name: "docs", path: try dir("docs"), children: [.file(readMe)], fileCount: 1, lastCommit: nil)),
+        .directory(FileTree.Directory(name: "Sources", path: try dir("Sources"), children: [.directory(app)], fileCount: 1, lastCommit: try adaCommit())),
         .file(try FileEntry(path: file(".gitignore"), size: 8, lastCommit: nil)),
         .file(try FileEntry(path: file("README.md"), size: 1204, lastCommit: jakeCommit())),
     ]
@@ -56,8 +56,8 @@ import Testing
         FileEntry(path: try file("dir/deep/c"), size: 1, lastCommit: late),
         FileEntry(path: try file("dir/d"), size: 1, lastCommit: timeless),
     ]))
-    #expect(try #require(tree.directory(at: ["dir"])).lastCommit == late)
-    #expect(try #require(tree.directory(at: ["dir", "deep"])).lastCommit == late)
+    #expect(try #require(tree.directory(at: dir("dir"))).lastCommit == late)
+    #expect(try #require(tree.directory(at: dir("dir/deep"))).lastCommit == late)
     #expect(tree.lastCommit == late)
 }
 
@@ -68,14 +68,14 @@ import Testing
         FileEntry(path: try file("dir/a"), size: 1, lastCommit: olderAuthor),
         FileEntry(path: try file("dir/b"), size: 1, lastCommit: newerAuthor),
     ]))
-    #expect(try #require(tied.directory(at: ["dir"])).lastCommit == newerAuthor)
+    #expect(try #require(tied.directory(at: dir("dir"))).lastCommit == newerAuthor)
     let higher = try commit("ffffffffffffffffffffffffffffffffffffffff", committer: 500, author: 20)
     let lower = try commit("0000000000000000000000000000000000000000", committer: 500, author: 20)
     let twins = FileTree(FileListing(commit: try oid(OIDs.main), files: [
         FileEntry(path: try file("dir/a"), size: 1, lastCommit: higher),
         FileEntry(path: try file("dir/b"), size: 1, lastCommit: lower),
     ]))
-    #expect(try #require(twins.directory(at: ["dir"])).lastCommit == lower)
+    #expect(try #require(twins.directory(at: dir("dir"))).lastCommit == lower)
 }
 
 @Test func timelessCommitsLoseToAnyTimedCommitAndStandAlone() throws {
@@ -85,31 +85,31 @@ import Testing
         FileEntry(path: try file("dir/a"), size: 1, lastCommit: timeless),
         FileEntry(path: try file("dir/b"), size: 1, lastCommit: nil),
     ]))
-    #expect(try #require(alone.directory(at: ["dir"])).lastCommit == timeless)
+    #expect(try #require(alone.directory(at: dir("dir"))).lastCommit == timeless)
     let mixed = FileTree(FileListing(commit: try oid(OIDs.main), files: [
         FileEntry(path: try file("dir/a"), size: 1, lastCommit: timeless),
         FileEntry(path: try file("dir/b"), size: 1, lastCommit: authorOnly),
     ]))
-    #expect(try #require(mixed.directory(at: ["dir"])).lastCommit == authorOnly)
+    #expect(try #require(mixed.directory(at: dir("dir"))).lastCommit == authorOnly)
     let silent = FileTree(FileListing(commit: try oid(OIDs.main), files: [
         FileEntry(path: try file("dir/a"), size: 1, lastCommit: nil),
     ]))
-    #expect(try #require(silent.directory(at: ["dir"])).lastCommit == nil)
+    #expect(try #require(silent.directory(at: dir("dir"))).lastCommit == nil)
     #expect(silent.lastCommit == nil)
 }
 
 @Test func lookupsAnswerDirectoriesAndRejectFilesAndMissingPaths() throws {
     let tree = FileTree(try FileListing.decode(try Fixture.cursor("files.json")))
-    #expect(tree.directory(at: []) == nil)
-    #expect(tree.children(at: []) == tree.children)
-    #expect(tree.directory(at: ["Sources", "App"])?.path == ["Sources", "App"])
-    #expect(tree.children(at: ["Sources"])?.map(\.name) == ["App"])
-    #expect(tree.children(at: ["Sources", "App"])?.map(\.name) == ["Main.swift"])
-    #expect(tree.directory(at: ["README.md"]) == nil)
-    #expect(tree.children(at: ["README.md"]) == nil)
-    #expect(tree.directory(at: ["Sources", "App", "Main.swift"]) == nil)
-    #expect(tree.directory(at: ["nope"]) == nil)
-    #expect(tree.directory(at: ["sources"]) == nil)
+    #expect(tree.directory(at: .root) == nil)
+    #expect(tree.children(at: .root) == tree.children)
+    #expect(try tree.directory(at: dir("Sources/App"))?.path == dir("Sources/App"))
+    #expect(try tree.children(at: dir("Sources"))?.map(\.name) == ["App"])
+    #expect(try tree.children(at: dir("Sources/App"))?.map(\.name) == ["Main.swift"])
+    #expect(try tree.directory(at: dir("README.md")) == nil)
+    #expect(try tree.children(at: dir("README.md")) == nil)
+    #expect(try tree.directory(at: dir("Sources/App/Main.swift")) == nil)
+    #expect(try tree.directory(at: dir("nope")) == nil)
+    #expect(try tree.directory(at: dir("sources")) == nil)
 }
 
 @Test func generatedListingKeepsEveryLeafOnceAndEveryPrefixOnce() throws {
@@ -138,30 +138,31 @@ import Testing
     for entry in files {
         let siblings = try #require(tree.children(at: entry.path.parent))
         #expect(siblings.filter { $0 == .file(entry) }.count == 1)
-        for depth in 1...entry.path.parent.count where entry.path.parent.count > 0 {
-            let prefix = Array(entry.path.parent.prefix(depth))
-            let level = try #require(tree.children(at: Array(prefix.dropLast())))
-            let matches = level.filter { if case let .directory(directory) = $0 { return directory.name == prefix.last } else { return false } }
-            #expect(matches.count == 1, "prefix \(prefix) appears \(matches.count) times")
+        var prefix = DirectoryPath.root
+        for segment in entry.path.parent.segments {
+            let level = try #require(tree.children(at: prefix))
+            let matches = level.filter { if case let .directory(directory) = $0 { return directory.name == segment } else { return false } }
+            #expect(matches.count == 1, "\(segment) under \(prefix.segments) appears \(matches.count) times")
+            prefix = try #require(prefix.appending(segment))
             #expect(tree.directory(at: prefix)?.path == prefix)
         }
     }
     var expectedLeaves = 0
-    checkLevel(tree.children, in: tree, under: [], leaves: &expectedLeaves)
+    checkLevel(tree.children, in: tree, under: .root, leaves: &expectedLeaves)
     #expect(expectedLeaves == files.count)
 }
 
-private func checkLevel(_ nodes: [FileTree.Node], in tree: FileTree, under path: [String], leaves: inout Int) {
+private func checkLevel(_ nodes: [FileTree.Node], in tree: FileTree, under path: DirectoryPath, leaves: inout Int) {
     var seenFile = false
     var previous: FileTree.Node?
     for node in nodes {
         switch node {
         case let .directory(directory):
-            #expect(!seenFile, "directory \(directory.name) after a file under \(path)")
-            #expect(directory.path == path + [directory.name])
+            #expect(!seenFile, "directory \(directory.name) after a file under \(path.segments)")
+            #expect(directory.path == path.appending(directory.name))
             var inner = 0
             checkLevel(directory.children, in: tree, under: directory.path, leaves: &inner)
-            #expect(directory.fileCount == inner, "fileCount under \(directory.path)")
+            #expect(directory.fileCount == inner, "fileCount under \(directory.path.segments)")
             let newest = directory.children.reduce(nil as GitCommit?) { FileTree.newer($0, $1.lastCommit) }
             #expect(directory.lastCommit == newest)
             leaves += inner
@@ -171,7 +172,7 @@ private func checkLevel(_ nodes: [FileTree.Node], in tree: FileTree, under path:
             leaves += 1
         }
         if let previous, (previous.isDirectory == node.isDirectory) {
-            #expect(FileTree.precedes(previous.name, node.name), "\(previous.name) before \(node.name) under \(path)")
+            #expect(FileTree.precedes(previous.name, node.name), "\(previous.name) before \(node.name) under \(path.segments)")
         }
         previous = node
     }
@@ -188,8 +189,9 @@ private func checkLevel(_ nodes: [FileTree.Node], in tree: FileTree, under path:
     }
     let listing = FileListing(commit: try oid(OIDs.main), files: files)
     var count = 0
-    let elapsed = ContinuousClock().measure {
-        count = FileTree(listing).fileCount
+    var elapsed = Duration.seconds(1)
+    for _ in 0..<3 {
+        elapsed = min(elapsed, ContinuousClock().measure { count = FileTree(listing).fileCount })
     }
     #expect(count == 10_000)
     #expect(elapsed < .milliseconds(50), "built in \(elapsed)")

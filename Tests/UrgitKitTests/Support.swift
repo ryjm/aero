@@ -240,6 +240,10 @@ func file(_ slashed: String) throws -> FilePath {
     try #require(FilePath(slashed))
 }
 
+func dir(_ slashed: String) throws -> DirectoryPath {
+    try #require(DirectoryPath(slashed))
+}
+
 func ship(_ name: String) throws -> Ship {
     try #require(Ship(name))
 }
