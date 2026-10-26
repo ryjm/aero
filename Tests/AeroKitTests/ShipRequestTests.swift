@@ -72,7 +72,21 @@ func requestReturnsApplicationErrors(_ status: Int) async throws {
     try await session.close()
 }
 
-private let replayRequests: [ShipRequest] = [.get, .postJSON(.object(["op": .string("files")])), .post(Data([0, 255, 128]), contentType: "application/octet-stream")]
+private let replayRequests: [ShipRequest] = [
+    .get,
+    .postJSON(.object(["op": .string("files")])),
+    .post(Data([0, 255, 128]), contentType: "application/octet-stream"),
+    .delete,
+    .deleteJSON(.object(["force": .bool(true)])),
+]
+
+private func wireMethod(_ request: ShipRequest) -> String {
+    switch request {
+    case .get: "GET"
+    case .postJSON, .post: "POST"
+    case .delete, .deleteJSON: "DELETE"
+    }
+}
 
 @Test(arguments: [401, 403], replayRequests)
 func requestRefreshesAuthenticationOnce(_ status: Int, _ request: ShipRequest) async throws {
@@ -80,7 +94,7 @@ func requestRefreshesAuthenticationOnce(_ status: Int, _ request: ShipRequest) a
     defer { fake.stop() }
     let session = AeroSession(shipURL: fake.url)
     try await fake.login(session)
-    let method = request == .get ? "GET" : "POST"
+    let method = wireMethod(request)
     let response = ShipResponse(status: 200, contentType: "text/plain", body: Data("done".utf8))
     fake.scriptRoute("/render", method: method, responses: [ShipResponse(status: status, contentType: nil, body: Data()), response])
     #expect(try await session.request(request, path: try ShipPath("/render")) == response)
@@ -200,7 +214,7 @@ func shipAccessDispatchesRequestThroughScope(_ request: ShipRequest) async throw
     let path = try ShipPath("/render")
     #expect(try await access.request(request, path: path) == response)
     #expect(await underlying.requests == [request])
-    #expect(await underlying.requestPaths == [path])
+    #expect(await underlying.requestRoutes == [ShipRoute(path)])
     await scope.end()
     let failing = CountingShipAccess(requestError: .unauthorized)
     let failingScope = ModuleScope(failing)
@@ -208,6 +222,109 @@ func shipAccessDispatchesRequestThroughScope(_ request: ShipRequest) async throw
         try await failingScope.request(request, path: path)
     }
     await failingScope.end()
+}
+
+@Test func scopeForwardsRouteWithQuery() async throws {
+    let response = ShipResponse(status: 200, contentType: nil, body: Data())
+    let underlying = CountingShipAccess(requestResponse: response)
+    let scope = ModuleScope(underlying)
+    let route = try ShipRoute(try ShipPath("/apps/urgit/api")).appending("My Repo").adding(query: "ref", "main")
+    #expect(try await scope.request(.delete, route: route) == response)
+    #expect(await underlying.requests == [.delete])
+    #expect(await underlying.requestRoutes == [route])
+    await scope.end()
+}
+
+@Test func requestSendsTheEncodedRouteTarget() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(shipURL: fake.url)
+    try await fake.login(session)
+    let route = try ShipRoute(try ShipPath("/apps/urgit/api"))
+        .appending(contentsOf: ["repository", "My Repo", "file", "docs", "Read Me.md"])
+        .adding(query: "ref", "refs/heads/feat/x")
+        .adding(query: "raw", "")
+    let target = "/apps/urgit/api/repository/My%20Repo/file/docs/Read%20Me.md?ref=refs%2Fheads%2Ffeat%2Fx&raw="
+    let response = ShipResponse(status: 200, contentType: "application/json", body: Data(#"{"ok":true}"#.utf8))
+    fake.scriptRoute(target, method: "GET", responses: [response])
+    #expect(try await session.request(.get, route: route) == response)
+    let sent = try #require(fake.requests().last)
+    #expect(sent.path == target)
+    #expect(sent.method == "GET")
+    #expect(sent.headers["cookie"] == "urbauth-~sampel-palnet=0vsession.1")
+    #expect(sent.bodyData.isEmpty)
+    try await session.close()
+}
+
+@Test func requestDeleteWithoutBodySendsNoContentType() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(shipURL: fake.url)
+    try await fake.login(session)
+    let response = ShipResponse(status: 204, contentType: nil, body: Data())
+    fake.scriptRoute("/apps/urgit/api/repository/demo", method: "DELETE", responses: [response])
+    #expect(try await session.request(.delete, path: try ShipPath("/apps/urgit/api/repository/demo")) == response)
+    let sent = try #require(fake.requests().last)
+    #expect(sent.path == "/apps/urgit/api/repository/demo")
+    #expect(sent.method == "DELETE")
+    #expect(sent.headers["cookie"] == "urbauth-~sampel-palnet=0vsession.1")
+    #expect(sent.headers["content-type"] == nil)
+    #expect(sent.bodyData.isEmpty)
+    try await session.close()
+}
+
+@Test func requestDeleteJSONSendsMethodBodyAndContentType() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(shipURL: fake.url)
+    try await fake.login(session)
+    let json: JSONValue = .object(["force": .bool(true), "reason": .string("stale")])
+    let response = ShipResponse(status: 200, contentType: "application/json", body: Data("{}".utf8))
+    let route = try ShipRoute(try ShipPath("/apps/urgit/api/repository")).appending("demo").adding(query: "ref", "refs/heads/x")
+    fake.scriptRoute("/apps/urgit/api/repository/demo?ref=refs%2Fheads%2Fx", method: "DELETE", responses: [response])
+    #expect(try await session.request(.deleteJSON(json), route: route) == response)
+    let sent = try #require(fake.requests().last)
+    #expect(sent.path == "/apps/urgit/api/repository/demo?ref=refs%2Fheads%2Fx")
+    #expect(sent.method == "DELETE")
+    #expect(sent.headers["content-type"] == "application/json")
+    #expect(sent.bodyData == json.utf8())
+    try await session.close()
+}
+
+@Test(arguments: [false, true])
+func requestLoginRedirectWithQueryIsUnauthorized(_ absolute: Bool) async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(shipURL: fake.url)
+    try await fake.login(session)
+    let route = try ShipRoute(try ShipPath("/apps/urgit/api/repository")).appending("My Repo").adding(query: "ref", "feat/x")
+    let target = "/apps/urgit/api/repository/My%20Repo?ref=feat%2Fx"
+    let redirect = ShipResponse(status: 307, contentType: nil, body: Data("login".utf8))
+    let location = (absolute ? fake.url.absoluteString : "") + "/~/login?redirect=" + target
+    fake.scriptRoute(target, method: "GET", responses: [redirect, redirect], location: location)
+    await #expect(throws: AeroError.unauthorized) {
+        try await session.request(.get, route: route)
+    }
+    #expect(fake.requests().map(\.path) == ["/~/login", target, "/~/login", target])
+    try await session.close()
+}
+
+@Test(arguments: [ShipRequest.get, .delete, .deleteJSON(.null)])
+func requestUnauthorizedStatusOnRouteIsUnauthorized(_ request: ShipRequest) async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(shipURL: fake.url)
+    try await fake.login(session)
+    let route = try ShipRoute(try ShipPath("/apps/urgit/api")).appending("Caps").adding(query: "q", "a b")
+    let target = "/apps/urgit/api/Caps?q=a%20b"
+    let denied = ShipResponse(status: 401, contentType: nil, body: Data())
+    fake.scriptRoute(target, method: wireMethod(request), responses: [denied, denied])
+    await #expect(throws: AeroError.unauthorized) {
+        try await session.request(request, route: route)
+    }
+    #expect(fake.requests().map(\.path) == ["/~/login", target, "/~/login", target])
+    #expect(fake.requests().map(\.method) == ["POST", wireMethod(request), "POST", wireMethod(request)])
+    try await session.close()
 }
 
 @Test func endedScopeRejectsRequests() async throws {
