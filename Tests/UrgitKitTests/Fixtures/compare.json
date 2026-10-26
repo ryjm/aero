@@ -1,0 +1,27 @@
+{
+  "repository": "aero",
+  "base": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "head": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+  "changedCount": 2,
+  "changesTruncated": false,
+  "changes": [
+    {
+      "path": "/README.md",
+      "status": "modified",
+      "oldSize": 6,
+      "newSize": 7,
+      "oldContent": "aGVsbG8K",
+      "newContent": "IyBBZXJvCg==",
+      "truncated": false
+    },
+    {
+      "path": "/.gitignore",
+      "status": "deleted",
+      "oldSize": 8,
+      "newSize": 0,
+      "oldContent": "LmJ1aWxkLwo=",
+      "newContent": "",
+      "truncated": false
+    }
+  ]
+}

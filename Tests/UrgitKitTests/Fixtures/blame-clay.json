@@ -1,0 +1,40 @@
+{
+  "repository": "aero",
+  "head": "r12",
+  "path": "/sur/git.hoon",
+  "historyKind": "clay",
+  "lineCount": 3,
+  "sourceCount": 1,
+  "truncated": true,
+  "sources": [
+    {
+      "kind": "clay",
+      "oid": "r12",
+      "parent": "r11",
+      "parents": ["r11"],
+      "subject": "Clay revision 12",
+      "author": {
+        "name": "~zod",
+        "email": "~zod@urbit",
+        "timestamp": "1793048585",
+        "timezone": "+0000"
+      },
+      "committer": {
+        "name": "~zod",
+        "email": "~zod@urbit",
+        "timestamp": "1793048585",
+        "timezone": "+0000"
+      },
+      "revision": 12,
+      "tako": "0v3.abcde.fghij",
+      "timestampCase": "~2026.10.26..21.3.5",
+      "gitCommit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "direction": "clay-to-git"
+    }
+  ],
+  "lines": [
+    { "line": 1, "source": 0 },
+    { "line": 2, "source": 0 },
+    { "line": 3, "source": 0 }
+  ]
+}

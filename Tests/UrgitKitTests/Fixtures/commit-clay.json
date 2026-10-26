@@ -1,0 +1,73 @@
+{
+  "repository": "aero",
+  "historyKind": "clay",
+  "commit": {
+    "kind": "clay",
+    "oid": "r12",
+    "parent": "r11",
+    "parents": ["r11"],
+    "subject": "Clay revision 12",
+    "author": {
+      "name": "~zod",
+      "email": "~zod@urbit",
+      "timestamp": "1793048585",
+      "timezone": "+0000"
+    },
+    "committer": {
+      "name": "~zod",
+      "email": "~zod@urbit",
+      "timestamp": "1793048585",
+      "timezone": "+0000"
+    },
+    "revision": 12,
+    "tako": "0v3.abcde.fghij",
+    "timestampCase": "~2026.10.26..21.3.5",
+    "gitCommit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "direction": "clay-to-git"
+  },
+  "tree": "0v3.abcde.fghij",
+  "message": "Clay revision 12",
+  "revision": 12,
+  "tako": "0v3.abcde.fghij",
+  "timestampCase": "~2026.10.26..21.3.5",
+  "changedCount": 4,
+  "changesTruncated": false,
+  "changes": [
+    {
+      "path": "/NOTES.md",
+      "status": "added",
+      "oldSize": 0,
+      "newSize": 6,
+      "oldContent": "",
+      "newContent": "bm90ZXMK",
+      "truncated": false
+    },
+    {
+      "path": "/README.md",
+      "status": "modified",
+      "oldSize": 6,
+      "newSize": 7,
+      "oldContent": "aGVsbG8K",
+      "newContent": "IyBBZXJvCg==",
+      "truncated": false
+    },
+    {
+      "path": "/sur/git.hoon",
+      "status": "modified",
+      "oldSize": 0,
+      "newSize": 0,
+      "oldContent": "",
+      "newContent": "",
+      "truncated": true
+    },
+    {
+      "path": "/old/thing.hoon",
+      "status": "deleted",
+      "oldSize": 0,
+      "newSize": 0,
+      "oldContent": "",
+      "newContent": "",
+      "truncated": true
+    }
+  ]
+}

@@ -1,0 +1,160 @@
+{
+  "repositories": [
+    {
+      "name": "aero",
+      "owner": "~zod",
+      "description": "Native Urbit client",
+      "publicRead": true,
+      "head": "refs/heads/main",
+      "refs": [
+        {
+          "name": "refs/tags/v1.0.0",
+          "oid": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+          "targetOid": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "clayRevision": 1234
+        },
+        {
+          "name": "refs/heads/main",
+          "oid": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "targetOid": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "clayRevision": 1234
+        },
+        {
+          "name": "refs/heads/feat/x",
+          "oid": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "targetOid": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "clayRevision": 0
+        }
+      ],
+      "protectedRefs": ["refs/heads/main"],
+      "objectCount": 57,
+      "fileCount": 14,
+      "commitCount": 10000,
+      "commitCountExact": false,
+      "branchCount": 2,
+      "tagCount": 1,
+      "lfsObjectCount": 0,
+      "lfsLockCount": 0,
+      "writeTokenSet": true,
+      "writers": ["~nec"],
+      "readers": ["~bud", "~wes"],
+      "groupPolicy": null,
+      "pullRequests": [
+        {
+          "number": 3,
+          "sourceShip": "~nec",
+          "sourceRepository": "aero-fork",
+          "sourceRef": "refs/heads/feat/x",
+          "targetRef": "refs/heads/main",
+          "title": "Add route",
+          "state": "open",
+          "head": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "base": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "commentCount": 2
+        },
+        {
+          "number": 2,
+          "sourceShip": "~zod",
+          "sourceRepository": "aero",
+          "sourceRef": "refs/heads/feat/x",
+          "targetRef": "refs/heads/main",
+          "title": "Old attempt",
+          "state": "merged",
+          "head": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+          "base": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+          "commentCount": 0
+        }
+      ],
+      "nativeIssues": [
+        {
+          "number": 1,
+          "author": "~bud",
+          "title": "Crash on launch",
+          "body": "",
+          "state": "closed",
+          "labels": ["bug"],
+          "assignees": ["~zod"],
+          "created": "~2026.10.20..9.5.0",
+          "updated": "~2026.10.21..18.30.12..8000",
+          "commentCount": 4,
+          "comments": []
+        }
+      ],
+      "releases": [
+        {
+          "tag": "v1.0.0",
+          "title": "First release",
+          "notes": "",
+          "author": "~zod",
+          "created": "~2026.10.1"
+        }
+      ],
+      "webhooks": [],
+      "incomingHookConfigured": false,
+      "webhookDeliveries": [],
+      "upstreamUpdates": [],
+      "notificationEvents": ["issue", "pull-request"],
+      "githubIssues": [],
+      "githubPulls": [],
+      "binding": {
+        "bound": true,
+        "desk": "aero",
+        "branch": "refs/heads/main",
+        "lastClay": "1.234",
+        "lastGit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "history": [
+          {
+            "clayRevision": 1234,
+            "commit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "direction": "clay-to-git",
+            "when": "~2026.10.25..12.0.0"
+          }
+        ]
+      },
+      "peerOrigin": {
+        "ship": "~sampel-palnet",
+        "repository": "aero"
+      },
+      "githubOrigin": null
+    },
+    {
+      "name": "scratch",
+      "owner": "~zod",
+      "description": "",
+      "publicRead": false,
+      "head": "refs/heads/main",
+      "refs": [],
+      "protectedRefs": [],
+      "objectCount": 0,
+      "fileCount": 0,
+      "commitCount": 0,
+      "commitCountExact": true,
+      "branchCount": 0,
+      "tagCount": 0,
+      "lfsObjectCount": 0,
+      "lfsLockCount": 0,
+      "writeTokenSet": false,
+      "writers": [],
+      "readers": [],
+      "groupPolicy": null,
+      "pullRequests": [],
+      "nativeIssues": [],
+      "releases": [],
+      "webhooks": [],
+      "incomingHookConfigured": false,
+      "webhookDeliveries": [],
+      "upstreamUpdates": [],
+      "notificationEvents": [],
+      "githubIssues": [],
+      "githubPulls": [],
+      "binding": {
+        "bound": false
+      },
+      "peerOrigin": null,
+      "githubOrigin": {
+        "owner": "urbit",
+        "repository": "scratch"
+      }
+    }
+  ]
+}
