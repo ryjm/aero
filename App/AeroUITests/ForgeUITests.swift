@@ -78,12 +78,64 @@ final class ForgeUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(age.frame.minY, nameText.frame.maxY - 1, "the age sits beside the name instead of below it: age \(age.frame), name \(nameText.frame)")
     }
 
+    func testHistoryPagesToTheEnd() {
+        let app = launch(scene: "history")
+        defer { app.terminate() }
+        XCTAssertTrue(element("forge-history", app).waitForExistence(timeout: 10))
+        let first = element("forge-commit-row-a1a1a1a", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertEqual(first.label, "Add ShipRoute, Jake, 3 h, a1a1a1a")
+        let merge = element("forge-commit-row-0020020", app)
+        XCTAssertTrue(merge.waitForExistence(timeout: 5))
+        XCTAssertTrue(merge.label.hasSuffix(", merge"), "the merge row reads \(merge.label), so VoiceOver never hears that it is a merge")
+        let end = reveal("forge-history-end", app)
+        XCTAssertEqual(end.label, "120 commits")
+        let last = element("forge-commit-row-e5e5e5e", app)
+        XCTAssertTrue(last.exists)
+        XCTAssertEqual(last.label, "Initial commit, e5e5e5e", "a row without an author or a time reads \(last.label)")
+        XCTAssertFalse(element("forge-history-more", app).exists, "the end of history still shows a loading row")
+        XCTAssertFalse(element("forge-history-more-failed", app).exists)
+        XCTAssertFalse(element("forge-history-capped", app).exists)
+        _ = reveal("forge-commit-row-a1a1a1a", app, upward: false)
+        tap("forge-commit-row-a1a1a1a", app)
+        XCTAssertTrue(element("forge-commit", app).waitForExistence(timeout: 10))
+        back(to: "aero", app)
+        XCTAssertTrue(element("forge-history", app).waitForExistence(timeout: 10))
+        XCTAssertTrue(element("forge-tab-history", app).isSelected, "back from a commit landed on the Code tab")
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+    }
+
+    func testHistoryRetriesAFailedPage() {
+        let app = launch(scene: "history-more-failed")
+        defer { app.terminate() }
+        let first = element("forge-commit-row-a1a1a1a", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        let failed = reveal("forge-history-more-failed", app)
+        let retry = failed.descendants(matching: .any).matching(identifier: "forge-retry").firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 5), "the failed page has no Retry")
+        XCTAssertTrue(element("forge-commit-row-0310310", app).exists, "the last row of the first page is gone")
+        XCTAssertFalse(element("forge-commit-row-0320320", app).exists, "a row from the failed page is on screen")
+        XCTAssertFalse(element("forge-history-end", app).exists, "a failed page reads as the end of history")
+        retry.tap()
+        let failedAgain = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true"), object: element("forge-history-more-failed", app))
+        XCTAssertEqual(XCTWaiter.wait(for: [failedAgain], timeout: 10), .completed, "the page did not fail again after Retry")
+        XCTAssertTrue(element("forge-commit-row-0310310", app).exists, "Retry dropped the rows above the failed page")
+        _ = reveal("forge-commit-row-a1a1a1a", app, upward: false)
+        XCTAssertTrue(first.isHittable, "the first row is gone after a failed page")
+    }
+
     func testAccessibilityAudit() throws {
         var records: [AuditRecord] = []
-        let scenes: [(scene: String, ready: String, pane: String?)] = [
-            ("repos", "forge-card-aero", nil), ("repo", "forge-node-Sources", "forge-repo"), ("file", "forge-line-1", "forge-file"),
+        let scenes: [(scene: String, ready: String, pane: String?, reach: String?)] = [
+            ("repos", "forge-card-aero", nil, nil), ("repo", "forge-node-Sources", "forge-repo", nil), ("file", "forge-line-1", "forge-file", nil),
+            ("history", "forge-commit-row-a1a1a1a", "forge-repo", "forge-history-end"),
+            ("history-clay", "forge-commit-row-r12", "forge-repo", "forge-history-end"),
+            ("history-empty", "forge-history-empty", "forge-repo", nil),
+            ("history-failed", "forge-problem", "forge-repo", nil),
+            ("history-more-failed", "forge-commit-row-a1a1a1a", "forge-repo", "forge-history-more-failed"),
+            ("history-capped", "forge-commit-row-a1a1a1a", "forge-repo", "forge-history-capped"),
         ]
-        for (scene, ready, pane) in scenes {
+        for (scene, ready, pane, reach) in scenes {
             let app = launch(scene: scene)
             defer { app.terminate() }
             let target = element(ready, app)
@@ -92,6 +144,24 @@ final class ForgeUITests: XCTestCase {
                 waitForCards(app)
             }
             settle(target)
+            if scene == "history" {
+                XCTAssertEqual(target.label, "Add ShipRoute, Jake, 3 h, a1a1a1a", "the first commit row reads \(target.label)")
+                let age = element("forge-caption-age-commit-a1a1a1a", app)
+                XCTAssertTrue(age.waitForExistence(timeout: 5), "the commit-row age is not queryable, so the audit never sees it")
+                XCTAssertEqual(age.label, "3 h")
+                let label = element("forge-caption-label-commit-a1a1a1a", app)
+                XCTAssertTrue(label.waitForExistence(timeout: 5), "the commit-row label is not queryable, so the audit never sees it")
+                XCTAssertEqual(label.label, "a1a1a1a")
+                let subject = element("forge-subject-commit-a1a1a1a", app)
+                XCTAssertTrue(subject.waitForExistence(timeout: 5), "the commit-row subject is not queryable, so the audit never sees it")
+                XCTAssertEqual(subject.label, "Add ShipRoute")
+            }
+            if scene == "history-clay" {
+                XCTAssertEqual(target.label, "Clay revision 12, ~zod, 12 h, r12", "the first clay row reads \(target.label)")
+            }
+            if scene == "history-empty" {
+                XCTAssertEqual(target.label, "No commits on main")
+            }
             if scene == "repos" {
                 let age = element("forge-caption-age-card-seer", app)
                 XCTAssertTrue(age.waitForExistence(timeout: 5), "the seer card age is not queryable, so the audit never sees it")
@@ -122,6 +192,18 @@ final class ForgeUITests: XCTestCase {
                 visible = sheet.frame
             }
             records += try audit(app, scene: scene, visible: visible)
+            if let reach {
+                let footer = reveal(reach, app)
+                settle(footer)
+                if reach == "forge-history-end" {
+                    XCTAssertEqual(footer.label, scene == "history" ? "120 commits" : "12 commits")
+                }
+                if reach == "forge-history-capped" {
+                    let web = footer.descendants(matching: .any).matching(identifier: "forge-history-capped-web").firstMatch
+                    XCTAssertTrue(web.exists, "the capped footer offers no way to the rest of the history")
+                }
+                records += try audit(app, scene: "\(scene) at \(reach)", visible: visible)
+            }
         }
         for record in records { print(record.line) }
         let attachment = XCTAttachment(string: records.map(\.line).joined(separator: "\n"))
@@ -239,6 +321,19 @@ final class ForgeUITests: XCTestCase {
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: target)
         XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed, "\(id) is not hittable")
         target.tap()
+    }
+
+    private func reveal(_ id: String, _ app: XCUIApplication, upward: Bool = true) -> XCUIElement {
+        let target = element(id, app)
+        for _ in 0..<40 where !onScreen(target, app) {
+            if upward { app.swipeUp() } else { app.swipeDown() }
+        }
+        XCTAssertTrue(onScreen(target, app), "\(id) never came on screen")
+        return target
+    }
+
+    private func onScreen(_ target: XCUIElement, _ app: XCUIApplication) -> Bool {
+        target.exists && app.frame.contains(target.frame)
     }
 
     private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
