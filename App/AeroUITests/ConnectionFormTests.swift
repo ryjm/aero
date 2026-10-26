@@ -120,12 +120,12 @@ final class ConnectionFormTests: XCTestCase {
         defer { app.terminate(); first.stop(); second.stop() }
         connectToFakeShip(app, to: first)
         app.terminate()
-        first.holdCharges()
+        first.setPage("/~/scry/docket/charges.json", .held)
         let subscriptions = first.channelActions.filter { $0.name == "subscribe" && $0.path == "/seertile" }.count
         app.launchArguments = []
         app.launch()
         let waiting = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            first.isWaitingForCharges
+            first.isHolding("/~/scry/docket/charges.json")
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 15), .completed)
         XCTAssertTrue(app.buttons["ship-switcher"].waitForExistence(timeout: 10))
@@ -138,7 +138,7 @@ final class ConnectionFormTests: XCTestCase {
         address.typeText(second.url.absoluteString)
         code.tap()
         code.typeText(second.code)
-        first.releaseCharges()
+        first.setPage("/~/scry/docket/charges.json", nil)
         let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             first.channelActions.filter { $0.name == "subscribe" && $0.path == "/seertile" }.count > subscriptions
         }, object: nil)

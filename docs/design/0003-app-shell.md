@@ -199,3 +199,5 @@ Harbor uses opaque sea-green surfaces. The dock and ship panel adapt to dark app
 ## Connection audit captures
 
 `ConnectionFormTests` runs the behavioral regressions in the normal UI suite. `ConnectionAuditTests` captures light, dark, and AX5 journeys only when `AUDIT_SHOTS=1`. The shared scheme passes that build setting into the test environment. To capture the journeys, pass `AUDIT_SHOTS=1 -only-testing:AeroUITests/ConnectionAuditTests` to `xcodebuild test` or `test-without-building`. Without the setting, all three capture tests skip.
+
+`TaskLookShotTests` uses the same gate. It shoots every task look only when `AUDIT_SHOTS=1`; pass `-only-testing:AeroUITests/TaskLookShotTests` to capture them. `TaskLookAuditTests` runs in the normal UI suite.

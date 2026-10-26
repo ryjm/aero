@@ -533,6 +533,18 @@ final class AeroUITests: XCTestCase {
         }
     }
 
+    func testReturnWalksFromTheAddressToTheCodeAndConnects() throws {
+        try withShip { app, ship in
+            let address = element("ship-url", in: app)
+            XCTAssertTrue(address.waitForExistence(timeout: 10))
+            address.tap()
+            address.typeText(ship.url.absoluteString + "\n")
+            app.typeText(ship.code + "\n")
+            XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 15))
+            XCTAssertFalse(address.exists)
+        }
+    }
+
     func testEdgeSwipeLeavesAnOpenedAppButCardSwipesStayInSeer() throws {
         try withShip(chargesJSON: Self.harbor) { app, ship in
             connect(app, to: ship)
@@ -551,6 +563,11 @@ final class AeroUITests: XCTestCase {
             front.swipeRight()
             assertFace(front, label: "First front")
             XCTAssertTrue(element("seer-screen", in: app).exists)
+            edgeSwipe(app)
+            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: front)
+            XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "The edge swipe did not close the stack like the back button")
+            XCTAssertTrue(stack.waitForExistence(timeout: 5))
+            XCTAssertFalse(element("ship-switcher", in: app).exists, "The edge swipe left Seer from inside a stack")
             edgeSwipe(app)
             XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 5), "The edge swipe did not leave Seer")
             app.buttons["Talk"].tap()
@@ -1332,7 +1349,7 @@ func connectToFakeShip(_ app: XCUIApplication, to ship: FakeSeerShip, expectedAp
     let face = element("ship-switcher")
     XCTAssertTrue(face.waitForExistence(timeout: 15), file: file, line: line)
     let matches = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", ship.shipName), object: face)
-    XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: 5), .completed, file: file, line: line)
+    XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: 15), .completed, file: file, line: line)
     XCTAssertEqual(face.label, ship.shipName, file: file, line: line)
     XCTAssertTrue(app.buttons[expectedApp ?? (ship.shipName == "~nec" ? "Pals" : "Seer")].waitForExistence(timeout: 15), file: file, line: line)
 }

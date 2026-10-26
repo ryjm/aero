@@ -53,33 +53,13 @@ final class FakeSeerShip: @unchecked Sendable {
     private var recordedRequests: [String: Int] = [:]
     private let cookie: String
     private var rejectsLogin = false
-
-    private var holdsCharges = false
-    private var waitingForCharges = false
+    private var pageBehaviors: [String: PageBehavior] = [:]
+    private var heldRequests: [String: Int] = [:]
 
     func setRejectsLogins(_ rejected: Bool) {
         condition.lock()
         rejectsLogin = rejected
         condition.unlock()
-    }
-
-    func holdCharges() {
-        condition.lock()
-        holdsCharges = true
-        condition.unlock()
-    }
-
-    func releaseCharges() {
-        condition.lock()
-        holdsCharges = false
-        condition.broadcast()
-        condition.unlock()
-    }
-
-    var isWaitingForCharges: Bool {
-        condition.lock()
-        defer { condition.unlock() }
-        return waitingForCharges
     }
 
     init(minVersion: String = "1.0.0", shipName: String = "~zod", reviewCount: Int = 3, stacksJSON: String = FakeSeerShip.stacks, chargesJSON: String = FakeSeerShip.charges, workbenchRoutes: Bool = false) throws {
@@ -173,6 +153,35 @@ final class FakeSeerShip: @unchecked Sendable {
             channels[uid] = channel
         }
         condition.broadcast()
+    }
+
+    enum PageBehavior: Sendable {
+        case held, dropped, missing
+    }
+
+    func setPage(_ path: String, _ behavior: PageBehavior?) {
+        condition.lock()
+        defer { condition.unlock() }
+        pageBehaviors[path] = behavior
+        condition.broadcast()
+    }
+
+    func isHolding(_ path: String) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return heldRequests[path, default: 0] > 0
+    }
+
+    private func gate(_ path: String) -> PageBehavior? {
+        let page = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+        condition.lock()
+        defer { condition.unlock() }
+        if !stopped, pageBehaviors[page] == .held {
+            heldRequests[page, default: 0] += 1
+            while !stopped, pageBehaviors[page] == .held { condition.wait() }
+            heldRequests[page, default: 0] -= 1
+        }
+        return stopped ? .dropped : pageBehaviors[page]
     }
 
     func stop() {
@@ -290,15 +299,17 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, status: 404)
             return
         }
+        switch gate(request.path) {
+        case .dropped?:
+            return
+        case .missing?:
+            respond(fd, status: 404)
+            return
+        case .held?, nil:
+            break
+        }
         switch request.path {
         case "/~/scry/docket/charges.json":
-            condition.lock()
-            waitingForCharges = true
-            while holdsCharges && !stopped { condition.wait() }
-            waitingForCharges = false
-            let cancelled = stopped
-            condition.unlock()
-            guard !cancelled else { return }
             respond(fd, body: chargesJSON)
         case "/apps/seer/aero.json":
             let manifest = ["module": "seer", "minVersion": minVersion]
@@ -311,6 +322,8 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, body: stacksJSON)
         case "/apps/talk", "/apps/talk/":
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.talkPage)
+        case "/apps/slow", "/apps/slow/":
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.slowPage)
         case "/apps/bundle", "/apps/bundle/":
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.bundlePage)
         case "/apps/bundle/app.js":
@@ -323,6 +336,10 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.page("plain"))
         case "/apps/form", "/apps/form/":
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.page("form"))
+        case "/apps/weather", "/apps/weather/":
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.weatherPage("Fake Weather", content: Self.weatherLinks))
+        case "/apps/weather/forecast":
+            respond(fd, contentType: "text/html; charset=utf-8", body: Self.weatherPage("Fake Forecast", content: ""))
         default:
             respond(fd, status: 404)
         }
@@ -497,6 +514,26 @@ final class FakeSeerShip: @unchecked Sendable {
             + "header h1{margin:0;font-size:24px}main{padding:8px 16px}</style></head>"
             + "<body><header><h1>Fake Talk</h1></header><main>\(lines)</main></body></html>"
     }()
+
+    static let weatherLinks = "<p><a href='/apps/weather/forecast'>Forecast</a></p>"
+        + "<p><a href='/apps/weather/forecast' target='_blank'>Forecast in a new tab</a></p>"
+        + "<p><a href='http://example.invalid/'>Elsewhere</a></p>"
+        + "<p><button onclick=\"document.getElementById('answer').textContent = confirm('Clear the forecast?') ? 'Cleared' : 'Kept'\">Clear</button></p>"
+        + "<p id='answer'></p>"
+
+    static func weatherPage(_ title: String, content: String) -> String {
+        "<!doctype html><html><head><title>\(title)</title><meta name=viewport content='width=device-width, initial-scale=1'>"
+            + "<style>body{margin:0;padding:16px;font:17px -apple-system}a{font-size:22px}</style></head>"
+            + "<body><h1>\(title)</h1><p>Calm seas.</p>\(content)</body></html>"
+    }
+
+    private static func simplePage(_ body: String) -> String {
+        "<!doctype html><html><head><meta name=viewport content='width=device-width, initial-scale=1'>"
+            + "<style>body{margin:0;padding:16px;font:20px -apple-system}button,a{font:22px -apple-system}button{padding:12px 24px}</style></head>"
+            + "<body>\(body)</body></html>"
+    }
+
+    static let slowPage = simplePage("<h1>Fake Slow</h1><button onclick=\"this.textContent='Pressed'\">Press</button><img src='/apps/slow/tide.png' width=1 height=1 alt=''>")
 
     static let charges = #"{"initial":{"seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}}}}"#
 

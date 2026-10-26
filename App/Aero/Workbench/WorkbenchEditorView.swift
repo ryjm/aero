@@ -1,28 +1,28 @@
 import SwiftUI
-import UIKit
 
 @MainActor
 struct WorkbenchEditorView: View {
     @Bindable var model: WorkbenchModel
     var active = true
-    @State private var keyboardUp = false
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.workbenchTyping) private var typing
 
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .top) { documentTitle; Spacer(minLength: 8); controls }
-                        VStack(alignment: .leading, spacing: 8) { documentTitle; controls }
-                    }
-                    if let location = model.problem?.location {
-                        Label(location, systemImage: "exclamationmark.triangle")
-                            .font(.callout)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if !typing {
+                        ViewThatFits(in: .horizontal) {
+                            HStack { documentTitle; Spacer(minLength: 8); controls }.frame(minHeight: 44)
+                            VStack(alignment: .leading, spacing: 8) { documentTitle; controls }
+                        }
+                        if let location = model.problem?.location {
+                            Label(location, systemImage: "exclamationmark.triangle")
+                                .font(.callout)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     WorkbenchSourceEditor(model: model, active: active)
-                        .frame(minHeight: max(160, geometry.size.height - 180))
+                        .frame(minHeight: typing ? max(0, geometry.size.height - 40) : max(160, geometry.size.height - 180))
                     if model.document?.editable == false, WorkbenchLimits.sourcePreview(model.draft).truncated {
                         Text("Showing first 2000 lines").font(.footnote).foregroundStyle(Color.primary.opacity(0.72))
                     }
@@ -30,10 +30,8 @@ struct WorkbenchEditorView: View {
                 .padding(20)
             }
             .scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom, spacing: 0) { if !(keyboardUp && typeSize.isAccessibilitySize) { runBar } }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if !typing { runBar } }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
     }
 
     @ViewBuilder
@@ -43,13 +41,7 @@ struct WorkbenchEditorView: View {
                 Button {
                     Task { await model.run() }
                 } label: {
-                    Text(label)
-                        .font(.body.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .foregroundStyle(Color.shore)
-                        .background(Color.tide, in: Capsule())
+                    TideCapsule(title: label)
                 }
                 .buttonStyle(TactilePress())
                 .disabled(!model.canRun)
@@ -69,19 +61,22 @@ struct WorkbenchEditorView: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .accessibilityLabel(WorkbenchSpoken.name(model.document?.title ?? "Untitled"))
             .accessibilityIdentifier("workbench-document-title")
     }
 
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 12) {
             if model.document?.editable == false {
-                Label("Read-only", systemImage: "lock").font(.caption)
+                Label("Read-only", systemImage: "lock")
+                    .font(.footnote)
+                    .foregroundStyle(Color.primary.opacity(0.72))
             }
             if model.edited {
-                Text("Edited").font(.caption).foregroundStyle(Color.primary.opacity(0.72))
+                Text("Edited").font(.footnote).foregroundStyle(Color.primary.opacity(0.72))
                 Button("Revert") { model.revert() }
+                    .font(.footnote.weight(.semibold))
                     .frame(minWidth: 44, minHeight: 44)
                     .accessibilityIdentifier("workbench-revert")
             }
