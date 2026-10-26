@@ -27,11 +27,12 @@ struct ForgeFileView: View {
             Text(file.path.name)
                 .font(.system(.title3, design: .serif))
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("File \(file.path.name)")
                 .accessibilityAddTraits(.isHeader)
             if !file.path.parent.isEmpty {
                 Text(file.path.parent.joined(separator: " / "))
                     .font(.footnote.monospaced())
-                    .foregroundStyle(Color.primary.opacity(0.72))
+                    .foregroundStyle(Color.primary.opacity(0.8))
                     .lineLimit(2)
                     .truncationMode(.head)
                     .accessibilityLabel("In \(file.path.parent.joined(separator: ", "))")
@@ -63,49 +64,64 @@ struct ForgeFileView: View {
         }
     }
 
+    private static let lazyAbove = 1_000
+
     private func text(_ lines: [String], omitted: Int) -> some View {
         let gutter = digitWidth * CGFloat(max(2, String(lines.count).count))
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                if lines.isEmpty {
-                    Text("Empty file")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.primary.opacity(0.72))
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 8)
+            if lines.count > Self.lazyAbove {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    rows(lines, omitted: omitted, gutter: gutter)
                 }
-                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(String(index + 1))
-                            .font(.footnote.monospaced())
-                            .monospacedDigit()
-                            .foregroundStyle(Color.primary.opacity(0.72))
-                            .frame(width: gutter, alignment: .trailing)
-                        Text(line.isEmpty ? " " : line)
-                            .font(.body.monospaced())
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 1)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(line.isEmpty ? "Blank line" : line)
-                    .accessibilityValue("line \(index + 1)")
-                    .accessibilityIdentifier("forge-line-\(index + 1)")
+                .padding(.vertical, 12)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    rows(lines, omitted: omitted, gutter: gutter)
                 }
-                if omitted > 0 {
-                    Text("\(omitted) more lines not shown")
-                        .font(.footnote)
-                        .foregroundStyle(Color.primary.opacity(0.72))
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 12)
-                        .accessibilityIdentifier("forge-lines-omitted")
-                }
+                .padding(.vertical, 12)
             }
-            .padding(.vertical, 12)
         }
         .scrollBounceBehavior(.basedOnSize)
+    }
+
+    @ViewBuilder private func rows(_ lines: [String], omitted: Int, gutter: CGFloat) -> some View {
+        if lines.isEmpty {
+            Text("Empty file")
+                .font(.subheadline)
+                .foregroundStyle(Color.primary.opacity(0.8))
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+        }
+        ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(String(index + 1))
+                    .font(.footnote.monospaced())
+                    .monospacedDigit()
+                    .foregroundStyle(Color.primary.opacity(0.8))
+                    .frame(width: gutter, alignment: .trailing)
+                    .accessibilityIdentifier("forge-caption-gutter-\(index + 1)")
+                Text(line.isEmpty ? " " : line)
+                    .font(.body.monospaced())
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(line.isEmpty ? "Blank line" : line)
+            .accessibilityValue("line \(index + 1)")
+            .accessibilityIdentifier("forge-line-\(index + 1)")
+        }
+        if omitted > 0 {
+            Text("\(omitted) more lines not shown")
+                .font(.footnote)
+                .foregroundStyle(Color.primary.opacity(0.8))
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .accessibilityIdentifier("forge-lines-omitted")
+        }
     }
 
     private var placeholderLines: some View {
@@ -137,7 +153,7 @@ struct ForgeFileView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Text(message)
                     .font(.subheadline)
-                    .foregroundStyle(Color.primary.opacity(0.72))
+                    .foregroundStyle(Color.primary.opacity(0.8))
                     .fixedSize(horizontal: false, vertical: true)
                 if web {
                     OpenOnWebButton(openWeb: openWeb)
