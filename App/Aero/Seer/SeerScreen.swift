@@ -68,7 +68,7 @@ struct SeerScreen: View {
             }
             if chrome == nil {
                 ToolbarItem(placement: .topBarTrailing) {
-                    SeerWebButton(openWeb: context.openWeb)
+                    OpenOnWebButton(openWeb: context.openWeb)
                         .accessibilityIdentifier("seer-toolbar-web")
                 }
             }
@@ -111,7 +111,7 @@ struct SeerScreen: View {
                             Text("There are no cards in your review queue. Open Seer on the web to manage your stacks.")
                                 .foregroundStyle(.primary)
                         } actions: {
-                            SeerWebButton(openWeb: context.openWeb)
+                            OpenOnWebButton(openWeb: context.openWeb)
                         }
                     } else {
                         browseAll
@@ -620,18 +620,5 @@ private struct SeerBrowsingFooter: View {
             .foregroundStyle(.primary)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private struct SeerWebButton: View {
-    let openWeb: @MainActor () async -> Void
-    @State private var requested = false
-
-    var body: some View {
-        Button("Open on web") { requested = true }
-            .disabled(requested)
-            .task(id: requested) {
-                if requested { await openWeb() }
-            }
     }
 }
