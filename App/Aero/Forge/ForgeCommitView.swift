@@ -9,6 +9,8 @@ struct ForgeCommitView: View {
     let retry: @MainActor () -> Void
     let openWeb: @MainActor () async -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .footnote) private var pendingWidth = 52.0
+    @ScaledMetric(relativeTo: .footnote) private var pendingHeight = 13.0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -152,13 +154,11 @@ struct ForgeCommitView: View {
     @ViewBuilder private func outcome(_ row: FileChangeRow) -> some View {
         switch row.diff {
         case .pending:
-            Text("+00 −00")
-                .font(.footnote.monospaced())
-                .fontWeight(.medium)
-                .monospacedDigit()
-                .fixedSize()
-                .foregroundStyle(Color.primary.opacity(0.8))
-                .redacted(reason: .placeholder)
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(Color.primary.opacity(0.1))
+                .frame(width: pendingWidth, height: pendingHeight)
+                .padding(.vertical, 3)
+                .accessibilityHidden(true)
         case let .patch(patch):
             Text(FileChangeRow.counts(added: patch.added, deleted: patch.deleted))
                 .font(.footnote.monospaced())

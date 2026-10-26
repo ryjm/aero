@@ -12,16 +12,18 @@ struct ForgeStage: View {
     static let now = Date(timeIntervalSince1970: 1_793_059_385)
 
     static let heldDiffs: ForgeDiffWork = { _, _ in
-        while !Task.isCancelled {
-            _ = try? await Task.sleep(for: .seconds(1))
-        }
+        _ = try? await Task.sleep(for: .seconds(86_400))
+    }
+
+    private static func delay(for scene: ForgeScene) -> Duration {
+        scene == .historyMoreFailed ? .seconds(2) : .milliseconds(150)
     }
 
     var body: some View {
         NavigationStack {
             if let initial, let ship = Ship("~zod"), let site = URL(string: "http://localhost") {
                 ForgeScreen(
-                    access: ForgeStageAccess(scene: scene, delay: .milliseconds(150)),
+                    access: ForgeStageAccess(scene: scene, delay: Self.delay(for: scene)),
                     ship: ship,
                     openWeb: {},
                     initial: initial,
@@ -83,7 +85,9 @@ struct ForgeStage: View {
             state.stack.openDiff(notesPath)
         case .diffEndings, .diffExceeded:
             await openCommit(&state, client: client, id: .git(routes), diffs: false)
-            let display: DiffDisplay = scene == .diffEndings ? .endingsOnly(lineCount: 40) : .exceeded(.steps(20_000_000))
+            let display: DiffDisplay = scene == .diffEndings
+                ? .endingsOnly(lineCount: 40)
+                : .exceeded(.steps(20_000_000), oldLineCount: 40, newLineCount: 40)
             state.stack.update(route: .commit(name, .git(routes))) { level in
                 guard var detail = level.commit?.detail.value else { return }
                 detail.set(display, at: routesPath)
@@ -128,8 +132,10 @@ struct ForgeStage: View {
         guard let name = state.stack.repository, let detail = try? await client.commit(name, id) else { return }
         var display = CommitDisplay(detail)
         if diffs {
-            await ForgeLoader.diffs(display.files, limits: .standard) { path, diff in
-                display.set(diff, at: path)
+            for row in display.files {
+                guard case .pending = row.diff, let texts = row.texts else { continue }
+                let outcome = LineDiff.compare(old: texts.old, new: texts.new)
+                display.set(DiffDisplay(outcome, old: texts.old, new: texts.new), at: row.id)
             }
         }
         state.stack.openCommit(id)

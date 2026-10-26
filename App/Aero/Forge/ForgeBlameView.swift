@@ -232,6 +232,7 @@ struct BlameBandButton: View {
         .accessibilityLabel(continued ? "\(band.spoken(age: age)), continued" : band.spoken(age: age))
         .accessibilityValue(band.spokenLines)
         .accessibilityHint("Opens the commit")
+        .accessibilitySortPriority(1)
         .accessibilityIdentifier(continued ? "forge-blame-band-\(band.id)-from-\(segment.id)" : "forge-blame-band-\(band.id)")
     }
 }

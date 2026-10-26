@@ -115,8 +115,8 @@ struct ForgeScreen: View {
                 .transition(slide)
         case let .repo(repo):
             ForgeRepoView(
-                repo: repo, now: now, selectTab: selectTab, enter: enter, openFile: openFile, openCommit: openCommit,
-                loadMore: loadMore, retry: retry, openWeb: openWeb, slide: slide
+                repo: repo, attempt: attempt, now: now, selectTab: selectTab, enter: enter, openFile: openFile, openCommit: openCommit,
+                loadHistory: loadHistory, loadMore: loadMore, retry: retry, openWeb: openWeb, slide: slide
             )
             .transition(slide)
         case let .file(file):
@@ -152,6 +152,12 @@ struct ForgeScreen: View {
                         level.commit?.detail = loaded
                     }
                 }
+                guard !Task.isCancelled, case let .commit(landed)? = state.stack.top, landed.id == commit.id,
+                      let display = landed.detail.value
+                else {
+                    return
+                }
+                await resumeDiffs(display, route: route, first: nil)
             case let .loaded(display), let .refreshing(display):
                 await resumeDiffs(display, route: route, first: nil)
             case .failed:
@@ -161,11 +167,8 @@ struct ForgeScreen: View {
             guard let commit = state.stack.commit, commit.id == diff.commit, let display = commit.detail.value else { return }
             await resumeDiffs(display, route: .commit(diff.repository, diff.commit), first: diff.path)
         case let .repo(repo):
-            let route = ForgeRoute.repo(repo.repository.name)
-            if repo.tab == .history {
-                await loadHistory(repo, route: route)
-            }
             guard case .loading = repo.tree else { return }
+            let route = ForgeRoute.repo(repo.repository.name)
             await ForgeLoader.tree(client: client, repo: repo.repository.name, at: repo.revision) { loaded in
                 state.stack.update(route: route) { level in
                     guard level.repo?.revision == repo.revision else { return }
@@ -200,7 +203,9 @@ struct ForgeScreen: View {
         }
     }
 
-    private func loadHistory(_ repo: RepoState, route: ForgeRoute) async {
+    private func loadHistory() async {
+        guard case let .repo(repo)? = state.stack.top, repo.tab == .history else { return }
+        let route = ForgeRoute.repo(repo.repository.name)
         switch repo.history {
         case .loading:
             await ForgeLoader.history(client: client, repo: repo.repository.name, at: repo.revision) { loaded in
@@ -349,14 +354,10 @@ struct ForgeScreen: View {
 private struct ForgeLoadKey: Equatable {
     let route: ForgeRoute?
     let attempt: Int
-    let tab: ForgeTab?
-    let more: CommitCursor?
 
     init(_ stack: ForgeStack, attempt: Int) {
         route = stack.top?.route
         self.attempt = attempt
-        tab = stack.top?.repo?.tab
-        more = stack.top?.repo?.history.loadingCursor
     }
 }
 

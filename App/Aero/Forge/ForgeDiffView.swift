@@ -40,28 +40,9 @@ struct ForgeDiffView: View {
                     .accessibilityLabel("In \(diff.path.parent.segments.joined(separator: ", "))")
             }
             if let row {
-                facts(row)
+                CommitFactStrip(facts: row.headerFacts, scope: "diff")
             }
         }
-    }
-
-    private func facts(_ row: FileChangeRow) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(row.kind.title)
-                .font(.footnote)
-            if case let .patch(patch) = row.diff {
-                Text("·")
-                    .font(.footnote)
-                Text(FileChangeRow.counts(added: patch.added, deleted: patch.deleted))
-                    .font(.footnote.monospaced())
-                    .fontWeight(.medium)
-                    .monospacedDigit()
-            }
-        }
-        .foregroundStyle(Color.primary.opacity(0.8))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(row.kind.title), \(row.spokenOutcome)")
-        .accessibilityIdentifier("forge-diff-facts")
     }
 
     @ViewBuilder private var content: some View {
@@ -80,8 +61,8 @@ struct ForgeDiffView: View {
             withheld("Too large to compare", "\(ByteSize.describe(byteCount)) is more than the ship sends inline.", web: true)
         case .notLoaded?:
             withheld("Contents not sent", "The ship left this file out of its reply.", web: false)
-        case let .exceeded(exceeded)?:
-            withheld("Not compared", exceededMessage(exceeded), web: true)
+        case let .exceeded(exceeded, oldLineCount, newLineCount)?:
+            withheld("Not compared", Self.exceededMessage(exceeded, before: oldLineCount, after: newLineCount), web: true)
         }
     }
 
@@ -103,6 +84,8 @@ struct ForgeDiffView: View {
             }
         }
         .scrollBounceBehavior(.basedOnSize)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("forge-diff-lines")
     }
 
     @ViewBuilder private func rows(_ patch: LineDiff.Patch, gutter: CGFloat) -> some View {
@@ -280,20 +263,29 @@ struct ForgeDiffView: View {
         }
     }
 
-    private func exceededMessage(_ exceeded: LineDiff.Exceeded) -> String {
+    private static func exceededMessage(_ exceeded: LineDiff.Exceeded, before: Int, after: Int) -> String {
         switch exceeded {
         case let .lines(count):
-            return "\(Self.lines(count)) is more than Aero compares on the phone."
+            "\(lines(count)) is more than Aero compares on the phone."
         case let .bytes(count):
-            return "\(ByteSize.describe(count)) is more than Aero compares on the phone."
+            "\(ByteSize.describe(count)) is more than Aero compares on the phone."
         case .steps:
-            guard let texts = row?.texts else { return "The change is too tangled to compare on the phone." }
-            let before = Self.lines(TextLines(texts.old).lines.count)
-            let after = Self.lines(TextLines(texts.new).lines.count)
-            return "\(before) before, \(after) after. The change is too tangled to compare on the phone."
+            "\(lines(before)) before, \(lines(after)) after. The change is too tangled to compare on the phone."
         case .stopped:
-            return "The comparison was stopped before it finished."
+            "The comparison was stopped before it finished."
         }
+    }
+}
+
+extension FileChangeRow {
+    var headerFacts: [CommitFact] {
+        var facts = [CommitFact(kind: .change, text: kind.title)]
+        if case let .patch(patch) = diff {
+            facts.append(CommitFact(
+                kind: .counts, text: Self.counts(added: patch.added, deleted: patch.deleted), spoken: "\(patch.added) added, \(patch.deleted) deleted"
+            ))
+        }
+        return facts
     }
 }
 

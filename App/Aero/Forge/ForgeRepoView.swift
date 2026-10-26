@@ -4,11 +4,13 @@ import UrgitKit
 
 struct ForgeRepoView: View {
     let repo: RepoState
+    let attempt: Int
     let now: @MainActor () -> Date
     let selectTab: @MainActor (ForgeTab) -> Void
     let enter: @MainActor (DirectoryPath) -> Void
     let openFile: @MainActor (FilePath) -> Void
     let openCommit: @MainActor (CommitID) -> Void
+    let loadHistory: @MainActor () async -> Void
     let loadMore: @MainActor () -> Void
     let retry: @MainActor () -> Void
     let openWeb: @MainActor () async -> Void
@@ -122,8 +124,8 @@ struct ForgeRepoView: View {
             tree
         case .history:
             ForgeHistoryView(
-                history: repo.history, revisionName: revisionName, now: now,
-                openCommit: openCommit, loadMore: loadMore, retry: retry, openWeb: openWeb
+                history: repo.history, route: .repo(repo.repository.name), attempt: attempt, revisionName: revisionName, now: now,
+                openCommit: openCommit, loadHistory: loadHistory, loadMore: loadMore, retry: retry, openWeb: openWeb
             )
         }
     }

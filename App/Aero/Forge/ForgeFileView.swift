@@ -103,6 +103,8 @@ struct ForgeFileView: View {
             }
         }
         .scrollBounceBehavior(.basedOnSize)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("forge-file-lines")
     }
 
     @ViewBuilder private func rows(_ lines: [String], omitted: Int, gutter: CGFloat, segments: [BlameSegment]) -> some View {
@@ -178,6 +180,7 @@ struct ForgeFileView: View {
                     .padding(.leading, 16)
                 }
             }
+            .accessibilityElement(children: .contain)
         }
     }
 

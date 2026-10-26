@@ -217,6 +217,24 @@ enum HistoryState: Equatable, Sendable {
         self = .loaded(rows: rows, total: page.total, more: More(page.next, rows: rows.count))
     }
 
+    enum Phase: Equatable, Sendable {
+        case idle
+        case loading
+        case empty
+        case failed
+        case loaded
+    }
+
+    var phase: Phase {
+        switch self {
+        case .idle: .idle
+        case .loading: .loading
+        case .empty: .empty
+        case .failed: .failed
+        case .loaded: .loaded
+        }
+    }
+
     var rows: [CommitRow]? {
         if case let .loaded(rows, _, _) = self { return rows }
         return nil
@@ -402,14 +420,15 @@ enum DiffDisplay: Equatable, Sendable {
     case binary(oldBytes: Int?, newBytes: Int?)
     case tooLarge(byteCount: Int)
     case notLoaded
-    case exceeded(LineDiff.Exceeded)
+    case exceeded(LineDiff.Exceeded, oldLineCount: Int, newLineCount: Int)
 
-    init(_ outcome: LineDiff.Outcome) {
+    init(_ outcome: LineDiff.Outcome, old: String, new: String) {
         switch outcome {
         case let .identical(lineCount): self = .identical(lineCount: lineCount)
         case let .endingsOnly(lineCount): self = .endingsOnly(lineCount: lineCount)
         case let .changed(patch): self = .patch(patch)
-        case let .exceeded(exceeded): self = .exceeded(exceeded)
+        case let .exceeded(exceeded):
+            self = .exceeded(exceeded, oldLineCount: TextLines(old).lines.count, newLineCount: TextLines(new).lines.count)
         }
     }
 
@@ -526,7 +545,7 @@ struct CommitDisplay: Equatable, Sendable {
     }
 
     static func body(of message: String, subject: String) -> String {
-        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = message.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         guard let gap = trimmed.range(of: "\n\n") else {
             return trimmed == subject ? "" : trimmed
         }
@@ -628,10 +647,15 @@ struct ForgeStack: Equatable, Sendable {
     var backTitle: String {
         guard let top = levels.last else { return "Forge" }
         if case let .repo(repo) = top {
-            guard let parent = repo.directory.parent else { return "Forge" }
+            guard let parent = Self.folderAbove(repo) else { return "Forge" }
             return parent.name ?? repo.repository.name.value
         }
         return levels.dropLast().last?.title ?? "Forge"
+    }
+
+    private static func folderAbove(_ repo: RepoState) -> DirectoryPath? {
+        guard repo.tab == .code else { return nil }
+        return repo.directory.parent
     }
 
     var repository: RepositoryName? { repo?.repository.name }
@@ -683,7 +707,7 @@ struct ForgeStack: Equatable, Sendable {
 
     mutating func pop() {
         guard let top = levels.last else { return }
-        if case let .repo(repo) = top, let parent = repo.directory.parent {
+        if case let .repo(repo) = top, let parent = Self.folderAbove(repo) {
             var left = repo
             left.directory = parent
             levels[levels.count - 1] = .repo(left)
@@ -822,20 +846,14 @@ enum ByteSize {
     static func commit(
         client: UrgitClient, repo: RepositoryName, id: CommitID, update: @MainActor (Loadable<CommitDisplay>) -> Void
     ) async {
-        var display: CommitDisplay
+        let loaded: Loadable<CommitDisplay>
         do {
-            display = CommitDisplay(try await client.commit(repo, id))
+            loaded = .loaded(CommitDisplay(try await client.commit(repo, id)))
         } catch {
-            guard !Task.isCancelled else { return }
-            update(.failed(ForgeProblem(error)))
-            return
+            loaded = .failed(ForgeProblem(error))
         }
         guard !Task.isCancelled else { return }
-        update(.loaded(display))
-        await diffs(display.files, limits: .standard) { path, diff in
-            display.set(diff, at: path)
-            update(.loaded(display))
-        }
+        update(loaded)
     }
 
     nonisolated static func diffs(
@@ -846,7 +864,7 @@ enum ByteSize {
             guard !Task.isCancelled else { return }
             let outcome = LineDiff.compare(old: texts.old, new: texts.new, limits: limits) { Task.isCancelled }
             guard !Task.isCancelled else { return }
-            await update(row.id, DiffDisplay(outcome))
+            await update(row.id, DiffDisplay(outcome, old: texts.old, new: texts.new))
         }
     }
 

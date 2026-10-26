@@ -4,14 +4,19 @@ import UrgitKit
 
 struct ForgeHistoryView: View {
     let history: HistoryState
+    let route: ForgeRoute
+    let attempt: Int
     let revisionName: String
     let now: @MainActor () -> Date
     let openCommit: @MainActor (CommitID) -> Void
+    let loadHistory: @MainActor () async -> Void
     let loadMore: @MainActor () -> Void
     let retry: @MainActor () -> Void
     let openWeb: @MainActor () async -> Void
 
     static let pageCap = 10_000
+    private static let lazyAbove = 1_000
+    private static let space = "forge-history-scroll"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -35,20 +40,39 @@ struct ForgeHistoryView: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
             case let .loaded(rows, total, more):
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(rows) { row in
-                            commitRow(row)
-                        }
-                        footer(more, total: total)
-                    }
-                    .padding(.vertical, 6)
-                }
-                .scrollBounceBehavior(.basedOnSize)
+                list(rows, total: total, more: more)
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("forge-history")
+        .task(id: ForgeHistoryKey(route: route, attempt: attempt, history: history)) { await loadHistory() }
+    }
+
+    private func list(_ rows: [CommitRow], total: HistoryCount, more: HistoryState.More) -> some View {
+        GeometryReader { viewport in
+            ScrollView {
+                if rows.count > Self.lazyAbove {
+                    LazyVStack(spacing: 0) {
+                        listRows(rows, total: total, more: more, viewportHeight: viewport.size.height)
+                    }
+                    .padding(.vertical, 6)
+                } else {
+                    VStack(spacing: 0) {
+                        listRows(rows, total: total, more: more, viewportHeight: viewport.size.height)
+                    }
+                    .padding(.vertical, 6)
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .coordinateSpace(name: Self.space)
+        }
+    }
+
+    @ViewBuilder private func listRows(_ rows: [CommitRow], total: HistoryCount, more: HistoryState.More, viewportHeight: CGFloat) -> some View {
+        ForEach(rows) { row in
+            commitRow(row)
+        }
+        footer(more, total: total, viewportHeight: viewportHeight)
     }
 
     private func commitRow(_ row: CommitRow) -> some View {
@@ -88,11 +112,15 @@ struct ForgeHistoryView: View {
         .contentShape(Rectangle())
     }
 
-    @ViewBuilder private func footer(_ more: HistoryState.More, total: HistoryCount) -> some View {
+    @ViewBuilder private func footer(_ more: HistoryState.More, total: HistoryCount, viewportHeight: CGFloat) -> some View {
         switch more {
         case let .available(cursor):
             loadingRow
-                .onAppear { loadMore() }
+                .onGeometryChange(for: Bool.self) { proxy in
+                    proxy.frame(in: .named(Self.space)).minY < viewportHeight
+                } action: { visible in
+                    if visible { loadMore() }
+                }
                 .id(cursor)
         case .loading:
             loadingRow
@@ -237,11 +265,12 @@ struct CommitFactStrip: View {
 
     private func caption(_ fact: CommitFact) -> some View {
         Text(fact.text)
-            .font(fact.kind == .label ? .footnote.monospaced() : .footnote)
-            .fontWeight(fact.kind == .author || fact.kind == .merge ? .regular : .medium)
+            .font(fact.kind.isMonospaced ? .footnote.monospaced() : .footnote)
+            .fontWeight(fact.kind.isEmphasised ? .medium : .regular)
             .monospacedDigit()
             .fixedSize(horizontal: fact.kind != .author, vertical: true)
             .foregroundStyle(Color.primary.opacity(0.8))
+            .accessibilityLabel(fact.spoken)
             .accessibilityIdentifier("forge-caption-\(fact.kind.rawValue)-\(scope)")
     }
 }
@@ -252,12 +281,49 @@ struct CommitFact: Identifiable {
         case age
         case label
         case merge
+        case change
+        case counts
+
+        var isMonospaced: Bool {
+            switch self {
+            case .label, .counts: true
+            case .author, .age, .merge, .change: false
+            }
+        }
+
+        var isEmphasised: Bool {
+            switch self {
+            case .age, .label, .counts: true
+            case .author, .merge, .change: false
+            }
+        }
     }
 
     let kind: Kind
     let text: String
+    let spoken: String
+
+    init(kind: Kind, text: String, spoken: String? = nil) {
+        self.kind = kind
+        self.text = text
+        self.spoken = spoken ?? text
+    }
 
     var id: Kind { kind }
+}
+
+private struct ForgeHistoryKey: Equatable {
+    let route: ForgeRoute
+    let attempt: Int
+    let phase: HistoryState.Phase
+    let cursor: CommitCursor?
+
+    init(route: ForgeRoute, attempt: Int, history: HistoryState) {
+        self.route = route
+        self.attempt = attempt
+        phase = history.phase
+        cursor = history.loadingCursor
+    }
 }
 
 extension CommitRow {
