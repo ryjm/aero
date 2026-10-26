@@ -587,7 +587,7 @@ final class ForgeUITests: XCTestCase {
 
     private static let elementlessContrastFalsePositive = "XCUIAccessibilityAudit reports contrast issues with no element that cannot be located or checked; TaskLookAuditTests and AeroUITests ignore them the same way."
 
-    private static let scrolledContrastFalsePositive = "The element is scrolled under the sheet's clipped edge, so the audit measures text that is not on screen; TaskLookAuditTests ignores these the same way."
+    private static let scrolledContrastFalsePositive = "The element was outside the clipped pane when the audit started, and the audit reports frames after scrolling it, so it measures text that was not on screen; TaskLookAuditTests ignores these the same way."
 
     private static let gutterContrastFalsePositive = "XCUIAccessibilityAudit mis-measures the thin footnote line-number digits in the file gutter; screenshot pixels measure 8.87:1 light and 9.30:1 dark, above the 4.5:1 AA minimum."
 
@@ -597,12 +597,35 @@ final class ForgeUITests: XCTestCase {
         "forge-repo": "forge-history", "forge-file": "forge-file-lines", "forge-diff": "forge-diff-lines", "forge-commit": "forge-commit",
     ]
 
-    private static func ignoredReason(_ issue: XCUIAccessibilityAuditIssue, visible: CGRect?) -> String? {
+    private struct OnScreen {
+        var identifiers = Set<String>()
+        var labels = Set<String>()
+
+        init(snapshot: XCUIElementSnapshot, visible: CGRect) {
+            collect(snapshot, visible: visible)
+        }
+
+        private mutating func collect(_ snapshot: XCUIElementSnapshot, visible: CGRect) {
+            if visible.contains(snapshot.frame) {
+                if !snapshot.identifier.isEmpty { identifiers.insert(snapshot.identifier) }
+                if !snapshot.label.isEmpty { labels.insert(snapshot.label) }
+            }
+            for child in snapshot.children { collect(child, visible: visible) }
+        }
+
+        func lacks(identifier: String, label: String) -> Bool {
+            if !identifier.isEmpty { return !identifiers.contains(identifier) }
+            return !label.isEmpty && !labels.contains(label)
+        }
+    }
+
+    private static func ignoredReason(_ issue: XCUIAccessibilityAuditIssue, visible: CGRect?, onScreen: OnScreen?) -> String? {
         guard issue.auditType == .contrast else { return nil }
         guard let target = issue.element else { return elementlessContrastFalsePositive }
         if target.identifier.hasPrefix("forge-caption-gutter-") { return gutterContrastFalsePositive }
         let label = target.label
         if !label.isEmpty, label.allSatisfy(\.isWhitespace) { return blankLineContrastFalsePositive }
+        if let onScreen, onScreen.lacks(identifier: target.identifier, label: label) { return scrolledContrastFalsePositive }
         if let visible, target.exists, !visible.contains(target.frame) { return scrolledContrastFalsePositive }
         return nil
     }
@@ -612,6 +635,7 @@ final class ForgeUITests: XCTestCase {
         screen.name = "audit-\(scene)"
         screen.lifetime = .keepAlways
         add(screen)
+        let onScreen = try visible.map { OnScreen(snapshot: try app.snapshot(), visible: $0) }
         var records: [AuditRecord] = []
         let handler: (XCUIAccessibilityAuditIssue) -> Bool = { issue in
             records.append(AuditRecord(
@@ -621,7 +645,7 @@ final class ForgeUITests: XCTestCase {
                 identifier: issue.element?.identifier ?? "",
                 label: issue.element?.label ?? "",
                 frame: issue.element?.frame,
-                reason: Self.ignoredReason(issue, visible: visible)
+                reason: Self.ignoredReason(issue, visible: visible, onScreen: onScreen)
             ))
             return true
         }

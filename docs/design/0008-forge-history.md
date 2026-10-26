@@ -128,7 +128,7 @@ Every row is one VoiceOver element. A commit row reads subject, author, age, lab
 ## Follow-ups
 
 - File history, the `/file-history` route, its level, scene and tests, is deferred to PR4. The file header gains only the Blame toggle here.
-- The accessibility audit on the gate run before fix pass F flagged three diff code lines over the green row tint for contrast while fully visible. They are black text on a 0.14 tint over shore, above 4.5:1, with the sparse-glyph signature of the two documented gutter and blank-line mis-measures. No exemption was added. If the flag persists, the honest change is to move the colour cue to a left rule beside the sign column and drop the row tint.
+- The gate on 06a1e02 traced the three diff code lines the audit flagged over the green row tint, and seven history-row flags, to elements that were off screen when the audit started, pixel-checked at 14 to 19:1, and the audit now judges visibility from a snapshot taken before it runs.
 - Paging relies on the loading row's geometry callback firing once on appear; `WorkbenchPanel` relies on the same behaviour. `coordinateSpace(name:)` may warn as deprecated on newer SDKs; `Dock` and `WorkbenchPager` use the same form against the iOS 17 target.
 - Which refs answer `historyKind: clay` is read from the decoder, not observed; the `history-clay` scene keeps the row code honest either way.
 
