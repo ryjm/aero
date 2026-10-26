@@ -8,6 +8,8 @@ struct ForgeRepoView: View {
     let selectTab: @MainActor (ForgeTab) -> Void
     let enter: @MainActor (DirectoryPath) -> Void
     let openFile: @MainActor (FilePath) -> Void
+    let openCommit: @MainActor (CommitID) -> Void
+    let loadMore: @MainActor () -> Void
     let retry: @MainActor () -> Void
     let openWeb: @MainActor () async -> Void
     let slide: AnyTransition
@@ -50,7 +52,7 @@ struct ForgeRepoView: View {
                 branch
                 tabs
             }
-            if !repo.directory.isRoot {
+            if repo.tab == .code, !repo.directory.isRoot {
                 Text(repo.directory.segments.joined(separator: " / "))
                     .font(.footnote.monospaced())
                     .foregroundStyle(Color.primary.opacity(0.8))
@@ -115,6 +117,18 @@ struct ForgeRepoView: View {
     }
 
     @ViewBuilder private var content: some View {
+        switch repo.tab {
+        case .code:
+            tree
+        case .history:
+            ForgeHistoryView(
+                history: repo.history, revisionName: revisionName, now: now,
+                openCommit: openCommit, loadMore: loadMore, retry: retry, openWeb: openWeb
+            )
+        }
+    }
+
+    @ViewBuilder private var tree: some View {
         switch repo.tree {
         case .loading:
             placeholderRows

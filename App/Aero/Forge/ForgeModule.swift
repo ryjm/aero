@@ -103,8 +103,11 @@ struct ForgeScreen: View {
             ForgeReposView(repos: $state.repos, client: client, ship: ship, now: now, open: open, openWeb: openWeb)
                 .transition(slide)
         case let .repo(repo):
-            ForgeRepoView(repo: repo, now: now, selectTab: selectTab, enter: enter, openFile: openFile, retry: retry, openWeb: openWeb, slide: slide)
-                .transition(slide)
+            ForgeRepoView(
+                repo: repo, now: now, selectTab: selectTab, enter: enter, openFile: openFile, openCommit: openCommit,
+                loadMore: loadMore, retry: retry, openWeb: openWeb, slide: slide
+            )
+            .transition(slide)
         case let .file(file):
             ForgeFileView(file: file, retry: retry, openWeb: openWeb)
                 .transition(slide)
@@ -188,6 +191,13 @@ struct ForgeScreen: View {
         }
     }
 
+    private func loadMore() {
+        guard let name = state.stack.repository else { return }
+        state.stack.update(route: .repo(name)) { level in
+            level.repo?.history.startMore()
+        }
+    }
+
     private var slide: AnyTransition {
         if reduceMotion { return .opacity }
         return .asymmetric(
@@ -218,6 +228,12 @@ struct ForgeScreen: View {
     private func openFile(_ path: FilePath) {
         navigate(forward: true) { state in
             state.stack.openFile(path)
+        }
+    }
+
+    private func openCommit(_ id: CommitID) {
+        navigate(forward: true) { state in
+            state.stack.openCommit(id)
         }
     }
 

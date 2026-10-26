@@ -147,5 +147,6 @@ struct ForgeStage: View {
 #Preview("Repos") { ForgeStage(scene: .repos) }
 #Preview("Repo") { ForgeStage(scene: .repo) }
 #Preview("File") { ForgeStage(scene: .file) }
+#Preview("History") { ForgeStage(scene: .history) }
 #Preview("Failed") { ForgeStage(scene: .failed) }
 #endif
