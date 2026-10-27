@@ -434,7 +434,15 @@ enum HistoryInk {
         let tide = dark ? DocketColor.tideDark : DocketColor.tideLight
         guard lane > 0 else { return tide }
         let opacities = increased ? increasedMuted : muted
-        return DiffInk.blend(tide, opacities[(lane - 1) % opacities.count], over: dark ? .shoreDark : .shoreLight)
+        return blend(tide, opacities[(lane - 1) % opacities.count], over: dark ? .shoreDark : .shoreLight)
+    }
+
+    static func blend(_ top: DocketColor, _ opacity: Double, over base: DocketColor) -> DocketColor {
+        DocketColor(
+            red: base.red + (top.red - base.red) * opacity,
+            green: base.green + (top.green - base.green) * opacity,
+            blue: base.blue + (top.blue - base.blue) * opacity
+        )
     }
 
     static func color(_ lane: Int, increased: Bool) -> Color {
