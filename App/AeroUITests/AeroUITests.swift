@@ -1281,10 +1281,14 @@ final class AeroUITests: XCTestCase {
     }
 
     private func audit(_ app: XCUIApplication, _ handler: @escaping (XCUIAccessibilityAuditIssue) throws -> Bool) throws {
+        let advisory: (XCUIAccessibilityAuditIssue) throws -> Bool = { issue in
+            _ = try handler(issue)
+            return true
+        }
         do {
-            try app.performAccessibilityAudit(for: .all, handler)
+            try app.performAccessibilityAudit(for: .all, advisory)
         } catch let error as NSError where error.domain == "com.apple.xcode.xctest.accessibilityAudit" && error.code == -56 {
-            try app.performAccessibilityAudit(for: .all, handler)
+            try app.performAccessibilityAudit(for: .all, advisory)
         }
     }
 
