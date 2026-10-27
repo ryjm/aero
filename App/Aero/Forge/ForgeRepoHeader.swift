@@ -143,32 +143,35 @@ struct ForgeTabSwitcher: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: selected)
     }
 
-    private var tabs: some View {
-        ForEach(ForgeTab.allCases, id: \.self) { tab in
-            let isSelected = tab == selected
-            Button {
-                select(tab)
-            } label: {
-                Text(tab.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isSelected ? Color.primary : ForgeInk.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, 10)
-                    .frame(minHeight: 44, alignment: .leading)
-                    .overlay(alignment: .bottom) {
-                        Capsule()
-                            .fill(isSelected ? Color.tide : Color.clear)
-                            .frame(height: 3)
-                    }
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityShowsLargeContentViewer {
-                Text(tab.title)
-            }
-            .accessibilityLabel(tab.title)
-            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityIdentifier("forge-tab-\(tab.rawValue)")
+    @ViewBuilder private var tabs: some View {
+        tabButton(.code)
+        tabButton(.history)
+    }
+
+    @ViewBuilder private func tabButton(_ tab: ForgeTab) -> some View {
+        let isSelected = tab == selected
+        Button {
+            select(tab)
+        } label: {
+            Text(tab.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(isSelected ? Color.primary : ForgeInk.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 10)
+                .frame(minHeight: 44, alignment: .leading)
+                .overlay(alignment: .bottom) {
+                    Capsule()
+                        .fill(isSelected ? Color.tide : Color.clear)
+                        .frame(height: 3)
+                }
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityShowsLargeContentViewer {
+            Text(tab.title)
+        }
+        .accessibilityLabel(tab.title)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier("forge-tab-\(tab.rawValue)")
     }
 }
