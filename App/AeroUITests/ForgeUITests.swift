@@ -1631,11 +1631,25 @@ final class ForgeUITests: XCTestCase {
         let target = element(id, app)
         func shown() -> Bool { target.exists && pane.frame.intersection(app.frame).contains(target.frame) }
         for _ in 0..<40 where !shown() {
-            drag(pane, up: !target.exists || target.frame.midY > pane.frame.intersection(app.frame).midY, app)
-            if target.exists { settle(target) }
+            if target.exists {
+                nudge(pane, by: target.frame.midY - pane.frame.intersection(app.frame).midY, app)
+                settle(target)
+            } else {
+                drag(pane, up: true, app)
+            }
         }
-        XCTAssertTrue(shown(), "\(id) never came inside \(pane.identifier)")
+        XCTAssertTrue(shown(), "\(id) \(target.exists ? "\(target.frame)" : "missing") never came inside \(pane.identifier) \(pane.frame.intersection(app.frame))")
         return target
+    }
+
+    private func nudge(_ pane: XCUIElement, by shift: CGFloat, _ app: XCUIApplication) {
+        let visible = pane.frame.intersection(app.frame)
+        let distance = min(max(abs(shift), 24), visible.height * 0.4)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let low = origin.withOffset(CGVector(dx: visible.midX, dy: visible.midY + distance / 2))
+        let high = origin.withOffset(CGVector(dx: visible.midX, dy: visible.midY - distance / 2))
+        let (start, end) = shift > 0 ? (low, high) : (high, low)
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
     }
 
     private func drag(_ pane: XCUIElement, up: Bool, fling: Bool = false, _ app: XCUIApplication) {
