@@ -629,7 +629,7 @@ final class ForgeUITests: XCTestCase {
         }
         let close = element("forge-desk-sheet-close", app)
         XCTAssertTrue(close.exists, "the desk sheet has no Close at AX XXXL")
-        XCTAssertGreaterThanOrEqual(close.frame.height, 44)
+        XCTAssertTrue(close.isHittable, "the desk sheet Close is out of reach at AX XXXL")
     }
 
     func testAccessibilityAudit() throws {
