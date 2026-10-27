@@ -14,6 +14,11 @@ struct BlameSegment: Equatable, Identifiable {
 
     var id: Int { lines.lowerBound }
 
+    var band: BlameDisplay.Band? {
+        if case let .band(band, _, _) = cell { return band }
+        return nil
+    }
+
     static let chunk = 100
 
     static func segments(_ blame: BlameState, lineCount: Int) -> [BlameSegment] {
@@ -237,6 +242,42 @@ struct BlameBandButton: View {
         .accessibilityHint("Opens the commit")
         .accessibilitySortPriority(1)
         .accessibilityIdentifier(continued ? "forge-blame-band-\(band.id)-from-\(segment.id)" : "forge-blame-band-\(band.id)")
+    }
+}
+
+struct BlameStrip: View {
+    let segment: BlameSegment
+    let tint: Double
+    let age: String?
+    let width: CGFloat
+
+    var body: some View {
+        switch segment.cell {
+        case .none:
+            Color.clear.frame(width: width, height: 0)
+        case .placeholder:
+            strip(Color.primary.opacity(0.1), continued: false, last: true)
+                .accessibilityElement()
+                .accessibilityLabel("Loading blame")
+                .accessibilityIdentifier("forge-blame-loading")
+        case let .band(band, continued, last):
+            strip(Color.tide.opacity(tint), continued: continued, last: last)
+                .accessibilityElement()
+                .accessibilityLabel(continued ? "\(band.spoken(age: age)), continued" : band.spoken(age: age))
+                .accessibilityValue(band.spokenLines)
+                .accessibilitySortPriority(1)
+                .accessibilityIdentifier(continued ? "forge-blame-band-\(band.id)-from-\(segment.id)" : "forge-blame-band-\(band.id)")
+        }
+    }
+
+    private func strip(_ fill: Color, continued: Bool, last: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 2, style: .continuous)
+            .fill(fill)
+            .frame(width: 4)
+            .padding(.top, continued ? 0 : 3)
+            .padding(.bottom, last ? 3 : 0)
+            .frame(width: width)
+            .frame(maxHeight: .infinity)
     }
 }
 

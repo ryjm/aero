@@ -15,10 +15,12 @@ struct ForgeFileView: View {
     let openWeb: @MainActor () async -> Void
     @AppStorage(ForgeCodePreferences.wrapKey) private var wrapsLines = false
     @AppStorage(ForgeCodePreferences.scaleKey) private var storedScale = 1.0
+    @AppStorage(ForgeCodePreferences.blameCollapsedKey) private var blameCollapsed = false
     @GestureState private var pinch: CGFloat = 1
     @State private var viewport: CGFloat = 0
     @ScaledMetric(relativeTo: .body) private var codeSize = 15.0
     @ScaledMetric(relativeTo: .footnote) private var bandWidth = 100.0
+    @ScaledMetric(relativeTo: .footnote) private var stripWidth = 12.0
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private static let lazyAbove = 1_000
@@ -53,6 +55,14 @@ struct ForgeFileView: View {
 
     private var wraps: Bool {
         wrapsLines || (typeSize.isAccessibilitySize && file.blame != .off)
+    }
+
+    private var collapsesBlame: Bool {
+        blameCollapsed && file.blame != .off
+    }
+
+    private var railWidth: CGFloat {
+        collapsesBlame ? stripWidth : bandWidth
     }
 
     private var codeFont: Font {
@@ -108,7 +118,7 @@ struct ForgeFileView: View {
     private var controls: some View {
         HStack(spacing: 8) {
             BlameToggle(file: file, toggle: toggleBlame)
-            ForgeCodeOptions(wrapsLines: $wrapsLines, storedScale: $storedScale)
+            ForgeCodeOptions(wrapsLines: $wrapsLines, storedScale: $storedScale, blameCollapsed: file.blame == .off ? nil : $blameCollapsed)
         }
     }
 
@@ -156,7 +166,7 @@ struct ForgeFileView: View {
         let font = UIFont.monospacedSystemFont(ofSize: codeSize * scale, weight: .regular)
         let column = ("0" as NSString).size(withAttributes: [.font: font]).width
         let columns = CGFloat(style.template.count + (file.highlight?.widestLine ?? 0))
-        let rail: CGFloat = blamed ? CGFloat(bandWidth) + 4 : 0
+        let rail: CGFloat = blamed ? railWidth + 4 : 0
         return columns * column + 44 + rail
     }
 
@@ -244,7 +254,7 @@ struct ForgeFileView: View {
     }
 
     @ViewBuilder private func segment(_ segment: BlameSegment, lines: [String], style: ForgeCodeStyle) -> some View {
-        if typeSize.isAccessibilitySize {
+        if typeSize.isAccessibilitySize, !collapsesBlame {
             switch segment.cell {
             case .none:
                 EmptyView()
@@ -282,7 +292,9 @@ struct ForgeFileView: View {
     }
 
     @ViewBuilder private func rail(_ segment: BlameSegment) -> some View {
-        if case let .band(band, continued, last) = segment.cell {
+        if collapsesBlame {
+            BlameStrip(segment: segment, tint: segment.band.map { tint(of: $0) } ?? 0, age: segment.band.flatMap { age(of: $0) }, width: stripWidth)
+        } else if case let .band(band, continued, last) = segment.cell {
             BlameBandButton(
                 band: band, segment: segment, continued: continued, last: last, tint: tint(of: band), age: age(of: band),
                 width: bandWidth, openCommit: openCommit
@@ -463,10 +475,14 @@ private struct ForgeCodeChrome: ViewModifier {
 private struct ForgeCodeOptions: View {
     @Binding var wrapsLines: Bool
     @Binding var storedScale: Double
+    let blameCollapsed: Binding<Bool>?
 
     var body: some View {
         Menu {
             Toggle("Wrap lines", isOn: $wrapsLines)
+            if let blameCollapsed {
+                Toggle("Collapse blame", isOn: blameCollapsed)
+            }
             if storedScale != 1 {
                 Button("Reset text size") { storedScale = 1 }
             }

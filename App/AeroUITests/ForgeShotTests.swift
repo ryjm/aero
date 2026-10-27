@@ -21,9 +21,10 @@ final class ForgeShotTests: XCTestCase {
         Capture("history"), Capture("history-capped", reveal: "forge-history-capped"),
         Capture("commit"), Capture("commit-pending"),
         Capture("diff"), Capture("diff", reveal: "forge-diff-no-newline"), Capture("diff-withheld"),
-        Capture("blame"), Capture("blame-truncated"),
+        Capture("diff-multi"), Capture("diff-multi", reveal: "forge-diff-hunk-f3-1"),
+        Capture("blame"), Capture("blame-truncated"), Capture("blame-collapsed"),
     ]
-    private static let largeScenes = ["repos", "repo", "repo-long", "branches", "file", "file-swift", "file-hoon", "history"]
+    private static let largeScenes = ["repos", "repo", "repo-long", "branches", "file", "file-swift", "file-hoon", "history", "diff", "diff-multi", "blame-collapsed"]
 
     func testForgeShots() throws {
         let environment = ProcessInfo.processInfo.environment
@@ -85,9 +86,9 @@ final class ForgeShotTests: XCTestCase {
         case "failed": element("forge-problem", app)
         case "history", "history-capped": element("forge-commit-row-a1a1a1a", app)
         case "commit", "commit-pending": element("forge-change-Sources/Kit/Routes.swift", app)
-        case "diff": element("forge-diff-line-1-1", app)
+        case "diff", "diff-multi": element("forge-diff-line-1-1", app)
         case "diff-withheld": element("forge-diff-withheld", app)
-        case "blame": element("forge-blame-band-1", app)
+        case "blame", "blame-collapsed": element("forge-blame-band-1", app)
         case "blame-truncated": element("forge-blame-notice", app)
         default: element("forge-withheld", app)
         }

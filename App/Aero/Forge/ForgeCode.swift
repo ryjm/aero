@@ -163,6 +163,7 @@ struct ForgeCodeText: View, Equatable {
 enum ForgeCodePreferences {
     static let wrapKey = "ryjm.aero.forge.wrap-lines"
     static let scaleKey = "ryjm.aero.forge.code-scale"
+    static let blameCollapsedKey = "ryjm.aero.forge.blame-collapsed"
 }
 
 enum ForgeCodeGutter {

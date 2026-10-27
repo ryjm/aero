@@ -130,14 +130,14 @@ struct ForgeScreen: View {
             ForgeCommitView(commit: commit, now: now, openDiff: openDiff, retry: retry, openWeb: openWeb)
                 .transition(slide)
         case let .diff(diff):
-            ForgeDiffView(diff: diff, row: changeRow(for: diff), openWeb: openWeb)
+            ForgeDiffView(diff: diff, rows: changeRows(for: diff), openWeb: openWeb)
                 .transition(slide)
         }
     }
 
-    private func changeRow(for diff: DiffState) -> FileChangeRow? {
-        guard let commit = state.stack.commit, commit.id == diff.commit else { return nil }
-        return commit.detail.value?.files.first { $0.id == diff.path }
+    private func changeRows(for diff: DiffState) -> [FileChangeRow] {
+        guard let commit = state.stack.commit, commit.id == diff.commit else { return [] }
+        return commit.detail.value?.files ?? []
     }
 
     private func load() async {

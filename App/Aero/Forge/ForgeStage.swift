@@ -57,11 +57,16 @@ struct ForgeStage: View {
         scene == .fileWrap
     }
 
+    static func collapsesBlame(_ scene: ForgeScene) -> Bool {
+        scene == .blameCollapsed
+    }
+
     private static func freshDefaults(for scene: ForgeScene) -> UserDefaults {
         let suite = "ryjm.aero.forge-stage-defaults"
         guard let defaults = UserDefaults(suiteName: suite) else { return .standard }
         defaults.removePersistentDomain(forName: suite)
         defaults.set(wrapsLines(scene), forKey: ForgeCodePreferences.wrapKey)
+        defaults.set(collapsesBlame(scene), forKey: ForgeCodePreferences.blameCollapsedKey)
         return defaults
     }
 
@@ -72,7 +77,8 @@ struct ForgeStage: View {
         guard let name = RepositoryName(repositoryName), let repository = try? await client.repository(name) else { return state }
         guard let routes = GitOID(ForgeFixtures.routesOID), let merge = GitOID(ForgeFixtures.mergeOID), let twelve = ClayRevision(12),
               let mainSwift = FilePath("Sources/App/Main.swift"), let routesPath = FilePath("Sources/Kit/Routes.swift"),
-              let notesPath = FilePath("NOTES.md"), let bigPath = FilePath("data/big.csv")
+              let notesPath = FilePath("NOTES.md"), let bigPath = FilePath("data/big.csv"),
+              let paging = GitOID(ForgeFixtures.pagingOID), let pagingPath = FilePath("Sources/Kit/Paging.swift")
         else {
             return state
         }
@@ -138,7 +144,10 @@ struct ForgeStage: View {
         case .diffWithheld:
             await openCommit(&state, client: client, id: .git(routes), diffs: false)
             state.stack.openDiff(bigPath)
-        case .blame, .blameTruncated, .blameMismatched, .blameFailed:
+        case .diffMulti:
+            await openCommit(&state, client: client, id: .git(paging), diffs: true)
+            state.stack.openDiff(pagingPath)
+        case .blame, .blameTruncated, .blameMismatched, .blameFailed, .blameCollapsed:
             let body: Loadable<FileDisplay>
             if let content = try? await client.file(name, mainSwift, at: .git(revision)) {
                 body = .loaded(FileDisplay(content.blob))
@@ -223,6 +232,7 @@ struct ForgeStage: View {
 #Preview("History") { ForgeStage(scene: .history) }
 #Preview("Commit") { ForgeStage(scene: .commit) }
 #Preview("Diff") { ForgeStage(scene: .diff) }
+#Preview("Diff, several files") { ForgeStage(scene: .diffMulti) }
 #Preview("Blame") { ForgeStage(scene: .blame) }
 #Preview("Failed") { ForgeStage(scene: .failed) }
 #endif

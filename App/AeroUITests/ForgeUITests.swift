@@ -431,6 +431,165 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(toggle.isSelected)
     }
 
+    func testBlameCollapsesToAStripAndBack() {
+        let app = launch(scene: "blame")
+        defer { app.terminate() }
+        let band = element("forge-blame-band-1", app)
+        XCTAssertTrue(band.waitForExistence(timeout: 10))
+        let subject = element("forge-subject-blame-1", app)
+        XCTAssertTrue(subject.exists, "the expanded band shows no subject")
+        let line = element("forge-line-1", app)
+        XCTAssertTrue(line.exists)
+        settle(line)
+        let expandedStart = line.frame.minX
+        let options = element("forge-code-options", app)
+        options.tap()
+        let collapse = app.buttons["Collapse blame"]
+        XCTAssertTrue(collapse.waitForExistence(timeout: 5), "the code options menu has no Collapse blame toggle while blame is on")
+        collapse.tap()
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: subject)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed, "collapsing blame left the commit subject on screen")
+        XCTAssertTrue(band.exists, "collapsing blame dropped the gutter strip")
+        XCTAssertEqual(band.label, "Add ShipRoute, Jake, 3 h", "the collapsed strip no longer tells VoiceOver whose lines these are")
+        XCTAssertEqual(band.value as? String, "lines 1 to 3")
+        XCTAssertLessThan(band.frame.width, 30, "the collapsed strip is \(band.frame.width) pt wide")
+        settle(line)
+        XCTAssertLessThan(line.frame.minX, expandedStart - 40, "collapsing blame did not give the code its width back")
+        XCTAssertTrue(element("forge-blame-toggle", app).isSelected, "collapsing blame turned blame off")
+        options.tap()
+        XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+        collapse.tap()
+        XCTAssertTrue(subject.waitForExistence(timeout: 5), "expanding blame did not bring the subject back")
+    }
+
+    func testCollapsedBlameSceneStartsCollapsed() {
+        let app = launch(scene: "blame-collapsed")
+        defer { app.terminate() }
+        let band = element("forge-blame-band-1", app)
+        XCTAssertTrue(band.waitForExistence(timeout: 10))
+        XCTAssertFalse(element("forge-subject-blame-1", app).exists, "the collapsed scene shows band subjects")
+        XCTAssertTrue(element("forge-line-1", app).exists)
+    }
+
+    func testDiffHunkNavigationMovesBetweenHunks() {
+        let app = launch(scene: "diff-multi")
+        defer { app.terminate() }
+        let lines = element("forge-diff-lines", app)
+        let first = element("forge-diff-hunk-1", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        settle(first)
+        let second = element("forge-diff-hunk-2", app)
+        let next = element("forge-diff-next-hunk", app)
+        let previous = element("forge-diff-previous-hunk", app)
+        XCTAssertTrue(next.exists, "the diff has no Next hunk button")
+        XCTAssertTrue(previous.exists, "the diff has no Previous hunk button")
+        for button in [next, previous] {
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44, "\(button.identifier) is \(button.frame.height) pt tall")
+            XCTAssertGreaterThanOrEqual(button.frame.width, 44, "\(button.identifier) is \(button.frame.width) pt wide")
+        }
+        XCTAssertEqual(next.label, "Next hunk")
+        XCTAssertFalse(previous.isEnabled, "Previous hunk is enabled at the first hunk")
+        XCTAssertEqual(element("forge-diff-hunk-position", app).label, "Hunk 1 of 5")
+        let header = element("forge-diff-file", app)
+        XCTAssertTrue(header.exists, "the opened file has no header")
+        next.tap()
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            second.frame.minY >= header.frame.maxY - 1 && second.frame.minY <= header.frame.maxY + 60
+                && first.frame.maxY <= header.frame.maxY + 1 && lines.frame.contains(second.frame)
+        }, object: nil)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [moved], timeout: 5), .completed,
+            "Next hunk left hunk 1 at \(first.frame) and hunk 2 at \(second.frame) under a header ending at \(header.frame.maxY)"
+        )
+        let counted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Hunk 2 of 5"), object: element("forge-diff-hunk-position", app))
+        XCTAssertEqual(XCTWaiter.wait(for: [counted], timeout: 5), .completed, "the hunk position did not follow Next hunk")
+        XCTAssertTrue(previous.isEnabled, "Previous hunk is still disabled after moving on")
+        previous.tap()
+        let back = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            lines.frame.contains(first.frame) && first.frame.minY >= header.frame.maxY - 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [back], timeout: 5), .completed, "Previous hunk did not bring hunk 1 back: \(first.frame)")
+    }
+
+    func testDiffHunkNavigationReachesTheFinalHunkAndBack() {
+        let app = launch(scene: "diff-multi")
+        defer { app.terminate() }
+        let lines = element("forge-diff-lines", app)
+        let first = element("forge-diff-hunk-1", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        settle(first)
+        let next = element("forge-diff-next-hunk", app)
+        let previous = element("forge-diff-previous-hunk", app)
+        let position = element("forge-diff-hunk-position", app)
+        for step in 2...5 {
+            XCTAssertTrue(next.isEnabled, "Next hunk is disabled before hunk \(step)")
+            next.tap()
+            let counted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Hunk \(step) of 5"), object: position)
+            XCTAssertEqual(XCTWaiter.wait(for: [counted], timeout: 5), .completed, "Next hunk stopped at \(position.label) on the way to hunk \(step)")
+        }
+        XCTAssertFalse(next.isEnabled, "Next hunk is still enabled at the final hunk")
+        let last = element("forge-diff-hunk-f3-1", app)
+        let lastHeader = element("forge-diff-file-f3", app)
+        let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            lines.frame.contains(last.frame) && last.frame.minY >= lastHeader.frame.maxY - 1 && last.frame.minY <= lastHeader.frame.maxY + 60
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 5), .completed, "the final hunk is at \(last.frame) under a header ending at \(lastHeader.frame.maxY)")
+        previous.tap()
+        let back = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Hunk 4 of 5"), object: position)
+        XCTAssertEqual(XCTWaiter.wait(for: [back], timeout: 5), .completed, "Previous hunk from the final hunk left the position at \(position.label)")
+        let fourth = element("forge-diff-hunk-f2-1", app)
+        XCTAssertTrue(lines.frame.contains(fourth.frame), "Previous hunk did not bring hunk 4 into view: \(fourth.frame)")
+        XCTAssertTrue(next.isEnabled, "Next hunk is disabled after stepping back from the final hunk")
+    }
+
+    func testDiffRowsKeepTheirLabelContractAcrossFiles() {
+        let app = launch(scene: "diff-multi")
+        defer { app.terminate() }
+        let deleted = element("forge-diff-line-1-4", app)
+        XCTAssertTrue(deleted.waitForExistence(timeout: 10))
+        XCTAssertEqual(deleted.label, "deleted,     static let pageSize = 50")
+        XCTAssertEqual(deleted.value as? String, "old 4")
+        let added = element("forge-diff-line-1-5", app)
+        XCTAssertEqual(added.label, "added,     static let pageSize = 200", "word highlighting changed what VoiceOver reads")
+        XCTAssertEqual(added.value as? String, "new 4")
+        for (id, drawn) in [
+            ("forge-diff-sign-1-4", "−"), ("forge-diff-sign-1-5", "+"),
+            ("forge-diff-code-1-4", "    static let pageSize = 50"), ("forge-diff-code-1-5", "    static let pageSize = 200"),
+        ] {
+            let glyphs = element(id, app)
+            XCTAssertTrue(glyphs.exists, "\(id) has no identifier")
+            XCTAssertEqual(glyphs.label, drawn)
+        }
+        XCTAssertEqual(element("forge-diff-hunk-1", app).label, "Hunk 1, old lines 1 to 7, new lines 1 to 7")
+        XCTAssertEqual(element("forge-caption-counts-diff", app).label, "4 added, 4 deleted")
+        let renamed = element("forge-diff-line-2-6", app)
+        XCTAssertEqual(renamed.label, "added,     func next(after cursor: Int) -> Int {")
+        let other = reveal("forge-diff-line-f2-1-4", app)
+        XCTAssertEqual(other.label, "deleted,         .task { await model.loadMore() }")
+        XCTAssertEqual(element("forge-diff-line-f2-1-5", app).label, "added,         .task { await model.fetchNextPage() }")
+        XCTAssertEqual(element("forge-diff-sign-f2-1-5", app).label, "+")
+        XCTAssertEqual(element("forge-caption-counts-diff-f2", app).label, "1 added, 1 deleted")
+        let otherHeader = element("forge-diff-file-f2", app)
+        XCTAssertTrue(otherHeader.exists, "the second file has no header")
+        let title = otherHeader.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "File HistoryScreen.swift")).firstMatch
+        XCTAssertTrue(title.exists, "the second file's header does not name its file")
+    }
+
+    func testDiffFileHeaderStaysPinnedWhileItsLinesScroll() {
+        let app = launch(scene: "diff-multi")
+        defer { app.terminate() }
+        let lines = element("forge-diff-lines", app)
+        let first = element("forge-diff-line-1-1", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        settle(first)
+        let header = element("forge-diff-file", app)
+        let top = header.frame.minY
+        lines.swipeUp(velocity: .slow)
+        settle(header)
+        XCTAssertLessThan(first.frame.maxY, header.frame.maxY + 1, "the first line did not scroll under the header")
+        XCTAssertEqual(header.frame.minY, top, accuracy: 2, "the file header scrolled away with its lines")
+    }
+
     func testCodeScrollsSidewaysAndWrapsOnRequest() {
         let app = launch(scene: "file-swift")
         defer { app.terminate() }
@@ -722,6 +881,7 @@ final class ForgeUITests: XCTestCase {
             ("diff-endings", "forge-diff-withheld", "forge-diff", nil),
             ("diff-exceeded", "forge-diff-withheld", "forge-diff", nil),
             ("diff-withheld", "forge-diff-withheld", "forge-diff", nil),
+            ("diff-multi", "forge-diff-line-1-1", "forge-diff", "forge-diff-hunk-f3-1"),
             ("blame", "forge-blame-band-1", "forge-file", "forge-blame-band-51"),
             ("blame-truncated", "forge-blame-notice", "forge-file", nil),
             ("blame-mismatched", "forge-blame-notice", "forge-file", nil),
