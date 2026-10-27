@@ -217,3 +217,25 @@ private func commit(_ hex: String, committer: Int?, author: Int?) throws -> GitC
         committer: committer.map { gitSignature("Committer", "committer@example.com", $0, 0) }
     )
 }
+
+@Test func treeFindsTheReadmeAtEachLevelPreferringMarkdown() throws {
+    let tree = FileTree(FileListing(commit: try oid(OIDs.main), files: [
+        FileEntry(path: try file("readme.txt"), size: 1, lastCommit: nil),
+        FileEntry(path: try file("README.md"), size: 1, lastCommit: nil),
+        FileEntry(path: try file("README"), size: 1, lastCommit: nil),
+        FileEntry(path: try file("docs/Read Me.md"), size: 1, lastCommit: nil),
+        FileEntry(path: try file("docs/readme.markdown"), size: 1, lastCommit: nil),
+        FileEntry(path: try file("lib/README.txt"), size: 1, lastCommit: nil),
+        FileEntry(path: try file("lib/README.md.bak"), size: 1, lastCommit: nil),
+        FileEntry(path: try file("src/readme/index.md"), size: 1, lastCommit: nil),
+        FileEntry(path: try file("src/main.swift"), size: 1, lastCommit: nil),
+    ]))
+    #expect(tree.readme(at: .root)?.path == (try file("README.md")))
+    #expect(tree.readme(at: try dir("docs"))?.path == (try file("docs/readme.markdown")))
+    #expect(tree.readme(at: try dir("lib"))?.path == (try file("lib/README.txt")))
+    #expect(tree.readme(at: try dir("src")) == nil)
+    #expect(tree.readme(at: try dir("src/readme")) == nil)
+    #expect(tree.readme(at: try dir("missing")) == nil)
+    let bare = FileTree(FileListing(commit: try oid(OIDs.main), files: [FileEntry(path: try file("README"), size: 1, lastCommit: nil)]))
+    #expect(bare.readme(at: .root)?.path == (try file("README")))
+}

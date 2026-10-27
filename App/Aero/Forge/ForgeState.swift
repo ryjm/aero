@@ -79,6 +79,7 @@ struct RepoCard: Equatable, Sendable, Identifiable {
 
     let repository: Repository
     let name: RepositoryName
+    let owner: Ship
     let description: String
     let visibility: Visibility
     let desk: Term?
@@ -110,6 +111,7 @@ struct RepoCard: Equatable, Sendable, Identifiable {
     private init(_ repository: Repository, listing: Listing, newest: GitCommit?) {
         self.repository = repository
         name = repository.name
+        owner = repository.owner
         description = repository.description
         visibility = repository.visibility
         if case let .bound(desk, _, _, _) = repository.binding {
@@ -400,6 +402,89 @@ enum HistoryState: Equatable, Sendable {
     }
 }
 
+struct ReadmeDisplay: Equatable, Sendable {
+    let path: FilePath
+    let blocks: [MarkdownBlocks.Block]
+    let truncated: Bool
+
+    init?(path: FilePath, blob: Blob) {
+        guard case let .text(text) = blob else { return nil }
+        let parsed = MarkdownBlocks(text)
+        guard !parsed.blocks.isEmpty else { return nil }
+        self.path = path
+        blocks = parsed.blocks
+        truncated = parsed.truncated
+    }
+}
+
+enum ReadmeState: Equatable, Sendable {
+    case none
+    case loading(FilePath)
+    case loaded(ReadmeDisplay)
+    case failed(FilePath, ForgeProblem)
+
+    var path: FilePath? {
+        switch self {
+        case .none: nil
+        case let .loading(path), let .failed(path, _): path
+        case let .loaded(display): display.path
+        }
+    }
+
+    var loadingPath: FilePath? {
+        if case let .loading(path) = self { return path }
+        return nil
+    }
+}
+
+struct RefChoice: Equatable, Sendable, Identifiable {
+    let name: RefName
+    let isDefault: Bool
+    let isCurrent: Bool
+
+    var id: RefName { name }
+}
+
+struct RefList: Equatable, Sendable {
+    let branches: [RefChoice]
+    let tags: [RefChoice]
+
+    static let searchAbove = 8
+
+    init(_ repository: Repository, revision: GitRevision) {
+        let current: RefName?
+        if case let .ref(name) = revision {
+            current = name
+        } else {
+            current = nil
+        }
+        func choice(_ entry: RefEntry) -> RefChoice {
+            RefChoice(name: entry.name, isDefault: entry.name == repository.head, isCurrent: entry.name == current)
+        }
+        let branches = repository.branches.map(choice)
+        self.branches = branches.filter(\.isDefault) + branches.filter { !$0.isDefault }
+        tags = repository.tags.map(choice).sorted { $1.name < $0.name }
+    }
+
+    private init(branches: [RefChoice], tags: [RefChoice]) {
+        self.branches = branches
+        self.tags = tags
+    }
+
+    var count: Int { branches.count + tags.count }
+    var isEmpty: Bool { count == 0 }
+    var needsSearch: Bool { count > Self.searchAbove }
+
+    func filtered(_ query: String) -> RefList {
+        let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !needle.isEmpty else { return self }
+        return RefList(
+            branches: branches.filter { $0.name.short.lowercased().contains(needle) },
+            tags: tags.filter { $0.name.short.lowercased().contains(needle) }
+        )
+    }
+}
+
 struct RepoState: Equatable, Sendable {
     let repository: Repository
     var revision: GitRevision
@@ -407,12 +492,75 @@ struct RepoState: Equatable, Sendable {
     var directory: DirectoryPath = .root
     var tree: Loadable<FileTree> = .loading
     var history: HistoryState = .idle
+    var readme: ReadmeState = .none
+    var choosingRef = false
+
+    var refs: RefList { RefList(repository, revision: revision) }
 
     mutating func select(_ tab: ForgeTab) {
         self.tab = tab
         if tab == .history, history == .idle {
             history = .loading
         }
+    }
+
+    mutating func switchRef(_ ref: RefName) {
+        choosingRef = false
+        guard revision != .ref(ref) else { return }
+        revision = .ref(ref)
+        tree = .loading
+        readme = .none
+        history = tab == .history ? .loading : .idle
+    }
+
+    mutating func landHistory(_ loaded: HistoryState, for landed: GitRevision) {
+        guard history == .loading, revision == landed else { return }
+        history = loaded
+    }
+
+    mutating func land(_ loaded: Loadable<FileTree>) {
+        tree = loaded
+        if let tree = loaded.value, tree.children(at: directory) == nil {
+            directory = .root
+        }
+        refreshReadme()
+    }
+
+    mutating func move(to target: DirectoryPath) {
+        directory = target
+        refreshReadme()
+    }
+
+    mutating func retryReadme() {
+        if case let .failed(path, _) = readme {
+            readme = .loading(path)
+        }
+    }
+
+    private mutating func refreshReadme() {
+        guard let tree = tree.value, let entry = tree.readme(at: directory) else {
+            readme = .none
+            return
+        }
+        if readme.path != entry.path {
+            readme = .loading(entry.path)
+        }
+    }
+}
+
+struct HistoryLoadKey: Equatable {
+    let route: ForgeRoute
+    let revision: GitRevision
+    let attempt: Int
+    let phase: HistoryState.Phase
+    let cursor: CommitCursor?
+
+    init(route: ForgeRoute, revision: GitRevision, attempt: Int, history: HistoryState) {
+        self.route = route
+        self.revision = revision
+        self.attempt = attempt
+        phase = history.phase
+        cursor = history.loadingCursor
     }
 }
 
@@ -799,7 +947,7 @@ struct ForgeStack: Equatable, Sendable {
     @discardableResult mutating func enter(_ directory: DirectoryPath) -> Bool {
         guard case let .repo(repo)? = levels.last else { return false }
         var entered = repo
-        entered.directory = directory
+        entered.move(to: directory)
         levels[levels.count - 1] = .repo(entered)
         return true
     }
@@ -836,7 +984,7 @@ struct ForgeStack: Equatable, Sendable {
         guard let top = levels.last else { return }
         if case let .repo(repo) = top, let parent = Self.folderAbove(repo) {
             var left = repo
-            left.directory = parent
+            left.move(to: parent)
             levels[levels.count - 1] = .repo(left)
             return
         }
@@ -941,6 +1089,24 @@ enum ByteSize {
             loaded = .loaded(FileDisplay(try await client.file(repo, path, at: .git(revision)).blob))
         } catch {
             loaded = .failed(ForgeProblem(error))
+        }
+        guard !Task.isCancelled else { return }
+        update(loaded)
+    }
+
+    static func readme(
+        client: UrgitClient, repo: RepositoryName, path: FilePath, at revision: GitRevision, update: @MainActor (ReadmeState) -> Void
+    ) async {
+        let loaded: ReadmeState
+        do {
+            let content = try await client.file(repo, path, at: .git(revision))
+            if let display = ReadmeDisplay(path: path, blob: content.blob) {
+                loaded = .loaded(display)
+            } else {
+                loaded = .none
+            }
+        } catch {
+            loaded = .failed(path, ForgeProblem(error))
         }
         guard !Task.isCancelled else { return }
         update(loaded)

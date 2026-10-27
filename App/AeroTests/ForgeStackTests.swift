@@ -332,3 +332,31 @@ func forgeLevelTitlesNameTheCommitAndTheDiffFile() async throws {
     #expect(level.file?.blame == .loading)
     #expect(level.title == "Main.swift")
 }
+
+@Test(.timeLimit(.minutes(1)))
+func forgeStackFollowsTheReadmeThroughFoldersAndRefs() async throws {
+    let repository = try await aero()
+    let tree = FileTree(try await UrgitClient(ForgeStageAccess(scene: .repo)).files(repository.name, at: .ref(repository.head)))
+    let readme = try #require(FilePath("README.md"))
+    let sources = try #require(DirectoryPath("Sources"))
+    let feature = try #require(RefName.branch("feat/x"))
+    var stack = ForgeStack()
+    stack.openRepo(repository, at: .ref(repository.head))
+    #expect(stack.repo?.readme == ReadmeState.none)
+    #expect(stack.repo?.choosingRef == false)
+    stack.update(route: .repo(repository.name)) { $0.repo?.land(.loaded(tree)) }
+    #expect(stack.repo?.readme == .loading(readme))
+    stack.enter(sources)
+    #expect(stack.repo?.readme == ReadmeState.none)
+    stack.pop()
+    #expect(stack.repo?.directory == .root)
+    #expect(stack.repo?.readme == .loading(readme))
+    stack.update(route: .repo(repository.name)) { $0.repo?.switchRef(feature) }
+    #expect(stack.repo?.revision == .ref(feature))
+    #expect(stack.repo?.tree == .loading)
+    #expect(stack.repo?.readme == ReadmeState.none)
+    #expect(stack.routes == [.repo(repository.name)])
+    #expect(stack.backTitle == "Forge")
+    stack.openFile(readme)
+    #expect(stack.file?.revision == .ref(feature))
+}
