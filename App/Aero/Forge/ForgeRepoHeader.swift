@@ -16,6 +16,10 @@ struct ForgeRepoHeader: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityLabel(repo.repository.name.value)
                 .accessibilityAddTraits(.isHeader)
+            if typeSize.isAccessibilitySize {
+                controls
+                    .padding(.vertical, 6)
+            }
             if !repo.repository.description.isEmpty {
                 Text(repo.repository.description)
                     .font(.body)
@@ -30,8 +34,10 @@ struct ForgeRepoHeader: View {
                     .accessibilityLabel("Desk \(desk)")
                     .accessibilityIdentifier("forge-desk")
             }
-            controls
-                .padding(.top, 6)
+            if !typeSize.isAccessibilitySize {
+                controls
+                    .padding(.top, 6)
+            }
             if repo.tab == .code, !repo.directory.isRoot {
                 Text(repo.directory.segments.joined(separator: " / "))
                     .font(.footnote.monospaced())
@@ -91,23 +97,25 @@ struct ForgeRepoHeader: View {
         return Button(action: openRefs) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: kind.symbol)
+                    .font(.subheadline)
                     .accessibilityHidden(true)
                 Text(typeSize.isAccessibilitySize ? revisionName.softWrapped : revisionName)
-                    .fontWeight(.semibold)
+                    .font(.subheadline.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
                 Image(systemName: "chevron.up.chevron.down")
-                    .imageScale(.small)
+                    .font(.caption)
                     .accessibilityHidden(true)
             }
-            .font(.subheadline)
             .foregroundStyle(Color.primary)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .frame(minHeight: 44)
+            .frame(minWidth: 44, minHeight: 44)
             .background(ForgeInk.wash, in: Capsule())
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
         }
         .buttonStyle(TactilePress())
+        .contentShape(Rectangle())
         .disabled(repo.refs.isEmpty)
         .accessibilityLabel("\(kind.noun) \(revisionName)")
         .accessibilityHint("Chooses a branch or tag")

@@ -89,6 +89,11 @@ struct ForgeRefSheet: View {
         }
     }
 
+    private func label(_ choice: RefChoice) -> String {
+        let name = choice.name.kind == .tag ? "Tag \(choice.name.short)" : choice.name.short
+        return choice.isDefault ? "\(name), default" : name
+    }
+
     private func row(_ choice: RefChoice) -> some View {
         Button {
             choose(choice.name)
@@ -106,7 +111,7 @@ struct ForgeRefSheet: View {
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
-        .accessibilityLabel(choice.isDefault ? "\(choice.name.short), default" : choice.name.short)
+        .accessibilityLabel(label(choice))
         .accessibilityAddTraits(choice.isCurrent ? [.isButton, .isSelected] : .isButton)
         .accessibilityIdentifier("forge-ref-\(choice.name.full)")
     }

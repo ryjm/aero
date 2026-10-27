@@ -59,7 +59,7 @@ struct ForgeReadmeView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(path.name)
+        .accessibilityLabel("Readme file \(path.name)")
         .accessibilityHint("Opens the file")
         .accessibilityIdentifier("forge-readme-file")
     }
@@ -98,6 +98,7 @@ struct ForgeReadmeView: View {
 
 struct ForgeReadmeBlocks: View {
     let blocks: [MarkdownBlocks.Block]
+    @ScaledMetric(relativeTo: .body) private var bullet: CGFloat = 6
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -139,6 +140,12 @@ struct ForgeReadmeBlocks: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("•")
                     .font(.body)
+                    .hidden()
+                    .overlay {
+                        Circle()
+                            .fill(Color.primary)
+                            .frame(width: bullet, height: bullet)
+                    }
                     .accessibilityHidden(true)
                 Text(Self.inline(text))
                     .font(.body)

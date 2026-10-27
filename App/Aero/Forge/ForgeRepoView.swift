@@ -226,8 +226,9 @@ private struct ForgeTreeRowLabel: View {
                     Text(subject)
                         .font(.footnote)
                         .foregroundStyle(ForgeInk.secondary)
-                        .lineLimit(large ? nil : 1)
+                        .lineLimit(large ? nil : 2)
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(subject)
                         .accessibilityIdentifier("forge-caption-subject-node-\(node.name)")
                 }
             }
