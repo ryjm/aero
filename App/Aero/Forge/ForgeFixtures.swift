@@ -683,6 +683,7 @@ enum ForgeFixtures {
         switch index {
         case 0: return addRouteOID
         case 1: return wireClientOID
+        case 4: return featureOID
         case 118: return firstScreensOID
         case 119: return initialOID
         default:
@@ -708,7 +709,8 @@ enum ForgeFixtures {
         let parents: [String]
         switch index {
         case 119: parents = []
-        case 2: parents = [historyOID(3), mergedBranchOID]
+        case 2: parents = [historyOID(3), historyOID(4)]
+        case 3, 4, 5: parents = [historyOID(index + 2)]
         default: parents = [historyOID(index + 1)]
         }
         let subject: String

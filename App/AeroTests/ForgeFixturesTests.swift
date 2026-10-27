@@ -154,6 +154,16 @@ func forgeFixtureHistoryPagesDecode() async throws {
     #expect(all[0].parents == [.git(try #require(GitOID(ForgeFixtures.wireClientOID)))])
     #expect(all[1].parents == [.git(try #require(GitOID(ForgeFixtures.historyOID(2))))])
     #expect(all[2].parents.count == 2)
+    func oid(_ index: Int) throws -> CommitID {
+        .git(try #require(GitOID(ForgeFixtures.historyOID(index))))
+    }
+    #expect(ForgeFixtures.historyOID(4) == ForgeFixtures.featureOID)
+    #expect(all[2].parents == [try oid(3), try oid(4)])
+    #expect(all[3].parents == [try oid(5)])
+    #expect(all[4].parents == [try oid(6)])
+    #expect(all[5].parents == [try oid(7)])
+    #expect(all[6].parents == [try oid(7)])
+    #expect(all[7].parents == [try oid(8)])
     #expect(all.filter { $0.parents.count > 1 }.count == 1)
     #expect(all[118].parents == [.git(try #require(GitOID(ForgeFixtures.initialOID)))])
     #expect(all[119].parents.isEmpty)
@@ -340,12 +350,14 @@ func forgeStagePresetsEachScene() async throws {
     #expect(empty.stack.repo?.history == .loading)
     let capped = await ForgeStage.initialState(.historyCapped)
     #expect(capped.stack.repo?.tab == .history)
-    guard case let .loaded(rows, total, more)? = capped.stack.repo?.history else {
+    guard case let .loaded(rows, total, more, _)? = capped.stack.repo?.history else {
         Issue.record("Expected a capped history, got \(String(describing: capped.stack.repo?.history))")
         return
     }
     #expect(rows.count == 50)
     #expect(rows.first?.label == "a1a1a1a")
+    #expect(rows.allSatisfy { $0.cell != nil })
+    #expect(rows[2].cell?.laneCount == 2)
     #expect(total == .atLeast(10_000))
     #expect(more == .capped(beyond: 50))
 
