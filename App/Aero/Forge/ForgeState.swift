@@ -771,6 +771,18 @@ struct RepoState: Equatable, Sendable {
 
     var refs: RefList { RefList(repository, revision: revision) }
 
+    var compared: (base: RefName, head: RefName)? {
+        let list = refs
+        let names = (list.branches + list.tags).map(\.name)
+        let base = names.contains(repository.head) ? repository.head : names.first
+        guard let base else { return nil }
+        if case let .ref(current) = revision, current != base, names.contains(current) {
+            return (base, current)
+        }
+        guard let head = names.first(where: { $0 != base }) else { return nil }
+        return (base, head)
+    }
+
     mutating func select(_ tab: ForgeTab) {
         self.tab = tab
         if tab == .history, history == .idle {
@@ -1133,6 +1145,8 @@ enum ForgeRoute: Equatable, Sendable {
     case file(RepositoryName, FilePath)
     case commit(RepositoryName, CommitID)
     case diff(RepositoryName, CommitID, FilePath)
+    case branches(RepositoryName)
+    case compare(RepositoryName)
 }
 
 enum ForgeLevel: Equatable, Sendable {
@@ -1141,6 +1155,8 @@ enum ForgeLevel: Equatable, Sendable {
     case file(FileState)
     case commit(CommitState)
     case diff(DiffState)
+    case branches(BranchesState)
+    case compare(CompareState)
 
     var route: ForgeRoute {
         switch self {
@@ -1149,6 +1165,8 @@ enum ForgeLevel: Equatable, Sendable {
         case let .file(file): .file(file.repository, file.path)
         case let .commit(commit): .commit(commit.repository, commit.id)
         case let .diff(diff): .diff(diff.repository, diff.commit, diff.path)
+        case let .branches(branches): .branches(branches.repository.name)
+        case let .compare(compare): .compare(compare.repository.name)
         }
     }
 
@@ -1164,6 +1182,10 @@ enum ForgeLevel: Equatable, Sendable {
             commit.id.label
         case let .diff(diff):
             diff.path.name
+        case .branches:
+            "Branches"
+        case .compare:
+            "Compare"
         }
     }
 
@@ -1201,6 +1223,26 @@ enum ForgeLevel: Equatable, Sendable {
         if case let .diff(state) = self { return state }
         return nil
     }
+
+    var branches: BranchesState? {
+        get {
+            if case let .branches(state) = self { return state }
+            return nil
+        }
+        set {
+            if let newValue, case .branches = self { self = .branches(newValue) }
+        }
+    }
+
+    var compare: CompareState? {
+        get {
+            if case let .compare(state) = self { return state }
+            return nil
+        }
+        set {
+            if let newValue, case .compare = self { self = .compare(newValue) }
+        }
+    }
 }
 
 struct ForgeStack: Equatable, Sendable {
@@ -1228,6 +1270,8 @@ struct ForgeStack: Equatable, Sendable {
     var repo: RepoState? { levels.lazy.compactMap(\.repo).first }
     var file: FileState? { levels.lazy.compactMap(\.file).first }
     var commit: CommitState? { levels.lazy.compactMap(\.commit).first }
+    var branches: BranchesState? { levels.lazy.compactMap(\.branches).first }
+    var compare: CompareState? { levels.lazy.compactMap(\.compare).first }
 
     @discardableResult mutating func openActivity() -> Bool {
         guard levels.isEmpty else { return false }
@@ -1262,9 +1306,29 @@ struct ForgeStack: Equatable, Sendable {
             levels.append(.commit(CommitState(repository: repo.repository.name, id: id)))
         case let .file(file)?:
             levels.append(.commit(CommitState(repository: file.repository, id: id)))
-        case .activity?, .commit?, .diff?, nil:
+        case let .compare(compare)?:
+            levels.append(.commit(CommitState(repository: compare.repository.name, id: id)))
+        case .activity?, .commit?, .diff?, .branches?, nil:
             return false
         }
+        return true
+    }
+
+    @discardableResult mutating func openBranches() -> Bool {
+        guard case let .repo(repo)? = levels.last else { return false }
+        levels.append(.branches(BranchesState(repository: repo.repository)))
+        return true
+    }
+
+    @discardableResult mutating func openCompare() -> Bool {
+        guard case let .repo(repo)? = levels.last, let compared = repo.compared else { return false }
+        levels.append(.compare(CompareState(repository: repo.repository, base: compared.base, head: compared.head)))
+        return true
+    }
+
+    @discardableResult mutating func openCompare(base: RefName, head: RefName) -> Bool {
+        guard case let .branches(branches)? = levels.last else { return false }
+        levels.append(.compare(CompareState(repository: branches.repository, base: base, head: head)))
         return true
     }
 

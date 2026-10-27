@@ -112,8 +112,9 @@ func forgeFixtureScenesAnswerEmptyFailedAndUnknownRoutes() async throws {
     }
     let aero = try #require(RepositoryName("aero"))
     let main = try #require(RefName.branch("main"))
+    let gone = try #require(RefName.branch("gone"))
     await #expect(throws: UrgitError.rejected(status: 404, message: "not found")) {
-        try await UrgitClient(ForgeStageAccess(scene: .repos)).compare(aero, base: .ref(main), head: .ref(main))
+        try await UrgitClient(ForgeStageAccess(scene: .repos)).compare(aero, base: .ref(main), head: .ref(gone))
     }
     await #expect(throws: UrgitError.unexpectedStatus(500)) {
         try await UrgitClient(ForgeStageAccess(scene: .repoSyncFailed)).deskSync(aero)

@@ -157,6 +157,23 @@ func forgeDiffSectionsListPatchesInCommitOrderWithScopedIdentifiers() async thro
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
+func forgeDiffSectionsWithoutAnOpenedFileListEveryPatchOfACompare() async throws {
+    let repository = try await UrgitClient(ForgeStageAccess(scene: .compare)).repository(try #require(RepositoryName("aero")))
+    let loaded = await ForgeLoader.compare(
+        client: UrgitClient(ForgeStageAccess(scene: .compare)), pages: ForgeCommitPages(), repo: repository.name,
+        base: repository.head, head: try #require(RefName(ForgeFixtures.wakeBranch))
+    )
+    var display = try #require(loaded.display)
+    #expect(ForgeDiffSections.files(display.files, opened: nil, above: nil).isEmpty, "nothing is listed before it is compared")
+    await ForgeLoader.diffs(display.files, limits: .standard) { path, diff in display.set(diff, at: path) }
+    let sections = ForgeDiffSections.files(display.files, opened: nil, above: [])
+    #expect(sections.map { $0.id.segments.joined(separator: "/") } == ["Sources/Kit/Client.swift", "Sources/Kit/Routes.swift", "docs/reconnect.md"])
+    #expect(sections.allSatisfy { !$0.isOpened })
+    #expect(sections.map { $0.id("forge-diff-file") } == ["forge-diff-file-f1", "forge-diff-file-f2", "forge-diff-file-f3"])
+    #expect(ForgeHunkNavigation.anchors(sections).count >= 3)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
 func forgeDiffSectionsSkipFilesWithoutAPatch() async throws {
     let display = CommitDisplay(try await UrgitClient(ForgeStageAccess(scene: .commit)).commit(
         try #require(RepositoryName("aero")), .git(try #require(GitOID(ForgeFixtures.routesOID)))

@@ -4,6 +4,7 @@ import UrgitKit
 
 struct ForgeRefSheet: View {
     let refs: RefList
+    var title = "Switch branch"
     let choose: @MainActor (RefName) -> Void
     let close: @MainActor () -> Void
     @State private var query = ""
@@ -18,7 +19,7 @@ struct ForgeRefSheet: View {
                     list
                 }
             }
-            .navigationTitle("Switch branch")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

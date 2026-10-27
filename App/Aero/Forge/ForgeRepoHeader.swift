@@ -7,6 +7,8 @@ struct ForgeRepoHeader: View {
     let revisionName: String
     let selectTab: @MainActor (ForgeTab) -> Void
     let openRefs: @MainActor () -> Void
+    let openBranches: @MainActor () -> Void
+    let openCompare: @MainActor () -> Void
     let openDesk: @MainActor () -> Void
     let retrySync: @MainActor () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -77,17 +79,81 @@ struct ForgeRepoHeader: View {
             HStack(alignment: .center, spacing: 16) {
                 ForgeTabSwitcher(selected: repo.tab, select: selectTab)
                 Spacer(minLength: 0)
-                refAndDesk
+                refControls
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                refControls
+                ForgeTabSwitcher(selected: repo.tab, select: selectTab)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 4) {
+                    refAndDesk
+                    branchList
+                }
+                compareLink
+                ForgeTabSwitcher(selected: repo.tab, select: selectTab)
             }
             VStack(alignment: .leading, spacing: 10) {
                 refAndDesk
+                HStack(alignment: .center, spacing: 4) {
+                    branchList
+                    compareLink
+                }
                 ForgeTabSwitcher(selected: repo.tab, select: selectTab)
             }
             VStack(alignment: .leading, spacing: 10) {
                 branch
                 sync
+                branchList
+                compareLink
                 ForgeTabSwitcher(selected: repo.tab, select: selectTab)
             }
+        }
+    }
+
+    private var refControls: some View {
+        HStack(alignment: .center, spacing: 4) {
+            refAndDesk
+            branchList
+            compareLink
+        }
+    }
+
+    private var hasBranchList: Bool {
+        repo.repository.branches.count > 1
+    }
+
+    @ViewBuilder private var branchList: some View {
+        if hasBranchList {
+            Button(action: openBranches) {
+                Text("Branches")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.tide)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Compares each branch with \(repo.repository.head.short)")
+            .accessibilityIdentifier("forge-branch-list-open")
+        }
+    }
+
+    @ViewBuilder private var compareLink: some View {
+        if repo.compared != nil {
+            Button(action: openCompare) {
+                Text("Compare")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.tide)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Compares two branches or tags")
+            .accessibilityIdentifier("forge-compare-open")
         }
     }
 

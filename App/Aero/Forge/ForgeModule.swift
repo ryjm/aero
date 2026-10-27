@@ -34,6 +34,7 @@ struct ForgeScreen: View {
     @State private var state: ForgeScreenState
     @State private var direction = 1
     @State private var attempt = 0
+    @State private var pages = ForgeCommitPages()
     @State private var activityAttempt = 0
     @Environment(AppChrome.self) private var chrome: AppChrome?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -67,7 +68,7 @@ struct ForgeScreen: View {
     private var streamsActivity: Bool {
         switch state.stack.top {
         case nil, .activity?: true
-        case .repo?, .file?, .commit?, .diff?: false
+        case .repo?, .file?, .commit?, .diff?, .branches?, .compare?: false
         }
     }
 
@@ -79,6 +80,8 @@ struct ForgeScreen: View {
         case let .file(file): file.path.name
         case let .commit(commit): commit.id.label
         case let .diff(diff): diff.path.name
+        case .branches: "Branches"
+        case .compare: "Compare"
         }
     }
 
@@ -145,7 +148,8 @@ struct ForgeScreen: View {
             ForgeRepoView(
                 repo: repo, attempt: attempt, now: now, selectTab: selectTab, enter: enter, openFile: openFile, openCommit: openCommit,
                 loadHistory: loadHistory, loadMore: loadMore, retry: retry, retryReadme: retryReadme, chooseRef: chooseRef,
-                setChoosingRef: setChoosingRef, setShowingDesk: setShowingDesk, retrySync: retrySync, openWeb: openWeb, slide: slide
+                setChoosingRef: setChoosingRef, openBranches: openBranches, openCompare: openRepoCompare, setShowingDesk: setShowingDesk,
+                retrySync: retrySync, openWeb: openWeb, slide: slide
             )
             .transition(slide)
         case let .file(file):
@@ -158,8 +162,20 @@ struct ForgeScreen: View {
             ForgeCommitView(commit: commit, now: now, openDiff: openDiff, retry: retry, openWeb: openWeb)
                 .transition(slide)
         case let .diff(diff):
-            ForgeDiffView(diff: diff, rows: changeRows(for: diff), openWeb: openWeb)
+            ForgeDiffView(opened: diff.path, rows: changeRows(for: diff), openWeb: openWeb)
                 .transition(slide)
+        case let .branches(branches):
+            ForgeBranchesView(
+                branches: branches, now: now, openCompare: { openCompare(base: branches.repository.head, head: $0) },
+                loadCounts: loadCounts, retry: retry, openWeb: openWeb
+            )
+            .transition(slide)
+        case let .compare(compare):
+            ForgeCompareView(
+                compare: compare, now: now, pick: pickCompareRef, choose: chooseCompareRef, swap: swapCompare,
+                openCommit: openCommit, retry: retry, openWeb: openWeb
+            )
+            .transition(slide)
         }
     }
 
@@ -268,6 +284,65 @@ struct ForgeScreen: View {
             }
             guard !Task.isCancelled else { return }
             await loadHighlight(route: route)
+        case let .branches(branches):
+            guard case .loading = branches.rows else { return }
+            let route = ForgeRoute.branches(branches.repository.name)
+            let loaded = await ForgeLoader.branchTips(client: client, pages: pages, repository: branches.repository)
+            guard !Task.isCancelled else { return }
+            state.stack.update(route: route) { level in
+                guard level.branches?.rows == .loading else { return }
+                level.branches?.rows = loaded
+            }
+        case let .compare(compare):
+            await loadCompare(compare)
+        }
+    }
+
+    private func loadCompare(_ compare: CompareState) async {
+        let route = ForgeRoute.compare(compare.repository.name)
+        switch compare.load {
+        case .loading:
+            let loaded = await ForgeLoader.compare(
+                client: client, pages: pages, repo: compare.repository.name, base: compare.base, head: compare.head
+            )
+            guard !Task.isCancelled else { return }
+            state.stack.update(route: route) { level in
+                level.compare?.land(loaded, base: compare.base, head: compare.head)
+            }
+            guard case let .compare(landed)? = state.stack.top, let display = landed.load.display,
+                  display.base == compare.base, display.head == compare.head
+            else {
+                return
+            }
+            await resumeCompareDiffs(display, route: route)
+        case let .loaded(display):
+            await resumeCompareDiffs(display, route: route)
+        case .same, .failed:
+            return
+        }
+    }
+
+    private func resumeCompareDiffs(_ display: CompareDisplay, route: ForgeRoute) async {
+        guard display.files.contains(where: { $0.diff == .pending }) else { return }
+        await diffs(display.files) { path, diff in
+            state.stack.update(route: route) { level in
+                guard var shown = level.compare?.load.display, shown.base == display.base, shown.head == display.head else { return }
+                shown.set(diff, at: path)
+                level.compare?.load = .loaded(shown)
+            }
+        }
+    }
+
+    private func loadCounts(_ name: RefName) async {
+        guard case let .branches(branches)? = state.stack.top, branches.needsCounts(for: name) else { return }
+        let route = ForgeRoute.branches(branches.repository.name)
+        let counts = await ForgeLoader.counts(client: client, pages: pages, repository: branches.repository, for: name)
+        guard !Task.isCancelled else { return }
+        withAnimation(reduceMotion ? nil : OceanSpring.fade) {
+            state.stack.update(route: route) { level in
+                level.branches?.land(counts, for: name)
+            }
+            return
         }
     }
 
@@ -332,6 +407,14 @@ struct ForgeScreen: View {
         switch state.stack.top {
         case nil, .activity, .diff:
             return
+        case let .branches(branches):
+            state.stack.update(route: .branches(branches.repository.name)) { level in
+                level.branches?.rows = .loading
+            }
+        case let .compare(compare):
+            state.stack.update(route: .compare(compare.repository.name)) { level in
+                level.compare?.retry()
+            }
         case let .commit(commit):
             state.stack.update(route: .commit(commit.repository, commit.id)) { level in
                 level.commit?.detail = .loading
@@ -410,6 +493,33 @@ struct ForgeScreen: View {
         }
     }
 
+    private func pickCompareRef(_ side: CompareSide?) {
+        guard let compare = state.stack.compare else { return }
+        state.stack.update(route: .compare(compare.repository.name)) { level in
+            level.compare?.picking = side
+        }
+    }
+
+    private func chooseCompareRef(_ ref: RefName, _ side: CompareSide) {
+        guard let compare = state.stack.compare else { return }
+        withAnimation(motion) {
+            state.stack.update(route: .compare(compare.repository.name)) { level in
+                level.compare?.choose(ref, for: side)
+            }
+            return
+        }
+    }
+
+    private func swapCompare() {
+        guard let compare = state.stack.compare else { return }
+        withAnimation(motion) {
+            state.stack.update(route: .compare(compare.repository.name)) { level in
+                level.compare?.swap()
+            }
+            return
+        }
+    }
+
     private func setShowingDesk(_ showing: Bool) {
         guard let name = state.stack.repository else { return }
         state.stack.update(route: .repo(name)) { level in
@@ -483,6 +593,25 @@ struct ForgeScreen: View {
         }
     }
 
+    private func openBranches() {
+        pages = ForgeCommitPages()
+        navigate(forward: true) { state in
+            state.stack.openBranches()
+        }
+    }
+
+    private func openCompare(base: RefName, head: RefName) {
+        navigate(forward: true) { state in
+            state.stack.openCompare(base: base, head: head)
+        }
+    }
+
+    private func openRepoCompare() {
+        navigate(forward: true) { state in
+            state.stack.openCompare()
+        }
+    }
+
     private func openDiff(_ path: FilePath) {
         navigate(forward: true) { state in
             state.stack.openDiff(path)
@@ -500,12 +629,14 @@ private struct ForgeLoadKey: Equatable {
     let route: ForgeRoute?
     let revision: GitRevision?
     let readme: FilePath?
+    let compared: [RefName]?
     let attempt: Int
 
     init(_ stack: ForgeStack, attempt: Int) {
         route = stack.top?.route
         revision = stack.top?.repo?.revision
         readme = stack.top?.repo?.readme.loadingPath
+        compared = stack.top?.compare.map { [$0.base, $0.head] }
         self.attempt = attempt
     }
 }

@@ -23,10 +23,14 @@ final class ForgeShotTests: XCTestCase {
         Capture("diff"), Capture("diff", reveal: "forge-diff-no-newline"), Capture("diff-withheld"),
         Capture("diff-multi"), Capture("diff-multi", reveal: "forge-diff-hunk-f3-1"),
         Capture("blame"), Capture("blame-truncated"), Capture("blame-collapsed"),
+        Capture("branch-list"), Capture("compare"), Capture("compare", reveal: "forge-diff-file-f2"), Capture("compare-same"),
         Capture("repo-sync-diverged"), Capture("desk-sheet"),
         Capture("repos-live"), Capture("activity"), Capture("activity-empty"), Capture("activity-failed"),
     ]
-    private static let largeScenes = ["repos", "repo", "repo-long", "branches", "file", "file-swift", "file-hoon", "history", "diff", "diff-multi", "blame-collapsed", "repo-sync-diverged", "desk-sheet", "repos-live", "activity"]
+    private static let largeScenes = [
+        "repos", "repo", "repo-long", "branches", "file", "file-swift", "file-hoon", "history", "diff", "diff-multi", "blame-collapsed",
+        "branch-list", "compare", "compare-same", "repo-sync-diverged", "desk-sheet", "repos-live", "activity",
+    ]
 
     func testForgeShots() throws {
         let environment = ProcessInfo.processInfo.environment
@@ -61,6 +65,16 @@ final class ForgeShotTests: XCTestCase {
                 XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", subject), object: element(id, app))
             }
             XCTAssertEqual(XCTWaiter.wait(for: landed, timeout: 10), .completed, "a repository card never received its last commit")
+        }
+        if scene == "branch-list" {
+            let counted = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label == %@", "3 ahead, 2 behind"), object: element("forge-branch-counts-fix/wake-on-ship-sleep", app)
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [counted], timeout: 10), .completed, "the branch counts never landed")
+        }
+        if scene == "compare" {
+            let counted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "+"), object: element("forge-compare-summary", app))
+            XCTAssertEqual(XCTWaiter.wait(for: [counted], timeout: 10), .completed, "the compare never counted its lines")
         }
         if scene == "repos-live" {
             let first = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "~sampel-palnet forked aero, 12 min"), object: ready)
@@ -109,6 +123,9 @@ final class ForgeShotTests: XCTestCase {
         case "diff-withheld": element("forge-diff-withheld", app)
         case "blame", "blame-collapsed": element("forge-blame-band-1", app)
         case "blame-truncated": element("forge-blame-notice", app)
+        case "branch-list": element("forge-branch-row-main", app)
+        case "compare": element("forge-commit-row-4e4e4e4", app)
+        case "compare-same": element("forge-compare-same", app)
         case "desk-sheet": element("forge-desk-sheet-status", app)
         default: element("forge-withheld", app)
         }

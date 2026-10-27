@@ -16,6 +16,8 @@ struct ForgeRepoView: View {
     let retryReadme: @MainActor () -> Void
     let chooseRef: @MainActor (RefName) -> Void
     let setChoosingRef: @MainActor (Bool) -> Void
+    let openBranches: @MainActor () -> Void
+    let openCompare: @MainActor () -> Void
     let setShowingDesk: @MainActor (Bool) -> Void
     let retrySync: @MainActor () -> Void
     let openWeb: @MainActor () async -> Void
@@ -54,8 +56,8 @@ struct ForgeRepoView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForgeRepoHeader(
-                repo: repo, revisionName: revisionName, selectTab: selectTab, openRefs: { setChoosingRef(true) },
-                openDesk: { setShowingDesk(true) }, retrySync: retrySync
+                repo: repo, revisionName: revisionName, selectTab: selectTab, openRefs: { setChoosingRef(true) }, openBranches: openBranches,
+                openCompare: openCompare, openDesk: { setShowingDesk(true) }, retrySync: retrySync
             )
             .padding(.horizontal, 20)
             .padding(.top, 18)
@@ -71,8 +73,8 @@ struct ForgeRepoView: View {
             tree
         case .history:
             ForgeHistoryView(
-                header: AnyView(header), history: repo.history, repository: repo.repository, route: .repo(repo.repository.name), attempt: attempt,
-                revision: repo.revision, revisionName: revisionName, now: now,
+                header: AnyView(header), history: repo.history, repository: repo.repository, route: .repo(repo.repository.name),
+                attempt: attempt, revision: repo.revision, revisionName: revisionName, now: now,
                 openCommit: openCommit, loadHistory: loadHistory, loadMore: loadMore, retry: retry, openWeb: openWeb
             )
         }

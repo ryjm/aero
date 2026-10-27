@@ -39,6 +39,9 @@ enum ForgeScene: String, CaseIterable, Sendable {
     case fileSwift = "file-swift"
     case fileHoon = "file-hoon"
     case fileWrap = "file-wrap"
+    case branchList = "branch-list"
+    case compare
+    case compareSame = "compare-same"
     case repoSyncAhead = "repo-sync-ahead"
     case repoSyncBehind = "repo-sync-behind"
     case repoSyncDiverged = "repo-sync-diverged"
@@ -50,6 +53,13 @@ enum ForgeScene: String, CaseIterable, Sendable {
     case activityEmpty = "activity-empty"
     case activityFailed = "activity-failed"
     case reposLiveSlow = "repos-live-slow"
+
+    var isBranched: Bool {
+        switch self {
+        case .branchList, .compare, .compareSame: true
+        default: false
+        }
+    }
 }
 
 struct ForgeStageAccess: ShipAccess {
@@ -65,6 +75,7 @@ struct ForgeStageAccess: ShipAccess {
         "refs/tags/v1.0.0": ForgeFixtures.aeroFiles,
         "refs/heads/feat/x": ForgeFixtures.aeroFeatureFiles,
         "refs/tags/v0.9.0": ForgeFixtures.aeroInitialFiles,
+        ForgeFixtures.wakeBranch: ForgeFixtures.aeroFiles,
     ]
 
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
@@ -80,7 +91,7 @@ struct ForgeStageAccess: ShipAccess {
             for pair in target[target.index(after: mark)...].split(separator: "&") {
                 let parts = pair.split(separator: "=", maxSplits: 1)
                 guard parts.count == 2, let value = String(parts[1]).removingPercentEncoding else { continue }
-                query[String(parts[0])] = value
+                query[String(parts[0])] = ForgeFixtures.aeroRef(at: value)
             }
         } else {
             path = target
@@ -100,6 +111,7 @@ struct ForgeStageAccess: ShipAccess {
                 return Self.json(ForgeFixtures.repositories)
             }
         case "\(repository)/aero":
+            if scene.isBranched { return Self.json(ForgeFixtures.aeroBranched) }
             switch scene {
             case .repoLong: return Self.json(ForgeFixtures.aeroLong)
             case .repoSyncUnbound: return Self.json(ForgeFixtures.aeroUnbound)
@@ -129,12 +141,19 @@ struct ForgeStageAccess: ShipAccess {
         case "\(repository)/aero/file/assets/caf%C3%A9.png" where onAero:
             return Self.json(ForgeFixtures.cafePNG)
         case "\(repository)/aero/commits" where onAero && query["limit"] == "50":
-            switch query["offset"] {
-            case "0": return scene == .historyFailed ? Self.crash : Self.json(ForgeFixtures.aeroCommits(offset: 0))
-            case "50": return scene == .historyMoreFailed ? Self.crash : Self.json(ForgeFixtures.aeroCommits(offset: 50))
-            case "100": return Self.json(ForgeFixtures.aeroCommits(offset: 100))
-            default: return Self.notFound
+            guard let ref, let history = ForgeFixtures.aeroHistory(ref), let offset = query["offset"].flatMap({ Int($0) }),
+                  offset >= 0, offset < max(history.count, 1), offset.isMultiple(of: ForgeFixtures.historyPageSize)
+            else {
+                return Self.notFound
             }
+            if scene == .historyFailed, offset == 0 { return Self.crash }
+            if scene == .historyMoreFailed, offset == 50 { return Self.crash }
+            return Self.json(ForgeFixtures.aeroCommits(offset: offset, ref: ref))
+        case "\(repository)/aero/compare":
+            guard let base = query["base"], let head = query["head"], let comparison = ForgeFixtures.comparison(base: base, head: head) else {
+                return Self.notFound
+            }
+            return Self.json(comparison)
         case "\(repository)/seer/commits" where onMain && query["offset"] == "0" && query["limit"] == "50":
             return Self.json(ForgeFixtures.seerCommits)
         case "\(repository)/scratch/commits" where onMain && query["offset"] == "0" && query["limit"] == "50":
@@ -284,6 +303,14 @@ enum ForgeFixtures {
     static let noRepositories = #"{"repositories":[]}"#
 
     static let repositories = "{\"repositories\":[\(aero),\(scratch),\(seer)]}"
+
+    static let aeroBranched = aero
+        .replacingOccurrences(
+            of: #"{"name": "refs/heads/main","#,
+            with: "{\"name\": \"\(wakeBranch)\", \"oid\": \"\(wakeTipOID)\", \"targetOid\": \"\(wakeTipOID)\", \"clayRevision\": 0},\n    "
+                + #"{"name": "refs/heads/main","#
+        )
+        .replacingOccurrences(of: #""branchCount": 3"#, with: #""branchCount": 4"#)
 
     static let aeroLong = aero.replacingOccurrences(
         of: #""description": "Native Urbit client for iPhone""#,
@@ -467,6 +494,10 @@ enum ForgeFixtures {
     static let mergeOID = "0808080808080808080808080808080808080808"
     static let mergedBranchOID = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
     static let pagingOID = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+    static let wakeBranch = "refs/heads/fix/wake-on-ship-sleep"
+    static let wakeTipOID = "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e"
+    static let wakeMiddleOID = "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f"
+    static let wakeFirstOID = "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e"
 
     static let addRoute = historyCommit(0)
     static let wireClient = historyCommit(1)
@@ -794,25 +825,171 @@ enum ForgeFixtures {
 
     static let historyPageSize = 50
 
-    static func aeroCommits(offset: Int) -> String {
-        let end = min(offset + historyPageSize, historyTotal)
-        let commits = (offset..<end).map(historyCommit).joined(separator: ",\n")
+    static func aeroCommits(offset: Int, ref: String = "refs/heads/main") -> String {
+        let history = aeroHistory(ref) ?? []
+        let end = min(offset + historyPageSize, history.count)
+        let commits = history[min(offset, end)..<end].joined(separator: ",\n")
         return """
         {
           "repository": "aero",
-          "head": "refs/heads/main",
+          "head": "\(ref)",
           "historyKind": "git",
-          "commitCount": \(historyTotal),
+          "commitCount": \(history.count),
           "commitCountExact": true,
           "offset": \(offset),
           "nextOffset": \(end),
-          "hasMore": \(end < historyTotal),
+          "hasMore": \(end < history.count),
           "commits": [
         \(commits)
           ]
         }
         """
     }
+
+    static func aeroHistory(_ ref: String) -> [String]? {
+        switch ref {
+        case "refs/heads/main", "refs/tags/v1.0.0": historyIndices(from: 0).map(historyCommit)
+        case "refs/heads/docs": historyIndices(from: 1).map(historyCommit)
+        case "refs/heads/feat/x": historyIndices(from: 4).map(historyCommit)
+        case "refs/tags/v0.9.0": historyIndices(from: 119).map(historyCommit)
+        case wakeBranch: wakeCommits + historyIndices(from: 2).map(historyCommit)
+        default: nil
+        }
+    }
+
+    static let aeroTipRefs = ["refs/heads/main", "refs/heads/docs", "refs/heads/feat/x", "refs/tags/v0.9.0", wakeBranch]
+
+    static func aeroRef(at revision: String) -> String {
+        aeroTipRefs.first { aeroTip($0) == revision } ?? revision
+    }
+
+    static func aeroTip(_ ref: String) -> String? {
+        switch ref {
+        case "refs/heads/main", "refs/tags/v1.0.0": historyOID(0)
+        case "refs/heads/docs": historyOID(1)
+        case "refs/heads/feat/x": historyOID(4)
+        case "refs/tags/v0.9.0": historyOID(119)
+        case wakeBranch: wakeTipOID
+        default: nil
+        }
+    }
+
+    static func historyIndices(from tip: Int) -> [Int] {
+        var seen: Set<Int> = [tip]
+        var pending = [tip]
+        while let next = pending.popLast() {
+            for parent in historyParents(next) where seen.insert(parent).inserted {
+                pending.append(parent)
+            }
+        }
+        return seen.sorted()
+    }
+
+    static let wakeCommits = [
+        commit(wakeTipOID, parent: wakeMiddleOID, subject: "Keep the last event id across sleeps",
+               author: signature("Jake", "jake@example.com", 1_793_055_785, "+0000"), committer: signature("Jake", "jake@example.com", 1_793_055_785, "+0000")),
+        commit(wakeMiddleOID, parent: wakeFirstOID, subject: "Back off between channel retries",
+               author: signature("Ada Lovelace", "ada@example.com", 1_793_052_000, "-0530"), committer: signature("Ada Lovelace", "ada@example.com", 1_793_052_000, "-0530")),
+        commit(wakeFirstOID, parent: historyOID(2), subject: "Reconnect when the ship wakes",
+               author: signature("Jake", "jake@example.com", 1_793_050_000, "+0000"), committer: signature("Jake", "jake@example.com", 1_793_050_000, "+0000")),
+    ]
+
+    static func comparison(base: String, head: String) -> String? {
+        guard let baseTip = aeroTip(base), let headTip = aeroTip(head) else { return nil }
+        let changes: [String]
+        switch (base, head) {
+        case ("refs/heads/main", wakeBranch):
+            changes = [
+                change("/Sources/Kit/Client.swift", "modified", old: Data(clientOldText.utf8), new: Data(clientNewText.utf8)),
+                change("/Sources/Kit/Routes.swift", "modified", old: Data(routesOldText.utf8), new: Data(routesNewText.utf8)),
+                change("/docs/reconnect.md", "added", old: nil, new: Data(reconnectNotesText.utf8)),
+                change("/assets/icons/wake.png", "added", old: nil, new: pngSignature),
+            ]
+        case (wakeBranch, "refs/heads/main"):
+            changes = [
+                change("/Sources/Kit/Client.swift", "modified", old: Data(clientNewText.utf8), new: Data(clientOldText.utf8)),
+                change("/Sources/Kit/Routes.swift", "modified", old: Data(routesNewText.utf8), new: Data(routesOldText.utf8)),
+                change("/docs/reconnect.md", "deleted", old: Data(reconnectNotesText.utf8), new: nil),
+                change("/assets/icons/wake.png", "deleted", old: pngSignature, new: nil),
+            ]
+        default:
+            changes = []
+        }
+        return """
+        {
+          "repository": "aero",
+          "base": "\(baseTip)",
+          "head": "\(headTip)",
+          "changedCount": \(changes.count),
+          "changesTruncated": false,
+          "changes": [
+            \(changes.joined(separator: ",\n    "))
+          ]
+        }
+        """
+    }
+
+    static let clientOldText = """
+    import Foundation
+
+    final class Client {
+        private let channel: Channel
+        private var lastEvent = 0
+
+        init(channel: Channel) {
+            self.channel = channel
+        }
+
+        func connect() async throws {
+            try await channel.open()
+            channel.onClose = { [weak self] in
+                self?.lastEvent = 0
+            }
+        }
+
+        func retry() async throws {
+            try await connect()
+        }
+    }
+
+    """
+
+    static let clientNewText = """
+    import Foundation
+
+    final class Client {
+        private let channel: Channel
+        private var lastEventID = 0
+        private var attempts = 0
+
+        init(channel: Channel) {
+            self.channel = channel
+        }
+
+        func connect() async throws {
+            try await channel.open(resumingAfter: lastEventID)
+            attempts = 0
+            channel.onClose = { [weak self] in
+                Task { try? await self?.retry() }
+            }
+        }
+
+        func retry() async throws {
+            attempts += 1
+            try await Task.sleep(for: .seconds(min(30, 1 << attempts)))
+            try await connect()
+        }
+    }
+
+    """
+
+    static let reconnectNotesText = """
+    # Reconnecting
+
+    When the ship sleeps, the channel closes. The client waits one, two, four seconds and so on,
+    up to thirty, then reopens the channel after the last event it saw.
+
+    """
 
     static let noCommits = """
     {
@@ -869,14 +1046,17 @@ enum ForgeFixtures {
         ("Mary", "mary@example.com", "+0100"), ("~zod", "~zod@urbit", "+0000"),
     ]
 
-    static func historyCommit(_ index: Int) -> String {
-        let parents: [String]
+    static func historyParents(_ index: Int) -> [Int] {
         switch index {
-        case 119: parents = []
-        case 2: parents = [historyOID(3), historyOID(4)]
-        case 3, 4, 5: parents = [historyOID(index + 2)]
-        default: parents = [historyOID(index + 1)]
+        case 119: []
+        case 2: [3, 4]
+        case 3, 4, 5: [index + 2]
+        default: [index + 1]
         }
+    }
+
+    static func historyCommit(_ index: Int) -> String {
+        let parents = historyParents(index).map(historyOID)
         let subject: String
         switch index {
         case 0: subject = "Add ShipRoute"
