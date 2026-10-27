@@ -290,7 +290,6 @@ enum ForgeFixtures {
     static let seerHeadOID = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
     static let routesOID = "0707070707070707070707070707070707070707"
     static let mergeOID = "0808080808080808080808080808080808080808"
-    static let mergedBranchOID = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
 
     static let addRoute = historyCommit(0)
     static let wireClient = historyCommit(1)
@@ -547,6 +546,7 @@ enum ForgeFixtures {
         switch index {
         case 0: return addRouteOID
         case 1: return wireClientOID
+        case 4: return featureOID
         case 118: return firstScreensOID
         case 119: return initialOID
         default:
@@ -572,7 +572,8 @@ enum ForgeFixtures {
         let parents: [String]
         switch index {
         case 119: parents = []
-        case 2: parents = [historyOID(3), mergedBranchOID]
+        case 2: parents = [historyOID(3), historyOID(4)]
+        case 3, 4, 5: parents = [historyOID(index + 2)]
         default: parents = [historyOID(index + 1)]
         }
         let subject: String

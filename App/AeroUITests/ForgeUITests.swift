@@ -200,6 +200,17 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(merge.exists, "the merge word is not queryable at AX XXXL")
         XCTAssertTrue(mergeRow.frame.contains(merge.frame), "the merge word \(merge.frame) left its row \(mergeRow.frame)")
         XCTAssertGreaterThanOrEqual(merge.frame.minY, element("forge-caption-label-commit-0020020", app).frame.maxY - 1, "the merge word sits beside the label instead of under it")
+        for id in ["forge-ref-head-commit-a1a1a1a", "forge-ref-branch-main-commit-a1a1a1a", "forge-ref-tag-v1.0.0-commit-a1a1a1a"] {
+            let chip = element(id, app)
+            XCTAssertTrue(chip.exists, "\(id) is not queryable at AX XXXL")
+            XCTAssertTrue(first.frame.contains(chip.frame), "\(id) \(chip.frame) left its row \(first.frame)")
+            XCTAssertLessThanOrEqual(chip.frame.maxX, app.frame.maxX, "\(id) leaks off the right edge")
+        }
+        let today = element("forge-history-day-a1a1a1a", app)
+        XCTAssertTrue(today.exists, "the Today header is gone at AX XXXL")
+        XCTAssertLessThanOrEqual(today.frame.maxX, app.frame.maxX, "the Today header leaks off the right edge")
+        XCTAssertGreaterThanOrEqual(subject.frame.minX, first.frame.minX + 28, "the graph gutter collapsed at AX XXXL")
+        XCTAssertLessThanOrEqual(subject.frame.minX, first.frame.minX + 80, "the graph gutter crowds the subject at AX XXXL: subject \(subject.frame), row \(first.frame)")
     }
 
     private func largeTextBlameReads(_ app: XCUIApplication) {
@@ -251,15 +262,33 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(element("forge-history", app).waitForExistence(timeout: 10))
         let first = element("forge-commit-row-a1a1a1a", app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
-        XCTAssertEqual(first.label, "Add ShipRoute, Jake, 3 h, a1a1a1a")
+        XCTAssertEqual(first.label, "Add ShipRoute, Jake, 3 h, a1a1a1a, HEAD, branch main, tag v1.0.0")
         let merge = element("forge-commit-row-0020020", app)
         XCTAssertTrue(merge.waitForExistence(timeout: 5))
         XCTAssertTrue(merge.label.hasSuffix(", merge"), "the merge row reads \(merge.label), so VoiceOver never hears that it is a merge")
+        XCTAssertEqual(element("forge-commit-row-d4d4d4d", app).label, "Wire up client, Ada Lovelace, 16 h, d4d4d4d, branch docs")
+        let today = element("forge-history-day-a1a1a1a", app)
+        XCTAssertTrue(today.exists, "the first row has no day header")
+        XCTAssertEqual(today.label, "Today")
+        XCTAssertLessThanOrEqual(today.frame.maxY, first.frame.minY + 1, "the Today header sits below its first row: header \(today.frame), row \(first.frame)")
+        XCTAssertFalse(element("forge-history-day-d4d4d4d", app).exists, "a second row of the same day repeats the header")
+        let yesterday = element("forge-history-day-0020020", app)
+        XCTAssertTrue(yesterday.exists, "the merge row opens no Yesterday section")
+        XCTAssertEqual(yesterday.label, "Yesterday")
+        XCTAssertLessThanOrEqual(yesterday.frame.maxY, merge.frame.minY + 1)
+        let subject = element("forge-subject-commit-a1a1a1a", app)
+        XCTAssertGreaterThanOrEqual(subject.frame.minX, first.frame.minX + 28, "the subject leaves no gutter for the graph: subject \(subject.frame), row \(first.frame)")
+        let subjectX = subject.frame.minX
+        XCTAssertEqual(element("forge-ref-branch-main-commit-a1a1a1a", app).label, "branch main")
+        XCTAssertEqual(element("forge-ref-head-commit-a1a1a1a", app).label, "HEAD")
+        XCTAssertEqual(element("forge-ref-tag-v1.0.0-commit-a1a1a1a", app).label, "tag v1.0.0")
         let end = reveal("forge-history-end", app)
         XCTAssertEqual(end.label, "120 commits")
         let last = element("forge-commit-row-e5e5e5e", app)
         XCTAssertTrue(last.exists)
-        XCTAssertEqual(last.label, "Initial commit, e5e5e5e", "a row without an author or a time reads \(last.label)")
+        XCTAssertEqual(last.label, "Initial commit, e5e5e5e, tag v0.9.0", "a row without an author or a time reads \(last.label)")
+        XCTAssertEqual(element("forge-subject-commit-e5e5e5e", app).frame.minX, subjectX, accuracy: 0.5, "the last page moved the graph gutter")
+        XCTAssertEqual(subject.frame.minX, subjectX, accuracy: 0.5, "paging moved the first row's subject")
         XCTAssertFalse(element("forge-history-more", app).exists, "the end of history still shows a loading row")
         XCTAssertFalse(element("forge-history-more-failed", app).exists)
         XCTAssertFalse(element("forge-history-capped", app).exists)
@@ -270,6 +299,22 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(element("forge-history", app).waitForExistence(timeout: 10))
         XCTAssertTrue(element("forge-tab-history", app).isSelected, "back from a commit landed on the Code tab")
         XCTAssertTrue(first.waitForExistence(timeout: 10))
+    }
+
+    func testHistoryRowOffersCopySHA() {
+        let app = launch(scene: "history")
+        defer { app.terminate() }
+        let first = element("forge-commit-row-a1a1a1a", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        settle(first)
+        first.press(forDuration: 1.2)
+        let copy = app.buttons["Copy SHA"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5), "a long press on a commit row offers no Copy SHA")
+        copy.tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: copy)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "the menu stayed open after Copy SHA")
+        XCTAssertFalse(element("forge-commit", app).exists, "Copy SHA opened the commit")
+        XCTAssertTrue(first.exists)
     }
 
     func testHistoryRetriesAFailedPage() {
@@ -292,7 +337,7 @@ final class ForgeUITests: XCTestCase {
         XCTAssertFalse(element("forge-commit-row-0320320", app).exists, "a row from the failed page landed after Retry")
         let back = scrollBack(to: "forge-commit-row-a1a1a1a", app)
         XCTAssertTrue(back.isHittable, "the first row is gone after a failed page")
-        XCTAssertEqual(back.label, "Add ShipRoute, Jake, 3 h, a1a1a1a")
+        XCTAssertEqual(back.label, "Add ShipRoute, Jake, 3 h, a1a1a1a, HEAD, branch main, tag v1.0.0")
     }
 
     func testCommitToDiffAndBack() {
@@ -547,7 +592,7 @@ final class ForgeUITests: XCTestCase {
             }
             settle(target)
             if scene == "history" {
-                XCTAssertEqual(target.label, "Add ShipRoute, Jake, 3 h, a1a1a1a", "the first commit row reads \(target.label)")
+                XCTAssertEqual(target.label, "Add ShipRoute, Jake, 3 h, a1a1a1a, HEAD, branch main, tag v1.0.0", "the first commit row reads \(target.label)")
                 let age = element("forge-caption-age-commit-a1a1a1a", app)
                 XCTAssertTrue(age.waitForExistence(timeout: 5), "the commit-row age is not queryable, so the audit never sees it")
                 XCTAssertEqual(age.label, "3 h")
