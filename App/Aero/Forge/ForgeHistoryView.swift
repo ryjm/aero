@@ -272,6 +272,8 @@ struct ForgeCommitRowView: View {
                         .frame(width: gutter)
                 }
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(title))
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("forge-history-day-\(row.label)")
     }

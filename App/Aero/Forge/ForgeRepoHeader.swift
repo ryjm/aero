@@ -91,6 +91,12 @@ struct ForgeRepoHeader: View {
                 }
                 ForgeTabSwitcher(selected: repo.tab, select: selectTab)
             }
+            VStack(alignment: .leading, spacing: 10) {
+                branch
+                branchList
+                compareLink
+                ForgeTabSwitcher(selected: repo.tab, select: selectTab)
+            }
         }
     }
 
