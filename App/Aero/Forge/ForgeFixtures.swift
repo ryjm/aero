@@ -261,11 +261,11 @@ enum ForgeFixtures {
 
     private static let feedEvents = [
         activityEvent("0v4d", "serve", "incoming", "~dister-dozzod-sampel-palnet", "seer", "success", "", "~2026.10.24..15.20.00"),
-        activityEvent("0v2b", "pull-request", "incoming", "~nec", "aero", "active", "update offered", "~2026.10.26..21.03.05"),
+        activityEvent("0v2b", "pull-request", "incoming", "~nec", "aero", "active", "update offered", "~2026.10.25..21.03.05"),
         activityEvent("0v7g", "fork", "incoming", "~ravmel-ropdyl", "dotfiles", "success", "", "~2026.10.12..09.00.00"),
         activityEvent(activityTodayID, "push", "incoming", "~dister-dozzod", "aero", "success", "pushed 3 commits to main", "~2026.10.27..00.01.05"),
         activityEvent("0v5e", "push", "outgoing", "~hastuc-dibtux", "scratch", "failure", "remote refused the push", "~2026.10.24..09.10.00"),
-        activityEvent("0v3c", "fork", "outgoing", "~sampel-palnet", "aero", "success", "", "~2026.10.26..18.40.00"),
+        activityEvent("0v3c", "fork", "outgoing", "~sampel-palnet", "aero", "success", "", "~2026.10.25..18.40.00"),
         activityEvent("0v6f", "fork", "incoming", "~palfun-foslup", "seer", "success", "", "~2026.10.12..11.00.00"),
     ]
 
