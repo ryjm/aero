@@ -27,10 +27,12 @@ enum ForgeScene: String, CaseIterable, Sendable {
     case diffEndings = "diff-endings"
     case diffExceeded = "diff-exceeded"
     case diffWithheld = "diff-withheld"
+    case diffMulti = "diff-multi"
     case blame
     case blameTruncated = "blame-truncated"
     case blameMismatched = "blame-mismatched"
     case blameFailed = "blame-failed"
+    case blameCollapsed = "blame-collapsed"
     case fileSwift = "file-swift"
     case fileHoon = "file-hoon"
     case fileWrap = "file-wrap"
@@ -88,6 +90,8 @@ struct ForgeStageAccess: ShipAccess {
             return Self.json(ForgeFixtures.noCommits)
         case "\(Self.api)/repository/aero/commit/\(ForgeFixtures.routesOID)":
             return scene == .commitGone ? Self.json(ForgeFixtures.noSuchCommit, status: 404) : Self.json(ForgeFixtures.routesCommit)
+        case "\(Self.api)/repository/aero/commit/\(ForgeFixtures.pagingOID)":
+            return Self.json(ForgeFixtures.pagingCommit)
         case "\(Self.api)/repository/aero/commit/\(ForgeFixtures.mergeOID)":
             return Self.json(ForgeFixtures.mergeCommit)
         case "\(Self.api)/repository/aero/commit/\(ForgeFixtures.addRouteOID)":
@@ -262,6 +266,7 @@ enum ForgeFixtures {
     static let routesOID = "0707070707070707070707070707070707070707"
     static let mergeOID = "0808080808080808080808080808080808080808"
     static let mergedBranchOID = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+    static let pagingOID = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
 
     static let addRoute = historyCommit(0)
     static let wireClient = historyCommit(1)
@@ -768,6 +773,177 @@ enum ForgeFixtures {
         \(change("/.gitignore", "deleted", old: Data(gitignoreText.utf8), new: nil)),
         \(withheldChange("/data/big.csv", old: Data("hello\n".utf8), newSize: 300000)),
         \(change("/assets/café.png", "added", old: nil, new: pngSignature))
+      ]
+    }
+    """
+
+    static let pagingOldText = #"""
+    import AeroKit
+
+    struct Paging: Equatable, Sendable {
+        static let pageSize = 50
+
+        let total: Int
+        var loaded: Int
+
+        init(total: Int, loaded: Int = 0) {
+            self.total = total
+            self.loaded = loaded
+        }
+
+        var isComplete: Bool {
+            loaded >= total
+        }
+
+        var remaining: Int {
+            max(0, total - loaded)
+        }
+
+        func next(after offset: Int) -> Int {
+            min(total, offset + Self.pageSize)
+        }
+
+        func pages() -> Int {
+            (total + Self.pageSize - 1) / Self.pageSize
+        }
+
+        mutating func advance() {
+            loaded = next(after: loaded)
+        }
+
+        mutating func reset() {
+            loaded = 0
+        }
+
+        func label() -> String {
+            "\(loaded) of \(total)"
+        }
+
+        func spoken() -> String {
+            "\(loaded) of \(total) loaded"
+        }
+
+        static func first(total: Int) -> Paging {
+            Paging(total: total, loaded: min(total, pageSize))
+        }
+    }
+
+    """#
+
+    static let pagingNewText = #"""
+    import AeroKit
+
+    struct Paging: Equatable, Sendable {
+        static let pageSize = 200
+
+        let total: Int
+        var loaded: Int
+
+        init(total: Int, loaded: Int = 0) {
+            self.total = total
+            self.loaded = loaded
+        }
+
+        var isComplete: Bool {
+            loaded >= total
+        }
+
+        var remaining: Int {
+            max(0, total - loaded)
+        }
+
+        func next(after cursor: Int) -> Int {
+            min(total, cursor + Self.pageSize)
+        }
+
+        func pages() -> Int {
+            (total + Self.pageSize - 1) / Self.pageSize
+        }
+
+        mutating func advance() {
+            loaded = next(after: loaded)
+        }
+
+        mutating func reset() {
+            loaded = 0
+        }
+
+        func label() -> String {
+            "\(loaded) of \(total)"
+        }
+
+        func spoken() -> String {
+            "\(loaded) of \(total) commits loaded"
+        }
+
+        static func first(total: Int) -> Paging {
+            Paging(total: total, loaded: min(total, pageSize))
+        }
+    }
+
+    """#
+
+    static let historyScreenOldText = """
+    import SwiftUI
+
+    struct HistoryScreen: View {
+        @State private var model = HistoryModel()
+
+        var body: some View {
+            List(model.rows) { row in
+                CommitRowView(row: row)
+            }
+            .task { await model.loadMore() }
+            .refreshable { await model.reload() }
+        }
+    }
+
+    """
+
+    static let historyScreenNewText = """
+    import SwiftUI
+
+    struct HistoryScreen: View {
+        @State private var model = HistoryModel()
+
+        var body: some View {
+            List(model.rows) { row in
+                CommitRowView(row: row)
+            }
+            .task { await model.fetchNextPage() }
+            .refreshable { await model.reload() }
+        }
+    }
+
+    """
+
+    static let pagingNotesOldText = """
+    # Paging
+
+    History pages hold 50 commits each.
+    The client asks for the next page when the last row appears.
+
+    """
+
+    static let pagingNotesNewText = """
+    # Paging
+
+    History pages hold 200 commits each.
+    The client asks for the next page when the last row appears.
+
+    """
+
+    static let pagingCommit = """
+    {
+      "repository": "aero",
+      "commit": \(commit(pagingOID, parent: routesOID, subject: "Page by cursor", author: ada, committer: ada)),
+      "tree": "f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9",
+      "message": "Page by cursor\\n\\nPages grow to 200 commits and count from a cursor.\\n",
+      "changedCount": 3,
+      "changes": [
+        \(change("/Sources/Kit/Paging.swift", "modified", old: Data(pagingOldText.utf8), new: Data(pagingNewText.utf8))),
+        \(change("/Sources/App/HistoryScreen.swift", "modified", old: Data(historyScreenOldText.utf8), new: Data(historyScreenNewText.utf8))),
+        \(change("/docs/paging.md", "modified", old: Data(pagingNotesOldText.utf8), new: Data(pagingNotesNewText.utf8)))
       ]
     }
     """
