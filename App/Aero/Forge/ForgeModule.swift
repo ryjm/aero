@@ -116,7 +116,8 @@ struct ForgeScreen: View {
         case let .repo(repo):
             ForgeRepoView(
                 repo: repo, attempt: attempt, now: now, selectTab: selectTab, enter: enter, openFile: openFile, openCommit: openCommit,
-                loadHistory: loadHistory, loadMore: loadMore, retry: retry, openWeb: openWeb, slide: slide
+                loadHistory: loadHistory, loadMore: loadMore, retry: retry, retryReadme: retryReadme, chooseRef: chooseRef,
+                setChoosingRef: setChoosingRef, openWeb: openWeb, slide: slide
             )
             .transition(slide)
         case let .file(file):
@@ -167,12 +168,20 @@ struct ForgeScreen: View {
             guard let commit = state.stack.commit, commit.id == diff.commit, let display = commit.detail.value else { return }
             await resumeDiffs(display, route: .commit(diff.repository, diff.commit), first: diff.path)
         case let .repo(repo):
-            guard case .loading = repo.tree else { return }
             let route = ForgeRoute.repo(repo.repository.name)
-            await ForgeLoader.tree(client: client, repo: repo.repository.name, at: repo.revision) { loaded in
-                state.stack.update(route: route) { level in
-                    guard level.repo?.revision == repo.revision else { return }
-                    level.repo?.tree = loaded
+            if case .loading = repo.tree {
+                await ForgeLoader.tree(client: client, repo: repo.repository.name, at: repo.revision) { loaded in
+                    state.stack.update(route: route) { level in
+                        guard level.repo?.revision == repo.revision else { return }
+                        level.repo?.land(loaded)
+                    }
+                }
+            } else if case let .loading(path) = repo.readme {
+                await ForgeLoader.readme(client: client, repo: repo.repository.name, path: path, at: repo.revision) { loaded in
+                    state.stack.update(route: route) { level in
+                        guard level.repo?.revision == repo.revision, level.repo?.readme == .loading(path) else { return }
+                        level.repo?.readme = loaded
+                    }
                 }
             }
         case let .file(file):
@@ -222,11 +231,10 @@ struct ForgeScreen: View {
         case .loading:
             await ForgeLoader.history(client: client, repo: repo.repository.name, at: repo.revision) { loaded in
                 state.stack.update(route: route) { level in
-                    guard level.repo?.history == .loading, level.repo?.revision == repo.revision else { return }
-                    level.repo?.history = loaded
+                    level.repo?.landHistory(loaded, for: repo.revision)
                 }
             }
-        case let .loaded(_, _, .loading(cursor)):
+        case let .loaded(_, _, .loading(cursor), _):
             await ForgeLoader.more(client: client, cursor: cursor) { result in
                 state.stack.update(route: route) { level in
                     level.repo?.history.apply(result, from: cursor)
@@ -293,6 +301,29 @@ struct ForgeScreen: View {
         guard case let .file(file)? = state.stack.top else { return }
         state.stack.update(route: .file(file.repository, file.path)) { level in
             level.file?.retryBlame()
+        }
+    }
+
+    private func retryReadme() {
+        guard let name = state.stack.repository else { return }
+        state.stack.update(route: .repo(name)) { level in
+            level.repo?.retryReadme()
+        }
+    }
+
+    private func chooseRef(_ ref: RefName) {
+        guard let name = state.stack.repository else { return }
+        withAnimation(motion) {
+            state.stack.update(route: .repo(name)) { level in
+                level.repo?.switchRef(ref)
+            }
+        }
+    }
+
+    private func setChoosingRef(_ choosing: Bool) {
+        guard let name = state.stack.repository else { return }
+        state.stack.update(route: .repo(name)) { level in
+            level.repo?.choosingRef = choosing
         }
     }
 
@@ -364,10 +395,14 @@ struct ForgeScreen: View {
 
 private struct ForgeLoadKey: Equatable {
     let route: ForgeRoute?
+    let revision: GitRevision?
+    let readme: FilePath?
     let attempt: Int
 
     init(_ stack: ForgeStack, attempt: Int) {
         route = stack.top?.route
+        revision = stack.top?.repo?.revision
+        readme = stack.top?.repo?.readme.loadingPath
         self.attempt = attempt
     }
 }

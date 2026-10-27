@@ -1,11 +1,15 @@
 import AeroKit
 import SwiftUI
+import UIKit
 import UrgitKit
 
 struct ForgeHistoryView: View {
+    let header: AnyView
     let history: HistoryState
+    let repository: Repository
     let route: ForgeRoute
     let attempt: Int
+    let revision: GitRevision
     let revisionName: String
     let now: @MainActor () -> Date
     let openCommit: @MainActor (CommitID) -> Void
@@ -13,6 +17,8 @@ struct ForgeHistoryView: View {
     let loadMore: @MainActor () -> Void
     let retry: @MainActor () -> Void
     let openWeb: @MainActor () async -> Void
+    @Environment(\.calendar) private var calendar
+    @ScaledMetric(relativeTo: .body) private var nodeY = 21.0
 
     static let pageCap = 10_000
     private static let lazyAbove = 1_000
@@ -22,30 +28,43 @@ struct ForgeHistoryView: View {
         VStack(spacing: 0) {
             switch history {
             case .idle, .loading:
-                placeholderRows
+                ScrollView {
+                    VStack(spacing: 0) {
+                        header
+                        placeholderRows
+                    }
+                    .forgeHistoryContent()
+                }
+                .scrollBounceBehavior(.basedOnSize)
             case .empty:
                 ScrollView {
-                    Text("No commits on \(revisionName)")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.primary.opacity(0.8))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(20)
-                        .accessibilityIdentifier("forge-history-empty")
+                    VStack(spacing: 0) {
+                        header
+                        Text("No commits on \(revisionName)")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.primary.opacity(0.8))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(20)
+                            .accessibilityIdentifier("forge-history-empty")
+                    }
+                    .forgeHistoryContent()
                 }
                 .scrollBounceBehavior(.basedOnSize)
             case let .failed(problem):
                 ScrollView {
-                    ForgeProblemView(problem: problem, retry: { retry() }, openWeb: openWeb)
-                        .padding(16)
+                    VStack(spacing: 0) {
+                        header
+                        ForgeProblemView(problem: problem, retry: { retry() }, openWeb: openWeb)
+                            .padding(16)
+                    }
+                    .forgeHistoryContent()
                 }
                 .scrollBounceBehavior(.basedOnSize)
-            case let .loaded(rows, total, more):
+            case let .loaded(rows, total, more, _):
                 list(rows, total: total, more: more)
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("forge-history")
-        .task(id: ForgeHistoryKey(route: route, attempt: attempt, history: history)) { await loadHistory() }
+        .task(id: HistoryLoadKey(route: route, revision: revision, attempt: attempt, history: history)) { await loadHistory() }
     }
 
     private func list(_ rows: [CommitRow], total: HistoryCount, more: HistoryState.More) -> some View {
@@ -53,14 +72,16 @@ struct ForgeHistoryView: View {
             ScrollView {
                 if rows.count > Self.lazyAbove {
                     LazyVStack(spacing: 0) {
+                        header
                         listRows(rows, total: total, more: more, viewportHeight: viewport.size.height)
                     }
-                    .padding(.vertical, 6)
+                    .forgeHistoryContent()
                 } else {
                     VStack(spacing: 0) {
+                        header
                         listRows(rows, total: total, more: more, viewportHeight: viewport.size.height)
                     }
-                    .padding(.vertical, 6)
+                    .forgeHistoryContent()
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
@@ -69,35 +90,89 @@ struct ForgeHistoryView: View {
     }
 
     @ViewBuilder private func listRows(_ rows: [CommitRow], total: HistoryCount, more: HistoryState.More, viewportHeight: CGFloat) -> some View {
-        ForEach(rows) { row in
-            commitRow(row)
+        let refs = CommitRef.byCommit(in: repository)
+        let today = now()
+        Color.clear.frame(height: 6)
+        ForEach(HistoryEntry.list(rows)) { entry in
+            let header = HistoryDay.header(for: entry.row, after: entry.previous, now: today, calendar: calendar)
+            commitRow(entry.row, header: header, refs: refs[entry.id] ?? [])
         }
         footer(more, total: total, viewportHeight: viewportHeight)
+        Color.clear.frame(height: 6)
     }
 
-    private func commitRow(_ row: CommitRow) -> some View {
+    private func commitRow(_ row: CommitRow, header: String?, refs: [CommitRef]) -> some View {
         let age = row.when.map { Age.describe($0, from: now()) }
-        return VStack(spacing: 0) {
-            Button { openCommit(row.id) } label: {
-                rowLabel(row, age: age)
+        let gutter = HistoryLanes.width
+        return VStack(alignment: .leading, spacing: 0) {
+            if let header {
+                dayHeader(header, row: row, gutter: gutter)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(row.spoken(age: age))
-            .accessibilityHint("Opens the commit")
-            .accessibilityIdentifier("forge-commit-row-\(row.label)")
-            ForgeRule().padding(.leading, 20)
+            VStack(spacing: 0) {
+                Button { openCommit(row.id) } label: {
+                    rowLabel(row, age: age, refs: refs, gutter: gutter)
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button(row.copyTitle, systemImage: "doc.on.doc") { Self.copy(row) }
+                }
+                .accessibilityLabel(row.spoken(age: age, refs: refs))
+                .accessibilityHint("Opens the commit")
+                .accessibilityAction(named: row.copyTitle) { Self.copy(row) }
+                .accessibilityIdentifier("forge-commit-row-\(row.label)")
+                ForgeRule().padding(.leading, gutter)
+            }
+            .background(alignment: .leading) {
+                if let cell = row.cell {
+                    HistoryGraph(cell: cell, ring: row.isMerge || refs.contains(.head), nodeY: nodeY)
+                        .frame(width: gutter)
+                }
+            }
         }
     }
 
-    private func rowLabel(_ row: CommitRow, age: String?) -> some View {
+    private func dayHeader(_ title: String, row: CommitRow, gutter: CGFloat) -> some View {
+        Text(title)
+            .font(AeroTypography.sectionTitle)
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, gutter)
+            .padding(.trailing, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 4)
+            .background(alignment: .leading) {
+                if let cell = row.cell {
+                    HistoryGraph(through: cell)
+                        .frame(width: gutter)
+                }
+            }
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("forge-history-day-\(row.label)")
+    }
+
+    private func rowLabel(_ row: CommitRow, age: String?, refs: [CommitRef], gutter: CGFloat) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(row.subject)
                     .font(.body)
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("forge-subject-commit-\(row.label)")
-                CommitFactStrip(row: row, age: age)
+                HStack(alignment: .top, spacing: 6) {
+                    if let author = row.author {
+                        AuthorTile(name: author)
+                    }
+                    CommitFactStrip(row: row, age: age)
+                }
+                if !refs.isEmpty {
+                    ForgeFlow(spacing: 6) {
+                        ForEach(refs) { ref in
+                            RefChip(ref: ref, scope: "commit-\(row.label)")
+                        }
+                    }
+                    .padding(.top, 2)
+                }
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right")
@@ -106,10 +181,15 @@ struct ForgeHistoryView: View {
                 .padding(.top, 4)
                 .accessibilityHidden(true)
         }
-        .padding(.horizontal, 20)
+        .padding(.leading, gutter)
+        .padding(.trailing, 20)
         .padding(.vertical, 10)
         .frame(minHeight: 44)
         .contentShape(Rectangle())
+    }
+
+    private static func copy(_ row: CommitRow) {
+        UIPasteboard.general.string = row.copyText
     }
 
     @ViewBuilder private func footer(_ more: HistoryState.More, total: HistoryCount, viewportHeight: CGFloat) -> some View {
@@ -312,17 +392,16 @@ struct CommitFact: Identifiable {
     var id: Kind { kind }
 }
 
-private struct ForgeHistoryKey: Equatable {
-    let route: ForgeRoute
-    let attempt: Int
-    let phase: HistoryState.Phase
-    let cursor: CommitCursor?
+private struct HistoryEntry: Identifiable {
+    let row: CommitRow
+    let previous: CommitRow?
 
-    init(route: ForgeRoute, attempt: Int, history: HistoryState) {
-        self.route = route
-        self.attempt = attempt
-        phase = history.phase
-        cursor = history.loadingCursor
+    var id: CommitID { row.id }
+
+    static func list(_ rows: [CommitRow]) -> [HistoryEntry] {
+        rows.indices.map { index in
+            HistoryEntry(row: rows[index], previous: index > 0 ? rows[index - 1] : nil)
+        }
     }
 }
 
@@ -336,7 +415,287 @@ extension CommitRow {
         return facts
     }
 
-    func spoken(age: String?) -> String {
-        ([subject] + facts(age: age).map(\.text)).joined(separator: ", ")
+    func spoken(age: String?, refs: [CommitRef]) -> String {
+        ([subject] + facts(age: age).map(\.text) + refs.map(\.spoken)).joined(separator: ", ")
+    }
+}
+
+enum HistoryLanes {
+    static let spacing: CGFloat = 12
+    static let margin: CGFloat = 14
+
+    static let width = x(HistoryState.laneLimit) + margin
+
+    static func x(_ lane: Int) -> CGFloat {
+        margin + CGFloat(lane) * spacing
+    }
+}
+
+enum HistoryInk {
+    static let muted = [0.78, 0.66]
+    static let increasedMuted = [0.9, 0.8]
+
+    static func tone(_ lane: Int, dark: Bool, increased: Bool) -> DocketColor {
+        let tide = dark ? DocketColor.tideDark : DocketColor.tideLight
+        guard lane > 0 else { return tide }
+        let opacities = increased ? increasedMuted : muted
+        return blend(tide, opacities[(lane - 1) % opacities.count], over: dark ? .shoreDark : .shoreLight)
+    }
+
+    static func blend(_ top: DocketColor, _ opacity: Double, over base: DocketColor) -> DocketColor {
+        DocketColor(
+            red: base.red + (top.red - base.red) * opacity,
+            green: base.green + (top.green - base.green) * opacity,
+            blue: base.blue + (top.blue - base.blue) * opacity
+        )
+    }
+
+    static func color(_ lane: Int, increased: Bool) -> Color {
+        let lanes = increased ? increasedLanes : standardLanes
+        return lanes[min(max(lane, 0), lanes.count - 1)]
+    }
+
+    private static let standardLanes = palette(increased: false)
+    private static let increasedLanes = palette(increased: true)
+
+    private static func palette(increased: Bool) -> [Color] {
+        (0...HistoryState.laneLimit).map { lane in
+            let light = tone(lane, dark: false, increased: increased)
+            let dark = tone(lane, dark: true, increased: increased)
+            return Color(UIColor { traits in
+                let ink = traits.userInterfaceStyle == .dark ? dark : light
+                return UIColor(red: ink.red, green: ink.green, blue: ink.blue, alpha: 1)
+            })
+        }
+    }
+}
+
+struct HistoryGraph: View {
+    private let cell: CommitGraph<CommitID>.Row
+    private let ring: Bool
+    private let nodeY: CGFloat
+    private let isThrough: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    init(cell: CommitGraph<CommitID>.Row, ring: Bool, nodeY: CGFloat) {
+        self.cell = cell
+        self.ring = ring
+        self.nodeY = nodeY
+        isThrough = false
+    }
+
+    init(through cell: CommitGraph<CommitID>.Row) {
+        self.cell = cell
+        ring = false
+        nodeY = 0
+        isThrough = true
+    }
+
+    var body: some View {
+        let cell = cell
+        let ring = ring
+        let isThrough = isThrough
+        let nodeY = nodeY
+        let increased = contrast == .increased
+        return Canvas { context, size in
+            let draw = HistoryPen(context: context, height: size.height, nodeY: min(nodeY, size.height / 2), increased: increased)
+            if isThrough {
+                draw.through(cell)
+            } else {
+                draw.row(cell, ring: ring)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct HistoryPen {
+    let context: GraphicsContext
+    let height: CGFloat
+    let nodeY: CGFloat
+    let increased: Bool
+
+    private static let overflow = HistoryState.laneLimit
+
+    func color(_ lane: Int) -> Color {
+        HistoryInk.color(lane, increased: increased)
+    }
+
+    func style(_ lane: Int) -> StrokeStyle {
+        lane >= Self.overflow
+            ? StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [2, 3])
+            : StrokeStyle(lineWidth: 2, lineCap: .round)
+    }
+
+    func through(_ cell: CommitGraph<CommitID>.Row) {
+        var lanes = cell.passing.map(\.from)
+        if cell.enters { lanes.append(cell.lane) }
+        for lane in Set(lanes) {
+            line(lane, from: 0, to: height)
+        }
+    }
+
+    func row(_ cell: CommitGraph<CommitID>.Row, ring: Bool) {
+        for edge in cell.passing {
+            if edge.from == edge.to {
+                line(edge.from, from: 0, to: height)
+            } else {
+                curve(from: CGPoint(x: HistoryLanes.x(edge.from), y: 0), to: CGPoint(x: HistoryLanes.x(edge.to), y: height), lane: max(edge.from, edge.to))
+            }
+        }
+        if cell.enters {
+            line(cell.lane, from: 0, to: nodeY)
+        }
+        let center = CGPoint(x: HistoryLanes.x(cell.lane), y: nodeY)
+        for edge in cell.exits {
+            if edge.from == edge.to {
+                line(edge.from, from: nodeY, to: height)
+            } else {
+                curve(from: center, to: CGPoint(x: HistoryLanes.x(edge.to), y: height), lane: max(edge.from, edge.to))
+            }
+        }
+        node(center, lane: cell.lane, ring: ring)
+    }
+
+    private func line(_ lane: Int, from top: CGFloat, to bottom: CGFloat) {
+        var path = Path()
+        path.move(to: CGPoint(x: HistoryLanes.x(lane), y: top))
+        path.addLine(to: CGPoint(x: HistoryLanes.x(lane), y: bottom))
+        context.stroke(path, with: .color(color(lane)), style: style(lane))
+    }
+
+    private func curve(from start: CGPoint, to end: CGPoint, lane: Int) {
+        let span = end.y - start.y
+        var path = Path()
+        path.move(to: start)
+        path.addCurve(
+            to: end,
+            control1: CGPoint(x: start.x, y: start.y + span * 0.6),
+            control2: CGPoint(x: end.x, y: start.y + span * 0.4)
+        )
+        context.stroke(path, with: .color(color(lane)), style: style(lane))
+    }
+
+    private func node(_ center: CGPoint, lane: Int, ring: Bool) {
+        let radius: CGFloat = ring ? 4.5 : 4
+        let bounds = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        if ring {
+            context.fill(Path(ellipseIn: bounds), with: .color(Color.shore))
+            context.stroke(Path(ellipseIn: bounds), with: .color(color(lane)), lineWidth: 2)
+        } else {
+            context.fill(Path(ellipseIn: bounds), with: .color(color(lane)))
+        }
+    }
+}
+
+struct AuthorTile: View {
+    let name: String
+    @ScaledMetric(relativeTo: .footnote) private var side = 15.0
+
+    var body: some View {
+        let cells = AuthorGlyph.cells(for: name)
+        Canvas { context, size in
+            let count = CGFloat(AuthorGlyph.side + 1)
+            let step = size.width / count
+            let inset = step / 2
+            for index in cells.indices where cells[index] {
+                let row = index / AuthorGlyph.side
+                let column = index % AuthorGlyph.side
+                let rect = CGRect(x: inset + CGFloat(column) * step, y: inset + CGFloat(row) * step, width: step, height: step)
+                context.fill(Path(rect), with: .color(Color.primary.opacity(0.75)))
+            }
+        }
+        .frame(width: side, height: side)
+        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+        .padding(.top, 1)
+        .accessibilityHidden(true)
+    }
+}
+
+struct RefChip: View {
+    let ref: CommitRef
+    let scope: String
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            if case .tag = ref {
+                Image(systemName: "tag")
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            Text(ref.text)
+                .font(.caption.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(foreground)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background {
+            switch ref {
+            case .head: shape.strokeBorder(Color.tide, lineWidth: 1)
+            case .branch: shape.fill(Color.tide)
+            case .tag: shape.fill(Color.primary.opacity(0.08))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(ref.spoken)
+        .accessibilityIdentifier("forge-ref-\(ref.id)-\(scope)")
+    }
+
+    private var foreground: Color {
+        switch ref {
+        case .head: Color.tide
+        case .branch: Color.shore
+        case .tag: Color.primary
+        }
+    }
+}
+
+struct ForgeFlow: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let frames = arrange(subviews, width: proposal.width ?? .infinity)
+        let width = frames.map(\.maxX).max() ?? 0
+        let height = frames.map(\.maxY).max() ?? 0
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = arrange(subviews, width: bounds.width)
+        for (subview, frame) in zip(subviews, frames) {
+            subview.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                proposal: ProposedViewSize(width: frame.width, height: frame.height)
+            )
+        }
+    }
+
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> [CGRect] {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var line: CGFloat = 0
+        for subview in subviews {
+            let ideal = subview.sizeThatFits(.unspecified)
+            let size = ideal.width <= width ? ideal : subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if x > 0, x + size.width > width {
+                x = 0
+                y += line + spacing
+                line = 0
+            }
+            frames.append(CGRect(x: x, y: y, width: min(size.width, width), height: size.height))
+            x += size.width + spacing
+            line = max(line, size.height)
+        }
+        return frames
+    }
+}
+
+private extension View {
+    func forgeHistoryContent() -> some View {
+        accessibilityElement(children: .contain)
+            .accessibilityIdentifier("forge-history")
     }
 }

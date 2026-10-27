@@ -14,9 +14,8 @@ extension Color {
     )
 
     static let tide = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.62, green: 0.89, blue: 0.84, alpha: 1)
-            : UIColor(red: 0.05, green: 0.31, blue: 0.36, alpha: 1)
+        let tide = traits.userInterfaceStyle == .dark ? DocketColor.tideDark : DocketColor.tideLight
+        return UIColor(red: tide.red, green: tide.green, blue: tide.blue, alpha: 1)
     })
 }
 
