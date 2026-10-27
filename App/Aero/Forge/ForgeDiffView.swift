@@ -117,8 +117,10 @@ struct ForgeDiffView: View {
     }
 
     private func jump(to target: ForgeHunkAnchor, proxy: ScrollViewProxy) {
+        let lift = pins ? (headerHeights[target.file] ?? Self.estimatedHeader) : 0
+        let anchor = UnitPoint(x: 0, y: viewport > 0 ? min(lift / viewport, 1) : 0)
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) {
-            proxy.scrollTo(ForgeDiffTarget.hunk(target), anchor: .top)
+            proxy.scrollTo(ForgeDiffTarget.hunk(target), anchor: anchor)
         }
         focusedHunk = target
     }
@@ -222,11 +224,9 @@ struct ForgeDiffView: View {
     }
 
     private func hunkMarker(_ anchor: ForgeHunkAnchor, file: ForgeDiffFile) -> some View {
-        let lift = pins ? (headerHeights[file.id] ?? Self.estimatedHeader) : 0
-        return Color.clear
-            .frame(height: lift)
+        Color.clear
+            .frame(height: 0)
             .id(ForgeDiffTarget.hunk(anchor))
-            .padding(.top, -lift)
             .accessibilityHidden(true)
     }
 
