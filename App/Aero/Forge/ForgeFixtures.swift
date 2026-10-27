@@ -31,6 +31,9 @@ enum ForgeScene: String, CaseIterable, Sendable {
     case blameTruncated = "blame-truncated"
     case blameMismatched = "blame-mismatched"
     case blameFailed = "blame-failed"
+    case fileSwift = "file-swift"
+    case fileHoon = "file-hoon"
+    case fileWrap = "file-wrap"
 }
 
 struct ForgeStageAccess: ShipAccess {
@@ -67,6 +70,10 @@ struct ForgeStageAccess: ShipAccess {
             return Self.json(ForgeFixtures.seerFiles)
         case "\(Self.api)/repository/aero/file/Sources/App/Main.swift\(Self.main)":
             return Self.json(ForgeFixtures.mainSwift)
+        case "\(Self.api)/repository/aero/file/Sources/Kit/Routes.swift\(Self.main)":
+            return Self.json(ForgeFixtures.routesSwift)
+        case "\(Self.api)/repository/seer/file/app/seer.hoon\(Self.main)":
+            return Self.json(ForgeFixtures.seerHoon)
         case "\(Self.api)/repository/aero/file/assets/caf%C3%A9.png\(Self.main)":
             return Self.json(ForgeFixtures.cafePNG)
         case "\(Self.api)/repository/aero/commits\(Self.main)&offset=0&limit=50":
@@ -367,6 +374,129 @@ enum ForgeFixtures {
     }
 
     """
+
+    static let seerHoonText = #"""
+    ::  seer: spaced repetition on your ship
+    /-  *seer
+    /+  default-agent, dbug, verb
+    |%
+    +$  versioned-state
+      $%  state-0
+      ==
+    +$  state-0
+      $:  %0
+          decks=(map @tas deck)
+          due=(map @tas (set @ud))
+          last=@da
+      ==
+    +$  card  card:agent:gall
+    ::
+    ::  an interval grows by the ease factor after every good answer
+    ::
+    ++  next-interval
+      |=  [days=@ud ease=@ud grade=?(%again %hard %good %easy)]
+      ^-  @ud
+      ?-  grade
+        %again  1
+        %hard   (max 1 (div (mul days 12) 10))
+        %good   (max 2 (div (mul days ease) 100))
+        %easy   (max 4 (div (mul days (add ease 30)) 100))
+      ==
+    ::
+    ++  ease-after
+      |=  [ease=@ud grade=?(%again %hard %good %easy)]
+      ^-  @ud
+      =/  floor=@ud  130
+      ?-  grade
+        %again  (max floor (sub ease (min ease 20)))
+        %hard   (max floor (sub ease (min ease 15)))
+        %good   ease
+        %easy   (add ease 15)
+      ==
+    --
+    ::
+    %-  agent:dbug
+    %+  verb  |
+    =|  state-0
+    =*  state  -
+    ^-  agent:gall
+    |_  =bowl:gall
+    +*  this  .
+        def   ~(. (default-agent this %|) bowl)
+    ::
+    ++  on-init
+      ^-  (quip card _this)
+      :_  this(last now.bowl)
+      :~  [%pass /tick %arvo %b %wait (add now.bowl ~h1)]
+      ==
+    ::
+    ++  on-save  !>(state)
+    ::
+    ++  on-load
+      |=  old=vase
+      ^-  (quip card _this)
+      =/  loaded  !<(versioned-state old)
+      ?-  -.loaded
+        %0  `this(state loaded)
+      ==
+    ::
+    ++  on-poke
+      |=  [=mark =vase]
+      ^-  (quip card _this)
+      ?>  =(src.bowl our.bowl)
+      ?.  ?=(%seer-action mark)
+        (on-poke:def mark vase)
+      =/  act  !<(action vase)
+      ?-  -.act
+          %add-deck
+        ?:  (~(has by decks) name.act)
+          ~|  "deck {(trip name.act)} already exists"
+          !!
+        `this(decks (~(put by decks) name.act *deck))
+      ::
+          %grade
+        =/  =deck  (~(got by decks) name.act)
+        =/  =card:seer  (snag index.act cards.deck)
+        =/  ease  (ease-after ease.card grade.act)
+        =/  days  (next-interval days.card ease grade.act)
+        =.  cards.deck
+          %^  snap  cards.deck  index.act
+          card(ease ease, days days, due (add now.bowl (mul ~d1 days)))
+        :_  this(decks (~(put by decks) name.act deck))
+        :~  [%give %fact ~[/updates] %seer-update !>([%graded name.act index.act days])]
+        ==
+      ==
+    ::
+    ++  on-watch
+      |=  =path
+      ^-  (quip card _this)
+      ?>  =(src.bowl our.bowl)
+      ?+  path  (on-watch:def path)
+        [%updates ~]  `this
+      ==
+    ::
+    ++  on-arvo
+      |=  [=wire =sign-arvo]
+      ^-  (quip card _this)
+      ?.  ?=([%tick ~] wire)
+        (on-arvo:def wire sign-arvo)
+      =/  count=@ud  ~(wyt by decks)
+      ~&  >  "seer: {<count>} decks at {<now.bowl>}"
+      :_  this(last now.bowl)
+      :~  [%pass /tick %arvo %b %wait (add now.bowl ~h1)]
+      ==
+    ::
+    ++  on-peek   on-peek:def
+    ++  on-leave  on-leave:def
+    ++  on-agent  on-agent:def
+    ++  on-fail   on-fail:def
+    --
+
+    """#
+
+    static let seerHoon = file("seer", "/app/seer.hoon", Data(seerHoonText.utf8))
+
+    static let routesSwift = file("aero", "/Sources/Kit/Routes.swift", Data(routesNewText.utf8))
 
     static let mainSwift = file("aero", "/Sources/App/Main.swift", Data(mainSwiftText.utf8))
 

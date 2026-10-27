@@ -8,6 +8,7 @@ struct ForgeStage: View {
     let scene: ForgeScene
     @State private var chrome = AppChrome()
     @State private var initial: ForgeScreenState?
+    @State private var defaults: UserDefaults?
 
     static let now = Date(timeIntervalSince1970: 1_793_059_385)
 
@@ -21,7 +22,7 @@ struct ForgeStage: View {
 
     var body: some View {
         NavigationStack {
-            if let initial, let ship = Ship("~zod"), let site = URL(string: "http://localhost") {
+            if let initial, let defaults, let ship = Ship("~zod"), let site = URL(string: "http://localhost") {
                 ForgeScreen(
                     access: ForgeStageAccess(scene: scene, delay: Self.delay(for: scene)),
                     ship: ship,
@@ -31,10 +32,26 @@ struct ForgeStage: View {
                     diffs: scene == .commitPending ? Self.heldDiffs : ForgeDiffs.standard
                 )
                 .modifier(IslandChrome(chrome: chrome, actions: actions(site: site)))
+                .defaultAppStorage(defaults)
             } else {
-                Color.clear.task { initial = await Self.initialState(scene) }
+                Color.clear.task {
+                    defaults = Self.freshDefaults(for: scene)
+                    initial = await Self.initialState(scene)
+                }
             }
         }
+    }
+
+    static func wrapsLines(_ scene: ForgeScene) -> Bool {
+        scene == .fileWrap
+    }
+
+    private static func freshDefaults(for scene: ForgeScene) -> UserDefaults {
+        let suite = "ryjm.aero.forge-stage-defaults"
+        guard let defaults = UserDefaults(suiteName: suite) else { return .standard }
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set(wrapsLines(scene), forKey: ForgeCodePreferences.wrapKey)
+        return defaults
     }
 
     static func initialState(_ scene: ForgeScene) async -> ForgeScreenState {
@@ -54,7 +71,14 @@ struct ForgeStage: View {
         case .repos, .empty, .failed, .repo:
             break
         case .file:
+            await loadTree(&state, client: client)
             openFile(&state, mainSwift, body: .loading)
+        case .fileSwift, .fileWrap:
+            await loadTree(&state, client: client)
+            await openLoadedFile(&state, client: client, path: routesPath)
+        case .fileHoon:
+            await loadTree(&state, client: client)
+            if let path = FilePath("app/seer.hoon") { await openLoadedFile(&state, client: client, path: path) }
         case .binary:
             if let path = FilePath("assets/café.png") { openFile(&state, path, body: .loading) }
         case .tooLarge:
@@ -115,10 +139,26 @@ struct ForgeStage: View {
     private static func repositoryName(for scene: ForgeScene) -> String? {
         switch scene {
         case .repos, .empty, .failed: nil
-        case .historyClay, .commitClay: "seer"
+        case .historyClay, .commitClay, .fileHoon: "seer"
         case .historyEmpty: "scratch"
         default: "aero"
         }
+    }
+
+    private static func loadTree(_ state: inout ForgeScreenState, client: UrgitClient) async {
+        guard let repo = state.stack.repo, let listing = try? await client.files(repo.repository.name, at: repo.revision) else { return }
+        state.stack.update(route: .repo(repo.repository.name)) { $0.repo?.tree = .loaded(FileTree(listing)) }
+    }
+
+    private static func openLoadedFile(_ state: inout ForgeScreenState, client: UrgitClient, path: FilePath) async {
+        guard let repo = state.stack.repo else { return }
+        let body: Loadable<FileDisplay>
+        if let content = try? await client.file(repo.repository.name, path, at: .git(repo.revision)) {
+            body = .loaded(FileDisplay(content.blob))
+        } else {
+            body = .loading
+        }
+        openFile(&state, path, body: body)
     }
 
     private static func openFile(_ state: inout ForgeScreenState, _ path: FilePath, body: Loadable<FileDisplay>) {
@@ -160,6 +200,7 @@ struct ForgeStage: View {
 #Preview("Repos") { ForgeStage(scene: .repos) }
 #Preview("Repo") { ForgeStage(scene: .repo) }
 #Preview("File") { ForgeStage(scene: .file) }
+#Preview("Hoon") { ForgeStage(scene: .fileHoon) }
 #Preview("History") { ForgeStage(scene: .history) }
 #Preview("Commit") { ForgeStage(scene: .commit) }
 #Preview("Diff") { ForgeStage(scene: .diff) }

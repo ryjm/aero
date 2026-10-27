@@ -390,8 +390,10 @@ struct FileState: Equatable, Sendable {
     let repository: RepositoryName
     let path: FilePath
     let revision: GitRevision
+    var lastCommit: CommitRow?
     var body: Loadable<FileDisplay> = .loading
     var blame: BlameState = .off
+    var highlight: ForgeHighlight?
 
     var canBlame: Bool {
         if case .text? = body.value { return true }
@@ -409,6 +411,12 @@ struct FileState: Equatable, Sendable {
 
     mutating func retryBlame() {
         if case .failed = blame { blame = .loading }
+    }
+
+    mutating func reload() {
+        body = .loading
+        blame = .off
+        highlight = nil
     }
 }
 
@@ -679,7 +687,8 @@ struct ForgeStack: Equatable, Sendable {
 
     @discardableResult mutating func openFile(_ path: FilePath) -> Bool {
         guard case let .repo(repo)? = levels.last else { return false }
-        levels.append(.file(FileState(repository: repo.repository.name, path: path, revision: repo.revision)))
+        let last = repo.tree.value?.file(at: path)?.lastCommit.map { CommitRow(.git($0)) }
+        levels.append(.file(FileState(repository: repo.repository.name, path: path, revision: repo.revision, lastCommit: last)))
         return true
     }
 
@@ -865,6 +874,17 @@ enum ByteSize {
             let outcome = LineDiff.compare(old: texts.old, new: texts.new, limits: limits) { Task.isCancelled }
             guard !Task.isCancelled else { return }
             await update(row.id, DiffDisplay(outcome, old: texts.old, new: texts.new))
+        }
+    }
+
+    static func highlight(_ lines: [String], language: Syntax.Language) async -> ForgeHighlight? {
+        let work = Task.detached(priority: .userInitiated) {
+            ForgeHighlight.make(lines: lines, language: language) { Task.isCancelled }
+        }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
         }
     }
 

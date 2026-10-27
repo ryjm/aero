@@ -68,6 +68,14 @@ public struct FileTree: Hashable, Sendable {
         path.isRoot ? children : directory(at: path)?.children
     }
 
+    public func file(at path: FilePath) -> FileEntry? {
+        guard let nodes = children(at: path.parent) else { return nil }
+        for node in nodes {
+            if case let .file(file) = node, file.path == path { return file }
+        }
+        return nil
+    }
+
     static func precedes(_ a: String, _ b: String) -> Bool {
         var left = a.utf8.makeIterator()
         var right = b.utf8.makeIterator()
