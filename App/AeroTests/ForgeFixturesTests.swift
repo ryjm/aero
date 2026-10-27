@@ -293,7 +293,7 @@ func forgeStagePresetsEachScene() async throws {
     #expect(empty.stack.repo?.history == .loading)
     let capped = await ForgeStage.initialState(.historyCapped)
     #expect(capped.stack.repo?.tab == .history)
-    guard case let .loaded(rows, total, more)? = capped.stack.repo?.history else {
+    guard case let .loaded(rows, total, more, _)? = capped.stack.repo?.history else {
         Issue.record("Expected a capped history, got \(String(describing: capped.stack.repo?.history))")
         return
     }

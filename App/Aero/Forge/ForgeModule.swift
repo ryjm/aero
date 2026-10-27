@@ -214,7 +214,7 @@ struct ForgeScreen: View {
                     level.repo?.history = loaded
                 }
             }
-        case let .loaded(_, _, .loading(cursor)):
+        case let .loaded(_, _, .loading(cursor), _):
             await ForgeLoader.more(client: client, cursor: cursor) { result in
                 state.stack.update(route: route) { level in
                     level.repo?.history.apply(result, from: cursor)

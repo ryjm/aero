@@ -321,17 +321,18 @@ enum HistoryState: Equatable, Sendable {
     case loading
     case empty
     case failed(ForgeProblem)
-    case loaded(rows: [CommitRow], total: HistoryCount, more: More)
+    case loaded(rows: [CommitRow], total: HistoryCount, more: More, frontier: CommitGraph<CommitID>.Frontier = CommitGraph<CommitID>.Frontier())
 
-    static let laneLimit = 6
+    static let laneLimit = 3
 
     init(_ page: CommitPage) {
-        let rows = Self.layOut(page.commits, after: [])
+        var graph = CommitGraph<CommitID>(laneLimit: Self.laneLimit)
+        let rows = Self.layOut(page.commits, in: &graph)
         guard !rows.isEmpty else {
             self = .empty
             return
         }
-        self = .loaded(rows: rows, total: page.total, more: More(page.next, rows: rows.count))
+        self = .loaded(rows: rows, total: page.total, more: More(page.next, rows: rows.count), frontier: graph.frontier)
     }
 
     enum Phase: Equatable, Sendable {
@@ -352,27 +353,31 @@ enum HistoryState: Equatable, Sendable {
         }
     }
 
-    static func layOut(_ commits: [CommitSummary], after rows: [CommitRow]) -> [CommitRow] {
-        var graph = CommitGraph<CommitID>(continuing: rows.last?.cell, laneLimit: laneLimit)
+    static func layOut(_ commits: [CommitSummary]) -> [CommitRow] {
+        var graph = CommitGraph<CommitID>(laneLimit: laneLimit)
+        return layOut(commits, in: &graph)
+    }
+
+    private static func layOut(_ commits: [CommitSummary], in graph: inout CommitGraph<CommitID>) -> [CommitRow] {
         let cells = graph.append(commits.map { CommitGraph<CommitID>.Entry(id: $0.id, parents: $0.parents) })
         return zip(commits, cells).map { CommitRow($0, cell: $1) }
     }
 
     var rows: [CommitRow]? {
-        if case let .loaded(rows, _, _) = self { return rows }
+        if case let .loaded(rows, _, _, _) = self { return rows }
         return nil
     }
 
     var loadingCursor: CommitCursor? {
-        if case let .loaded(_, _, .loading(cursor)) = self { return cursor }
+        if case let .loaded(_, _, .loading(cursor), _) = self { return cursor }
         return nil
     }
 
     @discardableResult mutating func startMore() -> Bool {
-        guard case let .loaded(rows, total, more) = self else { return false }
+        guard case let .loaded(rows, total, more, frontier) = self else { return false }
         switch more {
         case let .available(cursor), let .failed(cursor, _):
-            self = .loaded(rows: rows, total: total, more: .loading(cursor))
+            self = .loaded(rows: rows, total: total, more: .loading(cursor), frontier: frontier)
             return true
         case .end, .capped, .loading:
             return false
@@ -380,15 +385,16 @@ enum HistoryState: Equatable, Sendable {
     }
 
     @discardableResult mutating func apply(_ result: Result<CommitPage, ForgeProblem>, from cursor: CommitCursor) -> Bool {
-        guard case let .loaded(rows, total, .loading(loading)) = self, loading == cursor else { return false }
+        guard case let .loaded(rows, total, .loading(loading), frontier) = self, loading == cursor else { return false }
         switch result {
         case let .success(page):
             var known = Set(rows.map(\.id))
             let fresh = page.commits.filter { known.insert($0.id).inserted }
-            let merged = rows + Self.layOut(fresh, after: rows)
-            self = .loaded(rows: merged, total: page.total, more: More(page.next, rows: merged.count))
+            var graph = CommitGraph<CommitID>(continuing: frontier, laneLimit: Self.laneLimit)
+            let merged = rows + Self.layOut(fresh, in: &graph)
+            self = .loaded(rows: merged, total: page.total, more: More(page.next, rows: merged.count), frontier: graph.frontier)
         case let .failure(problem):
-            self = .loaded(rows: rows, total: total, more: .failed(cursor, problem))
+            self = .loaded(rows: rows, total: total, more: .failed(cursor, problem), frontier: frontier)
         }
         return true
     }
@@ -453,7 +459,7 @@ struct BlameDisplay: Equatable, Sendable {
     let shown: Shown
 
     init(_ blame: Blame, shownLines: Int, omitted: Int) {
-        let rows = blame.sources.map(CommitRow.init)
+        let rows = blame.sources.map { CommitRow($0) }
         let order = rows.indices.sorted { a, b in
             switch (rows[a].when, rows[b].when) {
             case let (x?, y?) where x != y: return x > y

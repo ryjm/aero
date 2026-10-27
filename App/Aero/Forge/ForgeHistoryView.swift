@@ -43,7 +43,7 @@ struct ForgeHistoryView: View {
                         .padding(16)
                 }
                 .scrollBounceBehavior(.basedOnSize)
-            case let .loaded(rows, total, more):
+            case let .loaded(rows, total, more, _):
                 list(rows, total: total, more: more)
             }
         }
@@ -74,18 +74,17 @@ struct ForgeHistoryView: View {
 
     @ViewBuilder private func listRows(_ rows: [CommitRow], total: HistoryCount, more: HistoryState.More, viewportHeight: CGFloat) -> some View {
         let refs = CommitRef.byCommit(in: repository)
-        let lanes = HistoryLanes.shown(rows.reduce(1) { max($0, $1.cell?.laneCount ?? 1) })
         let today = now()
         ForEach(HistoryEntry.list(rows)) { entry in
             let header = HistoryDay.header(for: entry.row, after: entry.previous, now: today, calendar: calendar)
-            commitRow(entry.row, header: header, refs: refs[entry.id] ?? [], lanes: lanes)
+            commitRow(entry.row, header: header, refs: refs[entry.id] ?? [])
         }
         footer(more, total: total, viewportHeight: viewportHeight)
     }
 
-    private func commitRow(_ row: CommitRow, header: String?, refs: [CommitRef], lanes: Int) -> some View {
+    private func commitRow(_ row: CommitRow, header: String?, refs: [CommitRef]) -> some View {
         let age = row.when.map { Age.describe($0, from: now()) }
-        let gutter = HistoryLanes.gutter(lanes)
+        let gutter = HistoryLanes.width
         return VStack(alignment: .leading, spacing: 0) {
             if let header {
                 dayHeader(header, row: row, gutter: gutter)
@@ -420,16 +419,41 @@ enum HistoryLanes {
     static let spacing: CGFloat = 12
     static let margin: CGFloat = 14
 
-    static func shown(_ count: Int) -> Int {
-        min(max(count, 1), HistoryState.laneLimit + 1)
-    }
+    static let width = x(HistoryState.laneLimit) + margin
 
     static func x(_ lane: Int) -> CGFloat {
         margin + CGFloat(lane) * spacing
     }
+}
 
-    static func gutter(_ lanes: Int) -> CGFloat {
-        x(shown(lanes) - 1) + margin
+enum HistoryInk {
+    static let muted = [0.78, 0.66]
+    static let increasedMuted = [0.9, 0.8]
+
+    static func tone(_ lane: Int, dark: Bool, increased: Bool) -> DocketColor {
+        let tide = dark ? DocketColor.tideDark : DocketColor.tideLight
+        guard lane > 0 else { return tide }
+        let opacities = increased ? increasedMuted : muted
+        return DiffInk.blend(tide, opacities[(lane - 1) % opacities.count], over: dark ? .shoreDark : .shoreLight)
+    }
+
+    static func color(_ lane: Int, increased: Bool) -> Color {
+        let lanes = increased ? increasedLanes : standardLanes
+        return lanes[min(max(lane, 0), lanes.count - 1)]
+    }
+
+    private static let standardLanes = palette(increased: false)
+    private static let increasedLanes = palette(increased: true)
+
+    private static func palette(increased: Bool) -> [Color] {
+        (0...HistoryState.laneLimit).map { lane in
+            let light = tone(lane, dark: false, increased: increased)
+            let dark = tone(lane, dark: true, increased: increased)
+            return Color(UIColor { traits in
+                let ink = traits.userInterfaceStyle == .dark ? dark : light
+                return UIColor(red: ink.red, green: ink.green, blue: ink.blue, alpha: 1)
+            })
+        }
     }
 }
 
@@ -459,9 +483,9 @@ struct HistoryGraph: View {
         let ring = ring
         let isThrough = isThrough
         let nodeY = nodeY
-        let muted = contrast == .increased ? [0.85, 0.7] : [0.6, 0.42]
+        let increased = contrast == .increased
         return Canvas { context, size in
-            let draw = HistoryPen(context: context, height: size.height, nodeY: min(nodeY, size.height / 2), muted: muted)
+            let draw = HistoryPen(context: context, height: size.height, nodeY: min(nodeY, size.height / 2), increased: increased)
             if isThrough {
                 draw.through(cell)
             } else {
@@ -476,12 +500,12 @@ private struct HistoryPen {
     let context: GraphicsContext
     let height: CGFloat
     let nodeY: CGFloat
-    let muted: [Double]
+    let increased: Bool
 
     private static let overflow = HistoryState.laneLimit
 
     func color(_ lane: Int) -> Color {
-        lane == 0 ? Color.tide : Color.tide.opacity(muted[(lane - 1) % muted.count])
+        HistoryInk.color(lane, increased: increased)
     }
 
     func style(_ lane: Int) -> StrokeStyle {

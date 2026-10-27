@@ -158,18 +158,19 @@ private func branchyPages() -> [[Graph.Entry]] {
     let whole = Graph(all)
     for split in 0...all.count {
         let head = Graph(Array(all.prefix(split)))
-        var tail = Graph(continuing: head.rows.last)
+        var tail = Graph(continuing: head.frontier)
         tail.append(Array(all.dropFirst(split)))
         #expect(head.rows + tail.rows == whole.rows)
         #expect(tail.awaiting == whole.awaiting)
+        #expect(tail.frontier == whole.frontier)
     }
     let crossing = Graph([entry("m", "a", "x"), entry("a", "b")])
-    #expect(crossing.rows[1].frontier == ["b", "x"])
-    #expect(crossing.rows[0].frontier == ["a", "x"])
+    #expect(crossing.frontier.columns == ["b", "x"])
+    #expect(Graph([entry("m", "a", "x")]).frontier.columns == ["a", "x"])
     var fresh = Graph(continuing: nil)
     fresh.append([entry("a", "b")])
     #expect(fresh.rows == Graph([entry("a", "b")]).rows)
-    var limited = Graph(continuing: Graph([entry("m", "a", "x")], laneLimit: 1).rows.last, laneLimit: 1)
+    var limited = Graph(continuing: Graph([entry("m", "a", "x")], laneLimit: 1).frontier, laneLimit: 1)
     limited.append([entry("x", "z")])
     #expect(limited.laneLimit == 1)
     #expect(limited.rows[0].lane == 1)
@@ -303,4 +304,35 @@ private func branchyPages() -> [[Graph.Entry]] {
     }
     #expect(ContinuousClock().now - pagedStart < .seconds(2))
     #expect(paged.rows == graph.rows)
+}
+
+@Test func thousandsOfUnresolvedParentsLayOutWithinBudget() {
+    let count = 10_000
+    let entries = (0..<count).map { number in
+        Graph.Entry(id: "c\(number)", parents: ["c\(number + 1)", "gone\(number)"])
+    }
+    let started = ContinuousClock().now
+    var graph = Graph()
+    var offset = 0
+    while offset < entries.count {
+        let end = min(offset + 50, entries.count)
+        graph.append(Array(entries[offset..<end]))
+        offset = end
+    }
+    let elapsed = ContinuousClock().now - started
+    #expect(elapsed < .seconds(2))
+    #expect(graph.rows.count == count)
+    #expect(graph.awaiting.count == count + 1)
+    #expect(graph.rows.allSatisfy { $0.lane == 0 })
+    #expect(graph.rows.allSatisfy { $0.laneCount <= graph.laneLimit + 1 })
+    #expect(graph.rows.allSatisfy { $0.passing.count <= graph.laneLimit + 1 && $0.exits.count <= 2 })
+    #expect(graph.rows[0].exits == [straight(0), branchOut(0, 1)])
+    #expect(graph.rows[1].passing == [straight(1)])
+    #expect(graph.rows[1].exits == [straight(0), branchOut(0, 2)])
+    #expect(graph.rows[5].exits == [straight(0), branchOut(0, 6)])
+    #expect(graph.rows[5].collapsed == 1)
+    #expect(graph.rows[6].passing == (1...6).map(straight))
+    #expect(graph.rows[6].collapsed == 2)
+    #expect(graph.rows[count - 1].collapsed == count - 5)
+    #expect(graph.laneCount == graph.laneLimit + 1)
 }

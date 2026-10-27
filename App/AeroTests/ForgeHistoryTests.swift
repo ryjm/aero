@@ -26,7 +26,7 @@ private let main = RefName.branch("main")
 @Test(.timeLimit(.minutes(1))) @MainActor
 func forgeHistoryLoadsTheFirstPage() async throws {
     let state = try await loadHistory(.history)
-    guard case let .loaded(rows, total, more) = state else {
+    guard case let .loaded(rows, total, more, _) = state else {
         Issue.record("Expected a loaded page, got \(state)")
         return
     }
@@ -60,14 +60,14 @@ func forgeHistoryPagesToTheEndWithoutDuplicates() async throws {
     var state = try await loadHistory(.history)
     let pagedOnce = try await loadMore(.history, into: &state)
     #expect(pagedOnce)
-    guard case let .loaded(second, _, .available) = state else {
+    guard case let .loaded(second, _, .available, _) = state else {
         Issue.record("Expected two pages and a cursor, got \(state)")
         return
     }
     #expect(second.count == 100)
     let pagedTwice = try await loadMore(.history, into: &state)
     #expect(pagedTwice)
-    guard case let .loaded(rows, total, more) = state else {
+    guard case let .loaded(rows, total, more, _) = state else {
         Issue.record("Expected three pages, got \(state)")
         return
     }
@@ -105,7 +105,7 @@ func forgeHistoryDropsRepeatedRowsAndForeignCursors() async throws {
     let repeated = state.apply(.success(firstPage), from: fifty)
     #expect(repeated)
     #expect(state.rows?.count == 50)
-    guard case .loaded(_, _, .available(fifty)) = state else {
+    guard case .loaded(_, _, .available(fifty), _) = state else {
         Issue.record("Expected the repeated page to leave the cursor at fifty, got \(state)")
         return
     }
@@ -132,7 +132,7 @@ func forgeHistoryDropsRepeatedRowsAndForeignCursors() async throws {
 @Test(.timeLimit(.minutes(1))) @MainActor
 func forgeHistoryReadsClayRows() async throws {
     let state = try await loadHistory(.historyClay, repo: "seer")
-    guard case let .loaded(rows, total, more) = state else {
+    guard case let .loaded(rows, total, more, _) = state else {
         Issue.record("Expected clay rows, got \(state)")
         return
     }
@@ -170,7 +170,7 @@ func forgeHistoryKeepsItsRowsWhenAPageFails() async throws {
     var state = try await loadHistory(.historyMoreFailed)
     let paged = try await loadMore(.historyMoreFailed, into: &state)
     #expect(paged)
-    guard case let .loaded(rows, total, .failed(cursor, problem)) = state else {
+    guard case let .loaded(rows, total, .failed(cursor, problem), _) = state else {
         Issue.record("Expected the rows to stay with a failed page, got \(state)")
         return
     }
@@ -215,7 +215,7 @@ func forgeHistoryStopsWhenCancelledBeforeTheReply() async throws {
     await task.value
     #expect(loads == 0)
 
-    guard case .loaded(_, _, .available(let cursor))? = controlLoads.first else {
+    guard case .loaded(_, _, .available(let cursor), _)? = controlLoads.first else {
         Issue.record("Expected a cursor to page with")
         return
     }
@@ -296,7 +296,7 @@ func forgeHistoryLanesSurviveAppendingPages() async throws {
     while case let .cursor(cursor) = try #require(pages.last).next {
         pages.append(try await client.commits(cursor))
     }
-    let whole = HistoryState.layOut(pages.flatMap(\.commits), after: [])
+    let whole = HistoryState.layOut(pages.flatMap(\.commits))
     #expect(whole == rows)
     let fromSummary = CommitRow(try #require(pages.first?.commits.first))
     #expect(fromSummary.cell == nil)
@@ -398,4 +398,58 @@ func forgeHistoryRowsOfferTheirFullIdentifierToCopy() async throws {
     let clay = try #require(try await loadHistory(.historyClay, repo: "seer").rows)
     #expect(clay[0].copyTitle == "Copy revision")
     #expect(clay[0].copyText == "r12")
+}
+
+private func syntheticOID(_ number: Int) throws -> GitOID {
+    try #require(GitOID(String(format: "%040x", number)))
+}
+
+private func syntheticPage(_ commits: [(Int, [Int])], offset: Int, next: CommitPage.Next) throws -> CommitPage {
+    let summaries = try commits.map { number, parents in
+        CommitSummary.git(GitCommit(oid: try syntheticOID(number), parents: try parents.map(syntheticOID), subject: "Commit \(number)", author: nil, committer: nil))
+    }
+    return CommitPage(commits: summaries, offset: offset, total: .atLeast(offset + summaries.count), next: next)
+}
+
+@Test @MainActor
+func forgeHistoryGutterHoldsWhenALaterPageBringsWiderLanes() throws {
+    let name = try #require(RepositoryName("aero"))
+    let cursor = CommitCursor(repository: name, revision: nil, offset: 50)
+    let linear = try syntheticPage((1...50).map { ($0, [$0 + 1]) }, offset: 0, next: .cursor(cursor))
+    let octopus = (51, [52, 60, 70, 80, 90])
+    let wide = try syntheticPage([octopus] + (52...59).map { ($0, [$0 + 1]) }, offset: 50, next: .end)
+    var state = HistoryState(linear)
+    let firstPage = try #require(state.rows)
+    #expect(firstPage.allSatisfy { $0.cell?.laneCount == 1 })
+    let started = state.startMore()
+    #expect(started)
+    let landed = state.apply(.success(wide), from: cursor)
+    #expect(landed)
+    let rows = try #require(state.rows)
+    #expect(rows.count == 59)
+    #expect(Array(rows.prefix(50)) == firstPage)
+    let merge = try #require(rows[50].cell)
+    #expect(merge.isMerge)
+    #expect(merge.collapsed == 2)
+    #expect(merge.laneCount == HistoryState.laneLimit + 1)
+    #expect(rows[51].cell?.passing.map(\.from) == Array(1...HistoryState.laneLimit))
+    for row in rows {
+        let cell = try #require(row.cell)
+        let widest = ([cell.lane] + cell.edges.flatMap { [$0.from, $0.to] }).max() ?? 0
+        #expect(widest <= HistoryState.laneLimit, "\(row.label) draws lane \(widest)")
+        #expect(HistoryLanes.x(widest) + HistoryLanes.margin <= HistoryLanes.width, "\(row.label) overflows the gutter")
+    }
+    #expect(rows == HistoryState.layOut(linear.commits + wide.commits))
+}
+
+@Test func forgeHistoryLaneTonesClearThreeToOneOnTheShore() {
+    for (panel, dark) in [(DocketColor.shoreLight, false), (DocketColor.shoreDark, true)] {
+        for increased in [false, true] {
+            let tones = (0...HistoryState.laneLimit).map { HistoryInk.tone($0, dark: dark, increased: increased) }
+            for (lane, tone) in tones.enumerated() {
+                #expect(tone.contrast(with: panel) >= 3, "lane \(lane) on the shore, dark \(dark), increased contrast \(increased)")
+            }
+            #expect(Set(tones.prefix(3).map { "\($0.red) \($0.green) \($0.blue)" }).count == 3, "side lanes share the main lane's tone, dark \(dark)")
+        }
+    }
 }

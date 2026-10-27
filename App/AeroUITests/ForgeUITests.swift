@@ -204,6 +204,7 @@ final class ForgeUITests: XCTestCase {
         XCTAssertLessThanOrEqual(yesterday.frame.maxY, merge.frame.minY + 1)
         let subject = element("forge-subject-commit-a1a1a1a", app)
         XCTAssertGreaterThanOrEqual(subject.frame.minX, first.frame.minX + 28, "the subject leaves no gutter for the graph: subject \(subject.frame), row \(first.frame)")
+        let subjectX = subject.frame.minX
         XCTAssertEqual(element("forge-ref-branch-main-commit-a1a1a1a", app).label, "branch main")
         XCTAssertEqual(element("forge-ref-head-commit-a1a1a1a", app).label, "HEAD")
         XCTAssertEqual(element("forge-ref-tag-v1.0.0-commit-a1a1a1a", app).label, "tag v1.0.0")
@@ -212,6 +213,8 @@ final class ForgeUITests: XCTestCase {
         let last = element("forge-commit-row-e5e5e5e", app)
         XCTAssertTrue(last.exists)
         XCTAssertEqual(last.label, "Initial commit, e5e5e5e, tag v0.9.0", "a row without an author or a time reads \(last.label)")
+        XCTAssertEqual(element("forge-subject-commit-e5e5e5e", app).frame.minX, subjectX, accuracy: 0.5, "the last page moved the graph gutter")
+        XCTAssertEqual(subject.frame.minX, subjectX, accuracy: 0.5, "paging moved the first row's subject")
         XCTAssertFalse(element("forge-history-more", app).exists, "the end of history still shows a loading row")
         XCTAssertFalse(element("forge-history-more-failed", app).exists)
         XCTAssertFalse(element("forge-history-capped", app).exists)

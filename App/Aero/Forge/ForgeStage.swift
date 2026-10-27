@@ -75,7 +75,7 @@ struct ForgeStage: View {
         case .history, .historyClay, .historyEmpty, .historyFailed, .historyMoreFailed:
             state.stack.update(route: .repo(name)) { $0.repo?.select(.history) }
         case .historyCapped:
-            let rows = HistoryState.layOut((try? await client.commits(name, at: revision))?.commits ?? [], after: [])
+            let rows = HistoryState.layOut((try? await client.commits(name, at: revision))?.commits ?? [])
             state.stack.update(route: .repo(name)) { level in
                 level.repo?.select(.history)
                 level.repo?.history = .loaded(rows: rows, total: .atLeast(10_000), more: .capped(beyond: rows.count))
