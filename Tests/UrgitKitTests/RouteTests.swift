@@ -178,9 +178,12 @@ private func wrongCommit(_ fake: FakeAccess, _ id: CommitID) async -> UrgitError
     let fake = FakeAccess(responses: [try Fixture.response("commits-git.json"), try Fixture.response("commits-git-end.json")])
     let client = UrgitClient(fake)
     let first = try await client.commits(try repo("aero"), at: .ref(try ref("refs/heads/main")))
-    let next = try #require(first.next)
+    guard case let .cursor(next) = first.next else {
+        Issue.record("expected a cursor, got \(first.next)")
+        return
+    }
     let second = try await client.commits(next)
-    #expect(second.next == nil)
+    #expect(second.next == .end)
     #expect(second.offset == 118)
     #expect(await fake.calls.map(\.request) == [.get, .get])
     #expect(await fake.calls.map(\.target) == [

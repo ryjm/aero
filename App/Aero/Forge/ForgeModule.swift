@@ -16,11 +16,20 @@ struct ForgeModule: NativeScreen {
     }
 }
 
+typealias ForgeDiffWork = @MainActor (_ files: [FileChangeRow], _ update: @MainActor (FilePath, DiffDisplay) -> Void) async -> Void
+
+@MainActor enum ForgeDiffs {
+    static let standard: ForgeDiffWork = { files, update in
+        await ForgeLoader.diffs(files, limits: .standard, update: update)
+    }
+}
+
 struct ForgeScreen: View {
     let ship: Ship
     let openWeb: @MainActor () async -> Void
     private let client: UrgitClient
     private let now: @MainActor () -> Date
+    private let diffs: ForgeDiffWork
     @State private var state: ForgeScreenState
     @State private var direction = 1
     @State private var attempt = 0
@@ -32,12 +41,14 @@ struct ForgeScreen: View {
         ship: Ship,
         openWeb: @escaping @MainActor () async -> Void,
         initial: ForgeScreenState = ForgeScreenState(),
-        now: @escaping @MainActor () -> Date = { Date() }
+        now: @escaping @MainActor () -> Date = { Date() },
+        diffs: @escaping ForgeDiffWork = ForgeDiffs.standard
     ) {
         client = UrgitClient(access)
         self.ship = ship
         self.openWeb = openWeb
         self.now = now
+        self.diffs = diffs
         _state = State(initialValue: initial)
     }
 
@@ -46,10 +57,12 @@ struct ForgeScreen: View {
     }
 
     private var title: String {
-        switch state.path.top {
+        switch state.stack.top {
         case nil: "Forge"
-        case let .repo(name): name.value
-        case let .file(_, path): path.name
+        case let .repo(repo): repo.repository.name.value
+        case let .file(file): file.path.name
+        case let .commit(commit): commit.id.label
+        case let .diff(diff): diff.path.name
         }
     }
 
@@ -70,14 +83,14 @@ struct ForgeScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("forge-screen")
         .navigationTitle(title)
-        .navigationBarTitleDisplayMode(state.path.isEmpty ? .large : .inline)
-        .navigationBarBackButtonHidden(!state.path.isEmpty)
+        .navigationBarTitleDisplayMode(state.stack.isEmpty ? .large : .inline)
+        .navigationBarBackButtonHidden(!state.stack.isEmpty)
         .toolbar {
-            if chrome == nil, !state.path.isEmpty {
+            if chrome == nil, !state.stack.isEmpty {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button(state.path.backTitle, systemImage: "chevron.backward") { pop() }
+                    Button(state.stack.backTitle, systemImage: "chevron.backward") { pop() }
                         .labelStyle(.titleAndIcon)
-                        .accessibilityLabel("Back to \(state.path.backTitle)")
+                        .accessibilityLabel("Back to \(state.stack.backTitle)")
                         .accessibilityIdentifier("forge-toolbar-back")
                 }
             }
@@ -88,65 +101,202 @@ struct ForgeScreen: View {
                 }
             }
         }
-        .onChange(of: state.path, initial: true) {
-            chrome?.inner = state.path.isEmpty ? nil : InnerBack(title: state.path.backTitle) { pop() }
+        .onChange(of: ForgeChromeKey(isEmpty: state.stack.isEmpty, backTitle: state.stack.backTitle), initial: true) {
+            chrome?.inner = state.stack.isEmpty ? nil : InnerBack(title: state.stack.backTitle) { pop() }
         }
         .onDisappear { chrome?.inner = nil }
-        .task(id: ForgeLoadKey(route: state.path.top, attempt: attempt)) { await load() }
+        .task(id: ForgeLoadKey(state.stack, attempt: attempt)) { await load() }
     }
 
     @ViewBuilder private var level: some View {
-        switch state.path.top {
+        switch state.stack.top {
         case nil:
             ForgeReposView(repos: $state.repos, client: client, ship: ship, now: now, open: open, openWeb: openWeb)
                 .transition(slide)
-        case .repo:
-            if let repo = state.repo {
-                ForgeRepoView(repo: repo, directory: state.path.directory, now: now, selectTab: selectTab,
-                              enter: enter, openFile: openFile, retry: retry, openWeb: openWeb, slide: slide)
-                    .transition(slide)
+        case let .repo(repo):
+            ForgeRepoView(
+                repo: repo, attempt: attempt, now: now, selectTab: selectTab, enter: enter, openFile: openFile, openCommit: openCommit,
+                loadHistory: loadHistory, loadMore: loadMore, retry: retry, openWeb: openWeb, slide: slide
+            )
+            .transition(slide)
+        case let .file(file):
+            ForgeFileView(
+                file: file, attempt: attempt, now: now, toggleBlame: toggleBlame, retryBlame: retryBlame, loadBlame: loadBlame,
+                openCommit: openCommit, retry: retry, openWeb: openWeb
+            )
+            .transition(slide)
+        case let .commit(commit):
+            ForgeCommitView(commit: commit, now: now, openDiff: openDiff, retry: retry, openWeb: openWeb)
+                .transition(slide)
+        case let .diff(diff):
+            ForgeDiffView(diff: diff, row: changeRow(for: diff), openWeb: openWeb)
+                .transition(slide)
+        }
+    }
+
+    private func changeRow(for diff: DiffState) -> FileChangeRow? {
+        guard let commit = state.stack.commit, commit.id == diff.commit else { return nil }
+        return commit.detail.value?.files.first { $0.id == diff.path }
+    }
+
+    private func load() async {
+        switch state.stack.top {
+        case nil:
+            return
+        case let .commit(commit):
+            let route = ForgeRoute.commit(commit.repository, commit.id)
+            switch commit.detail {
+            case .loading:
+                await ForgeLoader.commit(client: client, repo: commit.repository, id: commit.id) { loaded in
+                    state.stack.update(route: route) { level in
+                        level.commit?.detail = loaded
+                    }
+                }
+                guard !Task.isCancelled, case let .commit(landed)? = state.stack.top, landed.id == commit.id,
+                      let display = landed.detail.value
+                else {
+                    return
+                }
+                await resumeDiffs(display, route: route, first: nil)
+            case let .loaded(display), let .refreshing(display):
+                await resumeDiffs(display, route: route, first: nil)
+            case .failed:
+                return
             }
-        case .file:
-            if let file = state.file {
-                ForgeFileView(file: file, retry: retry, openWeb: openWeb)
-                    .transition(slide)
+        case let .diff(diff):
+            guard let commit = state.stack.commit, commit.id == diff.commit, let display = commit.detail.value else { return }
+            await resumeDiffs(display, route: .commit(diff.repository, diff.commit), first: diff.path)
+        case let .repo(repo):
+            guard case .loading = repo.tree else { return }
+            let route = ForgeRoute.repo(repo.repository.name)
+            await ForgeLoader.tree(client: client, repo: repo.repository.name, at: repo.revision) { loaded in
+                state.stack.update(route: route) { level in
+                    guard level.repo?.revision == repo.revision else { return }
+                    level.repo?.tree = loaded
+                }
+            }
+        case let .file(file):
+            guard case .loading = file.body else { return }
+            let route = ForgeRoute.file(file.repository, file.path)
+            await ForgeLoader.file(client: client, repo: file.repository, path: file.path, at: file.revision) { loaded in
+                state.stack.update(route: route) { level in
+                    guard level.file?.revision == file.revision else { return }
+                    level.file?.body = loaded
+                }
             }
         }
     }
 
-    private func load() async {
-        switch state.path.top {
-        case nil:
+    private func resumeDiffs(_ display: CommitDisplay, route: ForgeRoute, first: FilePath?) async {
+        var files = display.files
+        guard files.contains(where: { $0.diff == .pending }) else { return }
+        if let first, let index = files.firstIndex(where: { $0.id == first }) {
+            let open = files.remove(at: index)
+            files.insert(open, at: 0)
+        }
+        await diffs(files) { path, diff in
+            state.stack.update(route: route) { level in
+                guard var detail = level.commit?.detail.value else { return }
+                detail.set(diff, at: path)
+                level.commit?.detail = .loaded(detail)
+            }
+        }
+    }
+
+    private func loadHistory() async {
+        guard case let .repo(repo)? = state.stack.top, repo.tab == .history else { return }
+        let route = ForgeRoute.repo(repo.repository.name)
+        switch repo.history {
+        case .loading:
+            await ForgeLoader.history(client: client, repo: repo.repository.name, at: repo.revision) { loaded in
+                state.stack.update(route: route) { level in
+                    guard level.repo?.history == .loading, level.repo?.revision == repo.revision else { return }
+                    level.repo?.history = loaded
+                }
+            }
+        case let .loaded(_, _, .loading(cursor)):
+            await ForgeLoader.more(client: client, cursor: cursor) { result in
+                state.stack.update(route: route) { level in
+                    level.repo?.history.apply(result, from: cursor)
+                }
+            }
+        case .idle, .empty, .failed, .loaded:
             return
-        case let .repo(name):
-            guard let repo = state.repo, case .loading = repo.tree else { return }
-            await ForgeLoader.tree(client: client, repo: name, at: repo.revision) { loaded in
-                guard state.path.top == .repo(name), state.repo?.revision == repo.revision else { return }
-                state.repo?.tree = loaded
-            }
-        case let .file(name, path):
-            guard let file = state.file, case .loading = file.body else { return }
-            await ForgeLoader.file(client: client, repo: name, path: path, at: file.revision) { loaded in
-                guard state.path.top == .file(name, path), state.file?.revision == file.revision else { return }
-                state.file?.body = loaded
-            }
         }
     }
 
     private func retry() {
-        switch state.path.top {
-        case nil:
+        switch state.stack.top {
+        case nil, .diff:
             return
-        case .repo:
-            state.repo?.tree = .loading
-        case .file:
-            state.file?.body = .loading
+        case let .commit(commit):
+            state.stack.update(route: .commit(commit.repository, commit.id)) { level in
+                level.commit?.detail = .loading
+            }
+        case let .repo(repo):
+            state.stack.update(route: .repo(repo.repository.name)) { level in
+                if repo.tab == .history, case .failed = repo.history {
+                    level.repo?.history = .loading
+                } else {
+                    level.repo?.tree = .loading
+                }
+            }
+        case let .file(file):
+            state.stack.update(route: .file(file.repository, file.path)) { level in
+                level.file?.body = .loading
+                level.file?.blame = .off
+            }
         }
         attempt += 1
     }
 
+    private func loadBlame() async {
+        guard case let .file(file)? = state.stack.top, case .loading = file.blame,
+              case let .text(lines, omitted)? = file.body.value
+        else {
+            return
+        }
+        let route = ForgeRoute.file(file.repository, file.path)
+        await ForgeLoader.blame(
+            client: client, repo: file.repository, path: file.path, at: file.revision, shownLines: lines.count, omitted: omitted
+        ) { loaded in
+            state.stack.update(route: route) { level in
+                guard level.file?.blame == .loading, level.file?.revision == file.revision else { return }
+                level.file?.blame = loaded
+            }
+        }
+    }
+
+    private func toggleBlame() {
+        guard case let .file(file)? = state.stack.top else { return }
+        let route = ForgeRoute.file(file.repository, file.path)
+        withAnimation(motion) {
+            state.stack.update(route: route) { level in
+                level.file?.toggleBlame()
+            }
+            return
+        }
+    }
+
+    private func retryBlame() {
+        guard case let .file(file)? = state.stack.top else { return }
+        state.stack.update(route: .file(file.repository, file.path)) { level in
+            level.file?.retryBlame()
+        }
+    }
+
     private func selectTab(_ tab: ForgeTab) {
-        state.repo?.tab = tab
+        guard let name = state.stack.repository else { return }
+        state.stack.update(route: .repo(name)) { level in
+            level.repo?.select(tab)
+        }
+    }
+
+    private func loadMore() {
+        guard let name = state.stack.repository else { return }
+        state.stack.update(route: .repo(name)) { level in
+            level.repo?.history.startMore()
+        }
     }
 
     private var slide: AnyTransition {
@@ -166,30 +316,37 @@ struct ForgeScreen: View {
 
     private func open(_ card: RepoCard) {
         navigate(forward: true) { state in
-            state.repo = RepoState(repository: card.repository, revision: .ref(card.head))
-            state.path.push(.repo(card.name))
+            state.stack.openRepo(card.repository, at: .ref(card.head))
         }
     }
 
-    private func enter(_ segment: String) {
+    private func enter(_ directory: DirectoryPath) {
         navigate(forward: true) { state in
-            state.path.enter(segment)
+            state.stack.enter(directory)
         }
     }
 
     private func openFile(_ path: FilePath) {
-        guard let repo = state.repo else { return }
         navigate(forward: true) { state in
-            state.file = FileState(path: path, revision: repo.revision)
-            state.path.push(.file(repo.repository.name, path))
+            state.stack.openFile(path)
+        }
+    }
+
+    private func openCommit(_ id: CommitID) {
+        navigate(forward: true) { state in
+            state.stack.openCommit(id)
+        }
+    }
+
+    private func openDiff(_ path: FilePath) {
+        navigate(forward: true) { state in
+            state.stack.openDiff(path)
         }
     }
 
     private func pop() {
         navigate(forward: false) { state in
-            state.path.pop()
-            if case .file? = state.path.top {} else { state.file = nil }
-            if state.path.isEmpty { state.repo = nil }
+            state.stack.pop()
         }
     }
 }
@@ -197,4 +354,14 @@ struct ForgeScreen: View {
 private struct ForgeLoadKey: Equatable {
     let route: ForgeRoute?
     let attempt: Int
+
+    init(_ stack: ForgeStack, attempt: Int) {
+        route = stack.top?.route
+        self.attempt = attempt
+    }
+}
+
+private struct ForgeChromeKey: Equatable {
+    let isEmpty: Bool
+    let backTitle: String
 }

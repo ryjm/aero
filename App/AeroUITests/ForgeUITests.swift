@@ -78,12 +78,267 @@ final class ForgeUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(age.frame.minY, nameText.frame.maxY - 1, "the age sits beside the name instead of below it: age \(age.frame), name \(nameText.frame)")
     }
 
+    func testLargeTextKeepsHistoryAndBlameReadable() {
+        let history = launch(scene: "history", arguments: Self.largeText)
+        largeTextHistoryReads(history)
+        history.terminate()
+        let blame = launch(scene: "blame", arguments: Self.largeText)
+        defer { blame.terminate() }
+        largeTextBlameReads(blame)
+    }
+
+    private static let largeText = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+
+    private func largeTextHistoryReads(_ app: XCUIApplication) {
+        let sheet = element("forge-repo", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        let first = element("forge-commit-row-a1a1a1a", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        settle(first)
+        let tab = element("forge-tab-history", app)
+        XCTAssertTrue(tab.isSelected, "the History tab does not read as selected at AX XXXL")
+        XCTAssertTrue(sheet.frame.contains(tab.frame), "the History tab left its sheet: \(tab.frame) outside \(sheet.frame)")
+        let rows = captions(prefix: "forge-commit-row-", app).allElementsBoundByIndex
+        XCTAssertFalse(rows.isEmpty)
+        for row in rows {
+            XCTAssertGreaterThanOrEqual(row.frame.height, 44, "\(row.identifier) is \(row.frame.height) pt tall")
+            XCTAssertGreaterThanOrEqual(row.frame.minX, app.frame.minX, "\(row.identifier) leaks off the left edge")
+            XCTAssertLessThanOrEqual(row.frame.maxX, app.frame.maxX, "\(row.identifier) leaks off the right edge")
+        }
+        let subject = element("forge-subject-commit-a1a1a1a", app)
+        let author = element("forge-caption-author-commit-a1a1a1a", app)
+        let age = element("forge-caption-age-commit-a1a1a1a", app)
+        let label = element("forge-caption-label-commit-a1a1a1a", app)
+        let parts = [("subject", subject), ("author", author), ("age", age), ("label", label)]
+        for (name, part) in parts {
+            XCTAssertTrue(part.waitForExistence(timeout: 5), "the first commit row's \(name) is not queryable at AX XXXL")
+            XCTAssertGreaterThanOrEqual(part.frame.height, 1, "the first commit row's \(name) collapsed to \(part.frame.height) pt")
+            XCTAssertTrue(first.frame.contains(part.frame), "the \(name) \(part.frame) left its row \(first.frame)")
+        }
+        XCTAssertEqual(subject.label, "Add ShipRoute")
+        XCTAssertEqual(age.label, "3 h")
+        XCTAssertGreaterThanOrEqual(author.frame.minY, subject.frame.maxY - 1, "the author sits beside the subject instead of under it: author \(author.frame), subject \(subject.frame)")
+        XCTAssertGreaterThanOrEqual(age.frame.minY, author.frame.maxY - 1, "the age sits beside the author instead of under it: age \(age.frame), author \(author.frame)")
+        XCTAssertGreaterThanOrEqual(label.frame.minY, age.frame.maxY - 1, "the label sits beside the age instead of under it: label \(label.frame), age \(age.frame)")
+        let mergeRow = element("forge-commit-row-0020020", app)
+        XCTAssertTrue(mergeRow.exists, "the merge row is gone at AX XXXL")
+        let merge = element("forge-caption-merge-commit-0020020", app)
+        XCTAssertTrue(merge.exists, "the merge word is not queryable at AX XXXL")
+        XCTAssertTrue(mergeRow.frame.contains(merge.frame), "the merge word \(merge.frame) left its row \(mergeRow.frame)")
+        XCTAssertGreaterThanOrEqual(merge.frame.minY, element("forge-caption-label-commit-0020020", app).frame.maxY - 1, "the merge word sits beside the label instead of under it")
+    }
+
+    private func largeTextBlameReads(_ app: XCUIApplication) {
+        let sheet = element("forge-file", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        let first = element("forge-blame-band-1", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        settle(first)
+        let toggle = element("forge-blame-toggle", app)
+        XCTAssertTrue(toggle.isSelected, "the Blame toggle does not read as on at AX XXXL")
+        XCTAssertGreaterThanOrEqual(toggle.frame.height, 44, "the Blame toggle is \(toggle.frame.height) pt tall")
+        XCTAssertTrue(sheet.frame.contains(toggle.frame), "the Blame toggle left its sheet: \(toggle.frame) outside \(sheet.frame)")
+        XCTAssertEqual(first.label, "Add ShipRoute, Jake, 3 h")
+        XCTAssertEqual(first.value as? String, "lines 1 to 3")
+        let bands = captions(prefix: "forge-blame-band-", app).allElementsBoundByIndex
+        XCTAssertEqual(bands.count, 9, "the blame fixture has nine runs but \(bands.count) bands are queryable at AX XXXL")
+        for band in bands {
+            let number = band.identifier.dropFirst("forge-blame-band-".count)
+            let line = element("forge-line-\(number)", app)
+            XCTAssertTrue(line.exists, "no line row forge-line-\(number) starts the run under \(band.identifier)")
+            XCTAssertGreaterThanOrEqual(band.frame.height, 44, "\(band.identifier) is \(band.frame.height) pt tall")
+            XCTAssertGreaterThanOrEqual(band.frame.minX, app.frame.minX, "\(band.identifier) leaks off the left edge")
+            XCTAssertLessThanOrEqual(band.frame.maxX, app.frame.maxX, "\(band.identifier) leaks off the right edge")
+            XCTAssertLessThanOrEqual(band.frame.maxY, line.frame.minY + 1, "\(band.identifier) sits beside its first line instead of above it: band \(band.frame), line \(line.frame)")
+            XCTAssertLessThan(line.frame.minX, band.frame.maxX, "\(band.identifier) is a column to the left of its line: band \(band.frame), line \(line.frame)")
+            XCTAssertGreaterThanOrEqual(line.frame.minX, app.frame.minX, "forge-line-\(number) leaks off the left edge")
+            XCTAssertLessThanOrEqual(line.frame.maxX, app.frame.maxX, "forge-line-\(number) leaks off the right edge")
+        }
+        let subject = element("forge-subject-blame-1", app)
+        let author = element("forge-caption-author-blame-1", app)
+        let age = element("forge-caption-age-blame-1", app)
+        for (name, part) in [("subject", subject), ("author", author), ("age", age)] {
+            XCTAssertTrue(part.waitForExistence(timeout: 5), "the first band's \(name) is not queryable at AX XXXL")
+            XCTAssertGreaterThanOrEqual(part.frame.height, 1, "the first band's \(name) collapsed to \(part.frame.height) pt")
+            XCTAssertTrue(first.frame.contains(part.frame), "the \(name) \(part.frame) left its band \(first.frame)")
+        }
+        XCTAssertEqual(subject.label, "Add ShipRoute")
+        XCTAssertGreaterThanOrEqual(author.frame.minY, subject.frame.maxY - 1, "the author sits beside the subject instead of under it: author \(author.frame), subject \(subject.frame)")
+        XCTAssertGreaterThanOrEqual(age.frame.minY, author.frame.maxY - 1, "the age sits beside the author instead of under it: age \(age.frame), author \(author.frame)")
+        let short = element("forge-blame-band-28", app)
+        XCTAssertTrue(short.exists, "the two-line run has no band at AX XXXL")
+        XCTAssertEqual(short.label, "Initial commit", "the two-line band reads \(short.label)")
+        XCTAssertEqual(element("forge-subject-blame-28", app).label, "Initial commit", "the two-line band shows its label instead of its subject at AX XXXL")
+    }
+
+    func testHistoryPagesToTheEnd() {
+        let app = launch(scene: "history")
+        defer { app.terminate() }
+        XCTAssertTrue(element("forge-history", app).waitForExistence(timeout: 10))
+        let first = element("forge-commit-row-a1a1a1a", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertEqual(first.label, "Add ShipRoute, Jake, 3 h, a1a1a1a")
+        let merge = element("forge-commit-row-0020020", app)
+        XCTAssertTrue(merge.waitForExistence(timeout: 5))
+        XCTAssertTrue(merge.label.hasSuffix(", merge"), "the merge row reads \(merge.label), so VoiceOver never hears that it is a merge")
+        let end = reveal("forge-history-end", app)
+        XCTAssertEqual(end.label, "120 commits")
+        let last = element("forge-commit-row-e5e5e5e", app)
+        XCTAssertTrue(last.exists)
+        XCTAssertEqual(last.label, "Initial commit, e5e5e5e", "a row without an author or a time reads \(last.label)")
+        XCTAssertFalse(element("forge-history-more", app).exists, "the end of history still shows a loading row")
+        XCTAssertFalse(element("forge-history-more-failed", app).exists)
+        XCTAssertFalse(element("forge-history-capped", app).exists)
+        _ = scrollBack(to: "forge-commit-row-a1a1a1a", app)
+        tap("forge-commit-row-a1a1a1a", app)
+        XCTAssertTrue(element("forge-commit", app).waitForExistence(timeout: 10))
+        back(to: "aero", app)
+        XCTAssertTrue(element("forge-history", app).waitForExistence(timeout: 10))
+        XCTAssertTrue(element("forge-tab-history", app).isSelected, "back from a commit landed on the Code tab")
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+    }
+
+    func testHistoryRetriesAFailedPage() {
+        let app = launch(scene: "history-more-failed")
+        defer { app.terminate() }
+        let first = element("forge-commit-row-a1a1a1a", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        let failed = reveal("forge-history-more-failed", app)
+        let retry = failed.descendants(matching: .any).matching(identifier: "forge-retry").firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 5), "the failed page has no Retry")
+        XCTAssertTrue(element("forge-commit-row-0310310", app).exists, "the last row of the first page is gone")
+        XCTAssertFalse(element("forge-commit-row-0320320", app).exists, "a row from the failed page is on screen")
+        XCTAssertFalse(element("forge-history-end", app).exists, "a failed page reads as the end of history")
+        retry.tap()
+        XCTAssertTrue(element("forge-history-more", app).waitForExistence(timeout: 5), "Retry did not ask for the page again")
+        XCTAssertFalse(failed.exists, "the failed footer stayed on screen while the page was loading")
+        let failedAgain = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true"), object: element("forge-history-more-failed", app))
+        XCTAssertEqual(XCTWaiter.wait(for: [failedAgain], timeout: 10), .completed, "the page did not fail again after Retry")
+        XCTAssertTrue(element("forge-commit-row-0310310", app).exists, "Retry dropped the rows above the failed page")
+        XCTAssertFalse(element("forge-commit-row-0320320", app).exists, "a row from the failed page landed after Retry")
+        let back = scrollBack(to: "forge-commit-row-a1a1a1a", app)
+        XCTAssertTrue(back.isHittable, "the first row is gone after a failed page")
+        XCTAssertEqual(back.label, "Add ShipRoute, Jake, 3 h, a1a1a1a")
+    }
+
+    func testCommitToDiffAndBack() {
+        let app = launch(scene: "commit")
+        defer { app.terminate() }
+        XCTAssertTrue(element("forge-commit", app).waitForExistence(timeout: 10))
+        let routes = element("forge-change-Sources/Kit/Routes.swift", app)
+        XCTAssertTrue(routes.waitForExistence(timeout: 10))
+        let counted = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "Sources/Kit/Routes.swift, modified, 6 added, 6 deleted"), object: routes
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [counted], timeout: 10), .completed, "the Routes.swift row reads \(routes.label), so its counts never landed")
+        let ignore = element("forge-change-.gitignore", app)
+        let lastCounted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", ".gitignore, deleted, 0 added, 2 deleted"), object: ignore)
+        XCTAssertEqual(XCTWaiter.wait(for: [lastCounted], timeout: 10), .completed, "the .gitignore row reads \(ignore.label), so the last diff never landed")
+        XCTAssertEqual(element("forge-change-NOTES.md", app).label, "NOTES.md, added, 4 added, 0 deleted")
+        XCTAssertEqual(element("forge-change-data/big.csv", app).label, "data/big.csv, modified, too large")
+        XCTAssertEqual(element("forge-change-assets/café.png", app).label, "assets/café.png, added, binary")
+        XCTAssertTrue(element("forge-changes-missing", app).exists, "two withheld changes are not announced")
+        tap("forge-change-Sources/Kit/Routes.swift", app)
+        XCTAssertTrue(element("forge-diff", app).waitForExistence(timeout: 10))
+        let first = element("forge-diff-line-1-1", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertEqual(first.label, "import AeroKit")
+        XCTAssertEqual(first.value as? String, "old 1, new 1")
+        XCTAssertTrue(element("forge-diff-hunk-1", app).exists)
+        let deleted = element("forge-diff-line-1-4", app)
+        XCTAssertTrue(deleted.exists)
+        XCTAssertTrue(deleted.label.hasPrefix("deleted, "), "the deleted line reads \(deleted.label), so VoiceOver never hears that it was deleted")
+        XCTAssertEqual(deleted.value as? String, "old 4")
+        let added = element("forge-diff-line-1-5", app)
+        XCTAssertTrue(added.exists)
+        XCTAssertTrue(added.label.hasPrefix("added, "), "the added line reads \(added.label), so VoiceOver never hears that it was added")
+        XCTAssertEqual(added.value as? String, "new 4")
+        let marker = reveal("forge-diff-no-newline", app)
+        XCTAssertEqual(marker.label, "No newline at end of file")
+        let flagged = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label ENDSWITH %@", "forge-diff-line-", ", No newline at end of file"
+        )).firstMatch
+        XCTAssertTrue(flagged.exists, "no diff line tells VoiceOver about the missing newline")
+        XCTAssertTrue(flagged.label.hasPrefix("added, }"), "the flagged line reads \(flagged.label)")
+        XCTAssertEqual(flagged.value as? String, "new 40")
+        XCTAssertFalse(element("forge-diff-endings", app).exists, "a diff without an endings change announces one")
+        back(to: "0707070", app)
+        XCTAssertTrue(element("forge-commit", app).waitForExistence(timeout: 10))
+        XCTAssertTrue(routes.waitForExistence(timeout: 10))
+        XCTAssertEqual(routes.label, "Sources/Kit/Routes.swift, modified, 6 added, 6 deleted", "the counts were lost on the way back")
+        back(to: "aero", app)
+        XCTAssertTrue(element("forge-repo", app).waitForExistence(timeout: 10))
+    }
+
+    func testBlameBandOpensItsCommit() {
+        let app = launch(scene: "blame")
+        defer { app.terminate() }
+        XCTAssertTrue(element("forge-file", app).waitForExistence(timeout: 10))
+        let toggle = element("forge-blame-toggle", app)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        XCTAssertTrue(toggle.isSelected, "the Blame toggle does not read as on while blame is shown")
+        let band = element("forge-blame-band-1", app)
+        XCTAssertTrue(band.waitForExistence(timeout: 10))
+        XCTAssertTrue(band.label.hasPrefix("Add ShipRoute"), "the first band reads \(band.label), so the subject is not first")
+        XCTAssertTrue(band.label.hasSuffix("3 h"), "the first band reads \(band.label), so the age is not last")
+        XCTAssertEqual(band.label, "Add ShipRoute, Jake, 3 h")
+        XCTAssertEqual(band.value as? String, "lines 1 to 3")
+        let second = element("forge-blame-band-4", app)
+        XCTAssertTrue(second.exists, "the second run has no band")
+        XCTAssertEqual(second.label, "Wire up client, Ada Lovelace, 16 h")
+        XCTAssertEqual(second.value as? String, "lines 4 to 11")
+        XCTAssertFalse(element("forge-blame-band-2", app).exists, "a line inside the first run carries its own band")
+        let line = element("forge-line-1", app)
+        XCTAssertTrue(line.exists, "the code left the screen when blame came on")
+        XCTAssertTrue(line.label.hasPrefix("import AeroKit"), "the first line reads \(line.label)")
+        XCTAssertFalse(element("forge-blame-notice", app).exists, "a complete blame shows a notice")
+        tap("forge-blame-band-1", app)
+        XCTAssertTrue(element("forge-commit", app).waitForExistence(timeout: 10))
+        let subject = element("forge-commit-subject", app)
+        XCTAssertTrue(subject.waitForExistence(timeout: 10))
+        XCTAssertEqual(subject.label, "Add ShipRoute", "the band opened \(subject.label), not its own commit")
+        back(to: "Main.swift", app)
+        XCTAssertTrue(element("forge-file", app).waitForExistence(timeout: 10))
+        XCTAssertTrue(band.waitForExistence(timeout: 5), "blame was lost on the way back from the commit")
+        XCTAssertEqual(band.label, "Add ShipRoute, Jake, 3 h")
+        XCTAssertTrue(toggle.isSelected, "the Blame toggle reads as off after coming back")
+        toggle.tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: band)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "turning blame off left the bands on screen")
+        XCTAssertTrue(line.exists, "turning blame off dropped the code")
+        XCTAssertFalse(toggle.isSelected, "the Blame toggle still reads as on after turning blame off")
+        toggle.tap()
+        XCTAssertTrue(band.waitForExistence(timeout: 10), "blame did not come back after turning it on again")
+        XCTAssertTrue(toggle.isSelected)
+    }
+
     func testAccessibilityAudit() throws {
         var records: [AuditRecord] = []
-        let scenes: [(scene: String, ready: String, pane: String?)] = [
-            ("repos", "forge-card-aero", nil), ("repo", "forge-node-Sources", "forge-repo"), ("file", "forge-line-1", "forge-file"),
+        let scenes: [(scene: String, ready: String, pane: String?, reach: String?)] = [
+            ("repos", "forge-card-aero", nil, nil), ("repo", "forge-node-Sources", "forge-repo", nil), ("file", "forge-line-1", "forge-file", nil),
+            ("binary", "forge-withheld", "forge-file", nil),
+            ("history", "forge-commit-row-a1a1a1a", "forge-repo", "forge-history-end"),
+            ("history-clay", "forge-commit-row-r12", "forge-repo", "forge-history-end"),
+            ("history-empty", "forge-history-empty", "forge-repo", nil),
+            ("history-failed", "forge-problem", "forge-repo", nil),
+            ("history-more-failed", "forge-commit-row-a1a1a1a", "forge-repo", "forge-history-more-failed"),
+            ("history-capped", "forge-commit-row-a1a1a1a", "forge-repo", "forge-history-capped"),
+            ("commit", "forge-change-Sources/Kit/Routes.swift", "forge-commit", "forge-changes-missing"),
+            ("commit-pending", "forge-change-Sources/Kit/Routes.swift", "forge-commit", nil),
+            ("commit-merge", "forge-change-Sources/Kit/Routes.swift", "forge-commit", nil),
+            ("commit-clay", "forge-change-app/seer/hoon", "forge-commit", nil),
+            ("commit-gone", "forge-problem", "forge-commit", nil),
+            ("diff", "forge-diff-line-1-1", "forge-diff", "forge-diff-no-newline"),
+            ("diff-added", "forge-diff-line-1-1", "forge-diff", nil),
+            ("diff-endings", "forge-diff-withheld", "forge-diff", nil),
+            ("diff-exceeded", "forge-diff-withheld", "forge-diff", nil),
+            ("diff-withheld", "forge-diff-withheld", "forge-diff", nil),
+            ("blame", "forge-blame-band-1", "forge-file", "forge-blame-band-51"),
+            ("blame-truncated", "forge-blame-notice", "forge-file", nil),
+            ("blame-mismatched", "forge-blame-notice", "forge-file", nil),
+            ("blame-failed", "forge-blame-problem", "forge-file", nil),
         ]
-        for (scene, ready, pane) in scenes {
+        for (scene, ready, pane, reach) in scenes {
             let app = launch(scene: scene)
             defer { app.terminate() }
             let target = element(ready, app)
@@ -92,6 +347,24 @@ final class ForgeUITests: XCTestCase {
                 waitForCards(app)
             }
             settle(target)
+            if scene == "history" {
+                XCTAssertEqual(target.label, "Add ShipRoute, Jake, 3 h, a1a1a1a", "the first commit row reads \(target.label)")
+                let age = element("forge-caption-age-commit-a1a1a1a", app)
+                XCTAssertTrue(age.waitForExistence(timeout: 5), "the commit-row age is not queryable, so the audit never sees it")
+                XCTAssertEqual(age.label, "3 h")
+                let label = element("forge-caption-label-commit-a1a1a1a", app)
+                XCTAssertTrue(label.waitForExistence(timeout: 5), "the commit-row label is not queryable, so the audit never sees it")
+                XCTAssertEqual(label.label, "a1a1a1a")
+                let subject = element("forge-subject-commit-a1a1a1a", app)
+                XCTAssertTrue(subject.waitForExistence(timeout: 5), "the commit-row subject is not queryable, so the audit never sees it")
+                XCTAssertEqual(subject.label, "Add ShipRoute")
+            }
+            if scene == "history-clay" {
+                XCTAssertEqual(target.label, "Clay revision 12, ~zod, 12 h, r12", "the first clay row reads \(target.label)")
+            }
+            if scene == "history-empty" {
+                XCTAssertEqual(target.label, "No commits on main")
+            }
             if scene == "repos" {
                 let age = element("forge-caption-age-card-seer", app)
                 XCTAssertTrue(age.waitForExistence(timeout: 5), "the seer card age is not queryable, so the audit never sees it")
@@ -115,6 +388,103 @@ final class ForgeUITests: XCTestCase {
                 XCTAssertEqual(target.value as? String, "line 1", "the first line row reports \(String(describing: target.value)), not line 1, so the row lost its accessibility value")
                 XCTAssertTrue(target.label.hasPrefix("import"), "the first line row reads \(target.label), not the fixture's import line, so VoiceOver no longer gets the code from the row")
             }
+            if scene == "commit" {
+                let counted = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "label == %@", "Sources/Kit/Routes.swift, modified, 6 added, 6 deleted"), object: target
+                )
+                XCTAssertEqual(XCTWaiter.wait(for: [counted], timeout: 10), .completed, "the Routes.swift row reads \(target.label), so its counts never landed")
+                let subject = element("forge-commit-subject", app)
+                XCTAssertTrue(subject.waitForExistence(timeout: 5), "the commit subject is not queryable, so the audit never sees it")
+                XCTAssertEqual(subject.label, "Move the routes into one file")
+                let body = element("forge-commit-body", app)
+                XCTAssertTrue(body.waitForExistence(timeout: 5), "the commit body is not queryable, so the audit never sees it")
+                XCTAssertEqual(body.label, "Routes.swift now builds every ship route; the notes move into NOTES.md.")
+                let age = element("forge-caption-age-commit-0707070", app)
+                XCTAssertTrue(age.waitForExistence(timeout: 5), "the commit age is not queryable, so the audit never sees it")
+                XCTAssertEqual(age.label, "3 h")
+                let parents = element("forge-caption-parents-commit-0707070", app)
+                XCTAssertTrue(parents.waitForExistence(timeout: 5), "the parent line is not queryable, so the audit never sees it")
+                XCTAssertEqual(parents.label, "Parent a1a1a1a")
+            }
+            if scene == "commit-pending" {
+                XCTAssertEqual(target.label, "Sources/Kit/Routes.swift, modified, comparing")
+            }
+            if scene == "commit-merge" {
+                let merge = element("forge-caption-merge-commit-0808080", app)
+                XCTAssertTrue(merge.waitForExistence(timeout: 5), "the merge word is not queryable, so the audit never sees it")
+                XCTAssertEqual(element("forge-caption-parents-commit-0808080", app).label, "Parents a1a1a1a, b2b2b2b")
+            }
+            if scene == "commit-clay" {
+                let mapped = element("forge-caption-mapped-commit-r12", app)
+                XCTAssertTrue(mapped.waitForExistence(timeout: 5), "the mapped line is not queryable, so the audit never sees it")
+                XCTAssertEqual(mapped.label, "Mapped to 7a7a7a7")
+                XCTAssertFalse(element("forge-commit-body", app).exists, "a message equal to its subject still draws a body")
+            }
+            if scene == "diff" {
+                XCTAssertEqual(target.label, "import AeroKit")
+                XCTAssertEqual(target.value as? String, "old 1, new 1")
+                XCTAssertEqual(element("forge-diff-hunk-1", app).label, "Hunk 1, old lines 1 to 7, new lines 1 to 7")
+                let change = element("forge-caption-change-diff", app)
+                XCTAssertTrue(change.waitForExistence(timeout: 5), "the diff header has no change kind, so the audit never sees it")
+                XCTAssertEqual(change.label, "modified")
+                let counts = element("forge-caption-counts-diff", app)
+                XCTAssertTrue(counts.waitForExistence(timeout: 5), "the diff header has no counts, so the audit never sees them")
+                XCTAssertEqual(counts.label, "6 added, 6 deleted", "the counts read \(counts.label), so VoiceOver hears signs instead of words")
+            }
+            if scene == "diff-added" {
+                XCTAssertEqual(target.label, "added, # Notes")
+                XCTAssertEqual(target.value as? String, "new 1")
+                XCTAssertEqual(element("forge-diff-hunk-1", app).label, "Hunk 1, no old lines, new lines 1 to 4")
+                XCTAssertEqual(element("forge-caption-counts-diff", app).label, "4 added, 0 deleted")
+            }
+            if scene == "diff-withheld" {
+                XCTAssertEqual(element("forge-caption-change-diff", app).label, "modified")
+                XCTAssertFalse(element("forge-caption-counts-diff", app).exists, "a withheld diff shows counts it never computed")
+            }
+            if scene == "binary" {
+                let toggle = element("forge-blame-toggle", app)
+                XCTAssertTrue(toggle.waitForExistence(timeout: 5), "the binary file has no Blame toggle, so the disabled state is unaudited")
+                XCTAssertFalse(toggle.isEnabled, "the Blame toggle is enabled on a binary file")
+                XCTAssertFalse(toggle.isSelected)
+            }
+            if scene == "blame" {
+                XCTAssertEqual(target.label, "Add ShipRoute, Jake, 3 h")
+                XCTAssertEqual(target.value as? String, "lines 1 to 3")
+                let toggle = element("forge-blame-toggle", app)
+                XCTAssertTrue(toggle.waitForExistence(timeout: 5), "the file has no Blame toggle")
+                XCTAssertTrue(toggle.isEnabled)
+                XCTAssertTrue(toggle.isSelected, "the Blame toggle does not read as on while blame is shown")
+                let short = element("forge-blame-band-28", app)
+                XCTAssertTrue(short.waitForExistence(timeout: 5), "the two-line run has no band")
+                XCTAssertEqual(short.label, "Initial commit", "a band without an author or a time reads \(short.label)")
+                XCTAssertEqual(short.value as? String, "lines 28 to 29")
+                XCTAssertFalse(element("forge-blame-notice", app).exists, "a complete blame shows a notice")
+                XCTAssertFalse(element("forge-blame-problem", app).exists)
+            }
+            if scene == "blame-truncated" {
+                XCTAssertEqual(target.label, "Blame stopped early; later lines may be attributed to the wrong commit.")
+                XCTAssertTrue(element("forge-blame-band-1", app).waitForExistence(timeout: 5), "a truncated blame draws no bands")
+            }
+            if scene == "blame-mismatched" {
+                XCTAssertEqual(target.label, "The ship blamed 70 lines but 60 are shown, so bands may not line up with the code.")
+                XCTAssertTrue(element("forge-blame-band-1", app).waitForExistence(timeout: 5), "a mismatched blame draws no bands")
+                XCTAssertTrue(element("forge-blame-band-51", app).exists, "the last band is clipped away instead of to the shown lines")
+            }
+            if scene == "blame-failed" {
+                let retry = target.descendants(matching: .any).matching(identifier: "forge-retry").firstMatch
+                XCTAssertTrue(retry.waitForExistence(timeout: 5), "the failed blame has no Retry")
+                XCTAssertTrue(element("forge-line-1", app).exists, "a failed blame took the code with it")
+                XCTAssertFalse(element("forge-blame-band-1", app).exists, "a failed blame still draws a band")
+                XCTAssertTrue(element("forge-blame-toggle", app).isSelected, "the Blame toggle reads as off while the failure is shown")
+            }
+            if let title = ["diff-endings": "Line endings changed", "diff-exceeded": "Not compared", "diff-withheld": "Too large to compare"][scene] {
+                let heading = element("forge-diff-withheld-title", app)
+                XCTAssertTrue(heading.waitForExistence(timeout: 5), "the \(scene) state has no title")
+                XCTAssertEqual(heading.label, title)
+                let message = element("forge-diff-withheld-message", app)
+                XCTAssertTrue(message.waitForExistence(timeout: 5), "the \(scene) state has no message")
+                XCTAssertFalse(message.label.isEmpty)
+            }
             var visible: CGRect?
             if let pane {
                 let sheet = element(pane, app)
@@ -122,6 +492,42 @@ final class ForgeUITests: XCTestCase {
                 visible = sheet.frame
             }
             records += try audit(app, scene: scene, visible: visible)
+            if scene == "commit-pending" {
+                XCTAssertEqual(target.label, "Sources/Kit/Routes.swift, modified, comparing", "the pending scene resolved its counts during the audit")
+            }
+            if let reach {
+                let footer = reveal(reach, app)
+                settle(footer)
+                if let pane, let clip = Self.clippedContent[pane] {
+                    let content = element(clip, app)
+                    XCTAssertTrue(content.exists, "no clipped content \(clip) bounds the scrolled \(scene) audit")
+                    XCTAssertTrue(visible.map { $0.contains(content.frame) } ?? false, "the content \(content.frame) is not inside its pane \(String(describing: visible))")
+                    visible = content.frame
+                }
+                if reach == "forge-history-end" {
+                    XCTAssertEqual(footer.label, scene == "history" ? "120 commits" : "12 commits")
+                }
+                if reach == "forge-history-capped" {
+                    let web = footer.descendants(matching: .any).matching(identifier: "forge-history-capped-web").firstMatch
+                    XCTAssertTrue(web.exists, "the capped footer offers no way to the rest of the history")
+                }
+                if reach == "forge-changes-missing" {
+                    let text = footer.descendants(matching: .any).matching(identifier: "forge-changes-missing-text").firstMatch
+                    XCTAssertTrue(text.exists, "the missing-changes footer has no sentence")
+                    XCTAssertEqual(text.label, "2 more changed files are not listed.")
+                    let web = footer.descendants(matching: .any).matching(identifier: "forge-changes-missing-web").firstMatch
+                    XCTAssertTrue(web.exists, "the missing-changes footer offers no way to the rest of the commit")
+                }
+                if reach == "forge-diff-no-newline" {
+                    XCTAssertEqual(footer.label, "No newline at end of file")
+                }
+                if reach == "forge-blame-band-51" {
+                    XCTAssertEqual(footer.label, "Wire up client, Ada Lovelace, 16 h")
+                    XCTAssertEqual(footer.value as? String, "lines 51 to 60")
+                    XCTAssertTrue(element("forge-line-60", app).exists, "the last line is missing under the last band")
+                }
+                records += try audit(app, scene: "\(scene) at \(reach)", visible: visible)
+            }
         }
         for record in records { print(record.line) }
         let attachment = XCTAttachment(string: records.map(\.line).joined(separator: "\n"))
@@ -181,27 +587,189 @@ final class ForgeUITests: XCTestCase {
 
     private static let elementlessContrastFalsePositive = "XCUIAccessibilityAudit reports contrast issues with no element that cannot be located or checked; TaskLookAuditTests and AeroUITests ignore them the same way."
 
-    private static let scrolledContrastFalsePositive = "The element is scrolled under the sheet's clipped edge, so the audit measures text that is not on screen; TaskLookAuditTests ignores these the same way."
+    private static let scrolledContrastFalsePositive = "The element was not fully inside the clipped pane when the audit started, and the audit measures its whole frame, including text the pane hides; TaskLookAuditTests ignores scrolled elements the same way."
+
+    private static let unseenContrastFalsePositive = "The element was not in the pre-audit snapshot and the audit scrolled it outside the pane before measuring, so it was never on screen while measured."
 
     private static let gutterContrastFalsePositive = "XCUIAccessibilityAudit mis-measures the thin footnote line-number digits in the file gutter; screenshot pixels measure 8.87:1 light and 9.30:1 dark, above the 4.5:1 AA minimum."
 
+    private static let separatorContrastFalsePositive = "XCUIAccessibilityAudit mis-measures the 4pt '·' separator glyphs in the commit fact strips; they use the same primary.opacity(0.8) as the captions beside them, and screenshot pixels measure 11.85:1 light, above the 4.5:1 AA minimum."
+
     private static let blankLineContrastFalsePositive = "Blank code lines draw a single space; there is no glyph whose contrast could be measured."
 
-    private static func ignoredReason(_ issue: XCUIAccessibilityAuditIssue, visible: CGRect?) -> String? {
+    private static let clippedContent = [
+        "forge-repo": "forge-history", "forge-file": "forge-file-lines", "forge-diff": "forge-diff-lines", "forge-commit": "forge-commit",
+    ]
+
+    private struct OnScreen {
+        private struct Keys {
+            var identifiers = Set<String>()
+            var labels = Set<String>()
+
+            mutating func insert(_ snapshot: XCUIElementSnapshot) {
+                if !snapshot.identifier.isEmpty { identifiers.insert(snapshot.identifier) }
+                if !snapshot.label.isEmpty { labels.insert(snapshot.label) }
+            }
+
+            func contains(identifier: String, label: String) -> Bool {
+                if !identifier.isEmpty { return identifiers.contains(identifier) }
+                return !label.isEmpty && labels.contains(label)
+            }
+        }
+
+        enum Key: Hashable {
+            case identifier(String)
+            case label(String)
+
+            init?(identifier: String, label: String) {
+                if !identifier.isEmpty {
+                    self = .identifier(identifier)
+                } else if !label.isEmpty {
+                    self = .label(label)
+                } else {
+                    return nil
+                }
+            }
+        }
+
+        private var present = Keys()
+        private var shown = Keys()
+        private var presentCounts: [Key: Int] = [:]
+        private var shownFrames: [Key: [CGRect]] = [:]
+
+        init(snapshot: XCUIElementSnapshot, visible: CGRect) {
+            collect(snapshot, visible: visible)
+        }
+
+        private mutating func collect(_ snapshot: XCUIElementSnapshot, visible: CGRect) {
+            present.insert(snapshot)
+            let key = Key(identifier: snapshot.identifier, label: snapshot.label)
+            if let key { presentCounts[key, default: 0] += 1 }
+            if visible.contains(snapshot.frame) {
+                shown.insert(snapshot)
+                if let key { shownFrames[key, default: []].append(snapshot.frame) }
+            }
+            for child in snapshot.children { collect(child, visible: visible) }
+        }
+
+        func seen(identifier: String, label: String) -> Bool {
+            present.contains(identifier: identifier, label: label)
+        }
+
+        func scrolledOut(identifier: String, label: String) -> Bool {
+            seen(identifier: identifier, label: label) && !shown.contains(identifier: identifier, label: label)
+        }
+
+        func frames(identifier: String, label: String) -> [CGRect] {
+            guard let key = Key(identifier: identifier, label: label), let frames = shownFrames[key], presentCounts[key] == frames.count else {
+                return []
+            }
+            return frames
+        }
+    }
+
+    private struct ScreenPixels {
+        let image: CGImage
+        let scale: CGFloat
+
+        init?(screenshot: XCUIScreenshot, pointWidth: CGFloat, pointHeight: CGFloat) {
+            guard pointWidth > 0, pointHeight > 0, let image = screenshot.image.cgImage else { return nil }
+            let scale = CGFloat(image.width) / pointWidth
+            guard abs(CGFloat(image.height) / pointHeight - scale) < 0.01 else { return nil }
+            self.image = image
+            self.scale = scale
+        }
+    }
+
+    private static let minimumContrast = 4.5
+
+    private static let extremePixelCount = 12
+
+    private static func pixelContrast(of frame: CGRect, in pixels: ScreenPixels) -> Double? {
+        let bounds = CGRect(x: 0, y: 0, width: pixels.image.width, height: pixels.image.height)
+        let crop = frame.applying(CGAffineTransform(scaleX: pixels.scale, y: pixels.scale)).integral.insetBy(dx: 1, dy: 1).intersection(bounds)
+        guard !crop.isEmpty, let cropped = pixels.image.cropping(to: crop) else { return nil }
+        let width = cropped.width
+        let height = cropped.height
+        guard width > 0, height > 0 else { return nil }
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = rgba.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        var counts: [UInt32: Int] = [:]
+        for offset in stride(from: 0, to: rgba.count, by: 4) {
+            let colour = UInt32(rgba[offset]) << 16 | UInt32(rgba[offset + 1]) << 8 | UInt32(rgba[offset + 2])
+            counts[colour, default: 0] += 1
+        }
+        guard let background = counts.max(by: { $0.value < $1.value })?.key else { return nil }
+        let foreground = counts.filter { $0.key != background }.map { (luminance: relativeLuminance(of: $0.key), count: $0.value) }
+        guard foreground.reduce(0, { $0 + $1.count }) >= extremePixelCount else { return nil }
+        let byLuminance = foreground.sorted { $0.luminance < $1.luminance }
+        guard let darkest = luminance(atRank: extremePixelCount, in: byLuminance),
+              let lightest = luminance(atRank: extremePixelCount, in: byLuminance.reversed()) else { return nil }
+        let base = relativeLuminance(of: background)
+        return max((lightest + 0.05) / (base + 0.05), (base + 0.05) / (darkest + 0.05))
+    }
+
+    private static func luminance(atRank rank: Int, in pixels: some Sequence<(luminance: Double, count: Int)>) -> Double? {
+        var remaining = rank
+        for pixel in pixels {
+            remaining -= pixel.count
+            if remaining <= 0 { return pixel.luminance }
+        }
+        return nil
+    }
+
+    private static func relativeLuminance(of colour: UInt32) -> Double {
+        func channel(_ value: UInt32) -> Double {
+            let fraction = Double(value & 0xFF) / 255
+            return fraction <= 0.03928 ? fraction / 12.92 : pow((fraction + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * channel(colour >> 16) + 0.7152 * channel(colour >> 8) + 0.0722 * channel(colour)
+    }
+
+    private static func measuredContrastReason(frames: [CGRect], pixels: ScreenPixels) -> String? {
+        guard !frames.isEmpty else { return nil }
+        let ratios = frames.compactMap { pixelContrast(of: $0, in: pixels) }
+        guard ratios.count == frames.count, let lowest = ratios.min(), lowest >= minimumContrast else { return nil }
+        return String(
+            format: "The audit measured this element after scrolling the pane; the pre-audit screenshot pixels at its on-screen frame measure %.2f:1 (lowest of %ld frames, every instance shown), above the 4.5:1 AA minimum.",
+            lowest, frames.count
+        )
+    }
+
+    private static func ignoredReason(
+        _ issue: XCUIAccessibilityAuditIssue, onScreen: OnScreen?, visible: CGRect?, pixels: ScreenPixels?
+    ) -> String? {
         guard issue.auditType == .contrast else { return nil }
         guard let target = issue.element else { return elementlessContrastFalsePositive }
         if target.identifier.hasPrefix("forge-caption-gutter-") { return gutterContrastFalsePositive }
         let label = target.label
+        if label == "·" { return separatorContrastFalsePositive }
         if !label.isEmpty, label.allSatisfy(\.isWhitespace) { return blankLineContrastFalsePositive }
-        if let visible, target.exists, !visible.contains(target.frame) { return scrolledContrastFalsePositive }
+        if let onScreen, onScreen.scrolledOut(identifier: target.identifier, label: label) { return scrolledContrastFalsePositive }
+        if let onScreen, let pixels,
+           let measured = measuredContrastReason(frames: onScreen.frames(identifier: target.identifier, label: label), pixels: pixels) {
+            return measured
+        }
+        if let visible, let onScreen, !onScreen.seen(identifier: target.identifier, label: label), target.exists, !visible.contains(target.frame) {
+            return unseenContrastFalsePositive
+        }
         return nil
     }
 
     private func audit(_ app: XCUIApplication, scene: String, visible: CGRect?) throws -> [AuditRecord] {
-        let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        let onScreen = try visible.map { OnScreen(snapshot: try app.snapshot(), visible: $0) }
+        let screenshot = XCUIScreen.main.screenshot()
+        let screen = XCTAttachment(screenshot: screenshot)
         screen.name = "audit-\(scene)"
         screen.lifetime = .keepAlways
         add(screen)
+        let pixels = ScreenPixels(screenshot: screenshot, pointWidth: app.frame.width, pointHeight: app.frame.height)
         var records: [AuditRecord] = []
         let handler: (XCUIAccessibilityAuditIssue) -> Bool = { issue in
             records.append(AuditRecord(
@@ -211,7 +779,7 @@ final class ForgeUITests: XCTestCase {
                 identifier: issue.element?.identifier ?? "",
                 label: issue.element?.label ?? "",
                 frame: issue.element?.frame,
-                reason: Self.ignoredReason(issue, visible: visible)
+                reason: Self.ignoredReason(issue, onScreen: onScreen, visible: visible, pixels: pixels)
             ))
             return true
         }
@@ -239,6 +807,28 @@ final class ForgeUITests: XCTestCase {
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: target)
         XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed, "\(id) is not hittable")
         target.tap()
+    }
+
+    private func reveal(_ id: String, _ app: XCUIApplication) -> XCUIElement {
+        let target = element(id, app)
+        for _ in 0..<40 where !onScreen(target, app) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(onScreen(target, app), "\(id) never came on screen")
+        return target
+    }
+
+    private func scrollBack(to id: String, _ app: XCUIApplication) -> XCUIElement {
+        let target = element(id, app)
+        for _ in 0..<40 where !(target.exists && target.isHittable) {
+            app.swipeDown()
+        }
+        XCTAssertTrue(target.isHittable, "\(id) never came back out from under the header")
+        return target
+    }
+
+    private func onScreen(_ target: XCUIElement, _ app: XCUIApplication) -> Bool {
+        target.exists && app.frame.contains(target.frame)
     }
 
     private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {

@@ -153,6 +153,20 @@ public enum Revision: Hashable, Sendable {
     }
 }
 
+enum PathSegment {
+    static func isValid(_ segment: String) -> Bool {
+        guard !segment.isEmpty, segment != ".", segment != "..", segment.utf8.count <= 255 else { return false }
+        return !segment.utf8.contains { $0 == 0 || $0 == UInt8(ascii: "/") }
+    }
+
+    static func precedes(_ a: [String], _ b: [String]) -> Bool {
+        for (left, right) in zip(a, b) where left != right {
+            return precedesByBytes(left, right)
+        }
+        return a.count < b.count
+    }
+}
+
 public struct FilePath: Hashable, Sendable, Comparable {
     public let segments: [String]
 
@@ -166,7 +180,7 @@ public struct FilePath: Hashable, Sendable, Comparable {
     }
 
     public init?(segments: [String]) {
-        guard !segments.isEmpty, segments.allSatisfy(Self.isSegment) else { return nil }
+        guard !segments.isEmpty, segments.allSatisfy(PathSegment.isValid) else { return nil }
         self.segments = segments
     }
 
@@ -174,20 +188,67 @@ public struct FilePath: Hashable, Sendable, Comparable {
         segments.last ?? ""
     }
 
-    public var parent: [String] {
-        Array(segments.dropLast())
+    public var parent: DirectoryPath {
+        DirectoryPath(validated: Array(segments.dropLast()))
     }
 
     public static func < (a: Self, b: Self) -> Bool {
-        for (left, right) in zip(a.segments, b.segments) where left != right {
-            return precedesByBytes(left, right)
-        }
-        return a.segments.count < b.segments.count
+        PathSegment.precedes(a.segments, b.segments)
+    }
+}
+
+public struct DirectoryPath: Hashable, Sendable, Comparable {
+    public let segments: [String]
+
+    public static let root = DirectoryPath(validated: [])
+
+    public init?(segments: [String]) {
+        guard segments.allSatisfy(PathSegment.isValid) else { return nil }
+        self.segments = segments
     }
 
-    private static func isSegment(_ segment: String) -> Bool {
-        guard !segment.isEmpty, segment != ".", segment != "..", segment.utf8.count <= 255 else { return false }
-        return !segment.utf8.contains { $0 == 0 || $0 == UInt8(ascii: "/") }
+    public init?(_ slashed: String) {
+        var body = Substring(slashed)
+        if body.hasPrefix("/") {
+            body = body.dropFirst()
+        }
+        guard !body.isEmpty else {
+            self.init(validated: [])
+            return
+        }
+        if body.hasSuffix("/") {
+            body = body.dropLast()
+        }
+        self.init(segments: body.split(separator: "/", omittingEmptySubsequences: false).map(String.init))
+    }
+
+    init(validated segments: [String]) {
+        self.segments = segments
+    }
+
+    public var isRoot: Bool {
+        segments.isEmpty
+    }
+
+    public var name: String? {
+        segments.last
+    }
+
+    public var parent: DirectoryPath? {
+        segments.isEmpty ? nil : DirectoryPath(validated: Array(segments.dropLast()))
+    }
+
+    public func appending(_ segment: String) -> DirectoryPath? {
+        guard PathSegment.isValid(segment) else { return nil }
+        return DirectoryPath(validated: segments + [segment])
+    }
+
+    public func isAncestor(of file: FilePath) -> Bool {
+        file.segments.count > segments.count && file.segments.starts(with: segments)
+    }
+
+    public static func < (a: Self, b: Self) -> Bool {
+        PathSegment.precedes(a.segments, b.segments)
     }
 }
 

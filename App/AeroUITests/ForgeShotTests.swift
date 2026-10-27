@@ -2,24 +2,44 @@ import XCTest
 
 @MainActor
 final class ForgeShotTests: XCTestCase {
-    private static let scenes = ["repos", "repo", "file", "binary", "empty", "failed", "too-large", "not-loaded"]
-    private static let largeScenes = ["repos", "repo", "file"]
+    private struct Capture {
+        let scene: String
+        let reveal: String?
+
+        init(_ scene: String, reveal: String? = nil) {
+            self.scene = scene
+            self.reveal = reveal
+        }
+
+        var name: String { reveal == nil ? scene : "\(scene)-end" }
+    }
+
+    private static let captures: [Capture] = [
+        Capture("repos"), Capture("repo"), Capture("file"), Capture("binary"), Capture("empty"), Capture("failed"), Capture("too-large"),
+        Capture("not-loaded"),
+        Capture("history"), Capture("history-capped", reveal: "forge-history-capped"),
+        Capture("commit"), Capture("commit-pending"),
+        Capture("diff"), Capture("diff", reveal: "forge-diff-no-newline"), Capture("diff-withheld"),
+        Capture("blame"), Capture("blame-truncated"),
+    ]
+    private static let largeScenes = ["repos", "repo", "file", "history"]
 
     func testForgeShots() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let directory = environment["WB_SHOT_DIR"], !directory.isEmpty else { throw XCTSkip("WB_SHOT_DIR is not set") }
         continueAfterFailure = false
         for appearance in ["light", "dark"] {
-            for scene in Self.scenes {
-                capture(scene, appearance: appearance, large: false, directory: directory)
+            for entry in Self.captures {
+                capture(entry, appearance: appearance, large: false, directory: directory)
             }
             for scene in Self.largeScenes {
-                capture(scene, appearance: appearance, large: true, directory: directory)
+                capture(Capture(scene), appearance: appearance, large: true, directory: directory)
             }
         }
     }
 
-    private func capture(_ scene: String, appearance: String, large: Bool, directory: String) {
+    private func capture(_ capture: Capture, appearance: String, large: Bool, directory: String) {
+        let scene = capture.scene
         let app = XCUIApplication()
         app.launchArguments = [
             "-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.forge-stage", scene, "-ryjm.aero.appearance", appearance,
@@ -38,8 +58,20 @@ final class ForgeShotTests: XCTestCase {
             }
             XCTAssertEqual(XCTWaiter.wait(for: landed, timeout: 10), .completed, "a repository card never received its last commit")
         }
+        if scene == "commit" {
+            let counted = [
+                ("forge-change-Sources/Kit/Routes.swift", "Sources/Kit/Routes.swift, modified, 6 added, 6 deleted"),
+                ("forge-change-.gitignore", ".gitignore, deleted, 0 added, 2 deleted"),
+            ].map { id, label in
+                XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: element(id, app))
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: counted, timeout: 10), .completed, "the commit's counts never landed")
+        }
         settle(ready)
-        shot("forge-\(scene)-\(appearance)\(large ? "-ax5" : "")", directory)
+        if let end = capture.reveal {
+            settle(reveal(end, app))
+        }
+        shot("forge-\(capture.name)-\(appearance)\(large ? "-ax5" : "")", directory)
     }
 
     private func readyElement(_ scene: String, _ app: XCUIApplication) -> XCUIElement {
@@ -49,6 +81,12 @@ final class ForgeShotTests: XCTestCase {
         case "file": element("forge-line-1", app)
         case "empty": element("forge-empty", app)
         case "failed": element("forge-problem", app)
+        case "history", "history-capped": element("forge-commit-row-a1a1a1a", app)
+        case "commit", "commit-pending": element("forge-change-Sources/Kit/Routes.swift", app)
+        case "diff": element("forge-diff-line-1-1", app)
+        case "diff-withheld": element("forge-diff-withheld", app)
+        case "blame": element("forge-blame-band-1", app)
+        case "blame-truncated": element("forge-blame-notice", app)
         default: element("forge-withheld", app)
         }
     }
@@ -63,6 +101,15 @@ final class ForgeShotTests: XCTestCase {
             return stable >= 2
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 20), .completed)
+    }
+
+    private func reveal(_ id: String, _ app: XCUIApplication) -> XCUIElement {
+        let target = element(id, app)
+        for _ in 0..<40 where !(target.exists && app.frame.contains(target.frame)) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(target.exists && app.frame.contains(target.frame), "\(id) never came on screen")
+        return target
     }
 
     private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {

@@ -13,14 +13,14 @@ private func decodePage(_ cursor: WireCursor) throws -> CommitPage {
         commits: [.git(try jakeCommit()), .git(try adaCommit())],
         offset: 0,
         total: .exact(120),
-        next: CommitCursor(repository: try repo("aero"), revision: .ref(try ref("refs/heads/main")), offset: 2)
+        next: .cursor(CommitCursor(repository: try repo("aero"), revision: .ref(try ref("refs/heads/main")), offset: 2))
     )
     #expect(page == expected)
 }
 
-@Test func lastGitCommitPageHasNoCursor() throws {
+@Test func lastGitCommitPageEndsTheHistory() throws {
     let page = try decodePage(try Fixture.cursor("commits-git-end.json"))
-    #expect(page == CommitPage(commits: [.git(try adaCommit()), .git(try rootCommit())], offset: 118, total: .exact(120), next: nil))
+    #expect(page == CommitPage(commits: [.git(try adaCommit()), .git(try rootCommit())], offset: 118, total: .exact(120), next: .end))
 }
 
 @Test func inexactGitHistoryCountDecodes() throws {
@@ -34,7 +34,7 @@ private func decodePage(_ cursor: WireCursor) throws -> CommitPage {
         commits: [.clay(try clayTwelve()), .clay(try clayEleven())],
         offset: 0,
         total: .exact(12),
-        next: CommitCursor(repository: try repo("aero"), revision: nil, offset: 2)
+        next: .cursor(CommitCursor(repository: try repo("aero"), revision: nil, offset: 2))
     )
     #expect(page == expected)
 }
@@ -84,16 +84,24 @@ func clayPageFieldRemovalAndWrongTypeAreMalformedAtThatPath(_ path: String) thro
     try checkFieldShape("commits-clay.json", path, decodePage)
 }
 
-@Test func pagingStopsAtTheServerOffsetLimit() throws {
+@Test func pageEndReasonIsEndCursorOrCapped() throws {
+    let ended = try Fixture.json("commits-git.json").replacing("$.hasMore", with: .bool(false))
+    #expect(try decodePage(cursor(ended)).next == .end)
+    let endedAtLimit = try Fixture.json("commits-git.json")
+        .replacing("$.offset", with: .int(9_999))
+        .replacing("$.nextOffset", with: .int(10_001))
+        .replacing("$.hasMore", with: .bool(false))
+    #expect(try decodePage(cursor(endedAtLimit)).next == .end)
     let atLimit = try Fixture.json("commits-git.json")
         .replacing("$.offset", with: .int(9_998))
         .replacing("$.nextOffset", with: .int(10_000))
-    #expect(try decodePage(cursor(atLimit)).next?.offset == 10_000)
+    let reachable = CommitCursor(repository: try repo("aero"), revision: .ref(try ref("refs/heads/main")), offset: 10_000)
+    #expect(try decodePage(cursor(atLimit)).next == .cursor(reachable))
     let pastLimit = try Fixture.json("commits-git.json")
         .replacing("$.offset", with: .int(9_999))
         .replacing("$.nextOffset", with: .int(10_001))
     let page = try decodePage(cursor(pastLimit))
-    #expect(page.next == nil)
+    #expect(page.next == .capped)
     #expect(page.offset == 9_999)
     #expect(page.commits.count == 2)
 }
