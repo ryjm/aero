@@ -1,0 +1,358 @@
+import AeroKit
+import Foundation
+import UrgitKit
+
+enum BranchCounts: Equatable, Sendable {
+    case pending
+    case loaded(Divergence<CommitID>)
+    case failed
+}
+
+struct BranchRow: Equatable, Sendable, Identifiable {
+    let name: RefName
+    let isDefault: Bool
+    let subject: String?
+    let when: Date?
+    var counts: BranchCounts = .pending
+
+    var id: RefName { name }
+
+    var countsText: String? {
+        guard !isDefault, case let .loaded(divergence) = counts else { return nil }
+        return DivergenceText.describe(divergence)
+    }
+
+    func spoken(age: String?) -> String {
+        [name.short, isDefault ? "default" : nil, subject, age, countsText].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+enum DivergenceText {
+    static func describe(_ divergence: Divergence<CommitID>) -> String {
+        let parts = [part(divergence.ahead, "ahead"), part(divergence.behind, "behind")].compactMap { $0 }
+        if !parts.isEmpty { return parts.joined(separator: ", ") }
+        return divergence.isSettled ? "Up to date" : "Too far apart to count"
+    }
+
+    static func number(_ count: Divergence<CommitID>.Count) -> String {
+        ForgeHistoryView.grouped(count.value) + (count.isCapped ? "+" : "")
+    }
+
+    private static func part(_ count: Divergence<CommitID>.Count, _ word: String) -> String? {
+        guard count.value > 0 else { return nil }
+        return "\(number(count)) \(word)"
+    }
+}
+
+struct BranchesState: Equatable, Sendable {
+    let repository: Repository
+    var rows: Loadable<[BranchRow]> = .loading
+
+    init(repository: Repository) {
+        self.repository = repository
+    }
+
+    static func order(_ rows: [BranchRow]) -> [BranchRow] {
+        rows.sorted { a, b in
+            if a.isDefault != b.isDefault { return a.isDefault }
+            switch (a.when, b.when) {
+            case let (x?, y?) where x != y: return x > y
+            case (.some, nil): return true
+            case (nil, .some): return false
+            default: return a.name < b.name
+            }
+        }
+    }
+
+    func needsCounts(for name: RefName) -> Bool {
+        guard let row = rows.value?.first(where: { $0.name == name }), !row.isDefault else { return false }
+        return row.counts == .pending
+    }
+
+    mutating func land(_ counts: BranchCounts, for name: RefName) {
+        guard var list = rows.value, let index = list.firstIndex(where: { $0.name == name }), !list[index].isDefault else { return }
+        list[index].counts = counts
+        rows = .loaded(list)
+    }
+}
+
+enum CompareSide: String, Identifiable, Sendable {
+    case base
+    case head
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .base: "Base"
+        case .head: "Head"
+        }
+    }
+}
+
+struct CompareDisplay: Equatable, Sendable {
+    let base: RefName
+    let head: RefName
+    let ahead: Divergence<CommitID>.Count
+    let isEven: Bool
+    let commits: [CommitRow]
+    var files: [FileChangeRow]
+    let total: Int
+
+    var missing: Int { total - files.count }
+
+    init(base: RefName, head: RefName, report: DivergenceReport, comparison: Comparison) {
+        self.base = base
+        self.head = head
+        ahead = report.divergence.ahead
+        isEven = report.divergence.isSettled && report.divergence.ahead.value == 0 && report.divergence.behind.value == 0
+            && comparison.changes.total == 0
+        commits = HistoryState.layOut(report.commits)
+        files = comparison.changes.items.map(FileChangeRow.init)
+        total = comparison.changes.total
+    }
+
+    mutating func set(_ diff: DiffDisplay, at path: FilePath) {
+        guard let index = files.firstIndex(where: { $0.id == path }) else { return }
+        files[index].diff = diff
+    }
+
+    var summary: String {
+        if !ahead.isCapped, ahead.value == 0, total == 0 {
+            return "\(head.short) has no commits beyond \(base.short)"
+        }
+        var parts: [String] = []
+        if ahead.value > 0 || !ahead.isCapped {
+            let noun = ahead.value == 1 && !ahead.isCapped ? "commit" : "commits"
+            parts.append("\(DivergenceText.number(ahead)) \(noun)")
+        }
+        parts.append(total == 1 ? "1 file changed" : "\(ForgeHistoryView.grouped(total)) files changed")
+        if !files.contains(where: { $0.diff == .pending }) {
+            let counted = files.compactMap(\.counts)
+            if !counted.isEmpty {
+                parts.append("+\(counted.reduce(0) { $0 + $1.added }) −\(counted.reduce(0) { $0 + $1.deleted })")
+            }
+        }
+        return parts.joined(separator: ", ")
+    }
+}
+
+enum CompareLoad: Equatable, Sendable {
+    case same
+    case loading
+    case loaded(CompareDisplay)
+    case failed(ForgeProblem)
+
+    var display: CompareDisplay? {
+        if case let .loaded(display) = self { return display }
+        return nil
+    }
+}
+
+struct CompareState: Equatable, Sendable {
+    let repository: Repository
+    private(set) var base: RefName
+    private(set) var head: RefName
+    var picking: CompareSide?
+    var load: CompareLoad
+
+    init(repository: Repository, base: RefName, head: RefName) {
+        self.repository = repository
+        self.base = base
+        self.head = head
+        load = base == head ? .same : .loading
+    }
+
+    var sameMessage: String {
+        "\(base.short) and \(head.short) are the same"
+    }
+
+    func ref(for side: CompareSide) -> RefName {
+        switch side {
+        case .base: base
+        case .head: head
+        }
+    }
+
+    func refs(for side: CompareSide) -> RefList {
+        RefList(repository, revision: .ref(ref(for: side)))
+    }
+
+    mutating func swap() {
+        (base, head) = (head, base)
+        restart()
+    }
+
+    mutating func choose(_ ref: RefName, for side: CompareSide) {
+        picking = nil
+        guard self.ref(for: side) != ref else { return }
+        switch side {
+        case .base: base = ref
+        case .head: head = ref
+        }
+        restart()
+    }
+
+    mutating func land(_ loaded: CompareLoad, base landedBase: RefName, head landedHead: RefName) {
+        guard load == .loading, base == landedBase, head == landedHead else { return }
+        load = loaded
+    }
+
+    mutating func retry() {
+        if case .failed = load { restart() }
+    }
+
+    private mutating func restart() {
+        load = base == head ? .same : .loading
+    }
+}
+
+struct DivergenceReport: Equatable, Sendable {
+    let divergence: Divergence<CommitID>
+    let commits: [CommitSummary]
+}
+
+actor ForgeCommitPages {
+    private enum Key: Hashable {
+        case first(RepositoryName, GitRevision)
+        case next(CommitCursor)
+    }
+
+    private var pages: [Key: Task<CommitPage, any Error>] = [:]
+
+    func first(_ client: UrgitClient, repo: RepositoryName, at revision: GitRevision) async throws -> CommitPage {
+        try await page(.first(repo, revision)) { try await client.commits(repo, at: revision) }
+    }
+
+    func next(_ client: UrgitClient, cursor: CommitCursor) async throws -> CommitPage {
+        try await page(.next(cursor)) { try await client.commits(cursor) }
+    }
+
+    private func page(_ key: Key, fetch: @escaping @Sendable () async throws -> CommitPage) async throws -> CommitPage {
+        let task: Task<CommitPage, any Error>
+        if let known = pages[key] {
+            task = known
+        } else {
+            task = Task { try await fetch() }
+            pages[key] = task
+        }
+        do {
+            return try await task.value
+        } catch {
+            if pages[key] == task { pages[key] = nil }
+            throw error
+        }
+    }
+}
+
+extension ForgeLoader {
+    static let branchTipWidth = 4
+
+    static func branchTips(client: UrgitClient, pages: ForgeCommitPages, repository: Repository) async -> Loadable<[BranchRow]> {
+        let branches = repository.branches
+        guard !branches.isEmpty else { return .loaded([]) }
+        let name = repository.name
+        var tips: [RefName: Result<CommitSummary?, ForgeProblem>] = [:]
+        await withTaskGroup(of: (RefName, Result<CommitSummary?, ForgeProblem>).self) { group in
+            var pending = branches.map(\.name).makeIterator()
+            func enqueue(_ ref: RefName) {
+                group.addTask {
+                    do {
+                        return (ref, .success(try await pages.first(client, repo: name, at: .ref(ref)).commits.first))
+                    } catch {
+                        return (ref, .failure(ForgeProblem(error)))
+                    }
+                }
+            }
+            for _ in 0..<branchTipWidth {
+                if let ref = pending.next() { enqueue(ref) }
+            }
+            for await (ref, tip) in group {
+                tips[ref] = tip
+                if !Task.isCancelled, let following = pending.next() { enqueue(following) }
+            }
+        }
+        let problems = branches.compactMap { entry -> ForgeProblem? in
+            guard case let .failure(problem)? = tips[entry.name] else { return nil }
+            return problem
+        }
+        if let problem = problems.first, problems.count == branches.count {
+            return .failed(problem)
+        }
+        let rows = branches.map { entry in
+            let tip = (try? tips[entry.name]?.get()) ?? nil
+            return BranchRow(
+                name: entry.name, isDefault: entry.name == repository.head, subject: tip?.subject,
+                when: tip?.committer?.when?.instant ?? tip?.author?.when?.instant
+            )
+        }
+        return .loaded(BranchesState.order(rows))
+    }
+
+    static func divergence(
+        client: UrgitClient, pages: ForgeCommitPages, repo: RepositoryName, head: RefName, base: RefName,
+        budget: Int = Divergence<CommitID>.standardBudget
+    ) async -> Result<DivergenceReport, ForgeProblem> {
+        do {
+            async let headFirst = pages.first(client, repo: repo, at: .ref(head))
+            async let baseFirst = pages.first(client, repo: repo, at: .ref(base))
+            var headPages = [try await headFirst]
+            var basePages = [try await baseFirst]
+            while true {
+                try Task.checkCancellation()
+                let headCommits = headPages.flatMap(\.commits)
+                let baseCommits = basePages.flatMap(\.commits)
+                let divergence = Divergence<CommitID>(head: headCommits.map(entry), base: baseCommits.map(entry), budget: budget)
+                let headNext = Self.cursor(after: headPages, shown: headCommits.count, budget: budget)
+                let baseNext = Self.cursor(after: basePages, shown: baseCommits.count, budget: budget)
+                if divergence.isSettled || (headNext == nil && baseNext == nil) {
+                    var byID: [CommitID: CommitSummary] = [:]
+                    for commit in headCommits where byID[commit.id] == nil {
+                        byID[commit.id] = commit
+                    }
+                    return .success(DivergenceReport(divergence: divergence, commits: divergence.aheadCommits.compactMap { byID[$0] }))
+                }
+                async let headMore = Self.page(client, pages: pages, cursor: headNext)
+                async let baseMore = Self.page(client, pages: pages, cursor: baseNext)
+                if let page = try await headMore { headPages.append(page) }
+                if let page = try await baseMore { basePages.append(page) }
+            }
+        } catch {
+            return .failure(ForgeProblem(error))
+        }
+    }
+
+    static func compare(client: UrgitClient, pages: ForgeCommitPages, repo: RepositoryName, base: RefName, head: RefName) async -> CompareLoad {
+        guard base != head else { return .same }
+        async let report = divergence(client: client, pages: pages, repo: repo, head: head, base: base)
+        async let changes = comparison(client: client, repo: repo, base: base, head: head)
+        switch (await report, await changes) {
+        case let (.success(report), .success(comparison)):
+            return .loaded(CompareDisplay(base: base, head: head, report: report, comparison: comparison))
+        case let (.failure(problem), _), let (_, .failure(problem)):
+            return .failed(problem)
+        }
+    }
+
+    private static func comparison(client: UrgitClient, repo: RepositoryName, base: RefName, head: RefName) async -> Result<Comparison, ForgeProblem> {
+        do {
+            return .success(try await client.compare(repo, base: .ref(base), head: .ref(head)))
+        } catch {
+            return .failure(ForgeProblem(error))
+        }
+    }
+
+    private static func entry(_ commit: CommitSummary) -> CommitGraph<CommitID>.Entry {
+        CommitGraph<CommitID>.Entry(id: commit.id, parents: commit.parents)
+    }
+
+    private static func cursor(after pages: [CommitPage], shown: Int, budget: Int) -> CommitCursor? {
+        guard shown < budget, case let .cursor(cursor)? = pages.last?.next else { return nil }
+        return cursor
+    }
+
+    private static func page(_ client: UrgitClient, pages: ForgeCommitPages, cursor: CommitCursor?) async throws -> CommitPage? {
+        guard let cursor else { return nil }
+        return try await pages.next(client, cursor: cursor)
+    }
+}

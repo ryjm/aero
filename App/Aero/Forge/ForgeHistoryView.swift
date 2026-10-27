@@ -18,7 +18,6 @@ struct ForgeHistoryView: View {
     let retry: @MainActor () -> Void
     let openWeb: @MainActor () async -> Void
     @Environment(\.calendar) private var calendar
-    @ScaledMetric(relativeTo: .body) private var nodeY = 21.0
 
     static let pageCap = 10_000
     private static let lazyAbove = 1_000
@@ -102,94 +101,7 @@ struct ForgeHistoryView: View {
     }
 
     private func commitRow(_ row: CommitRow, header: String?, refs: [CommitRef]) -> some View {
-        let age = row.when.map { Age.describe($0, from: now()) }
-        let gutter = HistoryLanes.width
-        return VStack(alignment: .leading, spacing: 0) {
-            if let header {
-                dayHeader(header, row: row, gutter: gutter)
-            }
-            VStack(spacing: 0) {
-                Button { openCommit(row.id) } label: {
-                    rowLabel(row, age: age, refs: refs, gutter: gutter)
-                }
-                .buttonStyle(.plain)
-                .contextMenu {
-                    Button(row.copyTitle, systemImage: "doc.on.doc") { Self.copy(row) }
-                }
-                .accessibilityLabel(row.spoken(age: age, refs: refs))
-                .accessibilityHint("Opens the commit")
-                .accessibilityAction(named: row.copyTitle) { Self.copy(row) }
-                .accessibilityIdentifier("forge-commit-row-\(row.label)")
-                ForgeRule().padding(.leading, gutter)
-            }
-            .background(alignment: .leading) {
-                if let cell = row.cell {
-                    HistoryGraph(cell: cell, ring: row.isMerge || refs.contains(.head), nodeY: nodeY)
-                        .frame(width: gutter)
-                }
-            }
-        }
-    }
-
-    private func dayHeader(_ title: String, row: CommitRow, gutter: CGFloat) -> some View {
-        Text(title)
-            .font(AeroTypography.sectionTitle)
-            .foregroundStyle(.primary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, gutter)
-            .padding(.trailing, 20)
-            .padding(.top, 18)
-            .padding(.bottom, 4)
-            .background(alignment: .leading) {
-                if let cell = row.cell {
-                    HistoryGraph(through: cell)
-                        .frame(width: gutter)
-                }
-            }
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("forge-history-day-\(row.label)")
-    }
-
-    private func rowLabel(_ row: CommitRow, age: String?, refs: [CommitRef], gutter: CGFloat) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(row.subject)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("forge-subject-commit-\(row.label)")
-                HStack(alignment: .top, spacing: 6) {
-                    if let author = row.author {
-                        AuthorTile(name: author)
-                    }
-                    CommitFactStrip(row: row, age: age)
-                }
-                if !refs.isEmpty {
-                    ForgeFlow(spacing: 6) {
-                        ForEach(refs) { ref in
-                            RefChip(ref: ref, scope: "commit-\(row.label)")
-                        }
-                    }
-                    .padding(.top, 2)
-                }
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Color.primary.opacity(0.4))
-                .padding(.top, 4)
-                .accessibilityHidden(true)
-        }
-        .padding(.leading, gutter)
-        .padding(.trailing, 20)
-        .padding(.vertical, 10)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-    }
-
-    private static func copy(_ row: CommitRow) {
-        UIPasteboard.general.string = row.copyText
+        ForgeCommitRowView(row: row, header: header, refs: refs, age: row.when.map { Age.describe($0, from: now()) }, open: openCommit)
     }
 
     @ViewBuilder private func footer(_ more: HistoryState.More, total: HistoryCount, viewportHeight: CGFloat) -> some View {
@@ -304,6 +216,105 @@ struct ForgeHistoryView: View {
             text.append(digit)
         }
         return text
+    }
+}
+
+struct ForgeCommitRowView: View {
+    let row: CommitRow
+    let header: String?
+    let refs: [CommitRef]
+    let age: String?
+    let open: @MainActor (CommitID) -> Void
+    @ScaledMetric(relativeTo: .body) private var nodeY = 21.0
+
+    var body: some View {
+        let gutter = HistoryLanes.width
+        return VStack(alignment: .leading, spacing: 0) {
+            if let header {
+                dayHeader(header, row: row, gutter: gutter)
+            }
+            VStack(spacing: 0) {
+                Button { open(row.id) } label: {
+                    rowLabel(row, age: age, refs: refs, gutter: gutter)
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button(row.copyTitle, systemImage: "doc.on.doc") { Self.copy(row) }
+                }
+                .accessibilityLabel(row.spoken(age: age, refs: refs))
+                .accessibilityHint("Opens the commit")
+                .accessibilityAction(named: row.copyTitle) { Self.copy(row) }
+                .accessibilityIdentifier("forge-commit-row-\(row.label)")
+                ForgeRule().padding(.leading, gutter)
+            }
+            .background(alignment: .leading) {
+                if let cell = row.cell {
+                    HistoryGraph(cell: cell, ring: row.isMerge || refs.contains(.head), nodeY: nodeY)
+                        .frame(width: gutter)
+                }
+            }
+        }
+    }
+
+    private func dayHeader(_ title: String, row: CommitRow, gutter: CGFloat) -> some View {
+        Text(title)
+            .font(AeroTypography.sectionTitle)
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, gutter)
+            .padding(.trailing, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 4)
+            .background(alignment: .leading) {
+                if let cell = row.cell {
+                    HistoryGraph(through: cell)
+                        .frame(width: gutter)
+                }
+            }
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("forge-history-day-\(row.label)")
+    }
+
+    private func rowLabel(_ row: CommitRow, age: String?, refs: [CommitRef], gutter: CGFloat) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(row.subject)
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("forge-subject-commit-\(row.label)")
+                HStack(alignment: .top, spacing: 6) {
+                    if let author = row.author {
+                        AuthorTile(name: author)
+                    }
+                    CommitFactStrip(row: row, age: age)
+                }
+                if !refs.isEmpty {
+                    ForgeFlow(spacing: 6) {
+                        ForEach(refs) { ref in
+                            RefChip(ref: ref, scope: "commit-\(row.label)")
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.primary.opacity(0.4))
+                .padding(.top, 4)
+                .accessibilityHidden(true)
+        }
+        .padding(.leading, gutter)
+        .padding(.trailing, 20)
+        .padding(.vertical, 10)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+
+    private static func copy(_ row: CommitRow) {
+        UIPasteboard.general.string = row.copyText
     }
 }
 

@@ -3,9 +3,12 @@ import SwiftUI
 import UrgitKit
 
 struct ForgeDiffView: View {
-    let diff: DiffState
+    let opened: FilePath?
     let rows: [FileChangeRow]
     let openWeb: @MainActor () async -> Void
+    var header: AnyView?
+    var lead: AnyView?
+    var identifier = "forge-diff"
     @ScaledMetric(relativeTo: .body) private var digitWidth = 8.5
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -25,7 +28,14 @@ struct ForgeDiffView: View {
     private static let contentSpace = "forge-diff-content"
 
     private var row: FileChangeRow? {
-        rows.first { $0.id == diff.path }
+        guard let opened else { return nil }
+        return rows.first { $0.id == opened }
+    }
+
+    private var showsPatches: Bool {
+        guard opened != nil else { return true }
+        if case .patch? = row?.diff { return true }
+        return false
     }
 
     private var pins: Bool {
@@ -38,22 +48,22 @@ struct ForgeDiffView: View {
 
     var body: some View {
         Group {
-            if case .patch? = row?.diff {
-                patchScreen
-            } else {
+            if let opened, !showsPatches {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForgeDiffTitle(path: diff.path, row: row, scope: "diff")
+                    ForgeDiffTitle(path: opened, row: row, scope: "diff")
                         .padding(.horizontal, 20)
                         .padding(.top, 18)
                         .padding(.bottom, 14)
                     ForgeRule()
                     content
                 }
+            } else {
+                patchScreen
             }
         }
         .forgeSheet()
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("forge-diff")
+        .accessibilityIdentifier(identifier)
     }
 
     @ViewBuilder private var content: some View {
@@ -76,10 +86,13 @@ struct ForgeDiffView: View {
     }
 
     private var patchScreen: some View {
-        let files = ForgeDiffSections.files(rows, opened: diff.path, above: above)
+        let files = ForgeDiffSections.files(rows, opened: opened, above: above)
         let anchors = ForgeHunkNavigation.anchors(files)
         return ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: 0) {
+                if let header {
+                    header
+                }
                 if anchors.count > 1 {
                     ForgeHunkBar(tracker: tracker, anchors: anchors) { target in
                         jump(to: target, proxy: proxy)
@@ -111,8 +124,8 @@ struct ForgeDiffView: View {
     private func arrive(_ files: [ForgeDiffFile], proxy: ScrollViewProxy) {
         guard above == nil else { return }
         above = Set(files.prefix { !$0.isOpened }.map(\.id))
-        if files.first?.isOpened == false {
-            proxy.scrollTo(ForgeDiffTarget.file(diff.path), anchor: .top)
+        if let opened, files.first?.isOpened == false {
+            proxy.scrollTo(ForgeDiffTarget.file(opened), anchor: .top)
         }
     }
 
@@ -147,6 +160,9 @@ struct ForgeDiffView: View {
         let total = files.reduce(0) { sum, file in sum + file.patch.hunks.reduce(0) { $0 + $1.lines.count } }
         if total > Self.lazyAbove {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: pins ? [.sectionHeaders] : []) {
+                if let lead {
+                    lead
+                }
                 ForEach(files) { file in
                     Section {
                         fileBody(file, last: last)
@@ -157,6 +173,9 @@ struct ForgeDiffView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 0) {
+                if let lead {
+                    lead
+                }
                 ForEach(files) { file in
                     VStack(alignment: .leading, spacing: 0) {
                         fileHeader(file, sticky: pins)

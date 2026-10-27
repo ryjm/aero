@@ -89,6 +89,12 @@ struct ForgeStage: View {
             break
         case .branches:
             state.stack.update(route: .repo(name)) { $0.repo?.choosingRef = true }
+        case .branchList:
+            state.stack.openBranches()
+        case .compare, .compareSame:
+            state.stack.openBranches()
+            let head = scene == .compare ? RefName(ForgeFixtures.wakeBranch) : repository.head
+            if let head { state.stack.openCompare(base: repository.head, head: head) }
         case .repoReadme:
             if let listing = try? await client.files(name, at: revision) {
                 state.stack.update(route: .repo(name)) { $0.repo?.land(.loaded(FileTree(listing))) }
@@ -226,6 +232,8 @@ struct ForgeStage: View {
 #Preview("Repos") { ForgeStage(scene: .repos) }
 #Preview("Repo") { ForgeStage(scene: .repo) }
 #Preview("Branches") { ForgeStage(scene: .branches) }
+#Preview("Branch list") { ForgeStage(scene: .branchList) }
+#Preview("Compare") { ForgeStage(scene: .compare) }
 #Preview("README") { ForgeStage(scene: .repoReadme) }
 #Preview("File") { ForgeStage(scene: .file) }
 #Preview("Hoon") { ForgeStage(scene: .fileHoon) }

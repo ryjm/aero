@@ -237,8 +237,8 @@ struct ForgeDiffFile: Identifiable {
 }
 
 enum ForgeDiffSections {
-    static func files(_ rows: [FileChangeRow], opened: FilePath, above: Set<FilePath>?) -> [ForgeDiffFile] {
-        let openedIndex = rows.firstIndex { $0.id == opened } ?? 0
+    static func files(_ rows: [FileChangeRow], opened: FilePath?, above: Set<FilePath>?) -> [ForgeDiffFile] {
+        let openedIndex = opened.flatMap { path in rows.firstIndex { $0.id == path } } ?? 0
         return rows.enumerated().compactMap { index, row in
             guard case let .patch(patch) = row.diff else { return nil }
             if index < openedIndex, let above, !above.contains(row.id) { return nil }
