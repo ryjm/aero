@@ -266,7 +266,7 @@ struct ForgeFileView: View {
     private func bandedSegment(_ segment: BlameSegment, lines: [String], style: ForgeCodeStyle) -> some View {
         let lead: CGFloat = style.wraps ? 16 : 4
         return HStack(alignment: .top, spacing: 0) {
-            BlameBandColumn(segment: segment, age: age(of: segment), width: bandWidth)
+            rail(segment)
                 .padding(.leading, lead)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .background(Color.shore)
@@ -278,22 +278,18 @@ struct ForgeFileView: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .overlay(alignment: .topLeading) {
-            if case let .band(band, continued, last) = segment.cell {
-                BlameBandButton(
-                    band: band, segment: segment, continued: continued, last: last, tint: tint(of: band), age: age(of: band),
-                    width: bandWidth, openCommit: openCommit
-                )
-                .padding(.leading, lead)
-                .modifier(ForgeSticky(active: !style.wraps))
-            }
-        }
         .accessibilityElement(children: .contain)
     }
 
-    private func age(of segment: BlameSegment) -> String? {
-        if case let .band(band, _, _) = segment.cell { return age(of: band) }
-        return nil
+    @ViewBuilder private func rail(_ segment: BlameSegment) -> some View {
+        if case let .band(band, continued, last) = segment.cell {
+            BlameBandButton(
+                band: band, segment: segment, continued: continued, last: last, tint: tint(of: band), age: age(of: band),
+                width: bandWidth, openCommit: openCommit
+            )
+        } else {
+            BlameBandColumn(segment: segment, age: nil, width: bandWidth)
+        }
     }
 
     private func age(of band: BlameDisplay.Band) -> String? {
@@ -374,6 +370,7 @@ private struct ForgeCodeLine: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(ForgeCodeSpeech.label(line))
         .accessibilityValue("line \(number)")
+        .accessibilityRespondsToUserInteraction(false)
         .accessibilityIdentifier("forge-line-\(number)")
     }
 
@@ -414,7 +411,8 @@ private struct ForgeCodeLine: View {
                 .padding(.leading, 10)
                 .padding(.trailing, 16)
                 .padding(.vertical, 1)
-                .accessibilityHidden(true)
+                .accessibilityLabel(ForgeCodeSpeech.caption(line))
+                .accessibilityIdentifier("forge-code-\(number)")
         } else {
             text
                 .font(style.font)
@@ -424,7 +422,8 @@ private struct ForgeCodeLine: View {
                 .padding(.leading, 10)
                 .padding(.trailing, 16)
                 .padding(.vertical, 1)
-                .accessibilityHidden(true)
+                .accessibilityLabel(ForgeCodeSpeech.caption(line))
+                .accessibilityIdentifier("forge-code-\(number)")
         }
     }
 }

@@ -85,13 +85,13 @@ enum ForgeCodePalette {
     static func ink(_ kind: Syntax.Kind, dark: Bool) -> DocketColor {
         let hex: (light: UInt32, dark: UInt32)
         switch kind {
-        case .keyword: hex = (0x9A_2178, 0xF4_8FC8)
-        case .type: hex = (0x0C_5B66, 0x7F_D6CC)
-        case .string: hex = (0xA3_3A12, 0xF2_A47E)
-        case .comment: hex = (0x5A_6662, 0x95_A8A2)
+        case .keyword: hex = (0x8F_1F70, 0xF4_8FC8)
+        case .type: hex = (0x0C_5863, 0x7F_D6CC)
+        case .string: hex = (0x8C_320F, 0xF2_A47E)
+        case .comment: hex = (0x48_524E, 0x9D_AFA9)
         case .number: hex = (0x24_49A8, 0xA3_BCFF)
-        case .attribute: hex = (0x85_5000, 0xE7_C27C)
-        case .rune: hex = (0x6B_33C4, 0xC7_A8FF)
+        case .attribute: hex = (0x72_4500, 0xE7_C27C)
+        case .rune: hex = (0x62_2FB4, 0xC7_A8FF)
         case .punctuation: hex = (0x3D_4845, 0xB9_C6C2)
         case .plain: hex = (0x1C_2422, 0xE6_EEEB)
         }
@@ -138,7 +138,11 @@ enum ForgeCodeScale {
 
 enum ForgeCodeSpeech {
     static func label(_ line: String) -> String {
-        line.allSatisfy(\.isWhitespace) ? "Blank line" : line
+        line.allSatisfy(\.isWhitespace) ? "Blank line" : line.trimmingCharacters(in: .whitespaces)
+    }
+
+    static func caption(_ line: String) -> String {
+        line.allSatisfy(\.isWhitespace) ? " " : line.trimmingCharacters(in: .whitespaces)
     }
 }
 

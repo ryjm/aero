@@ -85,8 +85,8 @@ private func aeroTree() async throws -> FileTree {
 func forgeCodePaletteKeepsEveryKindLegibleOnTheShore(_ kind: Syntax.Kind) {
     let light = ForgeCodePalette.ink(kind, dark: false).contrast(with: DocketColor.shoreLight)
     let dark = ForgeCodePalette.ink(kind, dark: true).contrast(with: DocketColor.shoreDark)
-    #expect(light >= 4.5, "\(kind) is \(light):1 on the light shore")
-    #expect(dark >= 4.5, "\(kind) is \(dark):1 on the dark shore")
+    #expect(light >= 7, "\(kind) is \(light):1 on the light shore; thin glyphs such as :: and } antialias below 4.5:1 unless the ink clears 7:1")
+    #expect(dark >= 7, "\(kind) is \(dark):1 on the dark shore; thin glyphs such as :: and } antialias below 4.5:1 unless the ink clears 7:1")
 }
 
 @Test func forgeCodePaletteGivesHighlightedKindsTheirOwnInk() {
@@ -125,9 +125,18 @@ func forgeCodePaletteKeepsEveryKindLegibleOnTheShore(_ kind: Syntax.Kind) {
 
 @Test func forgeCodeLinesReadAsTheirText() {
     #expect(ForgeCodeSpeech.label("let x = 1") == "let x = 1")
-    #expect(ForgeCodeSpeech.label("    return") == "    return")
+    #expect(ForgeCodeSpeech.label("    return") == "return", "indentation is not spoken, so the label leaves it out")
+    #expect(ForgeCodeSpeech.label("                    shell.beginAdding()  ") == "shell.beginAdding()")
+    #expect(ForgeCodeSpeech.label("\tlet a = \"  b\"") == "let a = \"  b\"", "spaces inside the code are kept")
     #expect(ForgeCodeSpeech.label("") == "Blank line")
     #expect(ForgeCodeSpeech.label("   \t") == "Blank line", "a line of only spaces is read as blank, not as silence")
+}
+
+@Test func forgeCodeTextCaptionsTheDrawnGlyphs() {
+    #expect(ForgeCodeSpeech.caption("    return") == "return")
+    #expect(ForgeCodeSpeech.caption("let x = 1") == "let x = 1")
+    #expect(ForgeCodeSpeech.caption("") == " ", "a blank line draws one space and its caption says so, so the audit can tell it has no glyphs")
+    #expect(ForgeCodeSpeech.caption("  \t") == " ")
 }
 
 @Test @MainActor func forgeCodeTextIgnoresTheFontSoResizingKeepsItsHighlighting() throws {

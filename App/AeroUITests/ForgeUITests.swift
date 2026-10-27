@@ -318,7 +318,7 @@ final class ForgeUITests: XCTestCase {
         let long = element("forge-line-18", app)
         XCTAssertTrue(long.waitForExistence(timeout: 10))
         settle(long)
-        XCTAssertEqual(long.label, "    static func file(_ name: RepositoryName, _ path: FilePath, _ revision: Revision?) throws -> ShipRoute {")
+        XCTAssertEqual(long.label, "static func file(_ name: RepositoryName, _ path: FilePath, _ revision: Revision?) throws -> ShipRoute {")
         XCTAssertEqual(long.value as? String, "line 18")
         let single = element("forge-line-17", app).frame.height
         XCTAssertGreaterThan(long.frame.maxX, app.frame.maxX, "the 107-column line wrapped instead of running past the edge")
@@ -340,7 +340,7 @@ final class ForgeUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [wrapped], timeout: 5), .completed, "Wrap lines left the long line running past the edge: \(long.frame)")
         XCTAssertGreaterThan(long.frame.height, single * 1.5, "the wrapped line did not grow onto a second line")
-        XCTAssertEqual(long.label, "    static func file(_ name: RepositoryName, _ path: FilePath, _ revision: Revision?) throws -> ShipRoute {", "wrapping changed what VoiceOver reads")
+        XCTAssertEqual(long.label, "static func file(_ name: RepositoryName, _ path: FilePath, _ revision: Revision?) throws -> ShipRoute {", "wrapping changed what VoiceOver reads")
         options.tap()
         XCTAssertTrue(wrap.waitForExistence(timeout: 5))
         wrap.tap()
@@ -409,9 +409,13 @@ final class ForgeUITests: XCTestCase {
         XCTAssertEqual(first.value as? String, "line 1")
         let rune = element("forge-line-2", app)
         XCTAssertEqual(rune.label, "/-  *seer", "a rune line reads \(rune.label), not its text")
-        let blank = element("forge-line-5", app)
+        let blank = element("forge-line-4", app)
         XCTAssertEqual(blank.label, "Blank line", "a blank Hoon line is not announced as blank")
-        XCTAssertEqual(blank.value as? String, "line 5")
+        XCTAssertEqual(blank.value as? String, "line 4")
+        let core = element("forge-line-5", app)
+        XCTAssertEqual(core.label, "|%", "the line after the blank reads \(core.label), so the rows are off by one")
+        XCTAssertEqual(core.value as? String, "line 5")
+        XCTAssertEqual(element("forge-line-7", app).label, "$%  state-0", "an indented line reads its indentation aloud")
         let hundred = reveal("forge-line-100", app)
         XCTAssertEqual(hundred.value as? String, "line 100")
         XCTAssertFalse(hundred.label.isEmpty)
@@ -525,6 +529,15 @@ final class ForgeUITests: XCTestCase {
                 XCTAssertTrue(dotfile.waitForExistence(timeout: 5), "no row forge-node-.gitignore is queryable, so the dotfile label is unchecked")
                 XCTAssertTrue(dotfile.label.hasPrefix("File .gitignore"), "the .gitignore row reads \(dotfile.label), not File .gitignore, so the audit would flag the bare dotfile name as not human-readable")
             }
+            if scene == "file-hoon" || scene == "file-swift" || scene == "file-wrap" {
+                let number = scene == "file-hoon" ? 1 : 18
+                let code = element("forge-code-\(number)", app)
+                XCTAssertTrue(code.exists, "forge-code-\(number) has no identifier, so the audit cannot tell its highlighted runs from other lines drawing the same glyphs and cannot check its pixels")
+                XCTAssertEqual(code.label, element("forge-line-\(number)", app).label, "the code text and its row read differently")
+                let gutter = element("forge-caption-gutter-\(number)", app)
+                XCTAssertTrue(gutter.exists)
+                XCTAssertEqual(gutter.label, String(number))
+            }
             if scene == "file" {
                 XCTAssertEqual(target.value as? String, "line 1", "the first line row reports \(String(describing: target.value)), not line 1, so the row lost its accessibility value")
                 XCTAssertTrue(target.label.hasPrefix("import"), "the first line row reads \(target.label), not the fixture's import line, so VoiceOver no longer gets the code from the row")
@@ -605,6 +618,14 @@ final class ForgeUITests: XCTestCase {
                 XCTAssertTrue(short.waitForExistence(timeout: 5), "the two-line run has no band")
                 XCTAssertEqual(short.label, "Initial commit", "a band without an author or a time reads \(short.label)")
                 XCTAssertEqual(short.value as? String, "lines 28 to 29")
+                for (id, drawn) in [
+                    ("forge-subject-blame-1", "Add ShipRoute"), ("forge-caption-facts-blame-1", "Jake · 3 h"),
+                    ("forge-subject-blame-28", "Initial commit"), ("forge-code-1", "import AeroKit"),
+                ] {
+                    let text = element(id, app)
+                    XCTAssertTrue(text.exists, "\(id) has no identifier, so the audit cannot locate '\(drawn)' and cannot check its pixels")
+                    XCTAssertEqual(text.label, drawn)
+                }
                 XCTAssertFalse(element("forge-blame-notice", app).exists, "a complete blame shows a notice")
                 XCTAssertFalse(element("forge-blame-problem", app).exists)
             }

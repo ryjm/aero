@@ -169,12 +169,14 @@ struct BlameBandColumn: View {
                     .font(.footnote)
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("forge-subject-blame-\(band.id)")
                 if let facts = band.factLine(age: age) {
                     Text(facts)
                         .font(.footnote)
                         .monospacedDigit()
                         .foregroundStyle(Color.primary.opacity(0.8))
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("forge-caption-facts-blame-\(band.id)")
                 }
             } else {
                 Text(band.commit.label)
@@ -182,13 +184,13 @@ struct BlameBandColumn: View {
                     .fontWeight(.medium)
                     .foregroundStyle(Color.primary.opacity(0.8))
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("forge-caption-label-blame-\(band.id)")
             }
         }
         .padding(.leading, 10)
         .padding(.trailing, 6)
         .padding(.vertical, 3)
         .frame(width: width, alignment: .topLeading)
-        .accessibilityHidden(true)
     }
 
     private var placeholder: some View {
@@ -219,15 +221,15 @@ struct BlameBandButton: View {
 
     var body: some View {
         Button { openCommit(band.commit.id) } label: {
-            HStack(spacing: 0) {
-                BlameRule(tint: tint, width: 2)
-                    .padding(.top, continued ? 0 : 3)
-                    .padding(.bottom, last ? 3 : 0)
-                Color.clear
-            }
-            .frame(width: width)
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
+            BlameBandColumn(segment: segment, age: age, width: width)
+                .frame(width: width)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .overlay(alignment: .leading) {
+                    BlameRule(tint: tint, width: 2)
+                        .padding(.top, continued ? 0 : 3)
+                        .padding(.bottom, last ? 3 : 0)
+                }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(continued ? "\(band.spoken(age: age)), continued" : band.spoken(age: age))

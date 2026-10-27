@@ -354,6 +354,9 @@ func forgeFixtureCodeFilesDecodeAndHighlight() async throws {
     let lines = TextLines(ForgeFixtures.seerHoonText).texts
     #expect(lines.count >= 100, "the Hoon fixture needs three gutter digits")
     #expect(lines.prefix(8).contains(""), "the Hoon fixture shows a blank line on its first screen")
+    #expect(lines[3] == "", "the Hoon UI test reads forge-line-4 as the blank line")
+    #expect(lines[4] == "|%", "the Hoon UI test reads forge-line-5 as the core it opens")
+    #expect(lines[6] == "  $%  state-0", "the Hoon UI test reads forge-line-7 as an indented rune line")
     let path = try #require(FilePath("app/seer.hoon"))
     let highlight = try #require(ForgeHighlight.make(lines: lines, language: Syntax.Language(path)))
     #expect(highlight.language == .hoon)
