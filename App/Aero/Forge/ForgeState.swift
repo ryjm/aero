@@ -171,8 +171,10 @@ struct CommitRow: Equatable, Sendable, Identifiable {
     let label: String
     let isMerge: Bool
     let mapped: ClayCommit.Mapped?
+    let parents: [CommitID]
+    let cell: CommitGraph<CommitID>.Row?
 
-    init(_ summary: CommitSummary) {
+    init(_ summary: CommitSummary, cell: CommitGraph<CommitID>.Row? = nil) {
         id = summary.id
         subject = summary.subject
         author = summary.author?.name
@@ -184,6 +186,119 @@ struct CommitRow: Equatable, Sendable, Identifiable {
         } else {
             mapped = nil
         }
+        parents = summary.parents
+        self.cell = cell
+    }
+
+    var copyTitle: String {
+        switch id {
+        case .git: "Copy SHA"
+        case .clay: "Copy revision"
+        }
+    }
+
+    var copyText: String {
+        switch id {
+        case let .git(oid): oid.hex
+        case .clay: label
+        }
+    }
+
+    func refs(in repository: Repository) -> [CommitRef] {
+        CommitRef.byCommit(in: repository)[id] ?? []
+    }
+}
+
+enum CommitRef: Hashable, Sendable, Identifiable {
+    case head
+    case branch(String)
+    case tag(String)
+
+    var text: String {
+        switch self {
+        case .head: "HEAD"
+        case let .branch(name), let .tag(name): name
+        }
+    }
+
+    var spoken: String {
+        switch self {
+        case .head: "HEAD"
+        case let .branch(name): "branch \(name)"
+        case let .tag(name): "tag \(name)"
+        }
+    }
+
+    var id: String {
+        switch self {
+        case .head: "head"
+        case let .branch(name): "branch-\(name)"
+        case let .tag(name): "tag-\(name)"
+        }
+    }
+
+    static func byCommit(in repository: Repository) -> [CommitID: [CommitRef]] {
+        var refs: [CommitID: [CommitRef]] = [:]
+        if let head = repository.refs.first(where: { $0.name == repository.head }) {
+            refs[.git(head.commit), default: []].append(.head)
+        }
+        for entry in repository.refs where entry.name.kind == .branch {
+            refs[.git(entry.commit), default: []].append(.branch(entry.name.short))
+        }
+        for entry in repository.refs where entry.name.kind == .tag {
+            refs[.git(entry.commit), default: []].append(.tag(entry.name.short))
+        }
+        return refs
+    }
+}
+
+enum HistoryDay {
+    static func title(for date: Date, now: Date, calendar: Calendar) -> String {
+        let style = Date.FormatStyle(locale: calendar.locale ?? .autoupdatingCurrent, calendar: calendar, timeZone: calendar.timeZone)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        switch days {
+        case 0:
+            return "Today"
+        case 1:
+            return "Yesterday"
+        case 2...6:
+            return date.formatted(style.weekday(.wide))
+        default:
+            if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
+                return date.formatted(style.month(.abbreviated).day())
+            }
+            return date.formatted(style.month(.abbreviated).day().year())
+        }
+    }
+
+    static func header(for row: CommitRow, after previous: CommitRow?, now: Date, calendar: Calendar) -> String? {
+        guard let when = row.when else { return nil }
+        if let earlier = previous?.when, calendar.isDate(earlier, inSameDayAs: when) { return nil }
+        return title(for: when, now: now, calendar: calendar)
+    }
+}
+
+enum AuthorGlyph {
+    static let side = 5
+
+    static func cells(for name: String) -> [Bool] {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in name.utf8 {
+            hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
+        }
+        let half = (side + 1) / 2
+        var bits = (0..<(side * half)).map { (hash >> UInt64($0 * 3 + 7)) & 1 == 1 }
+        let center = (side / 2) * half + side / 2
+        if !bits.contains(true) { bits[center] = true }
+        if !bits.contains(false) { bits[center] = false }
+        var cells: [Bool] = []
+        cells.reserveCapacity(side * side)
+        for row in 0..<side {
+            for column in 0..<side {
+                cells.append(bits[row * half + min(column, side - 1 - column)])
+            }
+        }
+        return cells
     }
 }
 
@@ -208,15 +323,18 @@ enum HistoryState: Equatable, Sendable {
     case loading
     case empty
     case failed(ForgeProblem)
-    case loaded(rows: [CommitRow], total: HistoryCount, more: More)
+    case loaded(rows: [CommitRow], total: HistoryCount, more: More, frontier: CommitGraph<CommitID>.Frontier = CommitGraph<CommitID>.Frontier())
+
+    static let laneLimit = 3
 
     init(_ page: CommitPage) {
-        let rows = page.commits.map(CommitRow.init)
+        var graph = CommitGraph<CommitID>(laneLimit: Self.laneLimit)
+        let rows = Self.layOut(page.commits, in: &graph)
         guard !rows.isEmpty else {
             self = .empty
             return
         }
-        self = .loaded(rows: rows, total: page.total, more: More(page.next, rows: rows.count))
+        self = .loaded(rows: rows, total: page.total, more: More(page.next, rows: rows.count), frontier: graph.frontier)
     }
 
     enum Phase: Equatable, Sendable {
@@ -237,21 +355,31 @@ enum HistoryState: Equatable, Sendable {
         }
     }
 
+    static func layOut(_ commits: [CommitSummary]) -> [CommitRow] {
+        var graph = CommitGraph<CommitID>(laneLimit: laneLimit)
+        return layOut(commits, in: &graph)
+    }
+
+    private static func layOut(_ commits: [CommitSummary], in graph: inout CommitGraph<CommitID>) -> [CommitRow] {
+        let cells = graph.append(commits.map { CommitGraph<CommitID>.Entry(id: $0.id, parents: $0.parents) })
+        return zip(commits, cells).map { CommitRow($0, cell: $1) }
+    }
+
     var rows: [CommitRow]? {
-        if case let .loaded(rows, _, _) = self { return rows }
+        if case let .loaded(rows, _, _, _) = self { return rows }
         return nil
     }
 
     var loadingCursor: CommitCursor? {
-        if case let .loaded(_, _, .loading(cursor)) = self { return cursor }
+        if case let .loaded(_, _, .loading(cursor), _) = self { return cursor }
         return nil
     }
 
     @discardableResult mutating func startMore() -> Bool {
-        guard case let .loaded(rows, total, more) = self else { return false }
+        guard case let .loaded(rows, total, more, frontier) = self else { return false }
         switch more {
         case let .available(cursor), let .failed(cursor, _):
-            self = .loaded(rows: rows, total: total, more: .loading(cursor))
+            self = .loaded(rows: rows, total: total, more: .loading(cursor), frontier: frontier)
             return true
         case .end, .capped, .loading:
             return false
@@ -259,17 +387,16 @@ enum HistoryState: Equatable, Sendable {
     }
 
     @discardableResult mutating func apply(_ result: Result<CommitPage, ForgeProblem>, from cursor: CommitCursor) -> Bool {
-        guard case let .loaded(rows, total, .loading(loading)) = self, loading == cursor else { return false }
+        guard case let .loaded(rows, total, .loading(loading), frontier) = self, loading == cursor else { return false }
         switch result {
         case let .success(page):
-            var merged = rows
             var known = Set(rows.map(\.id))
-            for commit in page.commits where known.insert(commit.id).inserted {
-                merged.append(CommitRow(commit))
-            }
-            self = .loaded(rows: merged, total: page.total, more: More(page.next, rows: merged.count))
+            let fresh = page.commits.filter { known.insert($0.id).inserted }
+            var graph = CommitGraph<CommitID>(continuing: frontier, laneLimit: Self.laneLimit)
+            let merged = rows + Self.layOut(fresh, in: &graph)
+            self = .loaded(rows: merged, total: page.total, more: More(page.next, rows: merged.count), frontier: graph.frontier)
         case let .failure(problem):
-            self = .loaded(rows: rows, total: total, more: .failed(cursor, problem))
+            self = .loaded(rows: rows, total: total, more: .failed(cursor, problem), frontier: frontier)
         }
         return true
     }
@@ -758,7 +885,7 @@ struct BlameDisplay: Equatable, Sendable {
     let shown: Shown
 
     init(_ blame: Blame, shownLines: Int, omitted: Int) {
-        let rows = blame.sources.map(CommitRow.init)
+        let rows = blame.sources.map { CommitRow($0) }
         let order = rows.indices.sorted { a, b in
             switch (rows[a].when, rows[b].when) {
             case let (x?, y?) where x != y: return x > y
@@ -816,8 +943,10 @@ struct FileState: Equatable, Sendable {
     let repository: RepositoryName
     let path: FilePath
     let revision: GitRevision
+    var lastCommit: CommitRow?
     var body: Loadable<FileDisplay> = .loading
     var blame: BlameState = .off
+    var highlight: ForgeHighlight?
 
     var canBlame: Bool {
         if case .text? = body.value { return true }
@@ -835,6 +964,12 @@ struct FileState: Equatable, Sendable {
 
     mutating func retryBlame() {
         if case .failed = blame { blame = .loading }
+    }
+
+    mutating func reload() {
+        body = .loading
+        blame = .off
+        highlight = nil
     }
 }
 
@@ -1105,7 +1240,8 @@ struct ForgeStack: Equatable, Sendable {
 
     @discardableResult mutating func openFile(_ path: FilePath) -> Bool {
         guard case let .repo(repo)? = levels.last else { return false }
-        levels.append(.file(FileState(repository: repo.repository.name, path: path, revision: repo.revision)))
+        let last = repo.tree.value?.file(at: path)?.lastCommit.map { CommitRow(.git($0)) }
+        levels.append(.file(FileState(repository: repo.repository.name, path: path, revision: repo.revision, lastCommit: last)))
         return true
     }
 
@@ -1329,6 +1465,17 @@ enum ByteSize {
             let outcome = LineDiff.compare(old: texts.old, new: texts.new, limits: limits) { Task.isCancelled }
             guard !Task.isCancelled else { return }
             await update(row.id, DiffDisplay(outcome, old: texts.old, new: texts.new))
+        }
+    }
+
+    static func highlight(_ lines: [String], language: Syntax.Language) async -> ForgeHighlight? {
+        let work = Task.detached(priority: .userInitiated) {
+            ForgeHighlight.make(lines: lines, language: language) { Task.isCancelled }
+        }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
         }
     }
 

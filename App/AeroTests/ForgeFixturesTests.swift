@@ -158,6 +158,16 @@ func forgeFixtureHistoryPagesDecode() async throws {
     #expect(all[0].parents == [.git(try #require(GitOID(ForgeFixtures.wireClientOID)))])
     #expect(all[1].parents == [.git(try #require(GitOID(ForgeFixtures.historyOID(2))))])
     #expect(all[2].parents.count == 2)
+    func oid(_ index: Int) throws -> CommitID {
+        .git(try #require(GitOID(ForgeFixtures.historyOID(index))))
+    }
+    #expect(ForgeFixtures.historyOID(4) == ForgeFixtures.featureOID)
+    #expect(all[2].parents == [try oid(3), try oid(4)])
+    #expect(all[3].parents == [try oid(5)])
+    #expect(all[4].parents == [try oid(6)])
+    #expect(all[5].parents == [try oid(7)])
+    #expect(all[6].parents == [try oid(7)])
+    #expect(all[7].parents == [try oid(8)])
     #expect(all.filter { $0.parents.count > 1 }.count == 1)
     #expect(all[118].parents == [.git(try #require(GitOID(ForgeFixtures.initialOID)))])
     #expect(all[119].parents.isEmpty)
@@ -344,12 +354,14 @@ func forgeStagePresetsEachScene() async throws {
     #expect(empty.stack.repo?.history == .loading)
     let capped = await ForgeStage.initialState(.historyCapped)
     #expect(capped.stack.repo?.tab == .history)
-    guard case let .loaded(rows, total, more)? = capped.stack.repo?.history else {
+    guard case let .loaded(rows, total, more, _)? = capped.stack.repo?.history else {
         Issue.record("Expected a capped history, got \(String(describing: capped.stack.repo?.history))")
         return
     }
     #expect(rows.count == 50)
     #expect(rows.first?.label == "a1a1a1a")
+    #expect(rows.allSatisfy { $0.cell != nil })
+    #expect(rows[2].cell?.laneCount == 2)
     #expect(total == .atLeast(10_000))
     #expect(more == .capped(beyond: 50))
 
@@ -444,4 +456,57 @@ func forgeStageDeskScenesOpenTheRepoAndOnlyTheSheetSceneShowsTheDesk() async thr
     }
     let unbound = await ForgeStage.initialState(.repoSyncUnbound)
     #expect(unbound.stack.repo?.repository.binding == .unbound)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func forgeFixtureCodeFilesDecodeAndHighlight() async throws {
+    let main = try #require(RefName.branch("main"))
+    let aero = try #require(RepositoryName("aero"))
+    let seer = try #require(RepositoryName("seer"))
+    let routes = try await UrgitClient(ForgeStageAccess(scene: .fileSwift)).file(aero, try #require(FilePath("Sources/Kit/Routes.swift")), at: .git(.ref(main)))
+    #expect(routes.blob == .text(ForgeFixtures.routesNewText))
+    let hoon = try await UrgitClient(ForgeStageAccess(scene: .fileHoon)).file(seer, try #require(FilePath("app/seer.hoon")), at: .git(.ref(main)))
+    #expect(hoon.blob == .text(ForgeFixtures.seerHoonText))
+    let lines = TextLines(ForgeFixtures.seerHoonText).texts
+    #expect(lines.count >= 100, "the Hoon fixture needs three gutter digits")
+    #expect(lines.prefix(8).contains(""), "the Hoon fixture shows a blank line on its first screen")
+    #expect(lines[3] == "", "the Hoon UI test reads forge-line-4 as the blank line")
+    #expect(lines[4] == "|%", "the Hoon UI test reads forge-line-5 as the core it opens")
+    #expect(lines[6] == "  $%  state-0", "the Hoon UI test reads forge-line-7 as an indented rune line")
+    let path = try #require(FilePath("app/seer.hoon"))
+    let highlight = try #require(ForgeHighlight.make(lines: lines, language: Syntax.Language(path)))
+    #expect(highlight.language == .hoon)
+    let kinds = Set((1...lines.count).flatMap { highlight.tokens(line: $0).map(\.kind) })
+    #expect(kinds.isSuperset(of: [.rune, .comment, .attribute, .type, .string, .number]))
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func forgeStagePresetsTheCodeScenes() async throws {
+    let aero = try #require(RepositoryName("aero"))
+    let seer = try #require(RepositoryName("seer"))
+    let routesPath = try #require(FilePath("Sources/Kit/Routes.swift"))
+    let hoonPath = try #require(FilePath("app/seer.hoon"))
+
+    for scene in [ForgeScene.fileSwift, .fileWrap] {
+        let state = await ForgeStage.initialState(scene)
+        #expect(state.stack.routes == [.repo(aero), .file(aero, routesPath)])
+        #expect(state.stack.repo?.directory == DirectoryPath("Sources/Kit"))
+        #expect(state.stack.repo?.tree.value != nil, "the stage loads the tree so back lands on a listing")
+        #expect(state.stack.file?.body == .loaded(FileDisplay(.text(ForgeFixtures.routesNewText))))
+        #expect(state.stack.file?.lastCommit?.subject == "Add ShipRoute")
+        #expect(state.stack.file?.blame == .off)
+    }
+    let hoon = await ForgeStage.initialState(.fileHoon)
+    #expect(hoon.stack.routes == [.repo(seer), .file(seer, hoonPath)])
+    #expect(hoon.stack.repo?.directory == DirectoryPath("app"))
+    #expect(hoon.stack.file?.body == .loaded(FileDisplay(.text(ForgeFixtures.seerHoonText))))
+    #expect(hoon.stack.file?.lastCommit?.subject == "Grade cards in place")
+
+    let file = await ForgeStage.initialState(.file)
+    #expect(file.stack.file?.body == .loading)
+    #expect(file.stack.file?.lastCommit?.subject == "Wire up client")
+
+    #expect(ForgeStage.wrapsLines(.fileWrap))
+    #expect(!ForgeStage.wrapsLines(.fileSwift))
+    #expect(!ForgeStage.wrapsLines(.file))
 }

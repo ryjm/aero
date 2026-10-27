@@ -131,14 +131,14 @@ struct ForgeScreen: View {
             ForgeCommitView(commit: commit, now: now, openDiff: openDiff, retry: retry, openWeb: openWeb)
                 .transition(slide)
         case let .diff(diff):
-            ForgeDiffView(diff: diff, row: changeRow(for: diff), openWeb: openWeb)
+            ForgeDiffView(diff: diff, rows: changeRows(for: diff), openWeb: openWeb)
                 .transition(slide)
         }
     }
 
-    private func changeRow(for diff: DiffState) -> FileChangeRow? {
-        guard let commit = state.stack.commit, commit.id == diff.commit else { return nil }
-        return commit.detail.value?.files.first { $0.id == diff.path }
+    private func changeRows(for diff: DiffState) -> [FileChangeRow] {
+        guard let commit = state.stack.commit, commit.id == diff.commit else { return [] }
+        return commit.detail.value?.files ?? []
     }
 
     private func load() async {
@@ -186,14 +186,26 @@ struct ForgeScreen: View {
                 }
             }
         case let .file(file):
-            guard case .loading = file.body else { return }
             let route = ForgeRoute.file(file.repository, file.path)
-            await ForgeLoader.file(client: client, repo: file.repository, path: file.path, at: file.revision) { loaded in
-                state.stack.update(route: route) { level in
-                    guard level.file?.revision == file.revision else { return }
-                    level.file?.body = loaded
+            if case .loading = file.body {
+                await ForgeLoader.file(client: client, repo: file.repository, path: file.path, at: file.revision) { loaded in
+                    state.stack.update(route: route) { level in
+                        guard level.file?.revision == file.revision else { return }
+                        level.file?.body = loaded
+                    }
                 }
             }
+            guard !Task.isCancelled else { return }
+            await loadHighlight(route: route)
+        }
+    }
+
+    private func loadHighlight(route: ForgeRoute) async {
+        guard case let .file(file)? = state.stack.top, file.highlight == nil, case let .text(lines, _)? = file.body.value else { return }
+        guard let highlight = await ForgeLoader.highlight(lines, language: Syntax.Language(file.path)), !Task.isCancelled else { return }
+        state.stack.update(route: route) { level in
+            guard level.file?.revision == file.revision, level.file?.body == file.body else { return }
+            level.file?.highlight = highlight
         }
     }
 
@@ -234,7 +246,7 @@ struct ForgeScreen: View {
                     level.repo?.landHistory(loaded, for: repo.revision)
                 }
             }
-        case let .loaded(_, _, .loading(cursor)):
+        case let .loaded(_, _, .loading(cursor), _):
             await ForgeLoader.more(client: client, cursor: cursor) { result in
                 state.stack.update(route: route) { level in
                     level.repo?.history.apply(result, from: cursor)
@@ -263,8 +275,7 @@ struct ForgeScreen: View {
             }
         case let .file(file):
             state.stack.update(route: .file(file.repository, file.path)) { level in
-                level.file?.body = .loading
-                level.file?.blame = .off
+                level.file?.reload()
             }
         }
         attempt += 1

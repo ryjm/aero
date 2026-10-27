@@ -14,6 +14,11 @@ struct BlameSegment: Equatable, Identifiable {
 
     var id: Int { lines.lowerBound }
 
+    var band: BlameDisplay.Band? {
+        if case let .band(band, _, _) = cell { return band }
+        return nil
+    }
+
     static let chunk = 100
 
     static func segments(_ blame: BlameState, lineCount: Int) -> [BlameSegment] {
@@ -169,12 +174,14 @@ struct BlameBandColumn: View {
                     .font(.footnote)
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("forge-subject-blame-\(band.id)")
                 if let facts = band.factLine(age: age) {
                     Text(facts)
                         .font(.footnote)
                         .monospacedDigit()
                         .foregroundStyle(Color.primary.opacity(0.8))
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("forge-caption-facts-blame-\(band.id)")
                 }
             } else {
                 Text(band.commit.label)
@@ -182,13 +189,13 @@ struct BlameBandColumn: View {
                     .fontWeight(.medium)
                     .foregroundStyle(Color.primary.opacity(0.8))
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("forge-caption-label-blame-\(band.id)")
             }
         }
         .padding(.leading, 10)
         .padding(.trailing, 6)
         .padding(.vertical, 3)
         .frame(width: width, alignment: .topLeading)
-        .accessibilityHidden(true)
     }
 
     private var placeholder: some View {
@@ -219,15 +226,15 @@ struct BlameBandButton: View {
 
     var body: some View {
         Button { openCommit(band.commit.id) } label: {
-            HStack(spacing: 0) {
-                BlameRule(tint: tint, width: 2)
-                    .padding(.top, continued ? 0 : 3)
-                    .padding(.bottom, last ? 3 : 0)
-                Color.clear
-            }
-            .frame(width: width)
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
+            BlameBandColumn(segment: segment, age: age, width: width)
+                .frame(width: width)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .overlay(alignment: .leading) {
+                    BlameRule(tint: tint, width: 2)
+                        .padding(.top, continued ? 0 : 3)
+                        .padding(.bottom, last ? 3 : 0)
+                }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(continued ? "\(band.spoken(age: age)), continued" : band.spoken(age: age))
@@ -235,6 +242,42 @@ struct BlameBandButton: View {
         .accessibilityHint("Opens the commit")
         .accessibilitySortPriority(1)
         .accessibilityIdentifier(continued ? "forge-blame-band-\(band.id)-from-\(segment.id)" : "forge-blame-band-\(band.id)")
+    }
+}
+
+struct BlameStrip: View {
+    let segment: BlameSegment
+    let tint: Double
+    let age: String?
+    let width: CGFloat
+
+    var body: some View {
+        switch segment.cell {
+        case .none:
+            Color.clear.frame(width: width, height: 0)
+        case .placeholder:
+            strip(Color.primary.opacity(0.1), continued: false, last: true)
+                .accessibilityElement()
+                .accessibilityLabel("Loading blame")
+                .accessibilityIdentifier("forge-blame-loading")
+        case let .band(band, continued, last):
+            strip(Color.tide.opacity(tint), continued: continued, last: last)
+                .accessibilityElement()
+                .accessibilityLabel(continued ? "\(band.spoken(age: age)), continued" : band.spoken(age: age))
+                .accessibilityValue(band.spokenLines)
+                .accessibilitySortPriority(1)
+                .accessibilityIdentifier(continued ? "forge-blame-band-\(band.id)-from-\(segment.id)" : "forge-blame-band-\(band.id)")
+        }
+    }
+
+    private func strip(_ fill: Color, continued: Bool, last: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 2, style: .continuous)
+            .fill(fill)
+            .frame(width: 4)
+            .padding(.top, continued ? 0 : 3)
+            .padding(.bottom, last ? 3 : 0)
+            .frame(width: width)
+            .frame(maxHeight: .infinity)
     }
 }
 
