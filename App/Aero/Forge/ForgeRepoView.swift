@@ -13,17 +13,21 @@ struct ForgeRepoView: View {
     let loadHistory: @MainActor () async -> Void
     let loadMore: @MainActor () -> Void
     let retry: @MainActor () -> Void
+    let retryReadme: @MainActor () -> Void
+    let chooseRef: @MainActor (RefName) -> Void
+    let setChoosingRef: @MainActor (Bool) -> Void
     let openWeb: @MainActor () async -> Void
     let slide: AnyTransition
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .body) private var iconWidth = 24.0
+    @ScaledMetric(relativeTo: .body) private var scaledIcon = 24.0
+
+    private static let lazyAbove = 1_000
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            ForgeRepoHeader(repo: repo, revisionName: revisionName, selectTab: selectTab, openRefs: { setChoosingRef(true) })
                 .padding(.horizontal, 20)
                 .padding(.top, 18)
-                .padding(.bottom, 14)
+                .padding(.bottom, 10)
             ForgeRule()
             ZStack {
                 content
@@ -33,35 +37,8 @@ struct ForgeRepoView: View {
         .forgeSheet()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("forge-repo")
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(repo.repository.name.value)
-                .font(.system(.title2, design: .serif))
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-            if !repo.repository.description.isEmpty {
-                Text(repo.repository.description)
-                    .font(.subheadline)
-                    .foregroundStyle(Color.primary.opacity(0.8))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            let strip = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
-                : AnyLayout(HStackLayout(spacing: 10))
-            strip {
-                branch
-                tabs
-            }
-            if repo.tab == .code, !repo.directory.isRoot {
-                Text(repo.directory.segments.joined(separator: " / "))
-                    .font(.footnote.monospaced())
-                    .foregroundStyle(Color.primary.opacity(0.8))
-                    .lineLimit(2)
-                    .truncationMode(.head)
-                    .accessibilityLabel("Folder \(repo.directory.segments.joined(separator: ", "))")
-            }
+        .sheet(isPresented: Binding(get: { repo.choosingRef }, set: { setChoosingRef($0) })) {
+            ForgeRefSheet(refs: repo.refs, choose: chooseRef, close: { setChoosingRef(false) })
         }
     }
 
@@ -72,51 +49,7 @@ struct ForgeRepoView: View {
         }
     }
 
-    private var branch: some View {
-        Label(revisionName, systemImage: "arrow.triangle.branch")
-            .font(.subheadline.weight(.semibold))
-            .lineLimit(1)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Color(.tertiarySystemFill), in: Capsule())
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Branch \(revisionName)")
-            .accessibilityIdentifier("forge-branch")
-    }
-
-    private var tabs: some View {
-        let large = typeSize.isAccessibilitySize
-        let layout = large
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-            : AnyLayout(HStackLayout(spacing: 0))
-        return layout {
-            ForEach(ForgeTab.allCases, id: \.self) { tab in
-                let selected = tab == repo.tab
-                Text(tab.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(selected ? Color.shore : Color.primary.opacity(0.8))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .frame(maxWidth: large ? CGFloat.infinity : nil, minHeight: 44, alignment: .leading)
-                    .background {
-                        if selected {
-                            Capsule().fill(Color.tide)
-                        } else if large {
-                            Capsule().fill(Color.primary.opacity(0.07))
-                        }
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture { selectTab(tab) }
-                    .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-                    .accessibilityLabel(tab.title)
-                    .accessibilityIdentifier("forge-tab-\(tab.rawValue)")
-            }
-        }
-        .padding(large ? 0 : 3)
-        .background {
-            if !large { Capsule().fill(Color.primary.opacity(0.07)) }
-        }
-    }
+    private var iconWidth: CGFloat { min(scaledIcon, 36) }
 
     @ViewBuilder private var content: some View {
         switch repo.tab {
@@ -143,24 +76,41 @@ struct ForgeRepoView: View {
         case let .loaded(tree), let .refreshing(tree):
             let nodes = tree.children(at: repo.directory) ?? []
             ScrollView {
-                if nodes.isEmpty {
-                    Text("No files on \(revisionName)")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.primary.opacity(0.8))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(20)
+                if nodes.count > Self.lazyAbove {
+                    LazyVStack(spacing: 0) {
+                        treeRows(nodes)
+                    }
                 } else {
                     VStack(spacing: 0) {
-                        ForEach(nodes, id: \.rowKey) { node in
-                            row(node)
-                        }
+                        treeRows(nodes)
                     }
-                    .padding(.vertical, 6)
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("forge-tree")
             .id(repo.directory)
             .transition(slide)
+        }
+    }
+
+    @ViewBuilder private func treeRows(_ nodes: [FileTree.Node]) -> some View {
+        if nodes.isEmpty {
+            Text("No files on \(revisionName)")
+                .font(.subheadline)
+                .foregroundStyle(ForgeInk.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(20)
+        } else {
+            Color.clear.frame(height: 4)
+            ForEach(nodes, id: \.rowKey) { node in
+                row(node)
+            }
+        }
+        if repo.readme != .none {
+            ForgeReadmeView(readme: repo.readme, openFile: openFile, retry: retryReadme)
+        } else {
+            Color.clear.frame(height: 12)
         }
     }
 
@@ -176,12 +126,12 @@ struct ForgeRepoView: View {
                     Spacer()
                 }
                 .padding(.horizontal, 20)
-                .padding(.vertical, 10)
+                .padding(.vertical, 8)
                 .frame(minHeight: 44)
             }
             Spacer(minLength: 0)
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 4)
         .redacted(reason: .placeholder)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Loading files")
@@ -200,70 +150,84 @@ struct ForgeRepoView: View {
                 case let .file(file): openFile(file.path)
                 }
             } label: {
-                rowLabel(node, isDirectory: isDirectory, age: age)
+                ForgeTreeRowLabel(node: node, isDirectory: isDirectory, age: age, iconWidth: iconWidth)
             }
             .buttonStyle(.plain)
+            .contextMenu {
+                Button("Copy path", systemImage: "doc.on.doc") { ForgeClipboard.copy(path) }
+            }
             .accessibilityLabel(
                 ["\(isDirectory ? "Folder" : "File") \(node.name)", node.lastCommit?.subject, age]
                     .compactMap { $0 }
                     .joined(separator: ", ")
             )
             .accessibilityHint(isDirectory ? "Opens the folder" : "Opens the file")
+            .accessibilityAction(named: "Copy path") { ForgeClipboard.copy(path) }
             .accessibilityIdentifier("forge-node-\(path)")
             ForgeRule().padding(.leading, 20)
         }
     }
+}
 
-    private func rowLabel(_ node: FileTree.Node, isDirectory: Bool, age: String?) -> some View {
+private struct ForgeTreeRowLabel: View {
+    let node: FileTree.Node
+    let isDirectory: Bool
+    let age: String?
+    let iconWidth: CGFloat
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
         let large = typeSize.isAccessibilitySize
-        return HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: 12) {
             Image(systemName: isDirectory ? "folder.fill" : "doc.text")
-                .foregroundStyle(isDirectory ? Color.tide : Color.primary.opacity(0.8))
+                .foregroundStyle(isDirectory ? Color.tide : ForgeInk.secondary)
                 .frame(width: iconWidth)
-                .padding(.top, 2)
+                .padding(.top, 3)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(node.name)
+                    Text(large ? node.name.softWrapped : node.name)
                         .font(.body.monospaced())
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+                        .accessibilityLabel(node.name)
                         .accessibilityIdentifier("forge-name-node-\(node.name)")
                     Spacer(minLength: 0)
                     if let age, !large {
-                        ageCaption(age, node: node)
+                        ageCaption(age)
                     }
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Color.primary.opacity(0.4))
-                        .accessibilityHidden(true)
+                    if isDirectory {
+                        ForgeChevron()
+                    }
                 }
                 if let age, large {
-                    ageCaption(age, node: node)
+                    ageCaption(age)
                 }
                 if let subject = node.lastCommit?.subject {
                     Text(subject)
                         .font(.footnote)
-                        .foregroundStyle(Color.primary.opacity(0.8))
-                        .lineLimit(large ? nil : 2)
+                        .foregroundStyle(ForgeInk.secondary)
+                        .lineLimit(large ? nil : 1)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("forge-caption-subject-node-\(node.name)")
                 }
             }
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .frame(minHeight: 44)
         .contentShape(Rectangle())
     }
 
-    private func ageCaption(_ age: String, node: FileTree.Node) -> some View {
+    private func ageCaption(_ age: String) -> some View {
         Text(age)
             .font(.footnote)
             .fontWeight(.medium)
             .monospacedDigit()
             .fixedSize()
-            .foregroundStyle(Color.primary.opacity(0.8))
+            .foregroundStyle(ForgeInk.secondary)
             .accessibilityIdentifier("forge-caption-age-node-\(node.name)")
     }
 }
@@ -279,27 +243,5 @@ private extension FileTree.Node {
         case .directory: ForgeRowKey(isDirectory: true, name: name)
         case .file: ForgeRowKey(isDirectory: false, name: name)
         }
-    }
-}
-
-struct ForgeRule: View {
-    var body: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.1))
-            .frame(height: 1)
-            .accessibilityHidden(true)
-    }
-}
-
-extension View {
-    func forgeSheet() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 32, style: .continuous)
-        return background(Color.shore)
-            .clipShape(shape)
-            .overlay(shape.stroke(Color.primary.opacity(0.12), lineWidth: 1))
-            .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
-            .padding(.horizontal, 12)
-            .padding(.top, 4)
-            .padding(.bottom, 8)
     }
 }

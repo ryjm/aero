@@ -45,7 +45,7 @@ struct ForgeHistoryView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("forge-history")
-        .task(id: ForgeHistoryKey(route: route, attempt: attempt, history: history)) { await loadHistory() }
+        .task(id: ForgeHistoryKey(route: route, revisionName: revisionName, attempt: attempt, history: history)) { await loadHistory() }
     }
 
     private func list(_ rows: [CommitRow], total: HistoryCount, more: HistoryState.More) -> some View {
@@ -314,12 +314,14 @@ struct CommitFact: Identifiable {
 
 private struct ForgeHistoryKey: Equatable {
     let route: ForgeRoute
+    let revisionName: String
     let attempt: Int
     let phase: HistoryState.Phase
     let cursor: CommitCursor?
 
-    init(route: ForgeRoute, attempt: Int, history: HistoryState) {
+    init(route: ForgeRoute, revisionName: String, attempt: Int, history: HistoryState) {
         self.route = route
+        self.revisionName = revisionName
         self.attempt = attempt
         phase = history.phase
         cursor = history.loadingCursor
