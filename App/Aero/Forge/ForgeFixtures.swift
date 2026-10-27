@@ -5,6 +5,9 @@ import Foundation
 enum ForgeScene: String, CaseIterable, Sendable {
     case repos
     case repo
+    case repoReadme = "repo-readme"
+    case repoLong = "repo-long"
+    case branches
     case file
     case binary
     case empty
@@ -41,14 +44,38 @@ struct ForgeStageAccess: ShipAccess {
     var delay: Duration = .zero
 
     private static let api = "/apps/urgit/api"
-    private static let main = "?ref=refs%2Fheads%2Fmain"
+
+    private static let aeroListings: [String: String] = [
+        "refs/heads/main": ForgeFixtures.aeroFiles,
+        "refs/heads/docs": ForgeFixtures.aeroFiles,
+        "refs/tags/v1.0.0": ForgeFixtures.aeroFiles,
+        "refs/heads/feat/x": ForgeFixtures.aeroFeatureFiles,
+        "refs/tags/v0.9.0": ForgeFixtures.aeroInitialFiles,
+    ]
 
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
         if delay > .zero {
             try await Task.sleep(for: delay)
         }
         guard request == .get else { return Self.notFound }
-        switch route.target {
+        let target = route.target
+        let path: String
+        var query: [String: String] = [:]
+        if let mark = target.firstIndex(of: "?") {
+            path = String(target[..<mark])
+            for pair in target[target.index(after: mark)...].split(separator: "&") {
+                let parts = pair.split(separator: "=", maxSplits: 1)
+                guard parts.count == 2, let value = String(parts[1]).removingPercentEncoding else { continue }
+                query[String(parts[0])] = value
+            }
+        } else {
+            path = target
+        }
+        let ref = query["ref"]
+        let onAero = ref.map { Self.aeroListings[$0] != nil } ?? false
+        let onMain = ref == "refs/heads/main"
+        let repository = "\(Self.api)/repository"
+        switch path {
         case "\(Self.api)/repositories":
             switch scene {
             case .empty:
@@ -58,43 +85,47 @@ struct ForgeStageAccess: ShipAccess {
             default:
                 return Self.json(ForgeFixtures.repositories)
             }
-        case "\(Self.api)/repository/aero":
-            return Self.json(ForgeFixtures.aero)
-        case "\(Self.api)/repository/seer":
+        case "\(repository)/aero":
+            return Self.json(scene == .repoLong ? ForgeFixtures.aeroLong : ForgeFixtures.aero)
+        case "\(repository)/seer":
             return Self.json(ForgeFixtures.seer)
-        case "\(Self.api)/repository/scratch":
+        case "\(repository)/scratch":
             return Self.json(ForgeFixtures.scratch)
-        case "\(Self.api)/repository/aero/files\(Self.main)":
-            return Self.json(ForgeFixtures.aeroFiles)
-        case "\(Self.api)/repository/seer/files\(Self.main)":
+        case "\(repository)/aero/files":
+            guard let ref, let listing = Self.aeroListings[ref] else { return Self.notFound }
+            return Self.json(listing)
+        case "\(repository)/seer/files" where onMain:
             return Self.json(ForgeFixtures.seerFiles)
-        case "\(Self.api)/repository/aero/file/Sources/App/Main.swift\(Self.main)":
+        case "\(repository)/aero/file/README.md" where onAero:
+            return Self.json(ForgeFixtures.readmeFile)
+        case "\(repository)/aero/file/Sources/App/Main.swift" where onAero:
             return Self.json(ForgeFixtures.mainSwift)
-        case "\(Self.api)/repository/aero/file/Sources/Kit/Routes.swift\(Self.main)":
+        case "\(repository)/aero/file/Sources/Kit/Routes.swift" where onAero:
             return Self.json(ForgeFixtures.routesSwift)
-        case "\(Self.api)/repository/seer/file/app/seer.hoon\(Self.main)":
+        case "\(repository)/seer/file/app/seer.hoon" where onMain:
             return Self.json(ForgeFixtures.seerHoon)
-        case "\(Self.api)/repository/aero/file/assets/caf%C3%A9.png\(Self.main)":
+        case "\(repository)/aero/file/assets/caf%C3%A9.png" where onAero:
             return Self.json(ForgeFixtures.cafePNG)
-        case "\(Self.api)/repository/aero/commits\(Self.main)&offset=0&limit=50":
-            return scene == .historyFailed ? Self.crash : Self.json(ForgeFixtures.aeroCommits(offset: 0))
-        case "\(Self.api)/repository/aero/commits\(Self.main)&offset=50&limit=50":
-            return scene == .historyMoreFailed ? Self.crash : Self.json(ForgeFixtures.aeroCommits(offset: 50))
-        case "\(Self.api)/repository/aero/commits\(Self.main)&offset=100&limit=50":
-            return Self.json(ForgeFixtures.aeroCommits(offset: 100))
-        case "\(Self.api)/repository/seer/commits\(Self.main)&offset=0&limit=50":
+        case "\(repository)/aero/commits" where onAero && query["limit"] == "50":
+            switch query["offset"] {
+            case "0": return scene == .historyFailed ? Self.crash : Self.json(ForgeFixtures.aeroCommits(offset: 0))
+            case "50": return scene == .historyMoreFailed ? Self.crash : Self.json(ForgeFixtures.aeroCommits(offset: 50))
+            case "100": return Self.json(ForgeFixtures.aeroCommits(offset: 100))
+            default: return Self.notFound
+            }
+        case "\(repository)/seer/commits" where onMain && query["offset"] == "0" && query["limit"] == "50":
             return Self.json(ForgeFixtures.seerCommits)
-        case "\(Self.api)/repository/scratch/commits\(Self.main)&offset=0&limit=50":
+        case "\(repository)/scratch/commits" where onMain && query["offset"] == "0" && query["limit"] == "50":
             return Self.json(ForgeFixtures.noCommits)
-        case "\(Self.api)/repository/aero/commit/\(ForgeFixtures.routesOID)":
+        case "\(repository)/aero/commit/\(ForgeFixtures.routesOID)":
             return scene == .commitGone ? Self.json(ForgeFixtures.noSuchCommit, status: 404) : Self.json(ForgeFixtures.routesCommit)
-        case "\(Self.api)/repository/aero/commit/\(ForgeFixtures.mergeOID)":
+        case "\(repository)/aero/commit/\(ForgeFixtures.mergeOID)":
             return Self.json(ForgeFixtures.mergeCommit)
-        case "\(Self.api)/repository/aero/commit/\(ForgeFixtures.addRouteOID)":
+        case "\(repository)/aero/commit/\(ForgeFixtures.addRouteOID)":
             return Self.json(ForgeFixtures.addRouteCommit)
-        case "\(Self.api)/repository/seer/commit/r12":
+        case "\(repository)/seer/commit/r12":
             return Self.json(ForgeFixtures.clayCommit)
-        case "\(Self.api)/repository/aero/file-blame/Sources/App/Main.swift\(Self.main)":
+        case "\(repository)/aero/file-blame/Sources/App/Main.swift" where onAero:
             switch scene {
             case .blameFailed:
                 return Self.crash
@@ -128,6 +159,11 @@ enum ForgeFixtures {
     static let noRepositories = #"{"repositories":[]}"#
 
     static let repositories = "{\"repositories\":[\(aero),\(scratch),\(seer)]}"
+
+    static let aeroLong = aero.replacingOccurrences(
+        of: #""description": "Native Urbit client for iPhone""#,
+        with: #""description": "Native Urbit client for iPhone and iPad. It opens the apps on your ship as native screens whenever a desk ships an aero.json manifest, keeps the web page as the fallback for every desk that does not, and reads repositories, history, blame and diffs straight from urgit without a separate server. Notifications, the island chrome and the native modules share one ship connection so nothing drains the battery in the background.""#
+    )
 
     static let aero = #"""
     {
@@ -261,7 +297,6 @@ enum ForgeFixtures {
     static let seerHeadOID = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
     static let routesOID = "0707070707070707070707070707070707070707"
     static let mergeOID = "0808080808080808080808080808080808080808"
-    static let mergedBranchOID = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
 
     static let addRoute = historyCommit(0)
     static let wireClient = historyCommit(1)
@@ -269,12 +304,7 @@ enum ForgeFixtures {
     static let initial = historyCommit(119)
     static let gradeCards = commit(seerHeadOID, parent: "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c", subject: "Grade cards in place", author: zod, committer: zod)
 
-    static let aeroFiles = """
-    {
-      "repository": "aero",
-      "head": "refs/heads/main",
-      "commit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
-      "files": [
+    static let aeroEntries = """
         \(entry("/README.md", 1204, addRoute)),
         \(entry("/LICENSE", 1067, initial)),
         \(entry("/.gitignore", 8, "null")),
@@ -291,9 +321,79 @@ enum ForgeFixtures {
         \(entry("/assets/café.png", 2048, initial)),
         \(entry("/assets/Icon.png", 1310720, initial)),
         \(entry("/assets/icons/tide.svg", 730, firstScreens))
+    """
+
+    static let aeroFiles = """
+    {
+      "repository": "aero",
+      "head": "refs/heads/main",
+      "commit": "\(addRouteOID)",
+      "files": [
+    \(aeroEntries)
       ]
     }
     """
+
+    static let aeroFeatureFiles = """
+    {
+      "repository": "aero",
+      "head": "refs/heads/feat/x",
+      "commit": "\(featureOID)",
+      "files": [
+    \(aeroEntries),
+        \(entry("/NOTES.md", notesText.utf8.count, featureCommit)),
+        \(entry("/Sources/Kit/Feature.swift", 1180, featureCommit))
+      ]
+    }
+    """
+
+    static let aeroInitialFiles = """
+    {
+      "repository": "aero",
+      "head": "refs/tags/v0.9.0",
+      "commit": "\(initialOID)",
+      "files": [
+        \(entry("/README.md", readmeOldText.utf8.count, initial)),
+        \(entry("/LICENSE", 1067, initial))
+      ]
+    }
+    """
+
+    static let featureCommit = commit(featureOID, parent: addRouteOID, subject: "Start the feature branch", author: ada, committer: ada)
+
+    static let readme = """
+    # aero
+
+    Native Urbit client for iPhone. It opens your ship's apps as native screens when a desk ships an `aero.json` manifest, and falls back to the web page when it does not.
+
+    ## Build
+
+    1. Open `App/Aero.xcodeproj` in Xcode 26.
+    2. Pick the **Aero** scheme and run on a simulator.
+    3. Enter your ship URL and `+code` on first launch.
+
+    ## Layout
+
+    - `Sources/AeroKit` holds the ship client and the wire types.
+    - `Sources/UrgitKit` reads repositories through urgit's HTTP API.
+    - `App/Aero` is the SwiftUI app: shell, island chrome and native modules.
+    - `Tests` run on Linux with `swift test`; app tests need Xcode.
+
+    ```sh
+    swift test --filter UrgitKitTests
+    ```
+
+    ## Native modules
+
+    A desk opts in by serving `aero.json` with a module name and a minimum version. The shell compares the version with the registry and picks the native screen or the web page. See [docs/design](docs/design) for the design notes behind each module.
+
+    ## Changes
+
+    \((1...40).map { "- Release 0.\($0): \(historySubjects[$0 % historySubjects.count])" }.joined(separator: "\n"))
+
+    """
+
+    static let readmeFile = file("aero", "/README.md", Data(readme.utf8))
 
     static let seerFiles = """
     {
@@ -577,6 +677,7 @@ enum ForgeFixtures {
         switch index {
         case 0: return addRouteOID
         case 1: return wireClientOID
+        case 4: return featureOID
         case 118: return firstScreensOID
         case 119: return initialOID
         default:
@@ -602,7 +703,8 @@ enum ForgeFixtures {
         let parents: [String]
         switch index {
         case 119: parents = []
-        case 2: parents = [historyOID(3), mergedBranchOID]
+        case 2: parents = [historyOID(3), historyOID(4)]
+        case 3, 4, 5: parents = [historyOID(index + 2)]
         default: parents = [historyOID(index + 1)]
         }
         let subject: String

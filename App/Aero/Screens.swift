@@ -677,6 +677,8 @@ struct DocketColor: Hashable, Sendable {
 
     static let shoreLight = DocketColor(red: 0.94, green: 0.96, blue: 0.95)
     static let shoreDark = DocketColor(red: 0.07, green: 0.12, blue: 0.13)
+    static let tideLight = DocketColor(red: 0.05, green: 0.31, blue: 0.36)
+    static let tideDark = DocketColor(red: 0.62, green: 0.89, blue: 0.84)
 
     init(red: Double, green: Double, blue: Double) {
         self.red = red

@@ -15,14 +15,15 @@ final class ForgeShotTests: XCTestCase {
     }
 
     private static let captures: [Capture] = [
-        Capture("repos"), Capture("repo"), Capture("file"), Capture("binary"), Capture("empty"), Capture("failed"), Capture("too-large"),
-        Capture("not-loaded"), Capture("file-swift"), Capture("file-hoon"), Capture("file-hoon", reveal: "forge-line-100"), Capture("file-wrap"),
+        Capture("repos"), Capture("repo"), Capture("repo-readme", reveal: "forge-readme-file"), Capture("branches"), Capture("file"), Capture("binary"),
+        Capture("empty"), Capture("failed"), Capture("too-large"), Capture("not-loaded"),
+        Capture("file-swift"), Capture("file-hoon"), Capture("file-hoon", reveal: "forge-line-100"), Capture("file-wrap"),
         Capture("history"), Capture("history-capped", reveal: "forge-history-capped"),
         Capture("commit"), Capture("commit-pending"),
         Capture("diff"), Capture("diff", reveal: "forge-diff-no-newline"), Capture("diff-withheld"),
         Capture("blame"), Capture("blame-truncated"),
     ]
-    private static let largeScenes = ["repos", "repo", "file", "file-swift", "file-hoon", "history"]
+    private static let largeScenes = ["repos", "repo", "repo-long", "branches", "file", "file-swift", "file-hoon", "history"]
 
     func testForgeShots() throws {
         let environment = ProcessInfo.processInfo.environment
@@ -77,7 +78,8 @@ final class ForgeShotTests: XCTestCase {
     private func readyElement(_ scene: String, _ app: XCUIApplication) -> XCUIElement {
         switch scene {
         case "repos": element("forge-card-aero", app)
-        case "repo": app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "forge-node-")).firstMatch
+        case "repo", "repo-readme", "repo-long": app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "forge-node-")).firstMatch
+        case "branches": element("forge-ref-refs/heads/main", app)
         case "file", "file-swift", "file-hoon", "file-wrap": element("forge-line-1", app)
         case "empty": element("forge-empty", app)
         case "failed": element("forge-problem", app)

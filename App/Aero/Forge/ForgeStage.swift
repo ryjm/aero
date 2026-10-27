@@ -12,6 +12,15 @@ struct ForgeStage: View {
 
     static let now = Date(timeIntervalSince1970: 1_793_059_385)
 
+    static let calendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: "en_US")
+        if let zone = TimeZone(identifier: "America/Los_Angeles") {
+            calendar.timeZone = zone
+        }
+        return calendar
+    }()
+
     static let heldDiffs: ForgeDiffWork = { _, _ in
         _ = try? await Task.sleep(for: .seconds(86_400))
     }
@@ -33,6 +42,8 @@ struct ForgeStage: View {
                 )
                 .modifier(IslandChrome(chrome: chrome, actions: actions(site: site)))
                 .defaultAppStorage(defaults)
+                .environment(\.calendar, Self.calendar)
+                .environment(\.timeZone, Self.calendar.timeZone)
             } else {
                 Color.clear.task {
                     defaults = Self.freshDefaults(for: scene)
@@ -68,8 +79,14 @@ struct ForgeStage: View {
         let revision = GitRevision.ref(repository.head)
         state.stack.openRepo(repository, at: revision)
         switch scene {
-        case .repos, .empty, .failed, .repo:
+        case .repos, .empty, .failed, .repo, .repoLong:
             break
+        case .branches:
+            state.stack.update(route: .repo(name)) { $0.repo?.choosingRef = true }
+        case .repoReadme:
+            if let listing = try? await client.files(name, at: revision) {
+                state.stack.update(route: .repo(name)) { $0.repo?.land(.loaded(FileTree(listing))) }
+            }
         case .file:
             await loadTree(&state, client: client)
             openFile(&state, mainSwift, body: .loading)
@@ -88,7 +105,7 @@ struct ForgeStage: View {
         case .history, .historyClay, .historyEmpty, .historyFailed, .historyMoreFailed:
             state.stack.update(route: .repo(name)) { $0.repo?.select(.history) }
         case .historyCapped:
-            let rows = ((try? await client.commits(name, at: revision))?.commits ?? []).map(CommitRow.init)
+            let rows = HistoryState.layOut((try? await client.commits(name, at: revision))?.commits ?? [])
             state.stack.update(route: .repo(name)) { level in
                 level.repo?.select(.history)
                 level.repo?.history = .loaded(rows: rows, total: .atLeast(10_000), more: .capped(beyond: rows.count))
@@ -199,6 +216,8 @@ struct ForgeStage: View {
 
 #Preview("Repos") { ForgeStage(scene: .repos) }
 #Preview("Repo") { ForgeStage(scene: .repo) }
+#Preview("Branches") { ForgeStage(scene: .branches) }
+#Preview("README") { ForgeStage(scene: .repoReadme) }
 #Preview("File") { ForgeStage(scene: .file) }
 #Preview("Hoon") { ForgeStage(scene: .fileHoon) }
 #Preview("History") { ForgeStage(scene: .history) }
