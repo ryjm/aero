@@ -455,7 +455,7 @@ final class ForgeUITests: XCTestCase {
         let readme = element("forge-readme", app)
         XCTAssertTrue(readme.waitForExistence(timeout: 10), "the repository home shows no README")
         let file = reveal("forge-readme-file", app)
-        XCTAssertEqual(file.label, "README.md")
+        XCTAssertEqual(file.label, "Readme file README.md")
         let lastRow = element("forge-node-README.md", app)
         XCTAssertTrue(lastRow.exists, "the README.md tree row is gone")
         XCTAssertGreaterThanOrEqual(readme.frame.minY, lastRow.frame.maxY - 1, "the README \(readme.frame) sits above the last tree row \(lastRow.frame)")
@@ -580,7 +580,7 @@ final class ForgeUITests: XCTestCase {
                 XCTAssertEqual(target.label, "main, default", "the default branch row reads \(target.label)")
                 let sheet = element("forge-branches", app)
                 XCTAssertTrue(sheet.exists)
-                XCTAssertEqual(reveal("forge-ref-refs/tags/v0.9.0", inside: sheet, app).label, "v0.9.0")
+                XCTAssertEqual(reveal("forge-ref-refs/tags/v0.9.0", inside: sheet, app).label, "Tag v0.9.0")
             }
             if scene == "repo" {
                 let meta = element("forge-caption-meta-repo", app)
@@ -748,7 +748,7 @@ final class ForgeUITests: XCTestCase {
                     XCTAssertEqual(footer.label, "No newline at end of file")
                 }
                 if reach == "forge-readme-file" {
-                    XCTAssertEqual(footer.label, "README.md")
+                    XCTAssertEqual(footer.label, "Readme file README.md")
                     XCTAssertEqual(element("forge-readme-heading-1", app).label, "aero")
                 }
                 if reach == "forge-blame-band-51" {
