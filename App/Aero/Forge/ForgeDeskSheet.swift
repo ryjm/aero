@@ -16,6 +16,7 @@ struct ForgeDeskSheet: View {
                     content
                 }
                 .padding(.horizontal, 20)
+                .padding(.top, 8)
                 .padding(.bottom, 28)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -24,9 +25,13 @@ struct ForgeDeskSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Close", systemImage: "xmark", action: close)
-                        .labelStyle(.iconOnly)
-                        .accessibilityIdentifier("forge-desk-sheet-close")
+                    Button(action: close) {
+                        Image(systemName: "xmark")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Close")
+                    .accessibilityIdentifier("forge-desk-sheet-close")
                 }
             }
         }
@@ -105,10 +110,12 @@ private struct ForgeDeskTitle: View {
             } label: {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     .font(.body.weight(.medium))
-                    .frame(width: 44, height: 44)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
             .foregroundStyle(Color.tide)
             .sensoryFeedback(.success, trigger: copied) { _, new in new }
             .accessibilityLabel("Copy desk name")
@@ -217,7 +224,7 @@ private struct ForgeDeskFactRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             ForgeRule()
         }
-        .accessibilityElement(children: .ignore)
+        .accessibilityElement(children: .combine)
         .accessibilityLabel(fact.spoken)
         .accessibilityIdentifier("forge-desk-fact-\(fact.id)")
     }
@@ -270,7 +277,7 @@ private struct ForgeDeskPendingRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             ForgeRule()
         }
-        .accessibilityElement(children: .ignore)
+        .accessibilityElement(children: .combine)
         .accessibilityLabel(([row.subject] + meta + [row.label]).joined(separator: ", "))
         .accessibilityIdentifier("forge-desk-pending-\(row.label)")
     }

@@ -91,10 +91,17 @@ struct ForgeRepoHeader: View {
         }
     }
 
-    private var refAndDesk: some View {
-        HStack(alignment: .center, spacing: 8) {
-            branch
-            sync
+    @ViewBuilder private var refAndDesk: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 10) {
+                branch
+                sync
+            }
+        } else {
+            HStack(alignment: .center, spacing: 8) {
+                branch
+                sync
+            }
         }
     }
 
@@ -156,9 +163,11 @@ struct ForgeSyncBadge: View {
             HStack(alignment: .center, spacing: 6) {
                 mark
                 Text(badge.word)
-                    .fontWeight(.medium)
+                    .font(.subheadline.weight(.medium))
                     .monospacedDigit()
+                    .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
             }
             .font(.subheadline)
             .foregroundStyle(Color.primary)
@@ -166,9 +175,11 @@ struct ForgeSyncBadge: View {
             .padding(.vertical, 8)
             .frame(minWidth: 44, minHeight: 44)
             .overlay(Capsule().strokeBorder(ForgeInk.hairline, lineWidth: 1))
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
         }
         .buttonStyle(TactilePress())
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
         .disabled(badge.action == .wait)
         .accessibilityLabel(badge.spoken)
         .accessibilityHint(badge.hint ?? "")
