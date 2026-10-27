@@ -152,3 +152,29 @@ public struct FileTree: Hashable, Sendable {
         }
     }
 }
+
+extension FileTree {
+    public func readme(at path: DirectoryPath) -> FileEntry? {
+        guard let nodes = children(at: path) else { return nil }
+        var best: (rank: Int, entry: FileEntry)?
+        for node in nodes {
+            guard case let .file(entry) = node, let rank = Self.readmeRank(entry.path.name) else { continue }
+            if best.map({ rank < $0.rank }) ?? true {
+                best = (rank, entry)
+            }
+        }
+        return best?.entry
+    }
+
+    static func readmeRank(_ name: String) -> Int? {
+        let lowered = name.lowercased()
+        if lowered == "readme" { return 2 }
+        guard let dot = lowered.lastIndex(of: "."), lowered[..<dot] == "readme" else { return nil }
+        switch lowered[lowered.index(after: dot)...] {
+        case "md": return 0
+        case "markdown": return 1
+        case "txt": return 3
+        default: return nil
+        }
+    }
+}

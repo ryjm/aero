@@ -14,38 +14,34 @@ struct ForgeReposView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 0) {
                     switch repos {
                     case .loading:
                         placeholders
                     case .empty:
                         ForgeEmptyView(openWeb: openWeb)
+                            .padding(12)
                     case let .failed(problem):
                         ForgeProblemView(problem: problem, retry: {
                             repos = .loading
                             attempt += 1
                         }, openWeb: openWeb)
+                        .padding(16)
                     case let .loaded(cards), let .refreshing(cards):
+                        Color.clear.frame(height: 6)
                         ForEach(cards) { card in
-                            Button { open(card) } label: {
-                                ForgeRepoCard(card: card, ship: ship, now: now())
-                            }
-                            .buttonStyle(TactilePress())
-                            .accessibilityLabel(card.spoken(ship: ship, now: now()))
-                            .accessibilityHint("Opens the repository")
-                            .accessibilityIdentifier("forge-card-\(card.name.value)")
+                            ForgeRepoRow(card: card, ship: ship, now: now(), open: { open(card) })
                         }
+                        Color.clear.frame(height: 10)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 4)
-                .padding(.bottom, 24)
             }
             .scrollBounceBehavior(.basedOnSize)
             .refreshable { @MainActor in await flow.refresh() }
             .accessibilityAction(named: "Refresh") { Task { await flow.refresh() } }
             .accessibilityIdentifier("forge-refresh")
         }
+        .forgeSheet()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("forge-repos")
         .task(id: attempt) { await flow.resume() }
@@ -56,23 +52,24 @@ struct ForgeReposView: View {
     }
 
     private var placeholders: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 0) {
             ForEach(0..<3, id: \.self) { _ in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Repository name").font(.system(.title3, design: .serif))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Repository name").font(ForgeType.title)
                     Text("What the repository is for").font(.subheadline)
-                    Text("main · 2 branches").font(.footnote)
+                    Text("Public · main").font(.footnote)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
-                .background { HomeSurface(shape: RoundedRectangle(cornerRadius: HomeStyle.panelRadius, style: .continuous)) }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+                ForgeRule().padding(.leading, 20)
             }
         }
+        .padding(.top, 6)
         .redacted(reason: .placeholder)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Loading repositories")
     }
-
 }
 
 @MainActor struct ForgeReposFlow {
@@ -119,85 +116,106 @@ struct ForgeReposView: View {
 }
 
 extension RepoCard {
-    func facts(ship: Ship) -> String {
-        var parts = [head.short]
-        switch branchCount {
-        case 0: parts.append("no branches")
-        case 1: parts.append("1 branch")
-        default: parts.append("\(branchCount) branches")
-        }
-        if let desk { parts.append("desk \(desk.value)") }
-        if repository.owner != ship { parts.append(repository.owner.name) }
-        return parts.joined(separator: " · ")
+    func meta(ship: Ship) -> [String] {
+        var parts = [visibility == .private ? "Private" : "Public", head.short]
+        if owner != ship { parts.append(owner.name) }
+        return parts
     }
 
     func spoken(ship: Ship, now: Date) -> String {
-        var parts = [name.value, visibility == .private ? "private" : "public"]
+        var parts = [name.value]
         if !description.isEmpty { parts.append(description) }
-        parts.append(facts(ship: ship))
+        parts += meta(ship: ship)
         if let lastSubject { parts.append(lastSubject) }
         if let lastWhen { parts.append(Age.describe(lastWhen, from: now)) }
         return parts.joined(separator: ", ")
     }
+
+    var origin: (title: String, text: String)? {
+        if let github = repository.githubOrigin { return ("Copy GitHub path", "\(github.owner)/\(github.repository)") }
+        if let peer = repository.peerOrigin { return ("Copy origin", "\(peer.ship.name)/\(peer.repository.value)") }
+        return nil
+    }
 }
 
-private struct ForgeRepoCard: View {
+private struct ForgeRepoRow: View {
     let card: RepoCard
     let ship: Ship
     let now: Date
+    let open: @MainActor () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: HomeStyle.panelRadius, style: .continuous)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(card.name.value)
-                    .font(.system(.title3, design: .serif))
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Label(card.visibility == .private ? "Private" : "Public", systemImage: card.visibility == .private ? "lock.fill" : "globe")
-                    .font(.caption.weight(.medium))
+        VStack(spacing: 0) {
+            Button(action: open) {
+                label
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button("Copy name", systemImage: "doc.on.doc") { ForgeClipboard.copy(card.name.value) }
+                if let origin = card.origin {
+                    Button(origin.title, systemImage: "link") { ForgeClipboard.copy(origin.text) }
+                }
+            }
+            .accessibilityLabel(card.spoken(ship: ship, now: now))
+            .accessibilityHint("Opens the repository")
+            .accessibilityAction(named: "Copy name") { ForgeClipboard.copy(card.name.value) }
+            .accessibilityIdentifier("forge-card-\(card.name.value)")
+            ForgeRule().padding(.leading, 20)
+        }
+    }
+
+    private var label: some View {
+        let large = typeSize.isAccessibilitySize
+        let age = card.lastWhen.map { Age.describe($0, from: now) }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(large ? card.name.value.softWrapped : card.name.value)
+                    .font(ForgeType.title)
                     .foregroundStyle(.primary)
-                    .fixedSize()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(card.name.value)
+                    .accessibilityIdentifier("forge-name-card-\(card.name.value)")
+                Spacer(minLength: 0)
+                if let age, !large {
+                    ageCaption(age)
+                }
+                ForgeChevron()
             }
             if !card.description.isEmpty {
                 Text(card.description)
                     .font(.subheadline)
-                    .foregroundStyle(Color.primary.opacity(0.8))
+                    .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text(card.facts(ship: ship))
-                .font(.footnote)
-                .foregroundStyle(Color.primary.opacity(0.8))
-                .fixedSize(horizontal: false, vertical: true)
             if let subject = card.lastSubject {
-                let large = typeSize.isAccessibilitySize
-                let layout = large
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
-                layout {
-                    Text(subject)
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(large ? nil : 2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !large { Spacer(minLength: 0) }
-                    if let when = card.lastWhen {
-                        Text(Age.describe(when, from: now))
-                            .font(.footnote)
-                            .fontWeight(.medium)
-                            .monospacedDigit()
-                            .fixedSize()
-                            .foregroundStyle(Color.primary.opacity(0.8))
-                            .accessibilityIdentifier("forge-caption-age-card-\(card.name.value)")
-                    }
-                }
-                .padding(.top, 4)
+                Text(subject)
+                    .font(.footnote)
+                    .foregroundStyle(ForgeInk.secondary)
+                    .lineLimit(large ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("forge-caption-subject-card-\(card.name.value)")
             }
+            if let age, large {
+                ageCaption(age)
+            }
+            ForgeMetaLine(facts: card.meta(ship: ship), scope: "card-\(card.name.value)")
+                .padding(.top, 2)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(20)
-        .background { HomeSurface(shape: shape) }
-        .contentShape(shape)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private func ageCaption(_ age: String) -> some View {
+        Text(age)
+            .font(.footnote)
+            .fontWeight(.medium)
+            .monospacedDigit()
+            .fixedSize()
+            .foregroundStyle(ForgeInk.secondary)
+            .accessibilityIdentifier("forge-caption-age-card-\(card.name.value)")
     }
 }
 
@@ -208,7 +226,7 @@ struct ForgeEmptyView: View {
         ContentUnavailableView {
             Label("No repositories", systemImage: "books.vertical")
         } description: {
-            Text("Create one in urgit on the web.")
+            Text("Create one in urgit on the web, then pull to refresh.")
                 .foregroundStyle(.primary)
         } actions: {
             OpenOnWebButton(openWeb: openWeb)
@@ -216,7 +234,6 @@ struct ForgeEmptyView: View {
                 .buttonBorderShape(.capsule)
         }
         .padding(.vertical, 12)
-        .background { HomeSurface(shape: RoundedRectangle(cornerRadius: HomeStyle.panelRadius, style: .continuous)) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("forge-empty")
     }
@@ -236,7 +253,7 @@ struct ForgeProblemView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text(problem.message)
                 .font(.subheadline)
-                .foregroundStyle(Color.primary.opacity(0.8))
+                .foregroundStyle(ForgeInk.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
                 Button { retrying = true } label: {
@@ -263,8 +280,7 @@ struct ForgeProblemView: View {
             .padding(.top, 4)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(20)
-        .background { HomeSurface(shape: RoundedRectangle(cornerRadius: HomeStyle.panelRadius, style: .continuous)) }
+        .padding(4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("forge-problem")
     }

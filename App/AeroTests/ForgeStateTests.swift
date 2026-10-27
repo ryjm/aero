@@ -457,3 +457,218 @@ func forgeScreenStateStartsAtTheRepositoryList() {
     func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription { throw AeroError.closed }
     func unsubscribe(_ subscription: Subscription) async throws { throw AeroError.closed }
 }
+
+@Test(.timeLimit(.minutes(1)))
+func forgeRepoStateSwitchesRefAndReloadsWhatIsShowing() async throws {
+    let repository = try await UrgitClient(ForgeStageAccess(scene: .repos)).repository(try #require(RepositoryName("aero")))
+    let feature = try #require(RefName.branch("feat/x"))
+    let tag = try #require(RefName("refs/tags/v0.9.0"))
+    let tree = FileTree(try await UrgitClient(ForgeStageAccess(scene: .repo)).files(repository.name, at: .ref(repository.head)))
+    var repo = RepoState(repository: repository, revision: .ref(repository.head))
+    repo.land(.loaded(tree))
+    repo.choosingRef = true
+    repo.switchRef(feature)
+    #expect(repo.revision == .ref(feature))
+    #expect(repo.tree == .loading)
+    #expect(repo.readme == .none)
+    #expect(repo.history == .idle)
+    #expect(!repo.choosingRef)
+    #expect(repo.directory == .root)
+
+    var browsing = RepoState(repository: repository, revision: .ref(repository.head))
+    browsing.land(.loaded(tree))
+    browsing.move(to: try #require(DirectoryPath("Sources/App")))
+    browsing.select(.history)
+    browsing.history = .empty
+    browsing.switchRef(tag)
+    #expect(browsing.revision == .ref(tag))
+    #expect(browsing.tab == .history)
+    #expect(browsing.history == .loading)
+    #expect(browsing.tree == .loading)
+    #expect(browsing.directory == (try #require(DirectoryPath("Sources/App"))))
+
+    var same = RepoState(repository: repository, revision: .ref(repository.head))
+    same.land(.loaded(tree))
+    same.choosingRef = true
+    same.switchRef(repository.head)
+    #expect(same.tree == .loaded(tree))
+    #expect(same.readme == .loading(try #require(FilePath("README.md"))))
+    #expect(!same.choosingRef)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func forgeHistoryReloadsWhenABranchGivesWayToATagOfTheSameName() async throws {
+    let repository = try await UrgitClient(ForgeStageAccess(scene: .repos)).repository(try #require(RepositoryName("aero")))
+    let branch = try #require(RefName.branch("v0.9.0"))
+    let tag = try #require(RefName("refs/tags/v0.9.0"))
+    let route = ForgeRoute.repo(repository.name)
+    let page = try await UrgitClient(ForgeStageAccess(scene: .history)).commits(repository.name, at: .ref(repository.head))
+    let branchHistory = HistoryState(page)
+    #expect(branchHistory != .empty)
+    var repo = RepoState(repository: repository, revision: .ref(branch))
+    repo.select(.history)
+    let loadingBranch = HistoryLoadKey(route: route, revision: repo.revision, attempt: 0, history: repo.history)
+    repo.switchRef(tag)
+    #expect(repo.history == .loading)
+    #expect(HistoryLoadKey(route: route, revision: repo.revision, attempt: 0, history: repo.history) != loadingBranch)
+    repo.landHistory(branchHistory, for: .ref(branch))
+    #expect(repo.history == .loading)
+    repo.landHistory(.empty, for: .ref(tag))
+    #expect(repo.history == .empty)
+    repo.landHistory(branchHistory, for: .ref(tag))
+    #expect(repo.history == .empty)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func forgeRepoStateLandsATreeAndFindsTheReadmeAtTheCurrentFolder() async throws {
+    let repository = try await UrgitClient(ForgeStageAccess(scene: .repos)).repository(try #require(RepositoryName("aero")))
+    let tree = FileTree(try await UrgitClient(ForgeStageAccess(scene: .repo)).files(repository.name, at: .ref(repository.head)))
+    let readme = try #require(FilePath("README.md"))
+    let docs = try #require(DirectoryPath("docs"))
+    let app = try #require(DirectoryPath("Sources/App"))
+    var repo = RepoState(repository: repository, revision: .ref(repository.head))
+    #expect(repo.readme == .none)
+    repo.land(.loaded(tree))
+    #expect(repo.readme == .loading(readme))
+    #expect(repo.readme.path == readme)
+    let display = try #require(ReadmeDisplay(path: readme, blob: .text("# aero\n\nHello.\n")))
+    repo.readme = .loaded(display)
+    repo.move(to: docs)
+    #expect(repo.directory == docs)
+    #expect(repo.readme == .none)
+    repo.move(to: .root)
+    #expect(repo.readme == .loading(readme))
+    repo.readme = .failed(readme, .transport)
+    repo.retryReadme()
+    #expect(repo.readme == .loading(readme))
+    repo.move(to: app)
+    #expect(repo.readme == .none)
+    repo.retryReadme()
+    #expect(repo.readme == .none)
+
+    var missing = RepoState(repository: repository, revision: .ref(repository.head))
+    missing.move(to: try #require(DirectoryPath("gone")))
+    missing.land(.loaded(tree))
+    #expect(missing.directory == .root)
+    #expect(missing.readme == .loading(readme))
+    var failed = RepoState(repository: repository, revision: .ref(repository.head))
+    failed.move(to: docs)
+    failed.land(.failed(.transport))
+    #expect(failed.tree == .failed(.transport))
+    #expect(failed.directory == docs)
+    #expect(failed.readme == .none)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func forgeRefListPutsTheDefaultFirstMarksTheCurrentRefAndSearchesPastEight() async throws {
+    let client = UrgitClient(ForgeStageAccess(scene: .repos))
+    let repository = try await client.repository(try #require(RepositoryName("aero")))
+    let feature = try #require(RefName.branch("feat/x"))
+    let list = RefList(repository, revision: .ref(feature))
+    #expect(list.branches.map { $0.name.short } == ["main", "docs", "feat/x"])
+    #expect(list.branches.map(\.isDefault) == [true, false, false])
+    #expect(list.branches.map(\.isCurrent) == [false, false, true])
+    #expect(list.tags.map { $0.name.short } == ["v1.0.0", "v0.9.0"])
+    #expect(list.tags.allSatisfy { !$0.isDefault && !$0.isCurrent })
+    #expect(list.count == 5)
+    #expect(!list.needsSearch)
+    #expect(!list.isEmpty)
+    let byTag = RefList(repository, revision: .ref(try #require(RefName("refs/tags/v0.9.0"))))
+    #expect(byTag.tags.map(\.isCurrent) == [false, true])
+    #expect(byTag.branches.allSatisfy { !$0.isCurrent })
+    let byCommit = RefList(repository, revision: .commit(try #require(GitOID(ForgeFixtures.routesOID))))
+    #expect(byCommit.branches.allSatisfy { !$0.isCurrent })
+    #expect(list.filtered("V0").tags.map { $0.name.short } == ["v0.9.0"])
+    #expect(list.filtered("V0").branches.isEmpty)
+    #expect(list.filtered("  ") == list)
+    #expect(list.filtered("x").branches.map { $0.name.short } == ["feat/x"])
+    #expect(list.filtered("zzz").isEmpty)
+
+    let scratch = try await client.repository(try #require(RepositoryName("scratch")))
+    let none = RefList(scratch, revision: .ref(scratch.head))
+    #expect(none.isEmpty)
+    #expect(none.branches.isEmpty)
+
+    let extra = (1...6).map { index in
+        "{\"name\": \"refs/heads/topic-\(index)\", \"oid\": \"\(ForgeFixtures.featureOID)\", \"targetOid\": \"\(ForgeFixtures.featureOID)\", \"clayRevision\": 0},"
+    }.joined()
+    let wide = ForgeFixtures.aero
+        .replacingOccurrences(of: "\"refs\": [", with: "\"refs\": [\(extra)")
+        .replacingOccurrences(of: "\"branchCount\": 3", with: "\"branchCount\": 9")
+    let many = try await UrgitClient(ForgeTestAccess(responses: [ForgeTestAccess.json(wide)])).repository(repository.name)
+    let crowded = RefList(many, revision: .ref(many.head))
+    #expect(crowded.count == 11)
+    #expect(crowded.needsSearch)
+    #expect(crowded.branches.first?.name == many.head)
+    #expect(crowded.filtered("topic").count == 6)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func forgeReadmeLoaderRendersMarkdownAndLeavesBinaryOut() async throws {
+    let client = UrgitClient(ForgeStageAccess(scene: .repo))
+    let name = try #require(RepositoryName("aero"))
+    let main = try #require(RefName.branch("main"))
+    let readme = try #require(FilePath("README.md"))
+    var loaded: ReadmeState?
+    await ForgeLoader.readme(client: client, repo: name, path: readme, at: .ref(main)) { loaded = $0 }
+    guard case let .loaded(display)? = loaded else {
+        Issue.record("Expected a rendered README, got \(String(describing: loaded))")
+        return
+    }
+    #expect(display.path == readme)
+    #expect(display.blocks.first == .heading(level: 1, text: "aero"))
+    #expect(display.blocks.count == MarkdownBlocks.Limits.readme.blocks)
+    #expect(display.truncated)
+
+    let png = try #require(FilePath("assets/café.png"))
+    var binary: ReadmeState?
+    await ForgeLoader.readme(client: client, repo: name, path: png, at: .ref(main)) { binary = $0 }
+    #expect(binary == ReadmeState.none)
+
+    let missing = try #require(FilePath("nope.md"))
+    var gone: ReadmeState?
+    await ForgeLoader.readme(client: client, repo: name, path: missing, at: .ref(main)) { gone = $0 }
+    #expect(gone == .failed(missing, .gone(message: "not found")))
+
+    let access = ForgeTestAccess(responses: [ForgeTestAccess.json(ForgeFixtures.readmeFile)], pauses: true)
+    var loads = 0
+    let task = Task {
+        await ForgeLoader.readme(client: UrgitClient(access), repo: name, path: readme, at: .ref(main)) { _ in loads += 1 }
+    }
+    await access.entered.wait()
+    task.cancel()
+    access.release.open()
+    await task.value
+    #expect(loads == 0)
+    #expect(access.targets == ["/apps/urgit/api/repository/aero/file/README.md?ref=refs%2Fheads%2Fmain"])
+}
+
+@Test(.timeLimit(.minutes(1)))
+func readmeDisplayBoundsTheMarkdownAndSkipsWhatIsNotText() throws {
+    let path = try #require(FilePath("README.md"))
+    let short = try #require(ReadmeDisplay(path: path, blob: .text("# Title\n\nOne line.\n")))
+    #expect(short.blocks == [.heading(level: 1, text: "Title"), .paragraph("One line.")])
+    #expect(!short.truncated)
+    let long = try #require(ReadmeDisplay(path: path, blob: .text((1...60).map { "Line \($0)" }.joined(separator: "\n\n"))))
+    #expect(long.blocks.count == 40)
+    #expect(long.truncated)
+    #expect(ReadmeDisplay(path: path, blob: .binary(ForgeFixtures.pngSignature)) == nil)
+    #expect(ReadmeDisplay(path: path, blob: .text("")) == nil)
+    #expect(ReadmeDisplay(path: path, blob: .text("\n\n")) == nil)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func forgeRepoCardMetaNamesVisibilityDefaultBranchAndOtherOwners() async throws {
+    let state = await ForgeLoader.repos(client: UrgitClient(ForgeStageAccess(scene: .repos)))
+    let cards = try #require(state.cards)
+    let zod = try #require(Ship("~zod"))
+    let nec = try #require(Ship("~nec"))
+    #expect(cards[0].meta(ship: zod) == ["Public", "main"])
+    #expect(cards[0].meta(ship: nec) == ["Public", "main", "~zod"])
+    #expect(cards[2].meta(ship: zod) == ["Private", "main"])
+    #expect(cards[0].owner == zod)
+    #expect(cards[0].spoken(ship: nec, now: ForgeStage.now) == "aero, Native Urbit client for iPhone, Public, main, ~zod")
+    let landed = RepoCard(cards[2].repository, answer: .success(try await UrgitClient(ForgeStageAccess(scene: .repos)).files(cards[2].name, at: .ref(cards[2].head))))
+    #expect(landed.spoken(ship: zod, now: ForgeStage.now) == "seer, Spaced repetition on your ship, Private, main, Grade cards in place, 1 d")
+    #expect(cards[1].spoken(ship: zod, now: ForgeStage.now) == "scratch, Public, main")
+}
