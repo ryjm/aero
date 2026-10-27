@@ -120,11 +120,11 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(element("forge-file", app).waitForExistence(timeout: 10), "the last tree row did not open its file")
         back(to: "aero", app)
         XCTAssertTrue(sheet.waitForExistence(timeout: 10))
-        let control = scrollBack(to: "forge-branch", app)
+        let control = scrollBack(to: "forge-branch", inside: sheet, app)
         control.tap()
         XCTAssertTrue(element("forge-branches", app).waitForExistence(timeout: 10), "the branch control is unreachable under a long description")
         element("forge-ref-refs/heads/main", app).tap()
-        let history = scrollBack(to: "forge-tab-history", app)
+        let history = scrollBack(to: "forge-tab-history", inside: sheet, app)
         history.tap()
         let first = element("forge-commit-row-a1a1a1a", app)
         XCTAssertTrue(first.waitForExistence(timeout: 10), "history is unreachable under a long description")
@@ -578,8 +578,9 @@ final class ForgeUITests: XCTestCase {
             if scene == "branches" {
                 XCTAssertTrue(target.isSelected, "the current branch does not read as selected")
                 XCTAssertEqual(target.label, "main, default", "the default branch row reads \(target.label)")
-                XCTAssertEqual(element("forge-ref-refs/tags/v0.9.0", app).label, "v0.9.0")
-                XCTAssertTrue(element("forge-branches", app).exists)
+                let sheet = element("forge-branches", app)
+                XCTAssertTrue(sheet.exists)
+                XCTAssertEqual(reveal("forge-ref-refs/tags/v0.9.0", inside: sheet, app).label, "v0.9.0")
             }
             if scene == "repo" {
                 let meta = element("forge-caption-meta-repo", app)
@@ -1081,6 +1082,17 @@ final class ForgeUITests: XCTestCase {
             app.swipeDown()
         }
         XCTAssertTrue(target.isHittable, "\(id) never came back out from under the header")
+        return target
+    }
+
+    private func scrollBack(to id: String, inside pane: XCUIElement, _ app: XCUIApplication) -> XCUIElement {
+        let target = element(id, app)
+        func shown() -> Bool { target.exists && target.isHittable && pane.frame.intersection(app.frame).contains(target.frame) }
+        for _ in 0..<40 where !shown() {
+            drag(pane, up: false, app)
+            if target.exists { settle(target) }
+        }
+        XCTAssertTrue(shown(), "\(id) never came back out from under the header")
         return target
     }
 
