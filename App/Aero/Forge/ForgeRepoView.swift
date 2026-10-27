@@ -124,7 +124,7 @@ struct ForgeRepoView: View {
             tree
         case .history:
             ForgeHistoryView(
-                history: repo.history, route: .repo(repo.repository.name), attempt: attempt, revisionName: revisionName, now: now,
+                history: repo.history, repository: repo.repository, route: .repo(repo.repository.name), attempt: attempt, revisionName: revisionName, now: now,
                 openCommit: openCommit, loadHistory: loadHistory, loadMore: loadMore, retry: retry, openWeb: openWeb
             )
         }
