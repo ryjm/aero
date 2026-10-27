@@ -6,6 +6,15 @@ import Foundation
 public struct Subscription: Sendable {
     public let events: AsyncThrowingStream<ChannelEvent, Error>
     let token: UUID
+
+    public init(events: AsyncThrowingStream<ChannelEvent, Error>) {
+        self.init(events: events, token: UUID())
+    }
+
+    init(events: AsyncThrowingStream<ChannelEvent, Error>, token: UUID) {
+        self.events = events
+        self.token = token
+    }
 }
 
 public struct Urbauth: Equatable, Sendable, CustomStringConvertible, CustomReflectable {

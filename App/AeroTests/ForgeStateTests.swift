@@ -177,6 +177,27 @@ func forgeReposFlowRestoresTheListWhenARefreshIsCancelledAndUpgradesOnResume() a
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
+func forgeReposFlowLoadsAListACancelledLoadLeftBehindWithoutUpgradingIt() async throws {
+    let list = ForgeTestAccess.json(ForgeFixtures.repositories)
+    let access = ForgeTestAccess(responses: [list, list], pauses: true)
+    let screen = ForgeFlowScreen(repos: .loading)
+    let flow = screen.flow(client: UrgitClient(access))
+    let cancelled = Task { await flow.resume() }
+    await access.entered.wait()
+    cancelled.cancel()
+    access.release.open()
+    await cancelled.value
+    #expect(screen.repos == .loading)
+
+    await flow.load()
+    #expect(screen.repos.cards?.map { $0.name.value } == ["aero", "scratch", "seer"])
+    #expect(screen.repos.cards?.map(\.listing) == [.pending, .pending, .pending])
+    #expect(access.targets == ["/apps/urgit/api/repositories", "/apps/urgit/api/repositories"])
+    await flow.load()
+    #expect(access.targets.count == 2)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
 func forgeReposFlowLandsARefreshAndBumpsTheAttempt() async throws {
     let stage = UrgitClient(ForgeStageAccess(scene: .repos))
     guard case let .loaded(cards) = await ForgeLoader.repos(client: stage) else {

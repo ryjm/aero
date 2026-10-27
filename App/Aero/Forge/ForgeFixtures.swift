@@ -45,11 +45,17 @@ enum ForgeScene: String, CaseIterable, Sendable {
     case repoSyncUnbound = "repo-sync-unbound"
     case repoSyncFailed = "repo-sync-failed"
     case deskSheet = "desk-sheet"
+    case reposLive = "repos-live"
+    case activity
+    case activityEmpty = "activity-empty"
+    case activityFailed = "activity-failed"
+    case reposLiveSlow = "repos-live-slow"
 }
 
 struct ForgeStageAccess: ShipAccess {
     let scene: ForgeScene
     var delay: Duration = .zero
+    var cue: @Sendable () async -> Void = ForgeStageCue.wait
 
     private static let api = "/apps/urgit/api"
 
@@ -161,8 +167,28 @@ struct ForgeStageAccess: ShipAccess {
 
     func scry(app: Term, path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
     func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
-    func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription { throw AeroError.closed }
-    func unsubscribe(_ subscription: Subscription) async throws { throw AeroError.closed }
+    func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription {
+        guard app.value == "urgit", path.knots == ["peer", "activity"], let script = ForgeFixtures.activityScript(scene) else {
+            throw AeroError.closed
+        }
+        let facts = try script.map { step in (step.cued, try JSONValue.parse(Data(step.json.utf8))) }
+        let (events, continuation) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
+        let cue = cue
+        let feeder = Task {
+            continuation.yield(.watchAck(id: 1, result: .ok))
+            for (cued, json) in facts {
+                if cued {
+                    await cue()
+                    guard !Task.isCancelled else { return }
+                }
+                continuation.yield(.fact(id: 1, json: json, mark: "json"))
+            }
+        }
+        continuation.onTermination = { _ in feeder.cancel() }
+        return Subscription(events: events)
+    }
+
+    func unsubscribe(_ subscription: Subscription) async throws {}
 
     private static let notFound = ShipResponse(status: 404, contentType: "application/json", body: Data(#"{"error":"not found"}"#.utf8))
 
@@ -173,7 +199,88 @@ struct ForgeStageAccess: ShipAccess {
     }
 }
 
+enum ForgeStageCue {
+    static let name = "ryjm.aero.forge-stage.next"
+
+    private final class Observer: Sendable {
+        let signals: AsyncStream<Void>.Continuation
+
+        init(_ signals: AsyncStream<Void>.Continuation) {
+            self.signals = signals
+        }
+    }
+
+    static func wait() async {
+        let (signals, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let observer = Observer(continuation)
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passRetained(observer).toOpaque(), { _, pointer, _, _, _ in
+            guard let pointer else { return }
+            Unmanaged<Observer>.fromOpaque(pointer).takeUnretainedValue().signals.yield()
+        }, name as CFString, nil, .deliverImmediately)
+        for await _ in signals { break }
+        await MainActor.run {
+            let retained = Unmanaged.passUnretained(observer)
+            CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(), retained.toOpaque(), CFNotificationName(name as CFString), nil)
+            retained.release()
+        }
+    }
+}
+
 enum ForgeFixtures {
+    struct ActivityStep: Sendable {
+        let cued: Bool
+        let json: String
+    }
+
+    static let activityTodayID = "0v1a"
+
+    static func activityScript(_ scene: ForgeScene) -> [ActivityStep]? {
+        switch scene {
+        case .reposLive:
+            [ActivityStep(cued: false, json: activityFact(liveEvents)),
+             ActivityStep(cued: true, json: activityFact([liveArrival] + liveEvents))]
+        case .reposLiveSlow:
+            [ActivityStep(cued: false, json: activityFact(liveEvents))]
+        case .activity:
+            [ActivityStep(cued: false, json: activityFact(feedEvents))]
+        case .activityEmpty:
+            [ActivityStep(cued: false, json: activityFact([]))]
+        default:
+            nil
+        }
+    }
+
+    private static let liveEvents = [
+        activityEvent("0v12", "pull-request", "incoming", "~nec", "aero", "active", "update offered", "~2026.10.26..21.03.05"),
+        activityEvent("0v11", "fork", "incoming", "~sampel-palnet", "aero", "success", "", "~2026.10.26..23.51.05"),
+    ]
+
+    private static let liveArrival = activityEvent(
+        "0v13", "push", "incoming", "~dister-dozzod", "seer", "success", "", "~2026.10.27..00.03.00"
+    )
+
+    private static let feedEvents = [
+        activityEvent("0v4d", "serve", "incoming", "~dister-dozzod-sampel-palnet", "seer", "success", "", "~2026.10.24..15.20.00"),
+        activityEvent("0v2b", "pull-request", "incoming", "~nec", "aero", "active", "update offered", "~2026.10.25..21.03.05"),
+        activityEvent("0v7g", "fork", "incoming", "~ravmel-ropdyl", "dotfiles", "success", "", "~2026.10.12..09.00.00"),
+        activityEvent(activityTodayID, "push", "incoming", "~dister-dozzod", "aero", "success", "pushed 3 commits to main", "~2026.10.27..00.01.05"),
+        activityEvent("0v5e", "push", "outgoing", "~hastuc-dibtux", "scratch", "failure", "remote refused the push", "~2026.10.24..09.10.00"),
+        activityEvent("0v3c", "fork", "outgoing", "~sampel-palnet", "aero", "success", "", "~2026.10.25..18.40.00"),
+        activityEvent("0v6f", "fork", "incoming", "~palfun-foslup", "seer", "success", "", "~2026.10.12..11.00.00"),
+    ]
+
+    private static func activityEvent(
+        _ id: String, _ kind: String, _ direction: String, _ ship: String, _ repository: String, _ status: String, _ message: String,
+        _ when: String
+    ) -> String {
+        "{\"id\":\"\(id)\",\"kind\":\"\(kind)\",\"direction\":\"\(direction)\",\"ship\":\"\(ship)\","
+            + "\"repository\":\"\(repository)\",\"status\":\"\(status)\",\"message\":\"\(message)\",\"when\":\"\(when)\"}"
+    }
+
+    private static func activityFact(_ events: [String]) -> String {
+        "{\"activity\":[\(events.joined(separator: ","))],\"notifications\":[]}"
+    }
+
     static let noRepositories = #"{"repositories":[]}"#
 
     static let repositories = "{\"repositories\":[\(aero),\(scratch),\(seer)]}"

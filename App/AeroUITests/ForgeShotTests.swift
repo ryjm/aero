@@ -24,8 +24,9 @@ final class ForgeShotTests: XCTestCase {
         Capture("diff-multi"), Capture("diff-multi", reveal: "forge-diff-hunk-f3-1"),
         Capture("blame"), Capture("blame-truncated"), Capture("blame-collapsed"),
         Capture("repo-sync-diverged"), Capture("desk-sheet"),
+        Capture("repos-live"), Capture("activity"), Capture("activity-empty"), Capture("activity-failed"),
     ]
-    private static let largeScenes = ["repos", "repo", "repo-long", "branches", "file", "file-swift", "file-hoon", "history", "diff", "diff-multi", "blame-collapsed", "repo-sync-diverged", "desk-sheet"]
+    private static let largeScenes = ["repos", "repo", "repo-long", "branches", "file", "file-swift", "file-hoon", "history", "diff", "diff-multi", "blame-collapsed", "repo-sync-diverged", "desk-sheet", "repos-live", "activity"]
 
     func testForgeShots() throws {
         let environment = ProcessInfo.processInfo.environment
@@ -61,6 +62,14 @@ final class ForgeShotTests: XCTestCase {
             }
             XCTAssertEqual(XCTWaiter.wait(for: landed, timeout: 10), .completed, "a repository card never received its last commit")
         }
+        if scene == "repos-live" {
+            let first = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "~sampel-palnet forked aero, 12 min"), object: ready)
+            XCTAssertEqual(XCTWaiter.wait(for: [first], timeout: 10), .completed, "the first event never reached the ticker")
+            let center = CFNotificationCenterGetDarwinNotifyCenter()
+            CFNotificationCenterPostNotification(center, CFNotificationName("ryjm.aero.forge-stage.next" as CFString), nil, nil, true)
+            let arrived = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "~dister-dozzod pushed to seer, now"), object: ready)
+            XCTAssertEqual(XCTWaiter.wait(for: [arrived], timeout: 10), .completed, "the second event never reached the ticker")
+        }
         if scene == "commit" {
             let counted = [
                 ("forge-change-Sources/Kit/Routes.swift", "Sources/Kit/Routes.swift, modified, 6 added, 6 deleted"),
@@ -85,6 +94,10 @@ final class ForgeShotTests: XCTestCase {
     private func readyElement(_ scene: String, _ app: XCUIApplication) -> XCUIElement {
         switch scene {
         case "repos": element("forge-card-aero", app)
+        case "repos-live": element("forge-ticker", app)
+        case "activity": element("forge-activity-row-0v1a", app)
+        case "activity-empty": element("forge-activity-empty", app)
+        case "activity-failed": element("forge-problem", app)
         case "repo", "repo-readme", "repo-long", "repo-sync-diverged": app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "forge-node-")).firstMatch
         case "branches": element("forge-ref-refs/heads/main", app)
         case "file", "file-swift", "file-hoon", "file-wrap": element("forge-line-1", app)
