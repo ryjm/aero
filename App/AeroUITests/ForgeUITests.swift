@@ -57,6 +57,20 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(branch.exists)
         XCTAssertTrue(sheet.frame.contains(branch.frame), "the branch pill left its card: \(branch.frame) outside \(sheet.frame)")
         XCTAssertLessThanOrEqual(branch.frame.maxX, app.frame.maxX)
+        XCTAssertGreaterThanOrEqual(branch.frame.height, 44, "the branch control is \(branch.frame.height) pt tall at AX XXXL")
+        XCTAssertEqual(branch.label, "Branch main")
+        let code = element("forge-tab-code", app)
+        let history = element("forge-tab-history", app)
+        XCTAssertTrue(code.exists)
+        XCTAssertTrue(history.exists)
+        XCTAssertEqual(code.frame.minY, history.frame.minY, accuracy: 1, "the tabs stacked into bars at AX XXXL: code \(code.frame), history \(history.frame)")
+        XCTAssertLessThan(code.frame.maxX, history.frame.minX, "the tabs overlap at AX XXXL: code \(code.frame), history \(history.frame)")
+        XCTAssertGreaterThanOrEqual(code.frame.height, 44, "the Code tab is \(code.frame.height) pt tall at AX XXXL")
+        XCTAssertTrue(sheet.frame.contains(history.frame), "the History tab left its sheet: \(history.frame) outside \(sheet.frame)")
+        let meta = element("forge-caption-meta-repo", app)
+        XCTAssertTrue(meta.waitForExistence(timeout: 5), "the repository meta line is not queryable at AX XXXL")
+        XCTAssertEqual(meta.label, "Public, 3 branches, 2 tags, default main")
+        XCTAssertTrue(sheet.frame.contains(meta.frame), "the meta line left its sheet: \(meta.frame) outside \(sheet.frame)")
         let age = captions(prefix: "forge-caption-age-node-", app).firstMatch
         let subject = captions(prefix: "forge-caption-subject-node-", app).firstMatch
         XCTAssertTrue(age.waitForExistence(timeout: 5), "no tree-row age is queryable at AX XXXL")
@@ -76,6 +90,37 @@ final class ForgeUITests: XCTestCase {
         XCTAssertEqual(nameText.label, String(name), "the name text reads \(nameText.label), not \(name)")
         XCTAssertTrue(row.frame.contains(nameText.frame), "the name \(nameText.frame) left its row \(row.frame)")
         XCTAssertGreaterThanOrEqual(age.frame.minY, nameText.frame.maxY - 1, "the age sits beside the name instead of below it: age \(age.frame), name \(nameText.frame)")
+    }
+
+    func testLargeTextKeepsTreeNamesWhole() {
+        let app = launch(scene: "repo", arguments: Self.largeText)
+        defer { app.terminate() }
+        let github = element("forge-name-node-.github", app)
+        XCTAssertTrue(github.waitForExistence(timeout: 10))
+        let license = element("forge-name-node-LICENSE", app)
+        XCTAssertTrue(license.waitForExistence(timeout: 5))
+        XCTAssertEqual(github.frame.height, license.frame.height, accuracy: 2, "the .github name broke across lines: \(github.frame) against \(license.frame)")
+        XCTAssertEqual(github.label, ".github")
+    }
+
+    func testLargeTextKeepsRepositoryRowsReadable() {
+        let app = launch(scene: "repos", arguments: Self.largeText)
+        defer { app.terminate() }
+        let sheet = element("forge-repos", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        let aero = element("forge-card-aero", app)
+        XCTAssertTrue(aero.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(aero.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(aero.frame.minX, app.frame.minX, "the aero row leaks off the left edge: \(aero.frame)")
+        XCTAssertLessThanOrEqual(aero.frame.maxX, app.frame.maxX, "the aero row leaks off the right edge: \(aero.frame)")
+        let aeroName = element("forge-name-card-aero", app)
+        let scratch = reveal("forge-name-card-scratch", app)
+        XCTAssertEqual(scratch.label, "scratch")
+        XCTAssertEqual(scratch.frame.height, aeroName.frame.height, accuracy: 2, "the scratch name broke across lines: \(scratch.frame) against \(aeroName.frame)")
+        let meta = element("forge-caption-meta-card-scratch", app)
+        XCTAssertTrue(meta.waitForExistence(timeout: 5), "the scratch meta line is not queryable at AX XXXL")
+        XCTAssertEqual(meta.label, "Public, main")
+        XCTAssertLessThanOrEqual(meta.frame.maxX, app.frame.maxX, "the scratch meta leaks off the right edge: \(meta.frame)")
     }
 
     func testLargeTextKeepsHistoryAndBlameReadable() {
@@ -312,10 +357,135 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(toggle.isSelected)
     }
 
+    func testBranchSheetSwitchesTheTreeAndTheHeader() {
+        let app = launch(scene: "repo")
+        defer { app.terminate() }
+        XCTAssertTrue(element("forge-node-Sources", app).waitForExistence(timeout: 10))
+        XCTAssertFalse(element("forge-node-NOTES.md", app).exists, "NOTES.md is on main before any branch change")
+        let branch = element("forge-branch", app)
+        XCTAssertEqual(branch.label, "Branch main")
+        XCTAssertGreaterThanOrEqual(branch.frame.height, 44, "the branch control is \(branch.frame.height) pt tall")
+        branch.tap()
+        let sheet = element("forge-branches", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "tapping the branch control opened no sheet")
+        let main = element("forge-ref-refs/heads/main", app)
+        XCTAssertTrue(main.waitForExistence(timeout: 5))
+        XCTAssertTrue(main.isSelected, "the current branch does not read as selected")
+        let refs = captions(prefix: "forge-ref-", app).allElementsBoundByIndex.map(\.identifier)
+        XCTAssertEqual(refs, [
+            "forge-ref-refs/heads/main", "forge-ref-refs/heads/docs", "forge-ref-refs/heads/feat/x",
+            "forge-ref-refs/tags/v1.0.0", "forge-ref-refs/tags/v0.9.0",
+        ], "the sheet lists \(refs)")
+        XCTAssertFalse(app.searchFields.firstMatch.exists, "five refs do not need a search field")
+        for ref in refs {
+            XCTAssertGreaterThanOrEqual(element(ref, app).frame.height, 44, "\(ref) is shorter than 44 pt")
+        }
+        element("forge-ref-refs/heads/feat/x", app).tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 10), .completed, "choosing a branch left the sheet open")
+        let renamed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Branch feat/x"), object: branch)
+        XCTAssertEqual(XCTWaiter.wait(for: [renamed], timeout: 10), .completed, "the header still reads \(branch.label)")
+        XCTAssertTrue(element("forge-node-NOTES.md", app).waitForExistence(timeout: 10), "the tree was not asked again for feat/x")
+        XCTAssertTrue(element("forge-node-Sources", app).exists)
+        branch.tap()
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        XCTAssertTrue(element("forge-ref-refs/heads/feat/x", app).isSelected, "feat/x does not read as the current branch")
+        XCTAssertFalse(element("forge-ref-refs/heads/main", app).isSelected, "main still reads as current")
+        element("forge-ref-refs/tags/v0.9.0", app).tap()
+        let retagged = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Tag v0.9.0"), object: branch)
+        XCTAssertEqual(XCTWaiter.wait(for: [retagged], timeout: 10), .completed, "the header still reads \(branch.label)")
+        XCTAssertTrue(element("forge-node-LICENSE", app).waitForExistence(timeout: 10))
+        let sourcesGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element("forge-node-Sources", app))
+        XCTAssertEqual(XCTWaiter.wait(for: [sourcesGone], timeout: 10), .completed, "the tag's tree still shows Sources")
+        tap("forge-node-README.md", app)
+        XCTAssertTrue(element("forge-file", app).waitForExistence(timeout: 10))
+        XCTAssertTrue(element("forge-line-1", app).waitForExistence(timeout: 10))
+        back(to: "aero", app)
+        XCTAssertTrue(element("forge-repo", app).waitForExistence(timeout: 10))
+        XCTAssertEqual(branch.label, "Tag v0.9.0", "coming back from a file lost the chosen ref")
+    }
+
+    func testBranchSheetOpensFromTheHistoryTab() {
+        let app = launch(scene: "history")
+        defer { app.terminate() }
+        XCTAssertTrue(element("forge-commit-row-a1a1a1a", app).waitForExistence(timeout: 10))
+        let branch = element("forge-branch", app)
+        XCTAssertTrue(branch.waitForExistence(timeout: 5), "the History tab has no branch control")
+        branch.tap()
+        XCTAssertTrue(element("forge-branches", app).waitForExistence(timeout: 10))
+        element("forge-ref-refs/heads/feat/x", app).tap()
+        let renamed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Branch feat/x"), object: branch)
+        XCTAssertEqual(XCTWaiter.wait(for: [renamed], timeout: 10), .completed, "the header still reads \(branch.label)")
+        XCTAssertTrue(element("forge-tab-history", app).isSelected, "switching the ref left the History tab")
+        XCTAssertTrue(element("forge-commit-row-a1a1a1a", app).waitForExistence(timeout: 10), "history did not reload for feat/x")
+    }
+
+    func testReadmeRendersBelowTheTreeAndOpensTheFile() {
+        let app = launch(scene: "repo")
+        defer { app.terminate() }
+        XCTAssertTrue(element("forge-node-Sources", app).waitForExistence(timeout: 10))
+        let readme = reveal("forge-readme", app)
+        let file = element("forge-readme-file", app)
+        XCTAssertTrue(file.waitForExistence(timeout: 5), "the README section does not name its file")
+        XCTAssertEqual(file.label, "README.md")
+        let lastRow = element("forge-node-README.md", app)
+        XCTAssertTrue(lastRow.exists, "the README.md tree row is gone")
+        XCTAssertGreaterThanOrEqual(readme.frame.minY, lastRow.frame.maxY - 1, "the README \(readme.frame) sits above the last tree row \(lastRow.frame)")
+        let heading = element("forge-readme-heading-1", app)
+        XCTAssertTrue(heading.waitForExistence(timeout: 5), "the first README heading is not queryable")
+        XCTAssertEqual(heading.label, "aero")
+        let more = reveal("forge-readme-more", app)
+        XCTAssertEqual(more.label, "Read more")
+        more.tap()
+        XCTAssertTrue(element("forge-file", app).waitForExistence(timeout: 10), "Read more did not open the file")
+        let line = element("forge-line-1", app)
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        XCTAssertTrue(line.label.hasPrefix("# aero"), "the file opened reads \(line.label)")
+        back(to: "aero", app)
+        XCTAssertTrue(element("forge-repo", app).waitForExistence(timeout: 10))
+        tap("forge-node-Sources", app)
+        XCTAssertTrue(element("forge-node-Sources/App", app).waitForExistence(timeout: 10))
+        XCTAssertFalse(element("forge-readme", app).exists, "a folder without a README still shows one")
+    }
+
+    func testRowsOfferCopyActions() {
+        let app = launch(scene: "repos")
+        defer { app.terminate() }
+        let card = element("forge-card-aero", app)
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        waitForCards(app)
+        card.press(forDuration: 1.2)
+        let copyName = app.buttons["Copy name"]
+        XCTAssertTrue(copyName.waitForExistence(timeout: 5), "the repository row has no Copy name action")
+        copyName.tap()
+        let nameGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: copyName)
+        XCTAssertEqual(XCTWaiter.wait(for: [nameGone], timeout: 5), .completed, "the context menu stayed open after Copy name")
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        card.tap()
+        XCTAssertTrue(element("forge-repo", app).waitForExistence(timeout: 10))
+        let row = element("forge-node-Package.swift", app)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.press(forDuration: 1.2)
+        let copyPath = app.buttons["Copy path"]
+        XCTAssertTrue(copyPath.waitForExistence(timeout: 5), "the tree row has no Copy path action")
+        copyPath.tap()
+        let pathGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: copyPath)
+        XCTAssertEqual(XCTWaiter.wait(for: [pathGone], timeout: 5), .completed, "the context menu stayed open after Copy path")
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(element("forge-repo", app).exists, "copying a path left the repository")
+        tap("forge-node-Sources", app)
+        let nested = element("forge-node-Sources/App", app)
+        XCTAssertTrue(nested.waitForExistence(timeout: 10))
+        nested.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Copy path"].waitForExistence(timeout: 5), "the folder row has no Copy path action")
+        app.buttons["Copy path"].tap()
+    }
+
     func testAccessibilityAudit() throws {
         var records: [AuditRecord] = []
         let scenes: [(scene: String, ready: String, pane: String?, reach: String?)] = [
-            ("repos", "forge-card-aero", nil, nil), ("repo", "forge-node-Sources", "forge-repo", nil), ("file", "forge-line-1", "forge-file", nil),
+            ("repos", "forge-card-aero", nil, nil), ("repo", "forge-node-Sources", "forge-repo", "forge-readme"),
+            ("branches", "forge-ref-refs/heads/main", nil, nil), ("file", "forge-line-1", "forge-file", nil),
             ("binary", "forge-withheld", "forge-file", nil),
             ("history", "forge-commit-row-a1a1a1a", "forge-repo", "forge-history-end"),
             ("history-clay", "forge-commit-row-r12", "forge-repo", "forge-history-end"),
@@ -369,8 +539,28 @@ final class ForgeUITests: XCTestCase {
                 let age = element("forge-caption-age-card-seer", app)
                 XCTAssertTrue(age.waitForExistence(timeout: 5), "the seer card age is not queryable, so the audit never sees it")
                 XCTAssertFalse(age.label.isEmpty, "the seer card age has no label")
+                let meta = element("forge-caption-meta-card-aero", app)
+                XCTAssertTrue(meta.waitForExistence(timeout: 5), "the aero row meta line is not queryable, so the audit never sees it")
+                XCTAssertEqual(meta.label, "Public, main", "the aero row meta reads \(meta.label)")
+                let name = element("forge-name-card-scratch", app)
+                XCTAssertTrue(name.waitForExistence(timeout: 5), "the scratch row name is not queryable")
+                XCTAssertEqual(name.label, "scratch")
+            }
+            if scene == "branches" {
+                XCTAssertTrue(target.isSelected, "the current branch does not read as selected")
+                XCTAssertEqual(target.label, "main, default", "the default branch row reads \(target.label)")
+                XCTAssertEqual(element("forge-ref-refs/tags/v0.9.0", app).label, "v0.9.0")
+                XCTAssertTrue(element("forge-branches", app).exists)
             }
             if scene == "repo" {
+                let meta = element("forge-caption-meta-repo", app)
+                XCTAssertTrue(meta.waitForExistence(timeout: 5), "the repository meta line is not queryable, so the audit never sees it")
+                XCTAssertEqual(meta.label, "Public, 3 branches, 2 tags, default main", "the repository meta reads \(meta.label)")
+                let desk = element("forge-desk", app)
+                XCTAssertTrue(desk.waitForExistence(timeout: 5), "the desk line is not queryable, so the audit never sees it")
+                XCTAssertEqual(desk.label, "Desk aero")
+                XCTAssertEqual(element("forge-branch", app).label, "Branch main")
+                XCTAssertTrue(element("forge-tab-code", app).isSelected)
                 let age = captions(prefix: "forge-caption-age-node-", app).firstMatch
                 XCTAssertTrue(age.waitForExistence(timeout: 5), "no tree-row age is queryable, so the audit never sees it")
                 XCTAssertFalse(age.label.isEmpty, "the tree-row age has no label")
@@ -504,9 +694,9 @@ final class ForgeUITests: XCTestCase {
             if let reach {
                 let footer = reveal(reach, app)
                 settle(footer)
-                if let pane, let clip = Self.clippedContent[pane] {
-                    let content = element(clip, app)
-                    XCTAssertTrue(content.exists, "no clipped content \(clip) bounds the scrolled \(scene) audit")
+                if let pane, let clips = Self.clippedContent[pane] {
+                    let content = clips.map { element($0, app) }.first(where: \.exists) ?? element(clips[0], app)
+                    XCTAssertTrue(content.exists, "no clipped content \(clips) bounds the scrolled \(scene) audit")
                     XCTAssertTrue(visible.map { $0.contains(content.frame) } ?? false, "the content \(content.frame) is not inside its pane \(String(describing: visible))")
                     visible = content.frame
                 }
@@ -526,6 +716,10 @@ final class ForgeUITests: XCTestCase {
                 }
                 if reach == "forge-diff-no-newline" {
                     XCTAssertEqual(footer.label, "No newline at end of file")
+                }
+                if reach == "forge-readme" {
+                    XCTAssertEqual(element("forge-readme-file", app).label, "README.md")
+                    XCTAssertEqual(element("forge-readme-heading-1", app).label, "aero")
                 }
                 if reach == "forge-blame-band-51" {
                     XCTAssertEqual(footer.label, "Wire up client, Ada Lovelace, 16 h")
@@ -604,7 +798,8 @@ final class ForgeUITests: XCTestCase {
     private static let blankLineContrastFalsePositive = "Blank code lines draw a single space; there is no glyph whose contrast could be measured."
 
     private static let clippedContent = [
-        "forge-repo": "forge-history", "forge-file": "forge-file-lines", "forge-diff": "forge-diff-lines", "forge-commit": "forge-commit",
+        "forge-repo": ["forge-history", "forge-tree"], "forge-file": ["forge-file-lines"], "forge-diff": ["forge-diff-lines"],
+        "forge-commit": ["forge-commit"],
     ]
 
     private struct OnScreen {

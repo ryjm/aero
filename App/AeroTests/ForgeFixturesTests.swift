@@ -52,6 +52,44 @@ func forgeFixtureListingsDecode() async throws {
     let seerListing = try await client.files(seer, at: .ref(main))
     #expect(seerListing.files.count == 6)
     #expect(seerListing.files.allSatisfy { $0.lastCommit?.subject == "Grade cards in place" })
+    let feature = try #require(RefName.branch("feat/x"))
+    let featureListing = try await client.files(aero, at: .ref(feature))
+    #expect(featureListing.commit.hex == ForgeFixtures.featureOID)
+    #expect(featureListing.files.contains { $0.path.segments == ["NOTES.md"] })
+    #expect(!aeroListing.files.contains { $0.path.segments == ["NOTES.md"] })
+    let docs = try #require(RefName.branch("docs"))
+    #expect(try await client.files(aero, at: .ref(docs)) == aeroListing)
+    let release = try #require(RefName("refs/tags/v1.0.0"))
+    #expect(try await client.files(aero, at: .ref(release)) == aeroListing)
+    let first = try #require(RefName("refs/tags/v0.9.0"))
+    let firstListing = try await client.files(aero, at: .ref(first))
+    #expect(firstListing.commit.hex == ForgeFixtures.initialOID)
+    #expect(firstListing.files.map { $0.path.segments.joined(separator: "/") } == ["README.md", "LICENSE"])
+    await #expect(throws: UrgitError.rejected(status: 404, message: "not found")) {
+        try await client.files(aero, at: .ref(try #require(RefName.branch("nope"))))
+    }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func forgeFixtureReadmeDecodesAtEveryAeroRef() async throws {
+    let client = UrgitClient(ForgeStageAccess(scene: .repo))
+    let aero = try #require(RepositoryName("aero"))
+    let readme = try #require(FilePath("README.md"))
+    for ref in ["refs/heads/main", "refs/heads/feat/x", "refs/heads/docs", "refs/tags/v1.0.0", "refs/tags/v0.9.0"] {
+        let content = try await client.file(aero, readme, at: .git(.ref(try #require(RefName(ref)))))
+        #expect(content.blob == .text(ForgeFixtures.readme), "README at \(ref)")
+    }
+    let blocks = MarkdownBlocks(ForgeFixtures.readme, limits: MarkdownBlocks.Limits(blocks: 1_000, characters: 1_000_000))
+    #expect(blocks.blocks.first == .heading(level: 1, text: "aero"))
+    #expect(blocks.blocks.count > MarkdownBlocks.Limits.readme.blocks)
+    let seer = try #require(RepositoryName("seer"))
+    let main = try #require(RefName.branch("main"))
+    await #expect(throws: UrgitError.rejected(status: 404, message: "not found")) {
+        try await client.file(seer, readme, at: .git(.ref(main)))
+    }
+    let feature = try #require(RefName.branch("feat/x"))
+    let page = try await UrgitClient(ForgeStageAccess(scene: .history)).commits(aero, at: .ref(feature))
+    #expect(page.commits.count == 50)
 }
 
 @Test(.timeLimit(.minutes(1)))
@@ -250,6 +288,19 @@ func forgeStagePresetsEachScene() async throws {
     #expect(repo.stack.repo?.tab == .code)
     #expect(repo.stack.repo?.history == .idle)
     #expect(repo.stack.repo?.directory == .root)
+    #expect(repo.stack.repo?.readme == ReadmeState.none)
+    #expect(repo.stack.repo?.choosingRef == false)
+
+    let branches = await ForgeStage.initialState(.branches)
+    #expect(branches.stack.routes == [.repo(aero)])
+    #expect(branches.stack.repo?.choosingRef == true)
+    #expect(branches.stack.repo?.tree == .loading)
+
+    let readme = await ForgeStage.initialState(.repoReadme)
+    #expect(readme.stack.routes == [.repo(aero)])
+    #expect(readme.stack.repo?.tree.value?.fileCount == 16)
+    #expect(readme.stack.repo?.readme == .loading(try #require(FilePath("README.md"))))
+    #expect(readme.stack.repo?.choosingRef == false)
 
     let file = await ForgeStage.initialState(.file)
     #expect(file.stack.routes == [.repo(aero), .file(aero, mainSwift)])
