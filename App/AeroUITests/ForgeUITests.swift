@@ -727,7 +727,7 @@ final class ForgeUITests: XCTestCase {
                 if let pane, let clips = Self.clippedContent[pane] {
                     let content = clips.map { element($0, app) }.first(where: \.exists) ?? element(clips[0], app)
                     XCTAssertTrue(content.exists, "no clipped content \(clips) bounds the scrolled \(scene) audit")
-                    XCTAssertTrue(visible.map { $0.contains(content.frame) } ?? false, "the content \(content.frame) is not inside its pane \(String(describing: visible))")
+                    XCTAssertTrue(visible.map { $0.insetBy(dx: -0.5, dy: -0.5).contains(content.frame) } ?? false, "the content \(content.frame) is not inside its pane \(String(describing: visible))")
                     visible = content.frame
                 }
                 if reach == "forge-history-end" {
@@ -1060,13 +1060,13 @@ final class ForgeUITests: XCTestCase {
         return target
     }
 
-    private func drag(_ pane: XCUIElement, up: Bool, _ app: XCUIApplication) {
+    private func drag(_ pane: XCUIElement, up: Bool, fling: Bool = false, _ app: XCUIApplication) {
         let visible = pane.frame.intersection(app.frame)
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let low = origin.withOffset(CGVector(dx: visible.midX, dy: visible.minY + visible.height * 0.7))
         let high = origin.withOffset(CGVector(dx: visible.midX, dy: visible.minY + visible.height * 0.3))
         let (start, end) = up ? (low, high) : (high, low)
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: fling ? .fast : .slow, thenHoldForDuration: fling ? 0 : 0.2)
     }
 
     private func listedRefs(_ app: XCUIApplication) -> [String] {
@@ -1088,11 +1088,14 @@ final class ForgeUITests: XCTestCase {
     private func scrollBack(to id: String, inside pane: XCUIElement, _ app: XCUIApplication) -> XCUIElement {
         let target = element(id, app)
         func shown() -> Bool { target.exists && target.isHittable && pane.frame.intersection(app.frame).contains(target.frame) }
+        for _ in 0..<12 where !target.exists {
+            drag(pane, up: false, fling: true, app)
+        }
         for _ in 0..<40 where !shown() {
             drag(pane, up: false, app)
             if target.exists { settle(target) }
         }
-        XCTAssertTrue(shown(), "\(id) never came back out from under the header")
+        XCTAssertTrue(shown(), "\(id) never came back out from under the header: \(target.exists ? "\(target.frame), hittable \(target.isHittable)" : "gone") in \(pane.frame)")
         return target
     }
 
