@@ -635,16 +635,16 @@ final class ForgeUITests: XCTestCase {
         XCTAssertEqual(short.label, "~dister-dozzod")
         XCTAssertLessThanOrEqual(short.frame.height, kind.frame.height * 2 + 2, "~dister-dozzod took more lines than it has words at AX XXXL, so it broke inside a word: \(short.frame) against \(kind.frame)")
         XCTAssertGreaterThanOrEqual(short.frame.minY, kind.frame.maxY - 1, "the ship sits beside the kind word instead of under it at AX XXXL")
+        XCTAssertGreaterThanOrEqual(row.frame.height, 44, "0v1a is \(row.frame.height) pt tall")
+        XCTAssertGreaterThanOrEqual(row.frame.minX, app.frame.minX, "0v1a leaks off the left edge")
+        XCTAssertLessThanOrEqual(row.frame.maxX, app.frame.maxX, "0v1a leaks off the right edge")
         let moonRow = reveal("forge-activity-row-0v4d", inside: feed, app)
         let moon = element("forge-activity-ship-0v4d", app)
         XCTAssertEqual(moon.label, "~dister-dozzod-sampel-palnet")
         XCTAssertTrue(moonRow.frame.contains(moon.frame), "the moon name \(moon.frame) left its row \(moonRow.frame)")
-        for id in ["0v1a", "0v4d"] {
-            let candidate = element("forge-activity-row-\(id)", app)
-            XCTAssertGreaterThanOrEqual(candidate.frame.height, 44, "\(id) is \(candidate.frame.height) pt tall")
-            XCTAssertGreaterThanOrEqual(candidate.frame.minX, app.frame.minX, "\(id) leaks off the left edge")
-            XCTAssertLessThanOrEqual(candidate.frame.maxX, app.frame.maxX, "\(id) leaks off the right edge")
-        }
+        XCTAssertGreaterThanOrEqual(moonRow.frame.height, 44, "0v4d is \(moonRow.frame.height) pt tall")
+        XCTAssertGreaterThanOrEqual(moonRow.frame.minX, app.frame.minX, "0v4d leaks off the left edge")
+        XCTAssertLessThanOrEqual(moonRow.frame.maxX, app.frame.maxX, "0v4d leaks off the right edge")
     }
 
     func testAccessibilityAudit() throws {
