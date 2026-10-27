@@ -39,6 +39,12 @@ enum ForgeScene: String, CaseIterable, Sendable {
     case fileSwift = "file-swift"
     case fileHoon = "file-hoon"
     case fileWrap = "file-wrap"
+    case repoSyncAhead = "repo-sync-ahead"
+    case repoSyncBehind = "repo-sync-behind"
+    case repoSyncDiverged = "repo-sync-diverged"
+    case repoSyncUnbound = "repo-sync-unbound"
+    case repoSyncFailed = "repo-sync-failed"
+    case deskSheet = "desk-sheet"
 }
 
 struct ForgeStageAccess: ShipAccess {
@@ -88,7 +94,15 @@ struct ForgeStageAccess: ShipAccess {
                 return Self.json(ForgeFixtures.repositories)
             }
         case "\(repository)/aero":
-            return Self.json(scene == .repoLong ? ForgeFixtures.aeroLong : ForgeFixtures.aero)
+            switch scene {
+            case .repoLong: return Self.json(ForgeFixtures.aeroLong)
+            case .repoSyncUnbound: return Self.json(ForgeFixtures.aeroUnbound)
+            default: return Self.json(ForgeFixtures.aero)
+            }
+        case "\(repository)/aero/clay/status":
+            return scene == .repoSyncFailed ? Self.crash : Self.json(ForgeFixtures.deskSync(scene))
+        case "\(repository)/seer/clay/status", "\(repository)/scratch/clay/status":
+            return Self.json(ForgeFixtures.noDesk)
         case "\(repository)/seer":
             return Self.json(ForgeFixtures.seer)
         case "\(repository)/scratch":
@@ -233,6 +247,49 @@ enum ForgeFixtures {
       "githubOrigin": null
     }
     """#
+
+    static let aeroUnbound = aero.replacingOccurrences(
+        of: #""bound": true,"#, with: #""bound": false,"#
+    )
+
+    static let noDesk = #"{"bound": false, "relation": "unbound"}"#
+
+    static func deskSync(_ scene: ForgeScene) -> String {
+        switch scene {
+        case .repoSyncAhead:
+            return deskStatus("clay-ahead", clay: 14, mappedCommit: addRouteOID, canPublish: true)
+        case .repoSyncBehind:
+            return deskStatus("git-ahead", clay: 12, mappedCommit: historyOID(2), canApply: true)
+        case .repoSyncDiverged, .deskSheet:
+            return deskStatus("diverged", clay: 15, mappedCommit: historyOID(2))
+        case .repoSyncUnbound:
+            return noDesk
+        default:
+            return deskStatus("in-sync", clay: 12, mappedCommit: addRouteOID)
+        }
+    }
+
+    private static func deskStatus(_ relation: String, clay: Int, mappedCommit: String, canApply: Bool = false, canPublish: Bool = false) -> String {
+        """
+        {
+          "bound": true,
+          "repository": "aero",
+          "desk": "aero",
+          "branch": "refs/heads/main",
+          "relation": "\(relation)",
+          "contentsMatch": \(relation == "in-sync"),
+          "canonicalDifference": false,
+          "clayRevision": \(clay),
+          "clayTimestamp": "~2026.10.26..21.03.05",
+          "clayTako": "0v3.abcde.fghij",
+          "branchCommit": "\(addRouteOID)",
+          "mappedRevision": 12,
+          "mappedCommit": "\(mappedCommit)",
+          "canApply": \(canApply),
+          "canPublish": \(canPublish)
+        }
+        """
+    }
 
     static let seer = #"""
     {

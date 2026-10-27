@@ -26,7 +26,7 @@ struct ForgeStage: View {
     }
 
     private static func delay(for scene: ForgeScene) -> Duration {
-        scene == .historyMoreFailed ? .seconds(2) : .milliseconds(150)
+        scene == .historyMoreFailed || scene == .repoSyncFailed ? .seconds(2) : .milliseconds(150)
     }
 
     var body: some View {
@@ -85,8 +85,10 @@ struct ForgeStage: View {
         let revision = GitRevision.ref(repository.head)
         state.stack.openRepo(repository, at: revision)
         switch scene {
-        case .repos, .empty, .failed, .repo, .repoLong:
+        case .repos, .empty, .failed, .repo, .repoLong, .repoSyncAhead, .repoSyncBehind, .repoSyncDiverged, .repoSyncUnbound, .repoSyncFailed:
             break
+        case .deskSheet:
+            state.stack.update(route: .repo(name)) { $0.repo?.showingDesk = true }
         case .branches:
             state.stack.update(route: .repo(name)) { $0.repo?.choosingRef = true }
         case .repoReadme:
@@ -235,4 +237,6 @@ struct ForgeStage: View {
 #Preview("Diff, several files") { ForgeStage(scene: .diffMulti) }
 #Preview("Blame") { ForgeStage(scene: .blame) }
 #Preview("Failed") { ForgeStage(scene: .failed) }
+#Preview("Desk behind") { ForgeStage(scene: .repoSyncBehind) }
+#Preview("Desk sheet") { ForgeStage(scene: .deskSheet) }
 #endif

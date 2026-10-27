@@ -111,8 +111,12 @@ func forgeFixtureScenesAnswerEmptyFailedAndUnknownRoutes() async throws {
         try await UrgitClient(ForgeStageAccess(scene: .failed)).repositories()
     }
     let aero = try #require(RepositoryName("aero"))
+    let main = try #require(RefName.branch("main"))
     await #expect(throws: UrgitError.rejected(status: 404, message: "not found")) {
-        try await UrgitClient(ForgeStageAccess(scene: .repos)).deskSync(aero)
+        try await UrgitClient(ForgeStageAccess(scene: .repos)).compare(aero, base: .ref(main), head: .ref(main))
+    }
+    await #expect(throws: UrgitError.unexpectedStatus(500)) {
+        try await UrgitClient(ForgeStageAccess(scene: .repoSyncFailed)).deskSync(aero)
     }
     let delayed = ForgeStageAccess(scene: .repos, delay: .milliseconds(20))
     let started = ContinuousClock().now
@@ -409,6 +413,49 @@ func forgeStagePresetsEachScene() async throws {
         #expect(omitted == 0)
         #expect(blame.stack.file?.blame == (scene == .blameFailed ? .failed(.notUrgit(status: 500)) : .loading))
     }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func forgeFixtureDeskSyncDecodesForEveryRepository() async throws {
+    let client = UrgitClient(ForgeStageAccess(scene: .repo))
+    let aero = try #require(RepositoryName("aero"))
+    guard case let .bound(status) = try await client.deskSync(aero) else {
+        Issue.record("the aero desk is not bound in the repo scene")
+        return
+    }
+    #expect(status.desk == (try Term("aero")))
+    #expect(status.relation == .inSync)
+    #expect(status.branchCommit == GitOID(ForgeFixtures.addRouteOID))
+    for name in ["seer", "scratch"] {
+        #expect(try await client.deskSync(try #require(RepositoryName(name))) == .unbound)
+    }
+    let unbound = UrgitClient(ForgeStageAccess(scene: .repoSyncUnbound))
+    #expect(try await unbound.deskSync(aero) == .unbound)
+    #expect(try await unbound.repository(aero).binding == .unbound, "the unbound scene still names a desk in the header")
+    let relations: [(ForgeScene, SyncRelation)] = [
+        (.repoSyncAhead, .clayAhead), (.repoSyncBehind, .gitAhead), (.repoSyncDiverged, .diverged), (.deskSheet, .diverged),
+    ]
+    for (scene, relation) in relations {
+        guard case let .bound(status) = try await UrgitClient(ForgeStageAccess(scene: scene)).deskSync(aero) else {
+            Issue.record("\(scene) is not bound")
+            continue
+        }
+        #expect(status.relation == relation, "\(scene) reports \(status.relation)")
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func forgeStageDeskScenesOpenTheRepoAndOnlyTheSheetSceneShowsTheDesk() async throws {
+    let aero = try #require(RepositoryName("aero"))
+    for scene in [ForgeScene.repoSyncAhead, .repoSyncBehind, .repoSyncDiverged, .repoSyncUnbound, .repoSyncFailed, .deskSheet] {
+        let state = await ForgeStage.initialState(scene)
+        #expect(state.stack.routes == [.repo(aero)], "\(scene) opens \(state.stack.routes)")
+        #expect(state.stack.repo?.sync == .loading, "\(scene) does not load the desk through the client")
+        #expect(state.stack.repo?.tree == .loading)
+        #expect(state.stack.repo?.showingDesk == (scene == .deskSheet), "\(scene) shows the desk sheet: \(String(describing: state.stack.repo?.showingDesk))")
+    }
+    let unbound = await ForgeStage.initialState(.repoSyncUnbound)
+    #expect(unbound.stack.repo?.repository.binding == .unbound)
 }
 
 @Test(.timeLimit(.minutes(1)))

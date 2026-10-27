@@ -106,6 +106,7 @@ struct ForgeScreen: View {
         }
         .onDisappear { chrome?.inner = nil }
         .task(id: ForgeLoadKey(state.stack, attempt: attempt)) { await load() }
+        .task(id: ForgeDeskKey(state.stack)) { await loadDesk() }
     }
 
     @ViewBuilder private var level: some View {
@@ -117,7 +118,7 @@ struct ForgeScreen: View {
             ForgeRepoView(
                 repo: repo, attempt: attempt, now: now, selectTab: selectTab, enter: enter, openFile: openFile, openCommit: openCommit,
                 loadHistory: loadHistory, loadMore: loadMore, retry: retry, retryReadme: retryReadme, chooseRef: chooseRef,
-                setChoosingRef: setChoosingRef, openWeb: openWeb, slide: slide
+                setChoosingRef: setChoosingRef, setShowingDesk: setShowingDesk, retrySync: retrySync, openWeb: openWeb, slide: slide
             )
             .transition(slide)
         case let .file(file):
@@ -205,6 +206,17 @@ struct ForgeScreen: View {
         state.stack.update(route: route) { level in
             guard level.file?.revision == file.revision, level.file?.body == file.body else { return }
             level.file?.highlight = highlight
+        }
+    }
+
+    private func loadDesk() async {
+        guard let repo = state.stack.repo, repo.sync == .loading else { return }
+        let route = ForgeRoute.repo(repo.repository.name)
+        await ForgeLoader.deskSync(client: client, repo: repo.repository.name, now: now) { loaded in
+            state.stack.update(route: route) { level in
+                guard level.repo?.sync == .loading else { return }
+                level.repo?.sync = loaded
+            }
         }
     }
 
@@ -327,6 +339,20 @@ struct ForgeScreen: View {
         }
     }
 
+    private func setShowingDesk(_ showing: Bool) {
+        guard let name = state.stack.repository else { return }
+        state.stack.update(route: .repo(name)) { level in
+            level.repo?.showingDesk = showing
+        }
+    }
+
+    private func retrySync() {
+        guard let name = state.stack.repository else { return }
+        state.stack.update(route: .repo(name)) { level in
+            level.repo?.retrySync()
+        }
+    }
+
     private func selectTab(_ tab: ForgeTab) {
         guard let name = state.stack.repository else { return }
         state.stack.update(route: .repo(name)) { level in
@@ -404,6 +430,16 @@ private struct ForgeLoadKey: Equatable {
         revision = stack.top?.repo?.revision
         readme = stack.top?.repo?.readme.loadingPath
         self.attempt = attempt
+    }
+}
+
+private struct ForgeDeskKey: Equatable {
+    let repository: RepositoryName?
+    let loading: Bool
+
+    init(_ stack: ForgeStack) {
+        repository = stack.repository
+        loading = stack.repo?.sync == .loading
     }
 }
 
