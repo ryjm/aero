@@ -12,6 +12,8 @@ enum ForgeStackShape: CaseIterable, Sendable {
     case commitDiff
     case fileCommit
     case fileCommitDiff
+    case branches
+    case compare
 }
 
 private func aero() async throws -> Repository {
@@ -47,21 +49,26 @@ private func stack(_ shape: ForgeStackShape) async throws -> ForgeStack {
     switch shape {
     case .file, .fileCommit, .fileCommitDiff:
         stack.openFile(try mainSwift())
+    case .branches, .compare:
+        stack.openBranches()
     case .empty, .repo, .commit, .commitDiff:
         break
+    }
+    if shape == .compare {
+        stack.openCompare(base: repository.head, head: try #require(RefName.branch("docs")))
     }
     switch shape {
     case .commit, .commitDiff, .fileCommit, .fileCommitDiff:
         stack.openCommit(try routesID())
         let display = try await routesDisplay()
         stack.update(route: .commit(repository.name, try routesID())) { $0.commit?.detail = .loaded(display) }
-    case .empty, .repo, .file:
+    case .empty, .repo, .file, .branches, .compare:
         break
     }
     switch shape {
     case .commitDiff, .fileCommitDiff:
         stack.openDiff(try routesPath())
-    case .empty, .repo, .file, .commit, .fileCommit:
+    case .empty, .repo, .file, .commit, .fileCommit, .branches, .compare:
         break
     }
     return stack
@@ -76,14 +83,18 @@ func forgeStackAcceptsEachTransitionOnlyFromItsPredecessor(shape: ForgeStackShap
     var filed = before
     #expect(filed.openFile(try mainSwift()) == (shape == .repo))
     var committed = before
-    #expect(committed.openCommit(try routesID()) == (shape == .repo || shape == .file))
+    #expect(committed.openCommit(try routesID()) == (shape == .repo || shape == .file || shape == .compare))
     var diffed = before
     #expect(diffed.openDiff(try routesPath()) == (shape == .commit || shape == .fileCommit))
     var entered = before
     #expect(entered.enter(try #require(DirectoryPath("Sources"))) == (shape == .repo))
+    var listed = before
+    #expect(listed.openBranches() == (shape == .repo))
+    var compared = before
+    #expect(compared.openCompare(base: repository.head, head: try #require(RefName.branch("feat/x"))) == (shape == .branches))
     for (candidate, accepted) in [
-        (opened, shape == .empty), (filed, shape == .repo), (committed, shape == .repo || shape == .file),
-        (diffed, shape == .commit || shape == .fileCommit), (entered, shape == .repo),
+        (opened, shape == .empty), (filed, shape == .repo), (committed, shape == .repo || shape == .file || shape == .compare),
+        (diffed, shape == .commit || shape == .fileCommit), (entered, shape == .repo), (listed, shape == .repo), (compared, shape == .branches),
     ] {
         if accepted {
             #expect(candidate != before)

@@ -23,9 +23,11 @@ final class ForgeShotTests: XCTestCase {
         Capture("diff"), Capture("diff", reveal: "forge-diff-no-newline"), Capture("diff-withheld"),
         Capture("diff-multi"), Capture("diff-multi", reveal: "forge-diff-hunk-f3-1"),
         Capture("blame"), Capture("blame-truncated"), Capture("blame-collapsed"),
+        Capture("branch-list"), Capture("compare"), Capture("compare", reveal: "forge-diff-file-f2"), Capture("compare-same"),
     ]
     private static let largeScenes = [
         "repos", "repo", "repo-long", "branches", "file", "file-swift", "file-hoon", "history", "diff", "diff-multi", "blame-collapsed",
+        "branch-list", "compare", "compare-same",
     ]
 
     func testForgeShots() throws {
@@ -62,6 +64,16 @@ final class ForgeShotTests: XCTestCase {
             }
             XCTAssertEqual(XCTWaiter.wait(for: landed, timeout: 10), .completed, "a repository card never received its last commit")
         }
+        if scene == "branch-list" {
+            let counted = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label == %@", "3 ahead, 2 behind"), object: element("forge-branch-counts-fix/wake-on-ship-sleep", app)
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [counted], timeout: 10), .completed, "the branch counts never landed")
+        }
+        if scene == "compare" {
+            let counted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "+"), object: element("forge-compare-summary", app))
+            XCTAssertEqual(XCTWaiter.wait(for: [counted], timeout: 10), .completed, "the compare never counted its lines")
+        }
         if scene == "commit" {
             let counted = [
                 ("forge-change-Sources/Kit/Routes.swift", "Sources/Kit/Routes.swift, modified, 6 added, 6 deleted"),
@@ -92,6 +104,9 @@ final class ForgeShotTests: XCTestCase {
         case "diff-withheld": element("forge-diff-withheld", app)
         case "blame", "blame-collapsed": element("forge-blame-band-1", app)
         case "blame-truncated": element("forge-blame-notice", app)
+        case "branch-list": element("forge-branch-row-main", app)
+        case "compare": element("forge-commit-row-4e4e4e4", app)
+        case "compare-same": element("forge-compare-same", app)
         default: element("forge-withheld", app)
         }
     }

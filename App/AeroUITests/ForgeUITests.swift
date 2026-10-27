@@ -791,7 +791,8 @@ final class ForgeUITests: XCTestCase {
         let renamed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Branch feat/x"), object: branch)
         XCTAssertEqual(XCTWaiter.wait(for: [renamed], timeout: 10), .completed, "the header still reads \(branch.label)")
         XCTAssertTrue(element("forge-tab-history", app).isSelected, "switching the ref left the History tab")
-        XCTAssertTrue(element("forge-commit-row-a1a1a1a", app).waitForExistence(timeout: 10), "history did not reload for feat/x")
+        XCTAssertTrue(element("forge-commit-row-b2b2b2b", app).waitForExistence(timeout: 10), "history did not reload for feat/x")
+        XCTAssertFalse(element("forge-commit-row-a1a1a1a", app).exists, "feat/x still lists main's newest commit")
     }
 
     func testReadmeRendersBelowTheTreeAndOpensTheFile() {
@@ -856,11 +857,218 @@ final class ForgeUITests: XCTestCase {
         app.buttons["Copy path"].tap()
     }
 
+    func testBranchListOpensFromTheRepositoryHeader() {
+        let app = launch(scene: "repo")
+        defer { app.terminate() }
+        XCTAssertTrue(element("forge-node-Sources", app).waitForExistence(timeout: 10))
+        let open = element("forge-branch-list-open", app)
+        XCTAssertTrue(open.waitForExistence(timeout: 5), "the repository header has no way to the branches")
+        XCTAssertGreaterThanOrEqual(open.frame.height, 44, "the branches control is \(open.frame.height) pt tall")
+        let pill = element("forge-branch", app)
+        XCTAssertEqual(open.frame.midY, pill.frame.midY, accuracy: 4, "the branches control \(open.frame) does not sit beside the branch pill \(pill.frame)")
+        open.tap()
+        XCTAssertTrue(element("forge-branch-list", app).waitForExistence(timeout: 10), "tapping Branches opened nothing")
+        XCTAssertTrue(element("forge-branch-row-main", app).waitForExistence(timeout: 10))
+        back(to: "aero", app)
+        XCTAssertTrue(element("forge-repo", app).waitForExistence(timeout: 10))
+        pill.tap()
+        XCTAssertTrue(element("forge-branches", app).waitForExistence(timeout: 10), "the branch pill stopped opening the ref sheet")
+    }
+
+    func testBranchListPutsTheDefaultFirstWithItsMarker() {
+        let app = launch(scene: "branch-list")
+        defer { app.terminate() }
+        let list = element("forge-branch-list", app)
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        let main = element("forge-branch-row-main", app)
+        XCTAssertTrue(main.waitForExistence(timeout: 10))
+        let rows = captions(prefix: "forge-branch-row-", app).allElementsBoundByIndex.map(\.identifier)
+        XCTAssertEqual(rows, [
+            "forge-branch-row-main", "forge-branch-row-fix/wake-on-ship-sleep", "forge-branch-row-docs", "forge-branch-row-feat/x",
+        ], "the branches read \(rows)")
+        let marker = element("forge-branch-default", app)
+        XCTAssertTrue(marker.exists, "the default branch carries no marker")
+        XCTAssertTrue(main.frame.contains(marker.frame), "the default marker \(marker.frame) sits outside the main row \(main.frame)")
+        XCTAssertTrue(main.label.hasPrefix("main, default"), "the default row reads \(main.label)")
+        XCTAssertEqual(captions(prefix: "forge-branch-default", app).count, 1, "more than one branch reads as default")
+        for row in captions(prefix: "forge-branch-row-", app).allElementsBoundByIndex {
+            XCTAssertGreaterThanOrEqual(row.frame.height, 44, "\(row.identifier) is \(row.frame.height) pt tall")
+        }
+    }
+
+    func testBranchRowShowsItsAheadAndBehindAgainstTheDefault() {
+        let app = launch(scene: "branch-list")
+        defer { app.terminate() }
+        let wake = element("forge-branch-counts-fix/wake-on-ship-sleep", app)
+        XCTAssertTrue(wake.waitForExistence(timeout: 10), "the diverged branch never showed its counts")
+        XCTAssertEqual(wake.label, "3 ahead, 2 behind")
+        let docs = element("forge-branch-counts-docs", app)
+        XCTAssertTrue(docs.waitForExistence(timeout: 10))
+        XCTAssertEqual(docs.label, "1 behind")
+        let feature = element("forge-branch-counts-feat/x", app)
+        XCTAssertTrue(feature.waitForExistence(timeout: 10))
+        XCTAssertEqual(feature.label, "5 behind")
+        XCTAssertFalse(element("forge-branch-counts-main", app).exists, "the default branch counts against itself")
+        let row = element("forge-branch-row-fix/wake-on-ship-sleep", app)
+        XCTAssertTrue(row.label.hasSuffix("3 ahead, 2 behind"), "the row reads \(row.label)")
+        XCTAssertTrue(row.label.contains("Keep the last event id across sleeps"), "the row does not read its last commit: \(row.label)")
+    }
+
+    func testBranchRowOpensCompareAgainstTheDefault() {
+        let app = launch(scene: "branch-list")
+        defer { app.terminate() }
+        tap("forge-branch-row-fix/wake-on-ship-sleep", app)
+        XCTAssertTrue(element("forge-compare", app).waitForExistence(timeout: 10), "tapping a branch opened no compare")
+        let base = element("forge-compare-base", app)
+        let head = element("forge-compare-head", app)
+        XCTAssertTrue(base.waitForExistence(timeout: 5))
+        XCTAssertEqual(base.label, "Base main")
+        XCTAssertEqual(head.label, "Head fix/wake-on-ship-sleep")
+        let summary = element("forge-compare-summary", app)
+        XCTAssertTrue(summary.waitForExistence(timeout: 10))
+        XCTAssertTrue(summary.label.hasPrefix("3 commits, 4 files changed"), "the summary reads \(summary.label)")
+        for label in ["4e4e4e4", "3f3f3f3", "3e3e3e3"] {
+            XCTAssertTrue(element("forge-commit-row-\(label)", app).waitForExistence(timeout: 10), "commit \(label) is missing from the compare")
+        }
+        XCTAssertFalse(element("forge-commit-row-a1a1a1a", app).exists, "a commit main already has is listed")
+        let file = reveal("forge-diff-file-f1", app)
+        XCTAssertTrue(file.exists, "the compare shows no file changes")
+        let counted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label MATCHES %@", "3 commits, 4 files changed, \\+[0-9]+ −[0-9]+"), object: summary)
+        XCTAssertEqual(XCTWaiter.wait(for: [counted], timeout: 10), .completed, "the summary never counted its lines: \(summary.label)")
+        back(to: "Branches", app)
+        XCTAssertTrue(element("forge-branch-list", app).waitForExistence(timeout: 10))
+    }
+
+    func testBranchRowOffersCopyAndCompareWithTheDefault() {
+        let app = launch(scene: "branch-list")
+        defer { app.terminate() }
+        let row = element("forge-branch-row-docs", app)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.press(forDuration: 1.2)
+        let copy = app.buttons["Copy branch name"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5), "the branch row has no Copy branch name action")
+        XCTAssertTrue(app.buttons["Compare with main"].exists, "the branch row has no Compare with main action")
+        copy.tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: copy)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "the context menu stayed open after Copy branch name")
+        XCTAssertTrue(element("forge-branch-list", app).exists, "copying a name left the branches")
+        row.press(forDuration: 1.2)
+        let compare = app.buttons["Compare with main"]
+        XCTAssertTrue(compare.waitForExistence(timeout: 5))
+        compare.tap()
+        let head = element("forge-compare-head", app)
+        XCTAssertTrue(head.waitForExistence(timeout: 10), "Compare with main opened no compare")
+        XCTAssertEqual(head.label, "Head docs")
+        XCTAssertEqual(element("forge-compare-base", app).label, "Base main")
+    }
+
+    func testCompareSwapExchangesBaseAndHead() {
+        let app = launch(scene: "compare")
+        defer { app.terminate() }
+        let base = element("forge-compare-base", app)
+        let head = element("forge-compare-head", app)
+        XCTAssertTrue(base.waitForExistence(timeout: 10))
+        XCTAssertTrue(element("forge-commit-row-4e4e4e4", app).waitForExistence(timeout: 10))
+        let swap = element("forge-compare-swap", app)
+        XCTAssertGreaterThanOrEqual(swap.frame.height, 44, "the swap control is \(swap.frame.height) pt tall")
+        XCTAssertGreaterThanOrEqual(swap.frame.width, 44, "the swap control is \(swap.frame.width) pt wide")
+        swap.tap()
+        let swapped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Base fix/wake-on-ship-sleep"), object: base)
+        XCTAssertEqual(XCTWaiter.wait(for: [swapped], timeout: 10), .completed, "the base still reads \(base.label)")
+        XCTAssertEqual(head.label, "Head main")
+        XCTAssertTrue(element("forge-commit-row-a1a1a1a", app).waitForExistence(timeout: 10), "the swapped compare does not list main's commits")
+        XCTAssertFalse(element("forge-commit-row-4e4e4e4", app).exists, "the swapped compare still lists the branch's commits")
+        let summary = element("forge-compare-summary", app)
+        XCTAssertTrue(summary.label.hasPrefix("2 commits, 4 files changed"), "the summary reads \(summary.label)")
+        swap.tap()
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Base main"), object: base)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 10), .completed, "swapping twice did not restore the base")
+    }
+
+    func testComparePickerOpensTheRefSheet() {
+        let app = launch(scene: "compare")
+        defer { app.terminate() }
+        let head = element("forge-compare-head", app)
+        XCTAssertTrue(head.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(head.frame.height, 44, "the head picker is \(head.frame.height) pt tall")
+        head.tap()
+        let sheet = element("forge-branches", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "the head picker opened no ref sheet")
+        let current = element("forge-ref-refs/heads/fix/wake-on-ship-sleep", app)
+        XCTAssertTrue(current.waitForExistence(timeout: 5))
+        XCTAssertTrue(current.isSelected, "the sheet does not mark the current head")
+        reveal("forge-ref-refs/heads/docs", inside: sheet, app).tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 10), .completed, "choosing a ref left the sheet open")
+        let renamed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Head docs"), object: head)
+        XCTAssertEqual(XCTWaiter.wait(for: [renamed], timeout: 10), .completed, "the head still reads \(head.label)")
+        let summary = element("forge-compare-summary", app)
+        let behind = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "docs has no commits beyond main"), object: summary)
+        XCTAssertEqual(XCTWaiter.wait(for: [behind], timeout: 10), .completed, "the summary reads \(summary.label)")
+        element("forge-compare-base", app).tap()
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "the base picker opened no ref sheet")
+        reveal("forge-ref-refs/heads/docs", inside: sheet, app).tap()
+        let same = element("forge-compare-same", app)
+        XCTAssertTrue(same.waitForExistence(timeout: 10), "choosing the same ref on both sides did not say so")
+        XCTAssertEqual(same.label, "docs and docs are the same")
+    }
+
+    func testCompareOfTheSameRefSaysSoAndNothingElse() {
+        let app = launch(scene: "compare-same")
+        defer { app.terminate() }
+        let same = element("forge-compare-same", app)
+        XCTAssertTrue(same.waitForExistence(timeout: 10))
+        XCTAssertEqual(same.label, "main and main are the same")
+        XCTAssertEqual(element("forge-compare-base", app).label, "Base main")
+        XCTAssertEqual(element("forge-compare-head", app).label, "Head main")
+        XCTAssertFalse(element("forge-compare-summary", app).exists, "the same refs still show a summary")
+        XCTAssertEqual(captions(prefix: "forge-commit-row-", app).count, 0, "the same refs still list commits")
+        XCTAssertEqual(captions(prefix: "forge-diff-file-", app).count, 0, "the same refs still list file changes")
+        XCTAssertFalse(element("forge-problem", app).exists)
+    }
+
+    func testLargeTextKeepsBranchRowsAndComparePickersWhole() {
+        let list = launch(scene: "branch-list", arguments: Self.largeText)
+        let pane = element("forge-branch-list", list)
+        XCTAssertTrue(pane.waitForExistence(timeout: 10))
+        XCTAssertTrue(element("forge-branch-row-main", list).waitForExistence(timeout: 10))
+        for short in ["main", "fix/wake-on-ship-sleep", "docs", "feat/x"] {
+            let row = reveal("forge-branch-row-\(short)", inside: pane, list)
+            XCTAssertGreaterThanOrEqual(row.frame.minX, list.frame.minX, "\(short) leaks off the left edge at AX XXXL")
+            XCTAssertLessThanOrEqual(row.frame.maxX, list.frame.maxX, "\(short) leaks off the right edge at AX XXXL")
+            let name = element("forge-branch-name-\(short)", list)
+            XCTAssertTrue(name.exists, "\(short) has no name element at AX XXXL")
+            XCTAssertEqual(name.label, short)
+            XCTAssertTrue(row.frame.contains(name.frame), "the name \(name.frame) spills out of its row \(row.frame)")
+            XCTAssertLessThanOrEqual(name.frame.maxX, list.frame.maxX, "\(short) is cut off at AX XXXL")
+        }
+        let counts = reveal("forge-branch-counts-fix/wake-on-ship-sleep", inside: pane, list)
+        XCTAssertEqual(counts.label, "3 ahead, 2 behind")
+        XCTAssertLessThanOrEqual(counts.frame.maxX, list.frame.maxX)
+        list.terminate()
+
+        let compare = launch(scene: "compare", arguments: Self.largeText)
+        defer { compare.terminate() }
+        let base = element("forge-compare-base", compare)
+        XCTAssertTrue(base.waitForExistence(timeout: 10))
+        for id in ["forge-compare-base", "forge-compare-swap", "forge-compare-head"] {
+            let control = element(id, compare)
+            XCTAssertTrue(control.exists, "\(id) is missing at AX XXXL")
+            XCTAssertTrue(compare.frame.contains(control.frame), "\(id) \(control.frame) is pushed off screen at AX XXXL")
+            XCTAssertGreaterThanOrEqual(control.frame.height, 44, "\(id) is \(control.frame.height) pt tall at AX XXXL")
+        }
+        XCTAssertEqual(base.label, "Base main")
+        XCTAssertEqual(element("forge-compare-head", compare).label, "Head fix/wake-on-ship-sleep")
+    }
+
     func testAccessibilityAudit() throws {
         var records: [AuditRecord] = []
         let scenes: [(scene: String, ready: String, pane: String?, reach: String?)] = [
             ("repos", "forge-card-aero", nil, nil), ("repo", "forge-node-Sources", "forge-repo", "forge-readme-file"),
             ("branches", "forge-ref-refs/heads/main", nil, nil), ("file", "forge-line-1", "forge-file", nil),
+            ("branch-list", "forge-branch-row-main", "forge-branch-list", nil),
+            ("compare", "forge-commit-row-4e4e4e4", "forge-compare", nil),
+            ("compare-same", "forge-compare-same", "forge-compare", nil),
             ("binary", "forge-withheld", "forge-file", nil),
             ("file-swift", "forge-line-18", "forge-file", nil),
             ("file-hoon", "forge-line-1", "forge-file", "forge-line-100"),
