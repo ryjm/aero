@@ -171,8 +171,10 @@ struct CommitRow: Equatable, Sendable, Identifiable {
     let label: String
     let isMerge: Bool
     let mapped: ClayCommit.Mapped?
+    let parents: [CommitID]
+    let cell: CommitGraph<CommitID>.Row?
 
-    init(_ summary: CommitSummary) {
+    init(_ summary: CommitSummary, cell: CommitGraph<CommitID>.Row? = nil) {
         id = summary.id
         subject = summary.subject
         author = summary.author?.name
@@ -184,6 +186,119 @@ struct CommitRow: Equatable, Sendable, Identifiable {
         } else {
             mapped = nil
         }
+        parents = summary.parents
+        self.cell = cell
+    }
+
+    var copyTitle: String {
+        switch id {
+        case .git: "Copy SHA"
+        case .clay: "Copy revision"
+        }
+    }
+
+    var copyText: String {
+        switch id {
+        case let .git(oid): oid.hex
+        case .clay: label
+        }
+    }
+
+    func refs(in repository: Repository) -> [CommitRef] {
+        CommitRef.byCommit(in: repository)[id] ?? []
+    }
+}
+
+enum CommitRef: Hashable, Sendable, Identifiable {
+    case head
+    case branch(String)
+    case tag(String)
+
+    var text: String {
+        switch self {
+        case .head: "HEAD"
+        case let .branch(name), let .tag(name): name
+        }
+    }
+
+    var spoken: String {
+        switch self {
+        case .head: "HEAD"
+        case let .branch(name): "branch \(name)"
+        case let .tag(name): "tag \(name)"
+        }
+    }
+
+    var id: String {
+        switch self {
+        case .head: "head"
+        case let .branch(name): "branch-\(name)"
+        case let .tag(name): "tag-\(name)"
+        }
+    }
+
+    static func byCommit(in repository: Repository) -> [CommitID: [CommitRef]] {
+        var refs: [CommitID: [CommitRef]] = [:]
+        if let head = repository.refs.first(where: { $0.name == repository.head }) {
+            refs[.git(head.commit), default: []].append(.head)
+        }
+        for entry in repository.refs where entry.name.kind == .branch {
+            refs[.git(entry.commit), default: []].append(.branch(entry.name.short))
+        }
+        for entry in repository.refs where entry.name.kind == .tag {
+            refs[.git(entry.commit), default: []].append(.tag(entry.name.short))
+        }
+        return refs
+    }
+}
+
+enum HistoryDay {
+    static func title(for date: Date, now: Date, calendar: Calendar) -> String {
+        let style = Date.FormatStyle(locale: calendar.locale ?? .autoupdatingCurrent, calendar: calendar, timeZone: calendar.timeZone)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        switch days {
+        case 0:
+            return "Today"
+        case 1:
+            return "Yesterday"
+        case 2...6:
+            return date.formatted(style.weekday(.wide))
+        default:
+            if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
+                return date.formatted(style.month(.abbreviated).day())
+            }
+            return date.formatted(style.month(.abbreviated).day().year())
+        }
+    }
+
+    static func header(for row: CommitRow, after previous: CommitRow?, now: Date, calendar: Calendar) -> String? {
+        guard let when = row.when else { return nil }
+        if let earlier = previous?.when, calendar.isDate(earlier, inSameDayAs: when) { return nil }
+        return title(for: when, now: now, calendar: calendar)
+    }
+}
+
+enum AuthorGlyph {
+    static let side = 5
+
+    static func cells(for name: String) -> [Bool] {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in name.utf8 {
+            hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
+        }
+        let half = (side + 1) / 2
+        var bits = (0..<(side * half)).map { (hash >> UInt64($0 * 3 + 7)) & 1 == 1 }
+        let center = (side / 2) * half + side / 2
+        if !bits.contains(true) { bits[center] = true }
+        if !bits.contains(false) { bits[center] = false }
+        var cells: [Bool] = []
+        cells.reserveCapacity(side * side)
+        for row in 0..<side {
+            for column in 0..<side {
+                cells.append(bits[row * half + min(column, side - 1 - column)])
+            }
+        }
+        return cells
     }
 }
 
@@ -208,15 +323,18 @@ enum HistoryState: Equatable, Sendable {
     case loading
     case empty
     case failed(ForgeProblem)
-    case loaded(rows: [CommitRow], total: HistoryCount, more: More)
+    case loaded(rows: [CommitRow], total: HistoryCount, more: More, frontier: CommitGraph<CommitID>.Frontier = CommitGraph<CommitID>.Frontier())
+
+    static let laneLimit = 3
 
     init(_ page: CommitPage) {
-        let rows = page.commits.map(CommitRow.init)
+        var graph = CommitGraph<CommitID>(laneLimit: Self.laneLimit)
+        let rows = Self.layOut(page.commits, in: &graph)
         guard !rows.isEmpty else {
             self = .empty
             return
         }
-        self = .loaded(rows: rows, total: page.total, more: More(page.next, rows: rows.count))
+        self = .loaded(rows: rows, total: page.total, more: More(page.next, rows: rows.count), frontier: graph.frontier)
     }
 
     enum Phase: Equatable, Sendable {
@@ -237,21 +355,31 @@ enum HistoryState: Equatable, Sendable {
         }
     }
 
+    static func layOut(_ commits: [CommitSummary]) -> [CommitRow] {
+        var graph = CommitGraph<CommitID>(laneLimit: laneLimit)
+        return layOut(commits, in: &graph)
+    }
+
+    private static func layOut(_ commits: [CommitSummary], in graph: inout CommitGraph<CommitID>) -> [CommitRow] {
+        let cells = graph.append(commits.map { CommitGraph<CommitID>.Entry(id: $0.id, parents: $0.parents) })
+        return zip(commits, cells).map { CommitRow($0, cell: $1) }
+    }
+
     var rows: [CommitRow]? {
-        if case let .loaded(rows, _, _) = self { return rows }
+        if case let .loaded(rows, _, _, _) = self { return rows }
         return nil
     }
 
     var loadingCursor: CommitCursor? {
-        if case let .loaded(_, _, .loading(cursor)) = self { return cursor }
+        if case let .loaded(_, _, .loading(cursor), _) = self { return cursor }
         return nil
     }
 
     @discardableResult mutating func startMore() -> Bool {
-        guard case let .loaded(rows, total, more) = self else { return false }
+        guard case let .loaded(rows, total, more, frontier) = self else { return false }
         switch more {
         case let .available(cursor), let .failed(cursor, _):
-            self = .loaded(rows: rows, total: total, more: .loading(cursor))
+            self = .loaded(rows: rows, total: total, more: .loading(cursor), frontier: frontier)
             return true
         case .end, .capped, .loading:
             return false
@@ -259,17 +387,16 @@ enum HistoryState: Equatable, Sendable {
     }
 
     @discardableResult mutating func apply(_ result: Result<CommitPage, ForgeProblem>, from cursor: CommitCursor) -> Bool {
-        guard case let .loaded(rows, total, .loading(loading)) = self, loading == cursor else { return false }
+        guard case let .loaded(rows, total, .loading(loading), frontier) = self, loading == cursor else { return false }
         switch result {
         case let .success(page):
-            var merged = rows
             var known = Set(rows.map(\.id))
-            for commit in page.commits where known.insert(commit.id).inserted {
-                merged.append(CommitRow(commit))
-            }
-            self = .loaded(rows: merged, total: page.total, more: More(page.next, rows: merged.count))
+            let fresh = page.commits.filter { known.insert($0.id).inserted }
+            var graph = CommitGraph<CommitID>(continuing: frontier, laneLimit: Self.laneLimit)
+            let merged = rows + Self.layOut(fresh, in: &graph)
+            self = .loaded(rows: merged, total: page.total, more: More(page.next, rows: merged.count), frontier: graph.frontier)
         case let .failure(problem):
-            self = .loaded(rows: rows, total: total, more: .failed(cursor, problem))
+            self = .loaded(rows: rows, total: total, more: .failed(cursor, problem), frontier: frontier)
         }
         return true
     }
@@ -358,6 +485,278 @@ struct RefList: Equatable, Sendable {
     }
 }
 
+struct PendingCommits: Equatable, Sendable {
+    let rows: [CommitRow]
+    let isComplete: Bool
+
+    init(_ commits: [CommitSummary], head: GitOID, base: GitOID) {
+        var parents: [GitOID: [GitOID]] = [:]
+        var children: [GitOID: [GitOID]] = [:]
+        for case let .git(commit) in commits {
+            parents[commit.oid] = commit.parents
+            for parent in commit.parents {
+                children[parent, default: []].append(commit.oid)
+            }
+        }
+        var synced: Set<GitOID> = []
+        var baseKnown = true
+        var stack = [base]
+        while let oid = stack.popLast() {
+            guard synced.insert(oid).inserted else { continue }
+            guard let next = parents[oid] else {
+                baseKnown = false
+                continue
+            }
+            stack += next
+        }
+        var descendants: Set<GitOID> = []
+        stack = [base]
+        while let oid = stack.popLast() {
+            guard descendants.insert(oid).inserted else { continue }
+            stack += children[oid] ?? []
+        }
+        var reached: Set<GitOID> = []
+        var complete = true
+        stack = [head]
+        while let oid = stack.popLast() {
+            guard !synced.contains(oid), !reached.contains(oid) else { continue }
+            guard let next = parents[oid] else {
+                complete = false
+                continue
+            }
+            reached.insert(oid)
+            stack += next
+        }
+        var rows: [CommitRow] = []
+        for commit in commits {
+            guard case let .git(git) = commit, reached.contains(git.oid) else { continue }
+            if baseKnown || descendants.contains(git.oid) {
+                rows.append(CommitRow(commit))
+            } else {
+                complete = false
+            }
+        }
+        self.rows = rows
+        isComplete = complete
+    }
+
+    var count: Int? { isComplete ? rows.count : nil }
+}
+
+struct DeskReading: Equatable, Sendable {
+    let sync: DeskSync
+    let pending: PendingCommits?
+    let checked: Date
+}
+
+private extension DeskReading {
+    var deskAhead: Int? {
+        guard case let .bound(status) = sync, let clay = status.clayRevision else { return nil }
+        let ahead = clay.number - (status.mappedRevision?.number ?? 0)
+        return ahead > 0 ? ahead : nil
+    }
+
+    var behind: (count: Int, atLeast: Bool)? {
+        guard let pending else { return nil }
+        if let count = pending.count { return (count, false) }
+        return pending.rows.isEmpty ? nil : (pending.rows.count, true)
+    }
+
+    var behindWord: String? {
+        behind.map { $0.atLeast ? "\($0.count)+" : "\($0.count)" }
+    }
+
+    var behindSpoken: String? {
+        behind.map { "\($0.atLeast ? "at least " : "")\(Self.plural($0.count, "commit")) behind" }
+    }
+
+    var aheadSpoken: String? {
+        deskAhead.map { "\(Self.plural($0, "revision")) ahead" }
+    }
+
+    static func plural(_ count: Int, _ noun: String) -> String {
+        "\(count) \(noun)\(count == 1 ? "" : "s")"
+    }
+
+    func spoken(repository: RepositoryName) -> String {
+        guard case let .bound(status) = sync else { return "No desk is bound to \(repository.value)" }
+        let desk = "Desk \(status.desk.value)"
+        let branch = status.branch.short
+        switch status.relation {
+        case .inSync:
+            return status.contentsMatch
+                ? "\(desk) is in sync with \(branch)"
+                : "\(desk) is in sync with \(branch) but its files differ"
+        case .clayAhead:
+            return aheadSpoken.map { "\(desk) is \($0) of \(branch)" } ?? "\(desk) is ahead of \(branch)"
+        case .gitAhead:
+            return behindSpoken.map { "\(desk) is \($0) \(branch)" } ?? "\(desk) is behind \(branch)"
+        case .diverged:
+            let sides = [aheadSpoken, behindSpoken].compactMap { $0 }
+            guard !sides.isEmpty else { return "\(desk) has diverged from \(branch)" }
+            return "\(desk) has diverged from \(branch): \(sides.joined(separator: " and "))"
+        case .unmapped:
+            return "\(desk) has never synced with \(branch)"
+        }
+    }
+
+    var word: String {
+        guard case let .bound(status) = sync else { return "No desk" }
+        switch status.relation {
+        case .inSync:
+            return status.contentsMatch ? "In sync" : "Files differ"
+        case .clayAhead:
+            return deskAhead.map { "Ahead \($0)" } ?? "Ahead"
+        case .gitAhead:
+            return behindWord.map { "Behind \($0)" } ?? "Behind"
+        case .diverged:
+            guard let ahead = deskAhead, let behind = behindWord else { return "Diverged" }
+            return "Diverged \(ahead)/\(behind)"
+        case .unmapped:
+            return "Not synced"
+        }
+    }
+
+    var symbol: String {
+        guard case let .bound(status) = sync else { return "minus.circle" }
+        switch status.relation {
+        case .inSync: return status.contentsMatch ? "checkmark.circle" : "exclamationmark.circle"
+        case .clayAhead: return "arrow.up.circle"
+        case .gitAhead: return "arrow.down.circle"
+        case .diverged: return "arrow.up.arrow.down.circle"
+        case .unmapped: return "questionmark.circle"
+        }
+    }
+}
+
+struct DeskBadge: Equatable, Sendable {
+    enum Action: Equatable, Sendable {
+        case details
+        case retry
+        case wait
+    }
+
+    let word: String
+    let symbol: String?
+    let spoken: String
+    let hint: String?
+    let action: Action
+
+    init(_ sync: Loadable<DeskReading>, repository: RepositoryName) {
+        switch sync {
+        case .loading:
+            word = "Checking"
+            symbol = nil
+            spoken = "Checking the desk"
+            hint = nil
+            action = .wait
+        case .failed:
+            word = "Retry"
+            symbol = "exclamationmark.triangle"
+            spoken = "Desk status did not load"
+            hint = "Loads the desk status again"
+            action = .retry
+        case let .loaded(reading), let .refreshing(reading):
+            word = reading.word
+            symbol = reading.symbol
+            spoken = reading.spoken(repository: repository)
+            hint = "Shows the desk status"
+            action = .details
+        }
+    }
+}
+
+struct DeskFact: Equatable, Sendable, Identifiable {
+    let id: String
+    let label: String
+    let values: [String]
+    let spoken: String
+}
+
+struct DeskReport: Equatable, Sendable {
+    let desk: String?
+    let headline: String
+    let symbol: String
+    let status: String
+    let next: String
+    let facts: [DeskFact]
+    let pending: [CommitRow]
+    let pendingTitle: String?
+    let pendingMayContinue: Bool
+    let checked: String
+
+    init(_ reading: DeskReading, repository: RepositoryName, now: Date) {
+        headline = reading.word
+        symbol = reading.symbol
+        status = reading.spoken(repository: repository) + "."
+        let age = Age.describe(reading.checked, from: now)
+        checked = age == "now" ? "Checked just now" : "Checked \(age) ago"
+        guard case let .bound(bound) = reading.sync else {
+            desk = nil
+            next = "Bind a desk to \(repository.value) from urgit on the web to compare it with a branch."
+            facts = []
+            pending = []
+            pendingTitle = nil
+            pendingMayContinue = false
+            return
+        }
+        desk = bound.desk.value
+        next = Self.next(bound)
+        let branch = bound.branch.short
+        let revision = bound.clayRevision.map { "r\($0.number)" }
+        let revisionSpoken = bound.clayRevision.map { "revision \($0.number)" } ?? "empty"
+        let head = bound.branchCommit?.short
+        var synced: [String] = []
+        var syncedSpoken: [String] = []
+        if let revision = bound.mappedRevision {
+            synced.append("r\(revision.number)")
+            syncedSpoken.append("revision \(revision.number)")
+        }
+        if let commit = bound.mappedCommit {
+            synced.append(commit.short)
+            syncedSpoken.append("commit \(commit.short)")
+        }
+        facts = [
+            DeskFact(id: "desk", label: "Desk", values: [revision ?? "Empty"], spoken: "Desk, \(revisionSpoken)"),
+            DeskFact(
+                id: "branch", label: branch, values: [head ?? "No commits"],
+                spoken: head.map { "\(branch), commit \($0)" } ?? "\(branch), no commits"
+            ),
+            DeskFact(
+                id: "synced", label: "Last sync", values: synced.isEmpty ? ["Never"] : synced,
+                spoken: synced.isEmpty ? "Last sync, never" : "Last sync, " + syncedSpoken.joined(separator: ", ")
+            ),
+        ]
+        let missing = bound.relation == .gitAhead || bound.relation == .diverged ? reading.pending : nil
+        let rows = missing?.rows ?? []
+        pending = rows
+        pendingTitle = rows.isEmpty ? nil : "Not on the desk"
+        pendingMayContinue = !rows.isEmpty && missing?.isComplete == false
+    }
+
+    private static func next(_ status: DeskSyncStatus) -> String {
+        let branch = status.branch.short
+        switch status.relation {
+        case .inSync:
+            return status.contentsMatch
+                ? "Nothing to do until \(branch) or the desk changes."
+                : "The last sync matched, but some desk files differ from \(branch); open urgit on the web to see which."
+        case .gitAhead:
+            return status.canApply
+                ? "Apply \(branch) to the desk from urgit on the web to bring it up to date."
+                : "urgit cannot apply \(branch) to this desk; open urgit on the web to see why."
+        case .clayAhead:
+            return status.canPublish
+                ? "Publish the desk to \(branch) from urgit on the web so the repository has its changes."
+                : "urgit cannot publish this desk to \(branch); open urgit on the web to see why."
+        case .diverged:
+            return "Both sides changed since the last sync; reconcile them from urgit on the web."
+        case .unmapped:
+            return "Sync the desk with \(branch) once from urgit on the web so Aero can compare them."
+        }
+    }
+}
+
 struct RepoState: Equatable, Sendable {
     let repository: Repository
     var revision: GitRevision
@@ -367,6 +766,8 @@ struct RepoState: Equatable, Sendable {
     var history: HistoryState = .idle
     var readme: ReadmeState = .none
     var choosingRef = false
+    var sync: Loadable<DeskReading> = .loading
+    var showingDesk = false
 
     var refs: RefList { RefList(repository, revision: revision) }
 
@@ -402,6 +803,10 @@ struct RepoState: Equatable, Sendable {
     mutating func move(to target: DirectoryPath) {
         directory = target
         refreshReadme()
+    }
+
+    mutating func retrySync() {
+        if case .failed = sync { sync = .loading }
     }
 
     mutating func retryReadme() {
@@ -480,7 +885,7 @@ struct BlameDisplay: Equatable, Sendable {
     let shown: Shown
 
     init(_ blame: Blame, shownLines: Int, omitted: Int) {
-        let rows = blame.sources.map(CommitRow.init)
+        let rows = blame.sources.map { CommitRow($0) }
         let order = rows.indices.sorted { a, b in
             switch (rows[a].when, rows[b].when) {
             case let (x?, y?) where x != y: return x > y
@@ -538,8 +943,10 @@ struct FileState: Equatable, Sendable {
     let repository: RepositoryName
     let path: FilePath
     let revision: GitRevision
+    var lastCommit: CommitRow?
     var body: Loadable<FileDisplay> = .loading
     var blame: BlameState = .off
+    var highlight: ForgeHighlight?
 
     var canBlame: Bool {
         if case .text? = body.value { return true }
@@ -557,6 +964,12 @@ struct FileState: Equatable, Sendable {
 
     mutating func retryBlame() {
         if case .failed = blame { blame = .loading }
+    }
+
+    mutating func reload() {
+        body = .loading
+        blame = .off
+        highlight = nil
     }
 }
 
@@ -838,7 +1251,8 @@ struct ForgeStack: Equatable, Sendable {
 
     @discardableResult mutating func openFile(_ path: FilePath) -> Bool {
         guard case let .repo(repo)? = levels.last else { return false }
-        levels.append(.file(FileState(repository: repo.repository.name, path: path, revision: repo.revision)))
+        let last = repo.tree.value?.file(at: path)?.lastCommit.map { CommitRow(.git($0)) }
+        levels.append(.file(FileState(repository: repo.repository.name, path: path, revision: repo.revision, lastCommit: last)))
         return true
     }
 
@@ -1260,6 +1674,26 @@ enum ByteSize {
         update(loaded)
     }
 
+    static func deskSync(
+        client: UrgitClient, repo: RepositoryName, now: @MainActor () -> Date, update: @MainActor (Loadable<DeskReading>) -> Void
+    ) async {
+        let loaded: Loadable<DeskReading>
+        do {
+            let sync = try await client.deskSync(repo)
+            var pending: PendingCommits?
+            if case let .bound(status) = sync, status.relation == .gitAhead || status.relation == .diverged,
+               let head = status.branchCommit, let base = status.mappedCommit,
+               let page = try? await client.commits(repo, at: .ref(status.branch)) {
+                pending = PendingCommits(page.commits, head: head, base: base)
+            }
+            loaded = .loaded(DeskReading(sync: sync, pending: pending, checked: now()))
+        } catch {
+            loaded = .failed(ForgeProblem(error))
+        }
+        guard !Task.isCancelled else { return }
+        update(loaded)
+    }
+
     static func file(
         client: UrgitClient, repo: RepositoryName, path: FilePath, at revision: GitRevision, update: @MainActor (Loadable<FileDisplay>) -> Void
     ) async {
@@ -1337,6 +1771,17 @@ enum ByteSize {
             let outcome = LineDiff.compare(old: texts.old, new: texts.new, limits: limits) { Task.isCancelled }
             guard !Task.isCancelled else { return }
             await update(row.id, DiffDisplay(outcome, old: texts.old, new: texts.new))
+        }
+    }
+
+    static func highlight(_ lines: [String], language: Syntax.Language) async -> ForgeHighlight? {
+        let work = Task.detached(priority: .userInitiated) {
+            ForgeHighlight.make(lines: lines, language: language) { Task.isCancelled }
+        }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
         }
     }
 

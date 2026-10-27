@@ -138,7 +138,7 @@ struct EditScript {
     let inserted: [Bool]
 }
 
-private enum Searched {
+enum Searched {
     case script(EditScript)
     case halted(LineDiff.Exceeded)
 }
@@ -174,7 +174,7 @@ private struct LineTable {
     }
 }
 
-private struct Search {
+struct Search {
     private let a: [Int32]
     private let b: [Int32]
     private var forward: [Int32]
@@ -182,7 +182,7 @@ private struct Search {
     private let offset: Int
     private var removed: [Bool]
     private var inserted: [Bool]
-    private var steps = 0
+    private(set) var steps = 0
     private let maxSteps: Int
     private let shouldStop: @Sendable () -> Bool
     private var halt: LineDiff.Exceeded?

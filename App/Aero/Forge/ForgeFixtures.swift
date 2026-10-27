@@ -30,10 +30,21 @@ enum ForgeScene: String, CaseIterable, Sendable {
     case diffEndings = "diff-endings"
     case diffExceeded = "diff-exceeded"
     case diffWithheld = "diff-withheld"
+    case diffMulti = "diff-multi"
     case blame
     case blameTruncated = "blame-truncated"
     case blameMismatched = "blame-mismatched"
     case blameFailed = "blame-failed"
+    case blameCollapsed = "blame-collapsed"
+    case fileSwift = "file-swift"
+    case fileHoon = "file-hoon"
+    case fileWrap = "file-wrap"
+    case repoSyncAhead = "repo-sync-ahead"
+    case repoSyncBehind = "repo-sync-behind"
+    case repoSyncDiverged = "repo-sync-diverged"
+    case repoSyncUnbound = "repo-sync-unbound"
+    case repoSyncFailed = "repo-sync-failed"
+    case deskSheet = "desk-sheet"
     case reposLive = "repos-live"
     case activity
     case activityEmpty = "activity-empty"
@@ -89,7 +100,15 @@ struct ForgeStageAccess: ShipAccess {
                 return Self.json(ForgeFixtures.repositories)
             }
         case "\(repository)/aero":
-            return Self.json(scene == .repoLong ? ForgeFixtures.aeroLong : ForgeFixtures.aero)
+            switch scene {
+            case .repoLong: return Self.json(ForgeFixtures.aeroLong)
+            case .repoSyncUnbound: return Self.json(ForgeFixtures.aeroUnbound)
+            default: return Self.json(ForgeFixtures.aero)
+            }
+        case "\(repository)/aero/clay/status":
+            return scene == .repoSyncFailed ? Self.crash : Self.json(ForgeFixtures.deskSync(scene))
+        case "\(repository)/seer/clay/status", "\(repository)/scratch/clay/status":
+            return Self.json(ForgeFixtures.noDesk)
         case "\(repository)/seer":
             return Self.json(ForgeFixtures.seer)
         case "\(repository)/scratch":
@@ -103,6 +122,10 @@ struct ForgeStageAccess: ShipAccess {
             return Self.json(ForgeFixtures.readmeFile)
         case "\(repository)/aero/file/Sources/App/Main.swift" where onAero:
             return Self.json(ForgeFixtures.mainSwift)
+        case "\(repository)/aero/file/Sources/Kit/Routes.swift" where onAero:
+            return Self.json(ForgeFixtures.routesSwift)
+        case "\(repository)/seer/file/app/seer.hoon" where onMain:
+            return Self.json(ForgeFixtures.seerHoon)
         case "\(repository)/aero/file/assets/caf%C3%A9.png" where onAero:
             return Self.json(ForgeFixtures.cafePNG)
         case "\(repository)/aero/commits" where onAero && query["limit"] == "50":
@@ -118,6 +141,8 @@ struct ForgeStageAccess: ShipAccess {
             return Self.json(ForgeFixtures.noCommits)
         case "\(repository)/aero/commit/\(ForgeFixtures.routesOID)":
             return scene == .commitGone ? Self.json(ForgeFixtures.noSuchCommit, status: 404) : Self.json(ForgeFixtures.routesCommit)
+        case "\(repository)/aero/commit/\(ForgeFixtures.pagingOID)":
+            return Self.json(ForgeFixtures.pagingCommit)
         case "\(repository)/aero/commit/\(ForgeFixtures.mergeOID)":
             return Self.json(ForgeFixtures.mergeCommit)
         case "\(repository)/aero/commit/\(ForgeFixtures.addRouteOID)":
@@ -330,6 +355,49 @@ enum ForgeFixtures {
     }
     """#
 
+    static let aeroUnbound = aero.replacingOccurrences(
+        of: #""bound": true,"#, with: #""bound": false,"#
+    )
+
+    static let noDesk = #"{"bound": false, "relation": "unbound"}"#
+
+    static func deskSync(_ scene: ForgeScene) -> String {
+        switch scene {
+        case .repoSyncAhead:
+            return deskStatus("clay-ahead", clay: 14, mappedCommit: addRouteOID, canPublish: true)
+        case .repoSyncBehind:
+            return deskStatus("git-ahead", clay: 12, mappedCommit: historyOID(2), canApply: true)
+        case .repoSyncDiverged, .deskSheet:
+            return deskStatus("diverged", clay: 15, mappedCommit: historyOID(2))
+        case .repoSyncUnbound:
+            return noDesk
+        default:
+            return deskStatus("in-sync", clay: 12, mappedCommit: addRouteOID)
+        }
+    }
+
+    private static func deskStatus(_ relation: String, clay: Int, mappedCommit: String, canApply: Bool = false, canPublish: Bool = false) -> String {
+        """
+        {
+          "bound": true,
+          "repository": "aero",
+          "desk": "aero",
+          "branch": "refs/heads/main",
+          "relation": "\(relation)",
+          "contentsMatch": \(relation == "in-sync"),
+          "canonicalDifference": false,
+          "clayRevision": \(clay),
+          "clayTimestamp": "~2026.10.26..21.03.05",
+          "clayTako": "0v3.abcde.fghij",
+          "branchCommit": "\(addRouteOID)",
+          "mappedRevision": 12,
+          "mappedCommit": "\(mappedCommit)",
+          "canApply": \(canApply),
+          "canPublish": \(canPublish)
+        }
+        """
+    }
+
     static let seer = #"""
     {
       "name": "seer",
@@ -398,6 +466,7 @@ enum ForgeFixtures {
     static let routesOID = "0707070707070707070707070707070707070707"
     static let mergeOID = "0808080808080808080808080808080808080808"
     static let mergedBranchOID = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+    static let pagingOID = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
 
     static let addRoute = historyCommit(0)
     static let wireClient = historyCommit(1)
@@ -576,6 +645,130 @@ enum ForgeFixtures {
 
     """
 
+    static let seerHoonText = #"""
+    ::  seer: spaced repetition on your ship
+    /-  *seer
+    /+  default-agent, dbug, verb
+
+    |%
+    +$  versioned-state
+      $%  state-0
+      ==
+    +$  state-0
+      $:  %0
+          decks=(map @tas deck)
+          due=(map @tas (set @ud))
+          last=@da
+      ==
+    +$  card  card:agent:gall
+    ::
+    ::  an interval grows by the ease factor after every good answer
+    ::
+    ++  next-interval
+      |=  [days=@ud ease=@ud grade=?(%again %hard %good %easy)]
+      ^-  @ud
+      ?-  grade
+        %again  1
+        %hard   (max 1 (div (mul days 12) 10))
+        %good   (max 2 (div (mul days ease) 100))
+        %easy   (max 4 (div (mul days (add ease 30)) 100))
+      ==
+    ::
+    ++  ease-after
+      |=  [ease=@ud grade=?(%again %hard %good %easy)]
+      ^-  @ud
+      =/  floor=@ud  130
+      ?-  grade
+        %again  (max floor (sub ease (min ease 20)))
+        %hard   (max floor (sub ease (min ease 15)))
+        %good   ease
+        %easy   (add ease 15)
+      ==
+    --
+    ::
+    %-  agent:dbug
+    %+  verb  |
+    =|  state-0
+    =*  state  -
+    ^-  agent:gall
+    |_  =bowl:gall
+    +*  this  .
+        def   ~(. (default-agent this %|) bowl)
+    ::
+    ++  on-init
+      ^-  (quip card _this)
+      :_  this(last now.bowl)
+      :~  [%pass /tick %arvo %b %wait (add now.bowl ~h1)]
+      ==
+    ::
+    ++  on-save  !>(state)
+    ::
+    ++  on-load
+      |=  old=vase
+      ^-  (quip card _this)
+      =/  loaded  !<(versioned-state old)
+      ?-  -.loaded
+        %0  `this(state loaded)
+      ==
+    ::
+    ++  on-poke
+      |=  [=mark =vase]
+      ^-  (quip card _this)
+      ?>  =(src.bowl our.bowl)
+      ?.  ?=(%seer-action mark)
+        (on-poke:def mark vase)
+      =/  act  !<(action vase)
+      ?-  -.act
+          %add-deck
+        ?:  (~(has by decks) name.act)
+          ~|  "deck {(trip name.act)} already exists"
+          !!
+        `this(decks (~(put by decks) name.act *deck))
+      ::
+          %grade
+        =/  =deck  (~(got by decks) name.act)
+        =/  =card:seer  (snag index.act cards.deck)
+        =/  ease  (ease-after ease.card grade.act)
+        =/  days  (next-interval days.card ease grade.act)
+        =.  cards.deck
+          %^  snap  cards.deck  index.act
+          card(ease ease, days days, due (add now.bowl (mul ~d1 days)))
+        :_  this(decks (~(put by decks) name.act deck))
+        :~  [%give %fact ~[/updates] %seer-update !>([%graded name.act index.act days])]
+        ==
+      ==
+    ::
+    ++  on-watch
+      |=  =path
+      ^-  (quip card _this)
+      ?>  =(src.bowl our.bowl)
+      ?+  path  (on-watch:def path)
+        [%updates ~]  `this
+      ==
+    ::
+    ++  on-arvo
+      |=  [=wire =sign-arvo]
+      ^-  (quip card _this)
+      ?.  ?=([%tick ~] wire)
+        (on-arvo:def wire sign-arvo)
+      =/  count=@ud  ~(wyt by decks)
+      ~&  >  "seer: {<count>} decks at {<now.bowl>}"
+      :_  this(last now.bowl)
+      :~  [%pass /tick %arvo %b %wait (add now.bowl ~h1)]
+      ==
+    ::
+    ++  on-peek   on-peek:def
+    ++  on-leave  on-leave:def
+    ++  on-agent  on-agent:def
+    ++  on-fail   on-fail:def
+    --
+
+    """#
+
+    static let seerHoon = file("seer", "/app/seer.hoon", Data(seerHoonText.utf8))
+
+    static let routesSwift = file("aero", "/Sources/Kit/Routes.swift", Data(routesNewText.utf8))
+
     static let mainSwift = file("aero", "/Sources/App/Main.swift", Data(mainSwiftText.utf8))
 
     static let cafePNG = file("aero", "/assets/café.png", pngSignature)
@@ -654,6 +847,7 @@ enum ForgeFixtures {
         switch index {
         case 0: return addRouteOID
         case 1: return wireClientOID
+        case 4: return featureOID
         case 118: return firstScreensOID
         case 119: return initialOID
         default:
@@ -679,7 +873,8 @@ enum ForgeFixtures {
         let parents: [String]
         switch index {
         case 119: parents = []
-        case 2: parents = [historyOID(3), mergedBranchOID]
+        case 2: parents = [historyOID(3), historyOID(4)]
+        case 3, 4, 5: parents = [historyOID(index + 2)]
         default: parents = [historyOID(index + 1)]
         }
         let subject: String
@@ -845,6 +1040,177 @@ enum ForgeFixtures {
         \(change("/.gitignore", "deleted", old: Data(gitignoreText.utf8), new: nil)),
         \(withheldChange("/data/big.csv", old: Data("hello\n".utf8), newSize: 300000)),
         \(change("/assets/café.png", "added", old: nil, new: pngSignature))
+      ]
+    }
+    """
+
+    static let pagingOldText = #"""
+    import AeroKit
+
+    struct Paging: Equatable, Sendable {
+        static let pageSize = 50
+
+        let total: Int
+        var loaded: Int
+
+        init(total: Int, loaded: Int = 0) {
+            self.total = total
+            self.loaded = loaded
+        }
+
+        var isComplete: Bool {
+            loaded >= total
+        }
+
+        var remaining: Int {
+            max(0, total - loaded)
+        }
+
+        func next(after offset: Int) -> Int {
+            min(total, offset + Self.pageSize)
+        }
+
+        func pages() -> Int {
+            (total + Self.pageSize - 1) / Self.pageSize
+        }
+
+        mutating func advance() {
+            loaded = next(after: loaded)
+        }
+
+        mutating func reset() {
+            loaded = 0
+        }
+
+        func label() -> String {
+            "\(loaded) of \(total)"
+        }
+
+        func spoken() -> String {
+            "\(loaded) of \(total) loaded"
+        }
+
+        static func first(total: Int) -> Paging {
+            Paging(total: total, loaded: min(total, pageSize))
+        }
+    }
+
+    """#
+
+    static let pagingNewText = #"""
+    import AeroKit
+
+    struct Paging: Equatable, Sendable {
+        static let pageSize = 200
+
+        let total: Int
+        var loaded: Int
+
+        init(total: Int, loaded: Int = 0) {
+            self.total = total
+            self.loaded = loaded
+        }
+
+        var isComplete: Bool {
+            loaded >= total
+        }
+
+        var remaining: Int {
+            max(0, total - loaded)
+        }
+
+        func next(after cursor: Int) -> Int {
+            min(total, cursor + Self.pageSize)
+        }
+
+        func pages() -> Int {
+            (total + Self.pageSize - 1) / Self.pageSize
+        }
+
+        mutating func advance() {
+            loaded = next(after: loaded)
+        }
+
+        mutating func reset() {
+            loaded = 0
+        }
+
+        func label() -> String {
+            "\(loaded) of \(total)"
+        }
+
+        func spoken() -> String {
+            "\(loaded) of \(total) commits loaded"
+        }
+
+        static func first(total: Int) -> Paging {
+            Paging(total: total, loaded: min(total, pageSize))
+        }
+    }
+
+    """#
+
+    static let historyScreenOldText = """
+    import SwiftUI
+
+    struct HistoryScreen: View {
+        @State private var model = HistoryModel()
+
+        var body: some View {
+            List(model.rows) { row in
+                CommitRowView(row: row)
+            }
+            .task { await model.loadMore() }
+            .refreshable { await model.reload() }
+        }
+    }
+
+    """
+
+    static let historyScreenNewText = """
+    import SwiftUI
+
+    struct HistoryScreen: View {
+        @State private var model = HistoryModel()
+
+        var body: some View {
+            List(model.rows) { row in
+                CommitRowView(row: row)
+            }
+            .task { await model.fetchNextPage() }
+            .refreshable { await model.reload() }
+        }
+    }
+
+    """
+
+    static let pagingNotesOldText = """
+    # Paging
+
+    History pages hold 50 commits each.
+    The client asks for the next page when the last row appears.
+
+    """
+
+    static let pagingNotesNewText = """
+    # Paging
+
+    History pages hold 200 commits each.
+    The client asks for the next page when the last row appears.
+
+    """
+
+    static let pagingCommit = """
+    {
+      "repository": "aero",
+      "commit": \(commit(pagingOID, parent: routesOID, subject: "Page by cursor", author: ada, committer: ada)),
+      "tree": "f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9",
+      "message": "Page by cursor\\n\\nPages grow to 200 commits and count from a cursor.\\n",
+      "changedCount": 3,
+      "changes": [
+        \(change("/Sources/Kit/Paging.swift", "modified", old: Data(pagingOldText.utf8), new: Data(pagingNewText.utf8))),
+        \(change("/Sources/App/HistoryScreen.swift", "modified", old: Data(historyScreenOldText.utf8), new: Data(historyScreenNewText.utf8))),
+        \(change("/docs/paging.md", "modified", old: Data(pagingNotesOldText.utf8), new: Data(pagingNotesNewText.utf8)))
       ]
     }
     """

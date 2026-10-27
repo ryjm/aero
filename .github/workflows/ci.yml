@@ -204,15 +204,17 @@ jobs:
               sys.stderr.write(listed.stdout)
               sys.exit(f"No tests executed for {', '.join(missing)}")
           PY
-      - name: Upload test results
+      - name: Keep test results on the runner
         if: failure()
         timeout-minutes: 5
-        uses: actions/upload-artifact@v4
-        with:
-          name: Aero-xcresult
-          path: ${{ runner.temp }}/Aero.xcresult
-          retention-days: 3
-          if-no-files-found: ignore
+        run: |
+          keep="$HOME/ci-results"
+          mkdir -p "$keep"
+          if [ -d "$RUNNER_TEMP/Aero.xcresult" ]; then
+            mv "$RUNNER_TEMP/Aero.xcresult" "$keep/Aero-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.xcresult"
+            echo "Test results: $keep/Aero-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.xcresult on $RUNNER_NAME"
+          fi
+          ls -1dt "$keep"/Aero-*.xcresult 2>/dev/null | tail -n +6 | while read -r old; do rm -rf "$old"; done
       - name: Clean up simulator
         if: always()
         timeout-minutes: 10

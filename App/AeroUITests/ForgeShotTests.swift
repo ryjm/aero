@@ -17,13 +17,16 @@ final class ForgeShotTests: XCTestCase {
     private static let captures: [Capture] = [
         Capture("repos"), Capture("repo"), Capture("repo-readme", reveal: "forge-readme-file"), Capture("branches"), Capture("file"), Capture("binary"),
         Capture("empty"), Capture("failed"), Capture("too-large"), Capture("not-loaded"),
+        Capture("file-swift"), Capture("file-hoon"), Capture("file-hoon", reveal: "forge-line-100"), Capture("file-wrap"),
         Capture("history"), Capture("history-capped", reveal: "forge-history-capped"),
         Capture("commit"), Capture("commit-pending"),
         Capture("diff"), Capture("diff", reveal: "forge-diff-no-newline"), Capture("diff-withheld"),
-        Capture("blame"), Capture("blame-truncated"),
+        Capture("diff-multi"), Capture("diff-multi", reveal: "forge-diff-hunk-f3-1"),
+        Capture("blame"), Capture("blame-truncated"), Capture("blame-collapsed"),
+        Capture("repo-sync-diverged"), Capture("desk-sheet"),
         Capture("repos-live"), Capture("activity"), Capture("activity-empty"), Capture("activity-failed"),
     ]
-    private static let largeScenes = ["repos", "repo", "repo-long", "branches", "file", "history", "repos-live", "activity"]
+    private static let largeScenes = ["repos", "repo", "repo-long", "branches", "file", "file-swift", "file-hoon", "history", "diff", "diff-multi", "blame-collapsed", "repo-sync-diverged", "desk-sheet", "repos-live", "activity"]
 
     func testForgeShots() throws {
         let environment = ProcessInfo.processInfo.environment
@@ -76,6 +79,11 @@ final class ForgeShotTests: XCTestCase {
             }
             XCTAssertEqual(XCTWaiter.wait(for: counted, timeout: 10), .completed, "the commit's counts never landed")
         }
+        let badge = element("forge-sync", app)
+        if scene.hasPrefix("repo-sync") || badge.exists {
+            let landed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label != %@", "Checking the desk"), object: badge)
+            XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 10), .completed, "the \(scene) sync badge never landed")
+        }
         settle(ready)
         if let end = capture.reveal {
             settle(reveal(end, app))
@@ -90,17 +98,18 @@ final class ForgeShotTests: XCTestCase {
         case "activity": element("forge-activity-row-0v1a", app)
         case "activity-empty": element("forge-activity-empty", app)
         case "activity-failed": element("forge-problem", app)
-        case "repo", "repo-readme", "repo-long": app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "forge-node-")).firstMatch
+        case "repo", "repo-readme", "repo-long", "repo-sync-diverged": app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "forge-node-")).firstMatch
         case "branches": element("forge-ref-refs/heads/main", app)
-        case "file": element("forge-line-1", app)
+        case "file", "file-swift", "file-hoon", "file-wrap": element("forge-line-1", app)
         case "empty": element("forge-empty", app)
         case "failed": element("forge-problem", app)
         case "history", "history-capped": element("forge-commit-row-a1a1a1a", app)
         case "commit", "commit-pending": element("forge-change-Sources/Kit/Routes.swift", app)
-        case "diff": element("forge-diff-line-1-1", app)
+        case "diff", "diff-multi": element("forge-diff-line-1-1", app)
         case "diff-withheld": element("forge-diff-withheld", app)
-        case "blame": element("forge-blame-band-1", app)
+        case "blame", "blame-collapsed": element("forge-blame-band-1", app)
         case "blame-truncated": element("forge-blame-notice", app)
+        case "desk-sheet": element("forge-desk-sheet-status", app)
         default: element("forge-withheld", app)
         }
     }
