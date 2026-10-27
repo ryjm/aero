@@ -16,6 +16,8 @@ struct ForgeRepoView: View {
     let retryReadme: @MainActor () -> Void
     let chooseRef: @MainActor (RefName) -> Void
     let setChoosingRef: @MainActor (Bool) -> Void
+    let setShowingDesk: @MainActor (Bool) -> Void
+    let retrySync: @MainActor () -> Void
     let openWeb: @MainActor () async -> Void
     let slide: AnyTransition
     @ScaledMetric(relativeTo: .body) private var scaledIcon = 24.0
@@ -25,6 +27,11 @@ struct ForgeRepoView: View {
     var body: some View {
         ZStack {
             content
+        }
+        .sheet(isPresented: Binding(get: { repo.showingDesk }, set: { setShowingDesk($0) })) {
+            ForgeDeskSheet(
+                sync: repo.sync, repository: repo.repository.name, now: now, retry: retrySync, close: { setShowingDesk(false) }
+            )
         }
         .clipped()
         .forgeSheet()
@@ -46,10 +53,13 @@ struct ForgeRepoView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForgeRepoHeader(repo: repo, revisionName: revisionName, selectTab: selectTab, openRefs: { setChoosingRef(true) })
-                .padding(.horizontal, 20)
-                .padding(.top, 18)
-                .padding(.bottom, 10)
+            ForgeRepoHeader(
+                repo: repo, revisionName: revisionName, selectTab: selectTab, openRefs: { setChoosingRef(true) },
+                openDesk: { setShowingDesk(true) }, retrySync: retrySync
+            )
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 10)
             ForgeRule()
         }
         .frame(maxWidth: .infinity, alignment: .leading)

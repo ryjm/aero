@@ -7,6 +7,8 @@ struct ForgeRepoHeader: View {
     let revisionName: String
     let selectTab: @MainActor (ForgeTab) -> Void
     let openRefs: @MainActor () -> Void
+    let openDesk: @MainActor () -> Void
+    let retrySync: @MainActor () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -75,13 +77,33 @@ struct ForgeRepoHeader: View {
             HStack(alignment: .center, spacing: 16) {
                 ForgeTabSwitcher(selected: repo.tab, select: selectTab)
                 Spacer(minLength: 0)
-                branch
+                refAndDesk
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                refAndDesk
+                ForgeTabSwitcher(selected: repo.tab, select: selectTab)
             }
             VStack(alignment: .leading, spacing: 10) {
                 branch
+                sync
                 ForgeTabSwitcher(selected: repo.tab, select: selectTab)
             }
         }
+    }
+
+    private var refAndDesk: some View {
+        HStack(alignment: .center, spacing: 8) {
+            branch
+            sync
+        }
+    }
+
+    private var sync: some View {
+        ForgeSyncBadge(
+            badge: DeskBadge(repo.sync, repository: repo.repository.name),
+            openDesk: openDesk,
+            retry: retrySync
+        )
     }
 
     private var revisionKind: (noun: String, symbol: String) {
@@ -120,6 +142,60 @@ struct ForgeRepoHeader: View {
         .accessibilityLabel("\(kind.noun) \(revisionName)")
         .accessibilityHint("Chooses a branch or tag")
         .accessibilityIdentifier("forge-branch")
+    }
+}
+
+struct ForgeSyncBadge: View {
+    let badge: DeskBadge
+    let openDesk: @MainActor () -> Void
+    let retry: @MainActor () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Button(action: act) {
+            HStack(alignment: .center, spacing: 6) {
+                mark
+                Text(badge.word)
+                    .fontWeight(.medium)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.subheadline)
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(minWidth: 44, minHeight: 44)
+            .overlay(Capsule().strokeBorder(ForgeInk.hairline, lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(TactilePress())
+        .disabled(badge.action == .wait)
+        .accessibilityLabel(badge.spoken)
+        .accessibilityHint(badge.hint ?? "")
+        .accessibilityShowsLargeContentViewer {
+            Text(badge.word)
+        }
+        .accessibilityIdentifier("forge-sync")
+    }
+
+    @ViewBuilder private var mark: some View {
+        if let symbol = badge.symbol {
+            Image(systemName: symbol)
+                .foregroundStyle(Color.tide)
+                .accessibilityHidden(true)
+        } else {
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func act() {
+        switch badge.action {
+        case .details: openDesk()
+        case .retry: retry()
+        case .wait: break
+        }
     }
 }
 

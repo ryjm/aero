@@ -358,6 +358,278 @@ struct RefList: Equatable, Sendable {
     }
 }
 
+struct PendingCommits: Equatable, Sendable {
+    let rows: [CommitRow]
+    let isComplete: Bool
+
+    init(_ commits: [CommitSummary], head: GitOID, base: GitOID) {
+        var parents: [GitOID: [GitOID]] = [:]
+        var children: [GitOID: [GitOID]] = [:]
+        for case let .git(commit) in commits {
+            parents[commit.oid] = commit.parents
+            for parent in commit.parents {
+                children[parent, default: []].append(commit.oid)
+            }
+        }
+        var synced: Set<GitOID> = []
+        var baseKnown = true
+        var stack = [base]
+        while let oid = stack.popLast() {
+            guard synced.insert(oid).inserted else { continue }
+            guard let next = parents[oid] else {
+                baseKnown = false
+                continue
+            }
+            stack += next
+        }
+        var descendants: Set<GitOID> = []
+        stack = [base]
+        while let oid = stack.popLast() {
+            guard descendants.insert(oid).inserted else { continue }
+            stack += children[oid] ?? []
+        }
+        var reached: Set<GitOID> = []
+        var complete = true
+        stack = [head]
+        while let oid = stack.popLast() {
+            guard !synced.contains(oid), !reached.contains(oid) else { continue }
+            guard let next = parents[oid] else {
+                complete = false
+                continue
+            }
+            reached.insert(oid)
+            stack += next
+        }
+        var rows: [CommitRow] = []
+        for commit in commits {
+            guard case let .git(git) = commit, reached.contains(git.oid) else { continue }
+            if baseKnown || descendants.contains(git.oid) {
+                rows.append(CommitRow(commit))
+            } else {
+                complete = false
+            }
+        }
+        self.rows = rows
+        isComplete = complete
+    }
+
+    var count: Int? { isComplete ? rows.count : nil }
+}
+
+struct DeskReading: Equatable, Sendable {
+    let sync: DeskSync
+    let pending: PendingCommits?
+    let checked: Date
+}
+
+private extension DeskReading {
+    var deskAhead: Int? {
+        guard case let .bound(status) = sync, let clay = status.clayRevision else { return nil }
+        let ahead = clay.number - (status.mappedRevision?.number ?? 0)
+        return ahead > 0 ? ahead : nil
+    }
+
+    var behind: (count: Int, atLeast: Bool)? {
+        guard let pending else { return nil }
+        if let count = pending.count { return (count, false) }
+        return pending.rows.isEmpty ? nil : (pending.rows.count, true)
+    }
+
+    var behindWord: String? {
+        behind.map { $0.atLeast ? "\($0.count)+" : "\($0.count)" }
+    }
+
+    var behindSpoken: String? {
+        behind.map { "\($0.atLeast ? "at least " : "")\(Self.plural($0.count, "commit")) behind" }
+    }
+
+    var aheadSpoken: String? {
+        deskAhead.map { "\(Self.plural($0, "revision")) ahead" }
+    }
+
+    static func plural(_ count: Int, _ noun: String) -> String {
+        "\(count) \(noun)\(count == 1 ? "" : "s")"
+    }
+
+    func spoken(repository: RepositoryName) -> String {
+        guard case let .bound(status) = sync else { return "No desk is bound to \(repository.value)" }
+        let desk = "Desk \(status.desk.value)"
+        let branch = status.branch.short
+        switch status.relation {
+        case .inSync:
+            return status.contentsMatch
+                ? "\(desk) is in sync with \(branch)"
+                : "\(desk) is in sync with \(branch) but its files differ"
+        case .clayAhead:
+            return aheadSpoken.map { "\(desk) is \($0) of \(branch)" } ?? "\(desk) is ahead of \(branch)"
+        case .gitAhead:
+            return behindSpoken.map { "\(desk) is \($0) \(branch)" } ?? "\(desk) is behind \(branch)"
+        case .diverged:
+            let sides = [aheadSpoken, behindSpoken].compactMap { $0 }
+            guard !sides.isEmpty else { return "\(desk) has diverged from \(branch)" }
+            return "\(desk) has diverged from \(branch): \(sides.joined(separator: " and "))"
+        case .unmapped:
+            return "\(desk) has never synced with \(branch)"
+        }
+    }
+
+    var word: String {
+        guard case let .bound(status) = sync else { return "No desk" }
+        switch status.relation {
+        case .inSync:
+            return status.contentsMatch ? "In sync" : "Files differ"
+        case .clayAhead:
+            return deskAhead.map { "Ahead \($0)" } ?? "Ahead"
+        case .gitAhead:
+            return behindWord.map { "Behind \($0)" } ?? "Behind"
+        case .diverged:
+            guard let ahead = deskAhead, let behind = behindWord else { return "Diverged" }
+            return "Diverged \(ahead)/\(behind)"
+        case .unmapped:
+            return "Not synced"
+        }
+    }
+
+    var symbol: String {
+        guard case let .bound(status) = sync else { return "minus.circle" }
+        switch status.relation {
+        case .inSync: return status.contentsMatch ? "checkmark.circle" : "exclamationmark.circle"
+        case .clayAhead: return "arrow.up.circle"
+        case .gitAhead: return "arrow.down.circle"
+        case .diverged: return "arrow.up.arrow.down.circle"
+        case .unmapped: return "questionmark.circle"
+        }
+    }
+}
+
+struct DeskBadge: Equatable, Sendable {
+    enum Action: Equatable, Sendable {
+        case details
+        case retry
+        case wait
+    }
+
+    let word: String
+    let symbol: String?
+    let spoken: String
+    let hint: String?
+    let action: Action
+
+    init(_ sync: Loadable<DeskReading>, repository: RepositoryName) {
+        switch sync {
+        case .loading:
+            word = "Checking"
+            symbol = nil
+            spoken = "Checking the desk"
+            hint = nil
+            action = .wait
+        case .failed:
+            word = "Retry"
+            symbol = "exclamationmark.triangle"
+            spoken = "Desk status did not load"
+            hint = "Loads the desk status again"
+            action = .retry
+        case let .loaded(reading), let .refreshing(reading):
+            word = reading.word
+            symbol = reading.symbol
+            spoken = reading.spoken(repository: repository)
+            hint = "Shows the desk status"
+            action = .details
+        }
+    }
+}
+
+struct DeskFact: Equatable, Sendable, Identifiable {
+    let id: String
+    let label: String
+    let values: [String]
+    let spoken: String
+}
+
+struct DeskReport: Equatable, Sendable {
+    let desk: String?
+    let headline: String
+    let symbol: String
+    let status: String
+    let next: String
+    let facts: [DeskFact]
+    let pending: [CommitRow]
+    let pendingTitle: String?
+    let pendingMayContinue: Bool
+    let checked: String
+
+    init(_ reading: DeskReading, repository: RepositoryName, now: Date) {
+        headline = reading.word
+        symbol = reading.symbol
+        status = reading.spoken(repository: repository) + "."
+        let age = Age.describe(reading.checked, from: now)
+        checked = age == "now" ? "Checked just now" : "Checked \(age) ago"
+        guard case let .bound(bound) = reading.sync else {
+            desk = nil
+            next = "Bind a desk to \(repository.value) from urgit on the web to compare it with a branch."
+            facts = []
+            pending = []
+            pendingTitle = nil
+            pendingMayContinue = false
+            return
+        }
+        desk = bound.desk.value
+        next = Self.next(bound)
+        let branch = bound.branch.short
+        let revision = bound.clayRevision.map { "r\($0.number)" }
+        let revisionSpoken = bound.clayRevision.map { "revision \($0.number)" } ?? "empty"
+        let head = bound.branchCommit?.short
+        var synced: [String] = []
+        var syncedSpoken: [String] = []
+        if let revision = bound.mappedRevision {
+            synced.append("r\(revision.number)")
+            syncedSpoken.append("revision \(revision.number)")
+        }
+        if let commit = bound.mappedCommit {
+            synced.append(commit.short)
+            syncedSpoken.append("commit \(commit.short)")
+        }
+        facts = [
+            DeskFact(id: "desk", label: "Desk", values: [revision ?? "Empty"], spoken: "Desk, \(revisionSpoken)"),
+            DeskFact(
+                id: "branch", label: branch, values: [head ?? "No commits"],
+                spoken: head.map { "\(branch), commit \($0)" } ?? "\(branch), no commits"
+            ),
+            DeskFact(
+                id: "synced", label: "Last sync", values: synced.isEmpty ? ["Never"] : synced,
+                spoken: synced.isEmpty ? "Last sync, never" : "Last sync, " + syncedSpoken.joined(separator: ", ")
+            ),
+        ]
+        let missing = bound.relation == .gitAhead || bound.relation == .diverged ? reading.pending : nil
+        let rows = missing?.rows ?? []
+        pending = rows
+        pendingTitle = rows.isEmpty ? nil : "Not on the desk"
+        pendingMayContinue = !rows.isEmpty && missing?.isComplete == false
+    }
+
+    private static func next(_ status: DeskSyncStatus) -> String {
+        let branch = status.branch.short
+        switch status.relation {
+        case .inSync:
+            return status.contentsMatch
+                ? "Nothing to do until \(branch) or the desk changes."
+                : "The last sync matched, but some desk files differ from \(branch); open urgit on the web to see which."
+        case .gitAhead:
+            return status.canApply
+                ? "Apply \(branch) to the desk from urgit on the web to bring it up to date."
+                : "urgit cannot apply \(branch) to this desk; open urgit on the web to see why."
+        case .clayAhead:
+            return status.canPublish
+                ? "Publish the desk to \(branch) from urgit on the web so the repository has its changes."
+                : "urgit cannot publish this desk to \(branch); open urgit on the web to see why."
+        case .diverged:
+            return "Both sides changed since the last sync; reconcile them from urgit on the web."
+        case .unmapped:
+            return "Sync the desk with \(branch) once from urgit on the web so Aero can compare them."
+        }
+    }
+}
+
 struct RepoState: Equatable, Sendable {
     let repository: Repository
     var revision: GitRevision
@@ -367,6 +639,8 @@ struct RepoState: Equatable, Sendable {
     var history: HistoryState = .idle
     var readme: ReadmeState = .none
     var choosingRef = false
+    var sync: Loadable<DeskReading> = .loading
+    var showingDesk = false
 
     var refs: RefList { RefList(repository, revision: revision) }
 
@@ -402,6 +676,10 @@ struct RepoState: Equatable, Sendable {
     mutating func move(to target: DirectoryPath) {
         directory = target
         refreshReadme()
+    }
+
+    mutating func retrySync() {
+        if case .failed = sync { sync = .loading }
     }
 
     mutating func retryReadme() {
@@ -947,6 +1225,26 @@ enum ByteSize {
         let loaded: Loadable<FileTree>
         do {
             loaded = .loaded(FileTree(try await client.files(repo, at: revision)))
+        } catch {
+            loaded = .failed(ForgeProblem(error))
+        }
+        guard !Task.isCancelled else { return }
+        update(loaded)
+    }
+
+    static func deskSync(
+        client: UrgitClient, repo: RepositoryName, now: @MainActor () -> Date, update: @MainActor (Loadable<DeskReading>) -> Void
+    ) async {
+        let loaded: Loadable<DeskReading>
+        do {
+            let sync = try await client.deskSync(repo)
+            var pending: PendingCommits?
+            if case let .bound(status) = sync, status.relation == .gitAhead || status.relation == .diverged,
+               let head = status.branchCommit, let base = status.mappedCommit,
+               let page = try? await client.commits(repo, at: .ref(status.branch)) {
+                pending = PendingCommits(page.commits, head: head, base: base)
+            }
+            loaded = .loaded(DeskReading(sync: sync, pending: pending, checked: now()))
         } catch {
             loaded = .failed(ForgeProblem(error))
         }
