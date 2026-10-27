@@ -1,5 +1,6 @@
 import AeroKit
 import SwiftUI
+import UIKit
 import UrgitKit
 
 struct ForgeFileView: View {
@@ -12,17 +13,26 @@ struct ForgeFileView: View {
     let openCommit: @MainActor (CommitID) -> Void
     let retry: @MainActor () -> Void
     let openWeb: @MainActor () async -> Void
-    @ScaledMetric(relativeTo: .body) private var digitWidth = 8.5
+    @AppStorage(ForgeCodePreferences.wrapKey) private var wrapsLines = false
+    @AppStorage(ForgeCodePreferences.scaleKey) private var storedScale = 1.0
+    @GestureState private var pinch: CGFloat = 1
+    @State private var viewport: CGFloat = 0
+    @ScaledMetric(relativeTo: .body) private var codeSize = 15.0
     @ScaledMetric(relativeTo: .footnote) private var bandWidth = 100.0
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private static let lazyAbove = 1_000
+    private static let edge: CGFloat = 16
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
-                .padding(.horizontal, 20)
-                .padding(.top, 18)
-                .padding(.bottom, 14)
-            ForgeRule()
+            if !scrollsHeader {
+                header
+                    .padding(.horizontal, 20)
+                    .padding(.top, 18)
+                    .padding(.bottom, 14)
+                ForgeRule()
+            }
             content
         }
         .forgeSheet()
@@ -31,32 +41,74 @@ struct ForgeFileView: View {
         .task(id: ForgeBlameKey(file, attempt: attempt)) { await loadBlame() }
     }
 
+    private var scale: Double {
+        ForgeCodeScale.clamp(storedScale)
+    }
+
+    private var scrollsHeader: Bool {
+        guard typeSize.isAccessibilitySize else { return false }
+        if case .text? = file.body.value { return true }
+        return false
+    }
+
+    private var wraps: Bool {
+        wrapsLines || (typeSize.isAccessibilitySize && file.blame != .off)
+    }
+
+    private var codeFont: Font {
+        .system(size: codeSize * scale, design: .monospaced)
+    }
+
     private var header: some View {
         let large = typeSize.isAccessibilitySize
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(file.path.name)
-                    .font(.system(.title3, design: .serif))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("File \(file.path.name)")
-                    .accessibilityAddTraits(.isHeader)
+                title
                 if !large {
                     Spacer(minLength: 0)
-                    BlameToggle(file: file, toggle: toggleBlame)
+                    controls
                 }
             }
             if !file.path.parent.isRoot {
                 Text(file.path.parent.segments.joined(separator: " / "))
                     .font(.footnote.monospaced())
                     .foregroundStyle(Color.primary.opacity(0.8))
-                    .lineLimit(2)
-                    .truncationMode(.head)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
                     .accessibilityLabel("In \(file.path.parent.segments.joined(separator: ", "))")
             }
             if large {
-                BlameToggle(file: file, toggle: toggleBlame)
-                    .padding(.top, 4)
+                controls
+                    .padding(.top, 12)
             }
+            if let commit = file.lastCommit {
+                ForgeFileCommitRow(commit: commit, age: commit.when.map { Age.describe($0, from: now()) }, openCommit: openCommit)
+                    .padding(.top, 10)
+            }
+        }
+    }
+
+    private var title: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(file.path.name)
+                .font(.system(.title, design: .serif))
+                .lineLimit(1)
+            Text(file.path.name)
+                .font(.system(.title3, design: .serif))
+                .lineLimit(1)
+            Text(file.path.name)
+                .font(.system(.body, design: .serif))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("File \(file.path.name)")
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var controls: some View {
+        HStack(spacing: 8) {
+            BlameToggle(file: file, toggle: toggleBlame)
+            ForgeCodeOptions(wrapsLines: $wrapsLines, storedScale: $storedScale)
         }
     }
 
@@ -84,41 +136,84 @@ struct ForgeFileView: View {
         }
     }
 
-    private static let lazyAbove = 1_000
+    private var pinchGesture: some Gesture {
+        MagnifyGesture()
+            .updating($pinch) { value, state, _ in
+                state = value.magnification
+            }
+            .onEnded { value in
+                storedScale = ForgeCodeScale.pinched(ForgeCodeScale.clamp(storedScale), by: Double(value.magnification))
+            }
+    }
+
+    private func codeStyle(lineCount: Int) -> ForgeCodeStyle {
+        ForgeCodeStyle(
+            font: codeFont, template: ForgeCodeGutter.template(lineCount: lineCount), wraps: wraps, highlight: file.highlight
+        )
+    }
+
+    private func estimatedWidth(_ style: ForgeCodeStyle, blamed: Bool) -> CGFloat {
+        let font = UIFont.monospacedSystemFont(ofSize: codeSize * scale, weight: .regular)
+        let column = ("0" as NSString).size(withAttributes: [.font: font]).width
+        let columns = CGFloat(style.template.count + (file.highlight?.widestLine ?? 0))
+        let rail: CGFloat = blamed ? CGFloat(bandWidth) + 4 : 0
+        return columns * column + 44 + rail
+    }
 
     private func text(_ lines: [String], omitted: Int) -> some View {
-        let gutter = digitWidth * CGFloat(max(2, String(lines.count).count))
+        let style = codeStyle(lineCount: lines.count)
         let segments = BlameSegment.segments(file.blame, lineCount: lines.count)
-        return ScrollView {
-            if lines.count > Self.lazyAbove {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    rows(lines, omitted: omitted, gutter: gutter, segments: segments)
+        let width = style.wraps ? nil : max(viewport, estimatedWidth(style, blamed: !segments.isEmpty))
+        return ScrollView(style.wraps ? .vertical : [.horizontal, .vertical]) {
+            Group {
+                if lines.count > Self.lazyAbove {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        rows(lines, omitted: omitted, style: style, segments: segments)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        rows(lines, omitted: omitted, style: style, segments: segments)
+                    }
                 }
-                .padding(.vertical, 12)
-            } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    rows(lines, omitted: omitted, gutter: gutter, segments: segments)
-                }
-                .padding(.vertical, 12)
             }
+            .padding(.vertical, 12)
+            .frame(minWidth: width, alignment: .leading)
+            .coordinateSpace(.named("forge-code"))
+            .scaleEffect(ForgeCodeScale.live(storedScale, by: Double(pinch)), anchor: .topLeading)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewport = $0 }
+        .padding(.leading, style.wraps ? 0 : Self.edge)
+        .simultaneousGesture(pinchGesture)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("forge-file-lines")
     }
 
-    @ViewBuilder private func rows(_ lines: [String], omitted: Int, gutter: CGFloat, segments: [BlameSegment]) -> some View {
+    @ViewBuilder private func rows(_ lines: [String], omitted: Int, style: ForgeCodeStyle, segments: [BlameSegment]) -> some View {
+        if scrollsHeader {
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                    .padding(.leading, style.wraps ? 20 : 4)
+                    .padding(.trailing, 20)
+                    .padding(.bottom, 14)
+                ForgeRule()
+            }
+            .padding(.bottom, 8)
+            .modifier(ForgeCodeChrome(width: viewport, wraps: style.wraps))
+        }
         if case let .failed(problem) = file.blame {
             VStack(spacing: 0) {
                 ForgeProblemView(problem: problem, retry: { retryBlame() }, openWeb: openWeb)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
+            .modifier(ForgeCodeChrome(width: viewport, wraps: style.wraps))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("forge-blame-problem")
         }
         if case let .loaded(display) = file.blame, let notice = display.notice(shownLines: lines.count) {
             BlameNotice(text: notice)
+                .modifier(ForgeCodeChrome(width: viewport, wraps: style.wraps))
         }
         if lines.isEmpty {
             Text("Empty file")
@@ -126,14 +221,15 @@ struct ForgeFileView: View {
                 .foregroundStyle(Color.primary.opacity(0.8))
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
+                .modifier(ForgeCodeChrome(width: viewport, wraps: style.wraps))
         }
         if segments.isEmpty {
-            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                lineRow(index + 1, line, gutter: gutter, inset: 16)
+            ForEach(lines.indices, id: \.self) { index in
+                ForgeCodeLine(number: index + 1, line: lines[index], style: style, inset: style.wraps ? 20 : 4)
             }
         } else {
             ForEach(segments) { segment in
-                self.segment(segment, lines: lines, gutter: gutter)
+                self.segment(segment, lines: lines, style: style)
             }
         }
         if omitted > 0 {
@@ -142,11 +238,12 @@ struct ForgeFileView: View {
                 .foregroundStyle(Color.primary.opacity(0.8))
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
+                .modifier(ForgeCodeChrome(width: viewport, wraps: style.wraps))
                 .accessibilityIdentifier("forge-lines-omitted")
         }
     }
 
-    @ViewBuilder private func segment(_ segment: BlameSegment, lines: [String], gutter: CGFloat) -> some View {
+    @ViewBuilder private func segment(_ segment: BlameSegment, lines: [String], style: ForgeCodeStyle) -> some View {
         if typeSize.isAccessibilitySize {
             switch segment.cell {
             case .none:
@@ -159,34 +256,40 @@ struct ForgeFileView: View {
                 }
             }
             ForEach(segment.lines, id: \.self) { number in
-                lineRow(number, lines[number - 1], gutter: gutter, inset: 16)
+                ForgeCodeLine(number: number, line: lines[number - 1], style: style, inset: style.wraps ? 20 : 4)
             }
         } else {
-            HStack(alignment: .top, spacing: 0) {
-                BlameBandColumn(segment: segment, age: age(of: segment), width: bandWidth)
-                    .padding(.leading, 16)
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(segment.lines, id: \.self) { number in
-                        lineRow(number, lines[number - 1], gutter: gutter, inset: 8)
-                    }
-                }
-            }
-            .overlay(alignment: .topLeading) {
-                if case let .band(band, continued, last) = segment.cell {
-                    BlameBandButton(
-                        band: band, segment: segment, continued: continued, last: last, tint: tint(of: band), age: age(of: band),
-                        width: bandWidth, openCommit: openCommit
-                    )
-                    .padding(.leading, 16)
-                }
-            }
-            .accessibilityElement(children: .contain)
+            bandedSegment(segment, lines: lines, style: style)
         }
     }
 
-    private func age(of segment: BlameSegment) -> String? {
-        if case let .band(band, _, _) = segment.cell { return age(of: band) }
-        return nil
+    private func bandedSegment(_ segment: BlameSegment, lines: [String], style: ForgeCodeStyle) -> some View {
+        let lead: CGFloat = style.wraps ? 16 : 4
+        return HStack(alignment: .top, spacing: 0) {
+            rail(segment)
+                .padding(.leading, lead)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .background(Color.shore)
+                .modifier(ForgeSticky(active: !style.wraps))
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(segment.lines, id: \.self) { number in
+                    ForgeCodeLine(number: number, line: lines[number - 1], style: style, inset: 8)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private func rail(_ segment: BlameSegment) -> some View {
+        if case let .band(band, continued, last) = segment.cell {
+            BlameBandButton(
+                band: band, segment: segment, continued: continued, last: last, tint: tint(of: band), age: age(of: band),
+                width: bandWidth, openCommit: openCommit
+            )
+        } else {
+            BlameBandColumn(segment: segment, age: nil, width: bandWidth)
+        }
     }
 
     private func age(of band: BlameDisplay.Band) -> String? {
@@ -198,41 +301,17 @@ struct ForgeFileView: View {
         return 1
     }
 
-    private func lineRow(_ number: Int, _ line: String, gutter: CGFloat, inset: CGFloat) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(String(number))
-                .font(.footnote.monospaced())
-                .monospacedDigit()
-                .foregroundStyle(Color.primary.opacity(0.8))
-                .frame(width: gutter, alignment: .trailing)
-                .accessibilityIdentifier("forge-caption-gutter-\(number)")
-            Text(line.isEmpty ? " " : line)
-                .font(.body.monospaced())
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityHidden(true)
-        }
-        .padding(.leading, inset)
-        .padding(.trailing, 16)
-        .padding(.vertical, 1)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(line.isEmpty ? "Blank line" : line)
-        .accessibilityValue("line \(number)")
-        .accessibilityIdentifier("forge-line-\(number)")
-    }
-
     private var placeholderLines: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(0..<8, id: \.self) { index in
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(String(index + 1))
-                        .font(.footnote.monospaced())
-                        .frame(width: digitWidth * 2, alignment: .trailing)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text("00")
+                        .font(codeFont)
                     Text(index.isMultiple(of: 3) ? "struct Placeholder: View {" : "    let line = \"of code\"")
-                        .font(.body.monospaced())
+                        .font(codeFont)
+                        .lineLimit(1)
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 20)
                 .padding(.vertical, 1)
             }
             Spacer(minLength: 0)
@@ -266,6 +345,182 @@ struct ForgeFileView: View {
             .accessibilityIdentifier("forge-withheld")
         }
         .scrollBounceBehavior(.basedOnSize)
+    }
+}
+
+struct ForgeCodeStyle {
+    let font: Font
+    let template: String
+    let wraps: Bool
+    let highlight: ForgeHighlight?
+}
+
+private struct ForgeCodeLine: View {
+    let number: Int
+    let line: String
+    let style: ForgeCodeStyle
+    let inset: CGFloat
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            gutter
+            code
+        }
+        .fixedSize(horizontal: !style.wraps, vertical: true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(ForgeCodeSpeech.label(line))
+        .accessibilityValue("line \(number)")
+        .accessibilityRespondsToUserInteraction(false)
+        .accessibilityIdentifier("forge-line-\(number)")
+    }
+
+    private var gutter: some View {
+        ZStack(alignment: .topTrailing) {
+            Text(style.template)
+                .hidden()
+            Text(String(number))
+                .accessibilityIdentifier("forge-caption-gutter-\(number)")
+        }
+        .font(style.font)
+        .monospacedDigit()
+        .foregroundStyle(Color.primary.opacity(0.8))
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.leading, inset)
+        .padding(.trailing, 10)
+        .padding(.vertical, 1)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color.shore)
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.1))
+                .frame(width: 1)
+                .accessibilityHidden(true)
+        }
+        .modifier(ForgeSticky(active: !style.wraps))
+    }
+
+    @ViewBuilder private var code: some View {
+        let text = ForgeCodeText(number: number, line: line, highlight: style.highlight).equatable()
+        if style.wraps {
+            text
+                .font(style.font)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 10)
+                .padding(.trailing, 16)
+                .padding(.vertical, 1)
+                .accessibilityLabel(ForgeCodeSpeech.caption(line))
+                .accessibilityIdentifier("forge-code-\(number)")
+        } else {
+            text
+                .font(style.font)
+                .lineLimit(1)
+                .textSelection(.enabled)
+                .fixedSize()
+                .padding(.leading, 10)
+                .padding(.trailing, 16)
+                .padding(.vertical, 1)
+                .accessibilityLabel(ForgeCodeSpeech.caption(line))
+                .accessibilityIdentifier("forge-code-\(number)")
+        }
+    }
+}
+
+private struct ForgeSticky: ViewModifier {
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        if active {
+            content
+                .visualEffect { effect, proxy in
+                    let scrolled = proxy.frame(in: .named("forge-code")).minX - proxy.frame(in: .scrollView(axis: .horizontal)).minX
+                    return effect.offset(x: max(0, scrolled))
+                }
+                .zIndex(1)
+        } else {
+            content
+        }
+    }
+}
+
+private struct ForgeCodeChrome: ViewModifier {
+    let width: CGFloat
+    let wraps: Bool
+
+    func body(content: Content) -> some View {
+        if wraps || width <= 0 {
+            content
+        } else {
+            content
+                .frame(width: width, alignment: .leading)
+                .modifier(ForgeSticky(active: true))
+        }
+    }
+}
+
+private struct ForgeCodeOptions: View {
+    @Binding var wrapsLines: Bool
+    @Binding var storedScale: Double
+
+    var body: some View {
+        Menu {
+            Toggle("Wrap lines", isOn: $wrapsLines)
+            if storedScale != 1 {
+                Button("Reset text size") { storedScale = 1 }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.primary.opacity(0.8))
+                .frame(minWidth: 44, minHeight: 44)
+                .background(Capsule().fill(Color.primary.opacity(0.07)))
+                .contentShape(Capsule())
+        }
+        .accessibilityLabel("Code options")
+        .accessibilityIdentifier("forge-code-options")
+    }
+}
+
+private struct ForgeFileCommitRow: View {
+    let commit: CommitRow
+    let age: String?
+    let openCommit: @MainActor (CommitID) -> Void
+
+    private var facts: [CommitFact] {
+        var facts: [CommitFact] = []
+        if let author = commit.author { facts.append(CommitFact(kind: .author, text: author)) }
+        if let age { facts.append(CommitFact(kind: .age, text: age)) }
+        return facts
+    }
+
+    var body: some View {
+        Button { openCommit(commit.id) } label: {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(commit.subject)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !facts.isEmpty {
+                        CommitFactStrip(facts: facts, scope: "file")
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Color.primary.opacity(0.4))
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel((["Last change", commit.subject] + facts.map(\.spoken)).joined(separator: ", "))
+        .accessibilityHint("Opens the commit")
+        .accessibilityIdentifier("forge-file-commit")
     }
 }
 

@@ -431,6 +431,148 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(toggle.isSelected)
     }
 
+    func testCodeScrollsSidewaysAndWrapsOnRequest() {
+        let app = launch(scene: "file-swift")
+        defer { app.terminate() }
+        let long = element("forge-line-18", app)
+        XCTAssertTrue(long.waitForExistence(timeout: 10))
+        settle(long)
+        XCTAssertEqual(long.label, "static func file(_ name: RepositoryName, _ path: FilePath, _ revision: Revision?) throws -> ShipRoute {")
+        XCTAssertEqual(long.value as? String, "line 18")
+        let single = element("forge-line-17", app).frame.height
+        XCTAssertGreaterThan(long.frame.maxX, app.frame.maxX, "the 107-column line wrapped instead of running past the edge")
+        XCTAssertEqual(long.frame.height, single, accuracy: 1, "the long line is taller than a one-line row, so it wrapped")
+        let before = long.frame.minX
+        element("forge-file-lines", app).swipeLeft()
+        settle(long)
+        XCTAssertLessThan(long.frame.minX, before - 40, "the code did not scroll sideways")
+        XCTAssertTrue(element("forge-line-1", app).exists, "scrolling sideways dropped the rows above")
+        let options = element("forge-code-options", app)
+        XCTAssertTrue(options.exists, "the file has no code options menu")
+        XCTAssertGreaterThanOrEqual(options.frame.height, 44)
+        options.tap()
+        let wrap = app.buttons["Wrap lines"]
+        XCTAssertTrue(wrap.waitForExistence(timeout: 5), "the code options menu has no Wrap lines toggle")
+        wrap.tap()
+        let wrapped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            long.frame.maxX <= app.frame.maxX && long.frame.minX >= app.frame.minX
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [wrapped], timeout: 5), .completed, "Wrap lines left the long line running past the edge: \(long.frame)")
+        XCTAssertGreaterThan(long.frame.height, single * 1.5, "the wrapped line did not grow onto a second line")
+        XCTAssertEqual(long.label, "static func file(_ name: RepositoryName, _ path: FilePath, _ revision: Revision?) throws -> ShipRoute {", "wrapping changed what VoiceOver reads")
+        options.tap()
+        XCTAssertTrue(wrap.waitForExistence(timeout: 5))
+        wrap.tap()
+        let unwrapped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in long.frame.maxX > app.frame.maxX }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [unwrapped], timeout: 5), .completed, "turning Wrap lines off kept the line wrapped")
+    }
+
+    func testWrapSceneStartsWrapped() {
+        let app = launch(scene: "file-wrap")
+        defer { app.terminate() }
+        let long = element("forge-line-18", app)
+        XCTAssertTrue(long.waitForExistence(timeout: 10))
+        settle(long)
+        XCTAssertLessThanOrEqual(long.frame.maxX, app.frame.maxX, "the wrap scene shows the long line past the edge")
+        XCTAssertGreaterThan(long.frame.height, element("forge-line-17", app).frame.height * 1.5)
+    }
+
+    func testPinchResizesCodeAndTheSizeSticks() {
+        let app = launch(scene: "file-swift")
+        defer { app.terminate() }
+        let first = element("forge-line-1", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        settle(first)
+        let base = first.frame.height
+        element("forge-file-lines", app).pinch(withScale: 2.5, velocity: 2)
+        let grown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in first.frame.height > base * 1.3 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [grown], timeout: 5), .completed, "pinching out did not enlarge the code: \(first.frame.height) from \(base)")
+        settle(first)
+        let pinched = first.frame.height
+        back(to: "Kit", app)
+        tap("forge-node-Sources/Kit/Routes.swift", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        settle(first)
+        XCTAssertEqual(first.frame.height, pinched, accuracy: 1, "the code size was lost when the file was opened again")
+        element("forge-code-options", app).tap()
+        let reset = app.buttons["Reset text size"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 5), "an enlarged code view offers no way back to the standard size")
+        reset.tap()
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in abs(first.frame.height - base) <= 1 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed, "Reset text size left the code at \(first.frame.height), not \(base)")
+    }
+
+    func testLastCommitRowOpensItsCommit() {
+        let app = launch(scene: "file-swift")
+        defer { app.terminate() }
+        let row = element("forge-file-commit", app)
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the file header has no last-commit row")
+        XCTAssertEqual(row.label, "Last change, Add ShipRoute, Jake, 3 h")
+        XCTAssertGreaterThanOrEqual(row.frame.height, 44)
+        XCTAssertTrue(element("forge-file", app).frame.contains(row.frame), "the last-commit row left its sheet")
+        row.tap()
+        XCTAssertTrue(element("forge-commit", app).waitForExistence(timeout: 10))
+        let subject = element("forge-commit-subject", app)
+        XCTAssertTrue(subject.waitForExistence(timeout: 10))
+        XCTAssertEqual(subject.label, "Add ShipRoute", "the row opened \(subject.label), not the file's last commit")
+        back(to: "Routes.swift", app)
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the last-commit row is gone after coming back")
+    }
+
+    func testHoonLinesReadAsTheirText() {
+        let app = launch(scene: "file-hoon")
+        defer { app.terminate() }
+        let first = element("forge-line-1", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertEqual(first.label, "::  seer: spaced repetition on your ship")
+        XCTAssertEqual(first.value as? String, "line 1")
+        let rune = element("forge-line-2", app)
+        XCTAssertEqual(rune.label, "/-  *seer", "a rune line reads \(rune.label), not its text")
+        let blank = element("forge-line-4", app)
+        XCTAssertEqual(blank.label, "Blank line", "a blank Hoon line is not announced as blank")
+        XCTAssertEqual(blank.value as? String, "line 4")
+        let core = element("forge-line-5", app)
+        XCTAssertEqual(core.label, "|%", "the line after the blank reads \(core.label), so the rows are off by one")
+        XCTAssertEqual(core.value as? String, "line 5")
+        XCTAssertEqual(element("forge-line-7", app).label, "$%  state-0", "an indented line reads its indentation aloud")
+        let hundred = reveal("forge-line-100", app)
+        XCTAssertEqual(hundred.value as? String, "line 100")
+        XCTAssertFalse(hundred.label.isEmpty)
+        XCTAssertEqual(element("forge-file-commit", app).label, "Last change, Grade cards in place, ~zod, 1 d")
+    }
+
+    func testLargeTextKeepsTheCodeHeaderReadable() {
+        let app = launch(scene: "file-hoon", arguments: Self.largeText)
+        defer { app.terminate() }
+        let sheet = element("forge-file", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        let first = element("forge-line-1", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        settle(first)
+        for id in ["forge-blame-toggle", "forge-code-options", "forge-file-commit"] {
+            let control = element(id, app)
+            XCTAssertTrue(control.exists, "\(id) is missing at AX XXXL")
+            XCTAssertGreaterThanOrEqual(control.frame.height, 44, "\(id) is \(control.frame.height) pt tall")
+            XCTAssertTrue(sheet.frame.contains(control.frame), "\(id) left its sheet: \(control.frame) outside \(sheet.frame)")
+        }
+        XCTAssertGreaterThanOrEqual(first.frame.minX, sheet.frame.minX, "the first line starts left of its sheet")
+        XCTAssertGreaterThan(first.frame.height, 30, "the code did not grow with Dynamic Type")
+    }
+
+    func testLargeTextHeaderScrollsAwayWithTheCode() {
+        let app = launch(scene: "file-hoon", arguments: Self.largeText)
+        defer { app.terminate() }
+        let sheet = element("forge-file", app)
+        let commit = element("forge-file-commit", app)
+        XCTAssertTrue(commit.waitForExistence(timeout: 10))
+        settle(commit)
+        let line = reveal("forge-line-20", app)
+        XCTAssertTrue(spans(sheet.frame, line.frame), "forge-line-20 is not inside the sheet: \(line.frame)")
+        XCTAssertFalse(commit.exists && commit.isHittable && sheet.frame.intersects(commit.frame), "the file header stayed pinned over the code at AX XXXL")
+        let restored = scrollBack(to: "forge-file-commit", app)
+        XCTAssertTrue(sheet.frame.contains(restored.frame), "the file header did not come back when scrolling to the top")
+    }
+
     func testBranchSheetSwitchesTheTreeAndTheHeader() {
         let app = launch(scene: "repo")
         defer { app.terminate() }
@@ -561,6 +703,9 @@ final class ForgeUITests: XCTestCase {
             ("repos", "forge-card-aero", nil, nil), ("repo", "forge-node-Sources", "forge-repo", "forge-readme-file"),
             ("branches", "forge-ref-refs/heads/main", nil, nil), ("file", "forge-line-1", "forge-file", nil),
             ("binary", "forge-withheld", "forge-file", nil),
+            ("file-swift", "forge-line-18", "forge-file", nil),
+            ("file-hoon", "forge-line-1", "forge-file", "forge-line-100"),
+            ("file-wrap", "forge-line-18", "forge-file", nil),
             ("history", "forge-commit-row-a1a1a1a", "forge-repo", "forge-history-end"),
             ("history-clay", "forge-commit-row-r12", "forge-repo", "forge-history-end"),
             ("history-empty", "forge-history-empty", "forge-repo", nil),
@@ -649,6 +794,15 @@ final class ForgeUITests: XCTestCase {
                 XCTAssertTrue(dotfile.waitForExistence(timeout: 5), "no row forge-node-.gitignore is queryable, so the dotfile label is unchecked")
                 XCTAssertTrue(dotfile.label.hasPrefix("File .gitignore"), "the .gitignore row reads \(dotfile.label), not File .gitignore, so the audit would flag the bare dotfile name as not human-readable")
             }
+            if scene == "file-hoon" || scene == "file-swift" || scene == "file-wrap" {
+                let number = scene == "file-hoon" ? 1 : 18
+                let code = element("forge-code-\(number)", app)
+                XCTAssertTrue(code.exists, "forge-code-\(number) has no identifier, so the audit cannot tell its highlighted runs from other lines drawing the same glyphs and cannot check its pixels")
+                XCTAssertEqual(code.label, element("forge-line-\(number)", app).label, "the code text and its row read differently")
+                let gutter = element("forge-caption-gutter-\(number)", app)
+                XCTAssertTrue(gutter.exists)
+                XCTAssertEqual(gutter.label, String(number))
+            }
             if scene == "file" {
                 XCTAssertEqual(target.value as? String, "line 1", "the first line row reports \(String(describing: target.value)), not line 1, so the row lost its accessibility value")
                 XCTAssertTrue(target.label.hasPrefix("import"), "the first line row reads \(target.label), not the fixture's import line, so VoiceOver no longer gets the code from the row")
@@ -729,6 +883,14 @@ final class ForgeUITests: XCTestCase {
                 XCTAssertTrue(short.waitForExistence(timeout: 5), "the two-line run has no band")
                 XCTAssertEqual(short.label, "Initial commit", "a band without an author or a time reads \(short.label)")
                 XCTAssertEqual(short.value as? String, "lines 28 to 29")
+                for (id, drawn) in [
+                    ("forge-subject-blame-1", "Add ShipRoute"), ("forge-caption-facts-blame-1", "Jake · 3 h"),
+                    ("forge-subject-blame-28", "Initial commit"), ("forge-code-1", "import AeroKit"),
+                ] {
+                    let text = element(id, app)
+                    XCTAssertTrue(text.exists, "\(id) has no identifier, so the audit cannot locate '\(drawn)' and cannot check its pixels")
+                    XCTAssertEqual(text.label, drawn)
+                }
                 XCTAssertFalse(element("forge-blame-notice", app).exists, "a complete blame shows a notice")
                 XCTAssertFalse(element("forge-blame-problem", app).exists)
             }
@@ -1148,7 +1310,11 @@ final class ForgeUITests: XCTestCase {
     }
 
     private func onScreen(_ target: XCUIElement, _ app: XCUIApplication) -> Bool {
-        target.exists && app.frame.contains(target.frame)
+        target.exists && spans(app.frame, target.frame)
+    }
+
+    private func spans(_ outer: CGRect, _ inner: CGRect) -> Bool {
+        inner.minY >= outer.minY && inner.maxY <= outer.maxY && inner.intersects(outer)
     }
 
     private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {

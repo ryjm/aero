@@ -112,6 +112,19 @@ import Testing
     #expect(try tree.directory(at: dir("sources")) == nil)
 }
 
+@Test func fileLookupAnswersLeavesWithTheirListingEntry() throws {
+    let tree = FileTree(try FileListing.decode(try Fixture.cursor("files.json")))
+    let main = try #require(tree.file(at: file("Sources/App/Main.swift")))
+    #expect(main.size == 88)
+    #expect(main.lastCommit == (try adaCommit()))
+    #expect(try tree.file(at: file("README.md"))?.lastCommit == jakeCommit())
+    #expect(try tree.file(at: file("docs/Read Me.md"))?.lastCommit == nil)
+    #expect(try tree.file(at: file("Sources/App")) == nil)
+    #expect(try tree.file(at: file("Sources/App/main.swift")) == nil)
+    #expect(try tree.file(at: file("Sources/Kit/Main.swift")) == nil)
+    #expect(try tree.file(at: file("nope")) == nil)
+}
+
 @Test func generatedListingKeepsEveryLeafOnceAndEveryPrefixOnce() throws {
     var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
     func next(_ bound: Int) -> Int {

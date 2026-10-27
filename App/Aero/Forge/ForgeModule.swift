@@ -185,14 +185,26 @@ struct ForgeScreen: View {
                 }
             }
         case let .file(file):
-            guard case .loading = file.body else { return }
             let route = ForgeRoute.file(file.repository, file.path)
-            await ForgeLoader.file(client: client, repo: file.repository, path: file.path, at: file.revision) { loaded in
-                state.stack.update(route: route) { level in
-                    guard level.file?.revision == file.revision else { return }
-                    level.file?.body = loaded
+            if case .loading = file.body {
+                await ForgeLoader.file(client: client, repo: file.repository, path: file.path, at: file.revision) { loaded in
+                    state.stack.update(route: route) { level in
+                        guard level.file?.revision == file.revision else { return }
+                        level.file?.body = loaded
+                    }
                 }
             }
+            guard !Task.isCancelled else { return }
+            await loadHighlight(route: route)
+        }
+    }
+
+    private func loadHighlight(route: ForgeRoute) async {
+        guard case let .file(file)? = state.stack.top, file.highlight == nil, case let .text(lines, _)? = file.body.value else { return }
+        guard let highlight = await ForgeLoader.highlight(lines, language: Syntax.Language(file.path)), !Task.isCancelled else { return }
+        state.stack.update(route: route) { level in
+            guard level.file?.revision == file.revision, level.file?.body == file.body else { return }
+            level.file?.highlight = highlight
         }
     }
 
@@ -251,8 +263,7 @@ struct ForgeScreen: View {
             }
         case let .file(file):
             state.stack.update(route: .file(file.repository, file.path)) { level in
-                level.file?.body = .loading
-                level.file?.blame = .off
+                level.file?.reload()
             }
         }
         attempt += 1
