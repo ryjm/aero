@@ -510,6 +510,127 @@ final class ForgeUITests: XCTestCase {
         app.buttons["Copy path"].tap()
     }
 
+    func testSyncBadgeReadsEachDeskStateBesideTheBranch() {
+        let expected: [(scene: String, label: String)] = [
+            ("repo", "Desk aero is in sync with main"),
+            ("repo-sync-ahead", "Desk aero is 2 revisions ahead of main"),
+            ("repo-sync-behind", "Desk aero is 2 commits behind main"),
+            ("repo-sync-diverged", "Desk aero has diverged from main: 3 revisions ahead and 2 commits behind"),
+            ("repo-sync-unbound", "No desk is bound to aero"),
+            ("repo-sync-failed", "Desk status did not load"),
+        ]
+        for (scene, label) in expected {
+            let app = launch(scene: scene)
+            defer { app.terminate() }
+            XCTAssertTrue(element("forge-node-Sources", app).waitForExistence(timeout: 10), "the \(scene) tree never showed")
+            let badge = waitForSync(label, app)
+            XCTAssertGreaterThanOrEqual(badge.frame.height, 44, "the \(scene) badge is \(badge.frame.height) pt tall")
+            XCTAssertGreaterThanOrEqual(badge.frame.width, 44, "the \(scene) badge is \(badge.frame.width) pt wide")
+            let branch = element("forge-branch", app)
+            XCTAssertTrue(branch.exists)
+            XCTAssertEqual(branch.frame.midY, badge.frame.midY, accuracy: 2, "the \(scene) badge \(badge.frame) is not beside the branch pill \(branch.frame)")
+            XCTAssertFalse(branch.frame.intersects(badge.frame), "the \(scene) badge overlaps the branch pill")
+            XCTAssertEqual(element("forge-desk-sheet", app).exists, false)
+        }
+    }
+
+    func testSyncBadgeFollowsTheHistoryTab() {
+        let app = launch(scene: "repo-sync-behind")
+        defer { app.terminate() }
+        tap("forge-tab-history", app)
+        XCTAssertTrue(element("forge-commit-row-a1a1a1a", app).waitForExistence(timeout: 10))
+        let badge = waitForSync("Desk aero is 2 commits behind main", app)
+        badge.tap()
+        XCTAssertTrue(element("forge-desk-sheet", app).waitForExistence(timeout: 10), "the History tab badge opened no sheet")
+    }
+
+    func testFailedDeskStatusRetriesInPlaceWithoutTheTree() {
+        let app = launch(scene: "repo-sync-failed")
+        defer { app.terminate() }
+        XCTAssertTrue(element("forge-node-Sources", app).waitForExistence(timeout: 10), "a failed desk status held back the tree")
+        let badge = waitForSync("Desk status did not load", app)
+        XCTAssertFalse(element("forge-problem", app).exists, "a failed desk status replaced the tree with a problem")
+        XCTAssertEqual(app.alerts.count, 0, "a failed desk status raised an alert")
+        badge.tap()
+        let checking = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Checking the desk"), object: badge)
+        XCTAssertEqual(XCTWaiter.wait(for: [checking], timeout: 5), .completed, "Retry did not ask for the desk again: \(badge.label)")
+        XCTAssertFalse(element("forge-desk-sheet", app).exists, "Retry opened the sheet instead of asking again")
+        _ = waitForSync("Desk status did not load", app)
+        XCTAssertTrue(element("forge-node-Sources", app).exists, "retrying the desk status dropped the tree")
+    }
+
+    func testDeskSheetOpensFromTheBadgeReadsTheDeskAndCloses() {
+        let app = launch(scene: "repo-sync-behind")
+        defer { app.terminate() }
+        let badge = waitForSync("Desk aero is 2 commits behind main", app)
+        badge.tap()
+        let sheet = element("forge-desk-sheet", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "tapping the badge opened no sheet")
+        XCTAssertEqual(element("forge-desk-sheet-name", app).label, "Desk aero")
+        XCTAssertEqual(element("forge-desk-sheet-status", app).label, "Desk aero is 2 commits behind main.")
+        XCTAssertEqual(element("forge-desk-sheet-next", app).label, "Apply main to the desk from urgit on the web to bring it up to date.")
+        XCTAssertEqual(element("forge-desk-sheet-checked", app).label, "Checked just now")
+        XCTAssertEqual(element("forge-desk-fact-desk", app).label, "Desk, revision 12")
+        XCTAssertEqual(element("forge-desk-fact-branch", app).label, "main, commit a1a1a1a")
+        XCTAssertEqual(element("forge-desk-fact-synced", app).label, "Last sync, revision 12, commit 0020020")
+        let buttons = sheet.buttons.allElementsBoundByIndex.map(\.label)
+        XCTAssertTrue(Set(buttons).isSubset(of: ["Copy desk name", "Close"]), "the read-only sheet offers \(buttons)")
+        XCTAssertTrue(buttons.contains("Copy desk name"), "the sheet has no Copy desk name")
+        let copy = element("forge-desk-copy", app)
+        XCTAssertTrue(copy.isHittable, "Copy desk name is out of reach")
+        XCTAssertGreaterThanOrEqual(copy.frame.height, 44)
+        copy.tap()
+        XCTAssertTrue(sheet.exists, "copying the desk name closed the sheet")
+        XCTAssertEqual(reveal("forge-desk-pending-a1a1a1a", inside: sheet, app).label, "Add ShipRoute, Jake, 3 h, a1a1a1a")
+        XCTAssertEqual(reveal("forge-desk-pending-d4d4d4d", inside: sheet, app).label, "Wire up client, Ada Lovelace, 16 h, d4d4d4d")
+        XCTAssertFalse(element("forge-desk-pending-more", app).exists, "a complete walk says more commits may be missing")
+        element("forge-desk-sheet-close", app).tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 10), .completed, "Close left the desk sheet open")
+        XCTAssertEqual(badge.label, "Desk aero is 2 commits behind main")
+        badge.tap()
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "the badge did not open the sheet a second time")
+        sheet.swipeDown(velocity: .fast)
+        let swiped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
+        XCTAssertEqual(XCTWaiter.wait(for: [swiped], timeout: 10), .completed, "swiping down left the desk sheet open")
+    }
+
+    func testDeskSheetSceneOpensOnTheDivergedDesk() {
+        let app = launch(scene: "desk-sheet")
+        defer { app.terminate() }
+        let status = element("forge-desk-sheet-status", app)
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertEqual(status.label, "Desk aero has diverged from main: 3 revisions ahead and 2 commits behind.")
+        XCTAssertEqual(element("forge-desk-sheet-next", app).label, "Both sides changed since the last sync; reconcile them from urgit on the web.")
+        XCTAssertEqual(element("forge-desk-fact-desk", app).label, "Desk, revision 15")
+    }
+
+    func testLargeTextKeepsTheSyncBadgeAndSheetWhole() {
+        let app = launch(scene: "repo-sync-diverged", arguments: Self.largeText)
+        defer { app.terminate() }
+        let pane = element("forge-repo", app)
+        XCTAssertTrue(pane.waitForExistence(timeout: 10))
+        let label = "Desk aero has diverged from main: 3 revisions ahead and 2 commits behind"
+        _ = waitForSync(label, app)
+        let badge = reveal("forge-sync", inside: pane, app)
+        XCTAssertTrue(pane.frame.contains(badge.frame), "the badge left its pane: \(badge.frame) outside \(pane.frame)")
+        XCTAssertLessThanOrEqual(badge.frame.maxX, app.frame.maxX, "the badge leaks off the right edge")
+        XCTAssertGreaterThanOrEqual(badge.frame.height, 44, "the badge is \(badge.frame.height) pt tall at AX XXXL")
+        let branch = element("forge-branch", app)
+        XCTAssertFalse(branch.frame.intersects(badge.frame), "the badge overlaps the branch pill at AX XXXL")
+        badge.tap()
+        let sheet = element("forge-desk-sheet", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        for id in ["forge-desk-sheet-name", "forge-desk-sheet-status", "forge-desk-sheet-next", "forge-desk-fact-synced"] {
+            let part = reveal(id, inside: sheet, app)
+            XCTAssertLessThanOrEqual(part.frame.maxX, app.frame.maxX, "\(id) leaks off the right edge at AX XXXL")
+            XCTAssertGreaterThanOrEqual(part.frame.minX, app.frame.minX, "\(id) leaks off the left edge at AX XXXL")
+        }
+        let close = element("forge-desk-sheet-close", app)
+        XCTAssertTrue(close.exists, "the desk sheet has no Close at AX XXXL")
+        XCTAssertGreaterThanOrEqual(close.frame.height, 44)
+    }
+
     func testAccessibilityAudit() throws {
         var records: [AuditRecord] = []
         let scenes: [(scene: String, ready: String, pane: String?, reach: String?)] = [
@@ -536,6 +657,12 @@ final class ForgeUITests: XCTestCase {
             ("blame-truncated", "forge-blame-notice", "forge-file", nil),
             ("blame-mismatched", "forge-blame-notice", "forge-file", nil),
             ("blame-failed", "forge-blame-problem", "forge-file", nil),
+            ("repo-sync-ahead", "forge-node-Sources", "forge-repo", nil),
+            ("repo-sync-behind", "forge-node-Sources", "forge-repo", nil),
+            ("repo-sync-diverged", "forge-node-Sources", "forge-repo", nil),
+            ("repo-sync-unbound", "forge-node-Sources", "forge-repo", nil),
+            ("repo-sync-failed", "forge-node-Sources", "forge-repo", nil),
+            ("desk-sheet", "forge-desk-sheet-status", nil, "forge-desk-pending-d4d4d4d"),
         ]
         for (scene, ready, pane, reach) in scenes {
             let app = launch(scene: scene)
@@ -546,6 +673,16 @@ final class ForgeUITests: XCTestCase {
                 waitForCards(app)
             }
             settle(target)
+            if let sync = Self.syncLabels[scene] {
+                let badge = waitForSync(sync, app)
+                settle(badge)
+            }
+            if scene == "desk-sheet" {
+                XCTAssertEqual(target.label, "Desk aero has diverged from main: 3 revisions ahead and 2 commits behind.")
+                XCTAssertEqual(element("forge-desk-sheet-name", app).label, "Desk aero")
+                XCTAssertTrue(element("forge-desk-sheet-checked", app).exists, "the checked time is not queryable, so the audit never sees it")
+                XCTAssertTrue(element("forge-desk-fact-synced", app).exists, "the last-sync fact is not queryable, so the audit never sees it")
+            }
             if scene == "history" {
                 XCTAssertEqual(target.label, "Add ShipRoute, Jake, 3 h, a1a1a1a", "the first commit row reads \(target.label)")
                 let age = element("forge-caption-age-commit-a1a1a1a", app)
@@ -589,6 +726,7 @@ final class ForgeUITests: XCTestCase {
                 let desk = element("forge-desk", app)
                 XCTAssertTrue(desk.waitForExistence(timeout: 5), "the desk line is not queryable, so the audit never sees it")
                 XCTAssertEqual(desk.label, "Desk aero")
+                XCTAssertEqual(waitForSync("Desk aero is in sync with main", app).label, "Desk aero is in sync with main")
                 XCTAssertEqual(element("forge-branch", app).label, "Branch main")
                 XCTAssertTrue(element("forge-tab-code", app).isSelected)
                 let age = captions(prefix: "forge-caption-age-node-", app).firstMatch
@@ -768,6 +906,22 @@ final class ForgeUITests: XCTestCase {
         if !flagged.isEmpty {
             XCTFail("\(flagged.count) accessibility issue(s)\n" + flagged.map(\.line).joined(separator: "\n"))
         }
+    }
+
+    private static let syncLabels = [
+        "repo-sync-ahead": "Desk aero is 2 revisions ahead of main",
+        "repo-sync-behind": "Desk aero is 2 commits behind main",
+        "repo-sync-diverged": "Desk aero has diverged from main: 3 revisions ahead and 2 commits behind",
+        "repo-sync-unbound": "No desk is bound to aero",
+        "repo-sync-failed": "Desk status did not load",
+    ]
+
+    @discardableResult private func waitForSync(_ label: String, _ app: XCUIApplication) -> XCUIElement {
+        let badge = element("forge-sync", app)
+        XCTAssertTrue(badge.waitForExistence(timeout: 10), "the repository header has no sync badge")
+        let landed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: badge)
+        XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 10), .completed, "the sync badge reads \(badge.label), not \(label)")
+        return badge
     }
 
     private func waitForCards(_ app: XCUIApplication) {

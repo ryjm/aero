@@ -21,8 +21,9 @@ final class ForgeShotTests: XCTestCase {
         Capture("commit"), Capture("commit-pending"),
         Capture("diff"), Capture("diff", reveal: "forge-diff-no-newline"), Capture("diff-withheld"),
         Capture("blame"), Capture("blame-truncated"),
+        Capture("repo-sync-diverged"), Capture("desk-sheet"),
     ]
-    private static let largeScenes = ["repos", "repo", "repo-long", "branches", "file", "history"]
+    private static let largeScenes = ["repos", "repo", "repo-long", "branches", "file", "history", "repo-sync-diverged", "desk-sheet"]
 
     func testForgeShots() throws {
         let environment = ProcessInfo.processInfo.environment
@@ -67,6 +68,11 @@ final class ForgeShotTests: XCTestCase {
             }
             XCTAssertEqual(XCTWaiter.wait(for: counted, timeout: 10), .completed, "the commit's counts never landed")
         }
+        let badge = element("forge-sync", app)
+        if scene.hasPrefix("repo-sync") || badge.exists {
+            let landed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label != %@", "Checking the desk"), object: badge)
+            XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 10), .completed, "the \(scene) sync badge never landed")
+        }
         settle(ready)
         if let end = capture.reveal {
             settle(reveal(end, app))
@@ -77,7 +83,7 @@ final class ForgeShotTests: XCTestCase {
     private func readyElement(_ scene: String, _ app: XCUIApplication) -> XCUIElement {
         switch scene {
         case "repos": element("forge-card-aero", app)
-        case "repo", "repo-readme", "repo-long": app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "forge-node-")).firstMatch
+        case "repo", "repo-readme", "repo-long", "repo-sync-diverged": app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "forge-node-")).firstMatch
         case "branches": element("forge-ref-refs/heads/main", app)
         case "file": element("forge-line-1", app)
         case "empty": element("forge-empty", app)
@@ -88,6 +94,7 @@ final class ForgeShotTests: XCTestCase {
         case "diff-withheld": element("forge-diff-withheld", app)
         case "blame": element("forge-blame-band-1", app)
         case "blame-truncated": element("forge-blame-notice", app)
+        case "desk-sheet": element("forge-desk-sheet-status", app)
         default: element("forge-withheld", app)
         }
     }
