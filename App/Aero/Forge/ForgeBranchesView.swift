@@ -153,7 +153,7 @@ private struct ForgeBranchRowLabel: View {
                     Text(subject)
                         .font(.footnote)
                         .foregroundStyle(ForgeInk.secondary)
-                        .lineLimit(large ? nil : 2)
+                        .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("forge-branch-subject-\(short)")
                 }
