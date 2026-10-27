@@ -16,6 +16,10 @@ private func wake() throws -> RefName {
     try #require(RefName(ForgeFixtures.wakeBranch))
 }
 
+private func tip(_ repository: Repository, _ ref: RefName) throws -> GitOID {
+    try #require(repository.refs.first { $0.name == ref }?.commit)
+}
+
 private func count(_ value: Int, capped: Bool = false) -> Divergence<CommitID>.Count {
     Divergence<CommitID>.Count(value: value, isCapped: capped)
 }
@@ -41,6 +45,65 @@ private func divergence(ahead: Divergence<CommitID>.Count, behind: Divergence<Co
     func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
     func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription { throw AeroError.closed }
     func unsubscribe(_ subscription: Subscription) async throws { throw AeroError.closed }
+}
+
+@MainActor private final class PushingAccess: ShipAccess {
+    private let inner = ForgeStageAccess(scene: .compare)
+    var pushed = false
+
+    func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
+        guard !pushed else { return try await inner.request(request, route: route) }
+        if route.target == "/apps/urgit/api/repository/aero" {
+            let before = ForgeFixtures.aeroBranched.replacingOccurrences(of: ForgeFixtures.wakeTipOID, with: ForgeFixtures.wireClientOID)
+            return ShipResponse(status: 200, contentType: "application/json", body: Data(before.utf8))
+        }
+        let stale = [ForgeFixtures.wakeBranch: "refs/heads/docs", ForgeFixtures.wakeTipOID: ForgeFixtures.wireClientOID]
+        var rewritten = try ShipRoute(try ShipPath("/" + route.segments.joined(separator: "/")))
+        for item in route.query {
+            rewritten = try rewritten.adding(query: item.name, stale[item.value] ?? item.value)
+        }
+        return try await inner.request(request, route: rewritten)
+    }
+
+    func scry(app: Term, path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
+    func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
+    func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription { throw AeroError.closed }
+    func unsubscribe(_ subscription: Subscription) async throws { throw AeroError.closed }
+}
+
+@MainActor private final class HeldAccess: ShipAccess {
+    private let inner = ForgeStageAccess(scene: .branchList)
+    private(set) var started = 0
+    private(set) var cancelled = 0
+    private var held = true
+
+    func release() {
+        held = false
+    }
+
+    func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
+        started += 1
+        do {
+            while held {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        } catch {
+            cancelled += 1
+            throw error
+        }
+        return try await inner.request(request, route: route)
+    }
+
+    func scry(app: Term, path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
+    func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
+    func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription { throw AeroError.closed }
+    func unsubscribe(_ subscription: Subscription) async throws { throw AeroError.closed }
+}
+
+@MainActor private func settle(until done: () -> Bool) async throws {
+    for _ in 0..<2_000 where !done() {
+        try await Task.sleep(for: .milliseconds(5))
+    }
 }
 
 @Test(.timeLimit(.minutes(1)))
@@ -72,7 +135,8 @@ func forgeDivergenceAgainstTheDefaultBranchMatchesTheFixture() async throws {
     let pages = ForgeCommitPages()
     let main = try branch("main")
     func measure(_ head: RefName) async -> Divergence<CommitID>? {
-        try? await ForgeLoader.divergence(client: client, pages: pages, repo: repository.name, head: head, base: main).get().divergence
+        guard let head = try? tip(repository, head), let base = try? tip(repository, main) else { return nil }
+        return try? await ForgeLoader.divergence(client: client, pages: pages, repo: repository.name, head: head, base: base).get().divergence
     }
     let docs = await measure(try branch("docs"))
     #expect(docs?.ahead == count(0))
@@ -80,7 +144,9 @@ func forgeDivergenceAgainstTheDefaultBranchMatchesTheFixture() async throws {
     let feature = await measure(try branch("feat/x"))
     #expect(feature?.ahead == count(0))
     #expect(feature?.behind == count(5))
-    let woken = try await ForgeLoader.divergence(client: client, pages: pages, repo: repository.name, head: try wake(), base: main).get()
+    let woken = try await ForgeLoader.divergence(
+        client: client, pages: pages, repo: repository.name, head: try tip(repository, try wake()), base: try tip(repository, main)
+    ).get()
     #expect(woken.divergence.ahead == count(3))
     #expect(woken.divergence.behind == count(2))
     #expect(woken.commits.map(\.id.label) == ["4e4e4e4", "3f3f3f3", "3e3e3e3"])
@@ -96,10 +162,10 @@ func forgeCommitPagesFetchTheSharedBasePageOnce() async throws {
     let access = CountingAccess(scene: .branchList)
     let client = UrgitClient(access)
     let pages = ForgeCommitPages()
-    let main = try branch("main")
-    _ = await ForgeLoader.divergence(client: client, pages: pages, repo: repository.name, head: try branch("docs"), base: main)
-    _ = await ForgeLoader.divergence(client: client, pages: pages, repo: repository.name, head: try wake(), base: main)
-    let mainFirst = access.targets.filter { $0.contains("ref=refs%2Fheads%2Fmain&offset=0") }
+    let main = try tip(repository, try branch("main"))
+    _ = await ForgeLoader.divergence(client: client, pages: pages, repo: repository.name, head: try tip(repository, try branch("docs")), base: main)
+    _ = await ForgeLoader.divergence(client: client, pages: pages, repo: repository.name, head: try tip(repository, try wake()), base: main)
+    let mainFirst = access.targets.filter { $0.contains("ref=\(ForgeFixtures.addRouteOID)&offset=0") }
     #expect(mainFirst.count == 1, "the default branch's first page was fetched \(mainFirst.count) times")
 }
 
@@ -108,9 +174,76 @@ func forgeDivergenceReportsAProblemWhenAPageFails() async throws {
     let repository = try await branched()
     let client = UrgitClient(ForgeStageAccess(scene: .branchList))
     let result = await ForgeLoader.divergence(
-        client: client, pages: ForgeCommitPages(), repo: repository.name, head: try branch("nope"), base: try branch("main")
+        client: client, pages: ForgeCommitPages(), repo: repository.name, head: try #require(GitOID(String(repeating: "f", count: 40))),
+        base: try tip(repository, try branch("main"))
     )
     #expect(result == .failure(.gone(message: "not found")))
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func forgeCompareAfterAPushReadsCommitsAndFilesFromTheSameTips() async throws {
+    let access = PushingAccess()
+    let client = UrgitClient(access)
+    let pages = ForgeCommitPages()
+    let before = try await client.repository(try #require(RepositoryName("aero")))
+    let main = try branch("main")
+    _ = await ForgeLoader.branchTips(client: client, pages: pages, repository: before)
+    let counts = await ForgeLoader.counts(client: client, pages: pages, repository: before, for: try wake())
+    guard case let .loaded(measured) = counts else {
+        Issue.record("the branch counts did not load: \(counts)")
+        return
+    }
+    #expect(measured.ahead == count(0))
+    #expect(measured.behind == count(1))
+    access.pushed = true
+    let loaded = await ForgeLoader.compare(client: client, pages: pages, repo: before.name, base: main, head: try wake())
+    guard case let .loaded(display) = loaded else {
+        Issue.record("compare did not load: \(loaded)")
+        return
+    }
+    #expect(display.commits.map(\.label) == ["4e4e4e4", "3f3f3f3", "3e3e3e3"])
+    #expect(display.files.count == 4)
+    #expect(display.summary == "3 commits, 4 files changed")
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func forgeCommitPagesReleaseACancelledWaiterAndStopTheUnwantedFetch() async throws {
+    let access = HeldAccess()
+    let client = UrgitClient(access)
+    let pages = ForgeCommitPages()
+    let aero = try #require(RepositoryName("aero"))
+    let main = try #require(GitOID(ForgeFixtures.addRouteOID))
+    let waiter = Task { try await pages.first(client, repo: aero, at: main) }
+    try await settle { access.started == 1 }
+    waiter.cancel()
+    let outcome = await waiter.result
+    #expect(throws: CancellationError.self) { try outcome.get() }
+    try await settle { access.cancelled == 1 }
+    #expect(access.cancelled == 1, "the fetch kept running after its only waiter left")
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func forgeCommitPagesKeepTheFetchForWaitersThatStay() async throws {
+    let access = HeldAccess()
+    let client = UrgitClient(access)
+    let pages = ForgeCommitPages()
+    let aero = try #require(RepositoryName("aero"))
+    let main = try #require(GitOID(ForgeFixtures.addRouteOID))
+    let staying = Task { try await pages.first(client, repo: aero, at: main) }
+    try await settle { access.started == 1 }
+    let leaving = Task { try await pages.first(client, repo: aero, at: main) }
+    try await Task.sleep(for: .milliseconds(50))
+    leaving.cancel()
+    let left = await leaving.result
+    #expect(throws: CancellationError.self) { try left.get() }
+    #expect(access.cancelled == 0)
+    access.release()
+    let page = try await staying.value
+    #expect(page.commits.first?.id == .git(main))
+    #expect(access.started == 1, "both waiters shared one request")
+    let again = try await pages.first(client, repo: aero, at: main)
+    #expect(again == page)
+    #expect(access.started == 1, "a landed page is served from memory")
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
@@ -325,6 +458,25 @@ func forgeCompareLoadsCommitsAndChangesBetweenTwoBranches() async throws {
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
+func forgeCompareSaysWhenCommitsWereTooFarApartToCount() async throws {
+    let repository = try await branched()
+    let client = UrgitClient(ForgeStageAccess(scene: .compare))
+    let main = try branch("main")
+    let tag = try #require(RefName("refs/tags/v1.0.0"))
+    let identical = try await client.compare(repository.name, base: .ref(main), head: .ref(tag))
+    let uncounted = DivergenceReport(divergence: divergence(ahead: count(0, capped: true), behind: count(0, capped: true)), commits: [])
+    let display = CompareDisplay(base: main, head: tag, report: uncounted, comparison: identical)
+    #expect(!display.isEven)
+    #expect(display.commits.isEmpty)
+    #expect(display.summary == "Commits too far apart to count, 0 files changed")
+    let changed = try await client.compare(repository.name, base: .ref(main), head: .ref(try wake()))
+    let wide = CompareDisplay(base: main, head: try wake(), report: uncounted, comparison: changed)
+    #expect(wide.summary == "Commits too far apart to count, 4 files changed")
+    let many = DivergenceReport(divergence: divergence(ahead: count(500, capped: true), behind: count(0, capped: true)), commits: [])
+    #expect(CompareDisplay(base: main, head: try wake(), report: many, comparison: changed).summary == "500+ commits, 4 files changed")
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
 func forgeCompareOfABranchBehindTheBaseSaysItHasNothingNew() async throws {
     let repository = try await branched()
     let client = UrgitClient(ForgeStageAccess(scene: .compare))
@@ -387,4 +539,50 @@ func forgeStageOpensTheBranchAndCompareScenes() async throws {
     #expect(ForgeScene(rawValue: "compare-same") == .compareSame)
     let plain = await ForgeStage.initialState(.repo)
     #expect(plain.stack.repo?.repository.branches.count == 3, "only the branch scenes carry the fourth branch")
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func forgeRepositoryOpensCompareWheneverTwoRefsExist() async throws {
+    let aero = try #require(RepositoryName("aero"))
+    let oneBranch = ForgeFixtures.aero
+        .components(separatedBy: "\n")
+        .filter { !$0.contains(#"{"name": "refs/heads/docs""#) && !$0.contains(#"{"name": "refs/heads/feat/x""#) }
+        .joined(separator: "\n")
+        .replacingOccurrences(of: #""branchCount": 3"#, with: #""branchCount": 1"#)
+    let repository = try await UrgitClient(ForgeTestAccess(responses: [ForgeTestAccess.json(oneBranch)])).repository(aero)
+    #expect(repository.branches.count == 1)
+    #expect(repository.tags.count == 2)
+    let main = try branch("main")
+    let newest = try #require(RefName("refs/tags/v1.0.0"))
+    let oldest = try #require(RefName("refs/tags/v0.9.0"))
+    var stack = ForgeStack()
+    let early = stack.openCompare()
+    #expect(!early)
+    stack.openRepo(repository, at: .ref(main))
+    #expect(stack.repo?.compared?.base == main)
+    #expect(stack.repo?.compared?.head == newest)
+    let opened = stack.openCompare()
+    #expect(opened)
+    #expect(stack.routes == [.repo(aero), .compare(aero)])
+    #expect(stack.compare?.base == main)
+    #expect(stack.compare?.head == newest)
+    #expect(stack.compare?.load == .loading)
+    #expect(stack.backTitle == "aero")
+    let openedTwice = stack.openCompare()
+    #expect(!openedTwice)
+    stack.pop()
+    #expect(stack.top?.route == .repo(aero))
+
+    var onTag = ForgeStack()
+    onTag.openRepo(repository, at: .ref(oldest))
+    #expect(onTag.repo?.compared?.base == main)
+    #expect(onTag.repo?.compared?.head == oldest, "the ref being read is the one compared")
+
+    let seer = try await UrgitClient(ForgeTestAccess(responses: [ForgeTestAccess.json(ForgeFixtures.seer)]))
+        .repository(try #require(RepositoryName("seer")))
+    var lone = ForgeStack()
+    lone.openRepo(seer, at: .ref(main))
+    #expect(lone.repo?.compared == nil)
+    let loneOpened = lone.openCompare()
+    #expect(!loneOpened)
 }
