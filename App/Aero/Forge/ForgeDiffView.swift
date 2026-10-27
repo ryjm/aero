@@ -133,11 +133,13 @@ struct ForgeDiffView: View {
             Text(model.sign)
                 .font(.body.monospaced())
                 .frame(width: digitWidth, alignment: .center)
+                .accessibilityIdentifier("forge-diff-sign-\(hunk)-\(number)")
             Text(model.attributed)
                 .font(.body.monospaced())
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("forge-diff-code-\(hunk)-\(number)")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 1)
