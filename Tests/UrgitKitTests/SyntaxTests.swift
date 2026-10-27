@@ -126,6 +126,21 @@ private func checkCoverage(_ line: String, _ tokens: [Syntax.Token], sourceLocat
     #expect(next("\"\"\"#", .swift, from: raw) == .initial)
 }
 
+@Test func swiftRawStringsHonourHashedEscapes() {
+    #expect(spans("let r = #\"a \\#\"# b\"#", .swift) == [Span("let", .keyword), Span(" r = ", .plain), Span("#\"a \\#\"# b\"#", .string)])
+    #expect(spans("let r = #\"\\#(name) \\\"#.count", .swift) == [
+        Span("let", .keyword), Span(" r = ", .plain), Span("#\"\\#(name) \\\"#", .string), Span(".count", .plain),
+    ])
+    #expect(spans("let r = ##\"a \\#\"## b", .swift) == [
+        Span("let", .keyword), Span(" r = ", .plain), Span("##\"a \\#\"##", .string), Span(" b", .plain),
+    ], "one hash is not an escape inside a two-hash string")
+    let raw = next("let r = #\"\"\"", .swift)
+    #expect(spans("a \\#\"\"\"# b", .swift, from: raw) == [Span("a \\#\"\"\"# b", .string)])
+    #expect(next("a \\#\"\"\"# b", .swift, from: raw) == raw, "an escaped quote does not start the closing delimiter")
+    #expect(spans("\\\"\"\"#", .swift, from: raw) == [Span("\\\"\"\"#", .string)])
+    #expect(next("\\\"\"\"#", .swift, from: raw) == .initial, "a bare backslash is not an escape in a raw string")
+}
+
 @Test func hoonLinesTokenize() {
     #expect(spans("|=  [a=@ud b=tape]", .hoon) == [
         Span("|=", .rune), Span("  ", .plain), Span("[", .punctuation), Span("a=", .plain), Span("@ud", .type), Span(" b=tape", .plain),
@@ -271,6 +286,41 @@ private func checkCoverage(_ line: String, _ tokens: [Syntax.Token], sourceLocat
     #expect(next("~~~", .markdown, from: next("~~~", .markdown)) == .initial)
 }
 
+@Test func markdownFencesCloseOnlyOnTheirOwnMarker() {
+    let backticks = next("```swift", .markdown)
+    #expect(spans("~~~", .markdown, from: backticks) == [Span("~~~", .plain)])
+    #expect(next("~~~", .markdown, from: backticks) == backticks, "tildes do not close a backtick fence")
+    #expect(next("``` not a close", .markdown, from: backticks) == backticks, "a closing fence has no info string")
+    #expect(next("  ````  ", .markdown, from: backticks) == .initial, "a longer run closes the fence")
+    let four = next("````", .markdown)
+    #expect(next("```", .markdown, from: four) == four, "three backticks do not close a four-backtick fence")
+    #expect(spans("```", .markdown, from: four) == [Span("```", .plain)])
+    #expect(next("````", .markdown, from: four) == .initial)
+    let tildes = next("~~~~ text", .markdown)
+    #expect(next("```", .markdown, from: tildes) == tildes)
+    #expect(next("~~~", .markdown, from: tildes) == tildes)
+    #expect(next("~~~~~", .markdown, from: tildes) == .initial)
+    #expect(next("``` a ` b", .markdown) == .initial, "a backtick info string with a backtick is not a fence")
+    #expect(next("``", .markdown) == .initial)
+}
+
+@Test func adversarialMarkdownLinesStayLinear() {
+    let lines = [
+        String(repeating: "[", count: 40_000) + "]",
+        String(repeating: "[a](", count: 20_000),
+        String(repeating: "<http", count: 20_000),
+        String(repeating: "[a]x", count: 20_000) + "(",
+    ]
+    for line in lines {
+        var tokens: [Syntax.Token] = []
+        let elapsed = ContinuousClock().measure { tokens = Syntax.tokenize(line, language: .markdown).tokens }
+        checkCoverage(line, tokens)
+        #expect(elapsed < .milliseconds(500), "a \(line.utf8.count)-byte Markdown line took \(elapsed)")
+    }
+    #expect(spans("[a] [b](c) [d]", .markdown) == [Span("[a] [b]", .plain), Span("(c)", .comment), Span(" [d]", .plain)])
+    #expect(spans("<http://a> <httpx", .markdown) == [Span("<http://a>", .comment), Span(" <httpx", .plain)])
+}
+
 @Test func shellLinesTokenize() {
     #expect(spans("#!/bin/sh", .shell) == [Span("#!/bin/sh", .comment)])
     #expect(spans("if [ -z \"$NAME\" ]; then", .shell) == [
@@ -295,6 +345,15 @@ private func checkCoverage(_ line: String, _ tokens: [Syntax.Token], sourceLocat
         Span("out=", .plain), Span("$", .attribute), Span("(", .punctuation), Span("ls ", .plain), Span("|", .punctuation), Span(" wc -l", .plain),
         Span(")", .punctuation),
     ])
+}
+
+@Test func shellBackslashesEscapeTheNextCharacter() {
+    #expect(spans("echo \\\"hello", .shell) == [Span("echo \\\"hello", .plain)])
+    #expect(next("echo \\\"hello", .shell) == .initial, "an escaped quote does not open a string")
+    #expect(next("echo \\'s", .shell) == .initial)
+    #expect(spans("echo a\\ \\#b # note", .shell) == [Span("echo a\\ \\#b ", .plain), Span("# note", .comment)])
+    #expect(spans("echo \\$HOME $HOME", .shell) == [Span("echo \\$HOME ", .plain), Span("$HOME", .attribute)])
+    #expect(spans("ls \\", .shell) == [Span("ls \\", .plain)])
 }
 
 @Test func shellQuotesCarryAcrossLines() {
@@ -389,12 +448,12 @@ func emptyAndBlankLinesTokenizeForEveryLanguage(_ language: Syntax.Language) {
         #expect((tokens.last?.range.upperBound ?? 0) == line.utf16.count)
     }
     #if DEBUG
-    #expect(swiftTime > .zero)
-    #expect(hoonTime > .zero)
+    let bound = Duration.seconds(5)
     #else
-    #expect(swiftTime < .seconds(1), "10k Swift lines took \(swiftTime)")
-    #expect(hoonTime < .seconds(1), "10k Hoon lines took \(hoonTime)")
+    let bound = Duration.seconds(1)
     #endif
+    #expect(swiftTime < bound, "10k Swift lines took \(swiftTime)")
+    #expect(hoonTime < bound, "10k Hoon lines took \(hoonTime)")
 }
 
 @Test func lineConvenienceCarriesStateThroughTheWholeFile() {

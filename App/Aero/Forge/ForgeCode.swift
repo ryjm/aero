@@ -126,7 +126,33 @@ enum ForgeCodeScale {
     }
 
     static func pinched(_ scale: Double, by magnification: Double) -> Double {
-        clamp(scale * magnification)
+        guard !magnification.isNaN else { return clamp(scale) }
+        return clamp(scale * magnification)
+    }
+
+    static func live(_ stored: Double, by magnification: Double) -> Double {
+        let base = clamp(stored)
+        return pinched(base, by: magnification) / base
+    }
+}
+
+enum ForgeCodeSpeech {
+    static func label(_ line: String) -> String {
+        line.allSatisfy(\.isWhitespace) ? "Blank line" : line
+    }
+}
+
+struct ForgeCodeText: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.number == rhs.number && lhs.highlight == rhs.highlight && lhs.line == rhs.line
+    }
+
+    let number: Int
+    let line: String
+    let highlight: ForgeHighlight?
+
+    var body: some View {
+        Text(line.isEmpty ? AttributedString(" ") : ForgeCodeRuns.attributed(line, highlight?.tokens(line: number) ?? []))
     }
 }
 

@@ -110,6 +110,36 @@ func forgeCodePaletteKeepsEveryKindLegibleOnTheShore(_ kind: Syntax.Kind) {
     #expect(ForgeCodeScale.range.lowerBound < 1 && ForgeCodeScale.range.upperBound > 1)
 }
 
+@Test func forgeCodeLivePinchStopsAtTheBounds() {
+    #expect(ForgeCodeScale.live(1, by: 1.5) == 1.5)
+    #expect(abs(ForgeCodeScale.live(1.8, by: 2) - ForgeCodeScale.range.upperBound / 1.8) < 0.0001)
+    #expect(ForgeCodeScale.live(ForgeCodeScale.range.lowerBound, by: 0.5) == 1)
+    #expect(ForgeCodeScale.live(1, by: .nan) == 1)
+    for stored in [0.7, 1, 1.4, 2] {
+        for magnification in [0.2, 0.9, 1, 1.3, 4] {
+            let shown = ForgeCodeScale.clamp(stored) * ForgeCodeScale.live(stored, by: magnification)
+            #expect(abs(shown - ForgeCodeScale.pinched(ForgeCodeScale.clamp(stored), by: magnification)) < 0.0001, "the live pinch shows a size the gesture will not keep")
+        }
+    }
+}
+
+@Test func forgeCodeLinesReadAsTheirText() {
+    #expect(ForgeCodeSpeech.label("let x = 1") == "let x = 1")
+    #expect(ForgeCodeSpeech.label("    return") == "    return")
+    #expect(ForgeCodeSpeech.label("") == "Blank line")
+    #expect(ForgeCodeSpeech.label("   \t") == "Blank line", "a line of only spaces is read as blank, not as silence")
+}
+
+@Test @MainActor func forgeCodeTextIgnoresTheFontSoResizingKeepsItsHighlighting() throws {
+    let lines = ["let a = 1", "let b = 2"]
+    let highlight = try #require(ForgeHighlight.make(lines: lines, language: .swift))
+    let text = ForgeCodeText(number: 1, line: lines[0], highlight: highlight)
+    #expect(text == ForgeCodeText(number: 1, line: lines[0], highlight: highlight))
+    #expect(text != ForgeCodeText(number: 2, line: lines[1], highlight: highlight))
+    #expect(text != ForgeCodeText(number: 1, line: lines[0], highlight: ForgeHighlight.make(lines: lines, language: .swift)))
+    #expect(text != ForgeCodeText(number: 1, line: lines[0], highlight: nil))
+}
+
 @Test func forgeCodeGutterReservesTheWidestNumber() {
     #expect(ForgeCodeGutter.template(lineCount: 0) == "00")
     #expect(ForgeCodeGutter.template(lineCount: 9) == "00")

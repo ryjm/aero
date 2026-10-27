@@ -75,7 +75,7 @@ public enum Syntax {
             case code
             case comment(depth: Int)
             case text(Quote)
-            case fence
+            case fence(marker: UInt8, length: Int)
         }
 
         var mode: Mode
@@ -109,6 +109,11 @@ public enum Syntax {
         }
         return result
     }
+}
+
+private struct Lookahead {
+    var from = Int.max
+    var found: Int?
 }
 
 private struct ByteToken {
@@ -199,6 +204,10 @@ private struct Scanner {
     let bytes: UnsafeBufferPointer<UInt8>
     var index = 0
     var tokens: [ByteToken] = []
+    var closeSquare = Lookahead()
+    var closeParen = Lookahead()
+    var closeAngle = Lookahead()
+    var backtick = Lookahead()
 
     init(bytes: UnsafeBufferPointer<UInt8>) {
         self.bytes = bytes
@@ -269,12 +278,17 @@ private struct Scanner {
         return String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<end]), as: UTF8.self)
     }
 
-    mutating func scanQuoted(_ quote: UInt8, escapes: Bool, closingHashes: Int = 0) {
+    func escapeLength(at position: Int, hashes: Int?) -> Int? {
+        guard let hashes, bytes[position] == Byte.backslash, self.hashes(at: position + 1) >= hashes else { return nil }
+        return min(count - position, 2 + hashes)
+    }
+
+    mutating func scanQuoted(_ quote: UInt8, escape: Int?, closingHashes: Int = 0) {
         index += 1
         while index < count {
             let b = bytes[index]
-            if escapes, b == Byte.backslash {
-                index = min(count, index + 2)
+            if let length = escapeLength(at: index, hashes: escape) {
+                index += length
                 continue
             }
             if b == quote, closingHashes == 0 || hashes(at: index + 1) >= closingHashes {
@@ -291,10 +305,10 @@ private struct Scanner {
         return length
     }
 
-    mutating func scanUntil(_ terminator: [UInt8], escapes: Bool, from start: Int) -> Bool {
+    mutating func scanUntil(_ terminator: [UInt8], escape: Int?, from start: Int) -> Bool {
         while index < count {
-            if escapes, bytes[index] == Byte.backslash {
-                index = min(count, index + 2)
+            if let length = escapeLength(at: index, hashes: escape) {
+                index += length
                 continue
             }
             if has(terminator, at: index) {
@@ -383,17 +397,17 @@ private struct Scanner {
             closeComment(depth: depth, nesting: false, mode: &mode)
         case let (.swift, .text(.double(hashes))):
             let terminator = Array("\"\"\"".utf8) + Array(repeating: Byte.hash, count: hashes)
-            if scanUntil(terminator, escapes: hashes == 0, from: 0) { mode = .code }
+            if scanUntil(terminator, escape: hashes, from: 0) { mode = .code }
         case (.javascript, .text(.backtick)):
-            if scanUntil([Byte.backtick], escapes: true, from: 0) { mode = .code }
+            if scanUntil([Byte.backtick], escape: 0, from: 0) { mode = .code }
         case (.hoon, .text(.single)):
-            if scanUntil(Array("'''".utf8), escapes: false, from: 0) { mode = .code }
+            if scanUntil(Array("'''".utf8), escape: nil, from: 0) { mode = .code }
         case (.hoon, .text(.double)):
-            if scanUntil(Array("\"\"\"".utf8), escapes: false, from: 0) { mode = .code }
+            if scanUntil(Array("\"\"\"".utf8), escape: nil, from: 0) { mode = .code }
         case (.shell, .text(.single)):
-            if scanUntil([Byte.apostrophe], escapes: false, from: 0) { mode = .code }
+            if scanUntil([Byte.apostrophe], escape: nil, from: 0) { mode = .code }
         case (.shell, .text(.double)):
-            if scanUntil([Byte.quote], escapes: true, from: 0) { mode = .code }
+            if scanUntil([Byte.quote], escape: 0, from: 0) { mode = .code }
         default:
             mode = .code
         }
@@ -425,12 +439,12 @@ private struct Scanner {
             } else if has("\"\"\"", at: index) {
                 let start = index
                 index += 3
-                if !scanUntil(Array("\"\"\"".utf8), escapes: true, from: start) {
+                if !scanUntil(Array("\"\"\"".utf8), escape: 0, from: start) {
                     mode = .text(.double(hashes: 0))
                 }
             } else if b == Byte.quote {
                 let start = index
-                scanQuoted(Byte.quote, escapes: true)
+                scanQuoted(Byte.quote, escape: 0)
                 emit(from: start, .string)
             } else if b == Byte.hash {
                 swiftHash(&mode)
@@ -472,12 +486,12 @@ private struct Scanner {
         if has("\"\"\"", at: after) {
             index = after + 3
             let terminator = Array("\"\"\"".utf8) + Array(repeating: Byte.hash, count: hashes)
-            if !scanUntil(terminator, escapes: false, from: start) {
+            if !scanUntil(terminator, escape: hashes, from: start) {
                 mode = .text(.double(hashes: hashes))
             }
         } else if byte(after) == Byte.quote {
             index = after
-            scanQuoted(Byte.quote, escapes: false, closingHashes: hashes)
+            scanQuoted(Byte.quote, escape: hashes, closingHashes: hashes)
             emit(from: start, .string)
         } else if let next = byte(after), hashes == 1, Byte.isWordStart(next) {
             index = after
@@ -505,12 +519,12 @@ private struct Scanner {
                 }
             } else if b == Byte.quote || b == Byte.apostrophe {
                 let start = index
-                scanQuoted(b, escapes: true)
+                scanQuoted(b, escape: 0)
                 emit(from: start, .string)
             } else if b == Byte.backtick {
                 let start = index
                 index += 1
-                if !scanUntil([Byte.backtick], escapes: true, from: start) {
+                if !scanUntil([Byte.backtick], escape: 0, from: start) {
                     mode = .text(.backtick)
                 }
             } else if b == Byte.at, let next, Byte.isWordStart(next) {
@@ -542,7 +556,7 @@ private struct Scanner {
             let b = bytes[index]
             if b == Byte.quote {
                 let start = index
-                scanQuoted(Byte.quote, escapes: true)
+                scanQuoted(Byte.quote, escape: 0)
                 var look = index
                 while look < count, Byte.isSpace(bytes[look]) { look += 1 }
                 emit(from: start, byte(look) == Byte.colon ? .attribute : .string)
@@ -574,18 +588,18 @@ private struct Scanner {
             } else if b == Byte.apostrophe {
                 let start = index
                 index += 1
-                if !scanUntil([Byte.apostrophe], escapes: false, from: start) {
+                if !scanUntil([Byte.apostrophe], escape: nil, from: start) {
                     mode = .text(.single)
                 }
             } else if b == Byte.quote {
                 let start = index
                 index += 1
-                if !scanUntil([Byte.quote], escapes: true, from: start) {
+                if !scanUntil([Byte.quote], escape: 0, from: start) {
                     mode = .text(.double(hashes: 0))
                 }
             } else if b == Byte.backtick {
                 let start = index
-                scanQuoted(Byte.backtick, escapes: true)
+                scanQuoted(Byte.backtick, escape: 0)
                 emit(from: start, .string)
             } else if b == Byte.dollar {
                 shellVariable()
@@ -593,7 +607,7 @@ private struct Scanner {
                 emitOne(Self.isShellPunctuation(b) ? .punctuation : .plain)
             } else {
                 let start = index
-                skip(while: { !Words.shellBreakers.contains($0) })
+                shellWord()
                 let text = word(start, index)
                 if let text, Words.shellKeywords.contains(text) {
                     emit(from: start, .keyword)
@@ -602,6 +616,19 @@ private struct Scanner {
                 } else {
                     emit(from: start, .plain)
                 }
+            }
+        }
+    }
+
+    private mutating func shellWord() {
+        while index < count {
+            let b = bytes[index]
+            if b == Byte.backslash {
+                index = min(count, index + 2)
+            } else if Words.shellBreakers.contains(b) {
+                return
+            } else {
+                index += 1
             }
         }
     }
@@ -637,18 +664,18 @@ private struct Scanner {
             } else if has("'''", at: index) {
                 let start = index
                 index += 3
-                if !scanUntil(Array("'''".utf8), escapes: false, from: start) {
+                if !scanUntil(Array("'''".utf8), escape: nil, from: start) {
                     mode = .text(.single)
                 }
             } else if has("\"\"\"", at: index) {
                 let start = index
                 index += 3
-                if !scanUntil(Array("\"\"\"".utf8), escapes: false, from: start) {
+                if !scanUntil(Array("\"\"\"".utf8), escape: nil, from: start) {
                     mode = .text(.double(hashes: 0))
                 }
             } else if b == Byte.apostrophe || b == Byte.quote {
                 let start = index
-                scanQuoted(b, escapes: true)
+                scanQuoted(b, escape: 0)
                 emit(from: start, .string)
             } else if b == Byte.percent, let next, Byte.isLower(next) || Byte.isDigit(next) {
                 let start = index
@@ -730,8 +757,8 @@ private struct Scanner {
     private mutating func markdown(_ mode: inout Syntax.State.Mode) {
         var look = 0
         while look < count, Byte.isSpace(bytes[look]) { look += 1 }
-        if mode == .fence {
-            if has("```", at: look) || has("~~~", at: look) {
+        if case let .fence(marker, length) = mode {
+            if let run = fence(at: look), run.marker == marker, run.length >= length, (look + run.length..<count).allSatisfy({ Byte.isSpace(bytes[$0]) }) {
                 emitRest(.punctuation)
                 mode = .code
             } else {
@@ -742,9 +769,9 @@ private struct Scanner {
         _ = skipSpaces()
         guard index < count else { return }
         let b = bytes[index]
-        if has("```", at: index) || has("~~~", at: index) {
+        if let run = fence(at: index), run.marker == Byte.sig || !(index + run.length..<count).contains(where: { bytes[$0] == Byte.backtick }) {
             emitRest(.punctuation)
-            mode = .fence
+            mode = .fence(marker: run.marker, length: run.length)
             return
         }
         if b == Byte.hash {
@@ -778,6 +805,13 @@ private struct Scanner {
         markdownInline()
     }
 
+    private func fence(at position: Int) -> (marker: UInt8, length: Int)? {
+        guard let marker = byte(position), marker == Byte.backtick || marker == Byte.sig else { return nil }
+        var length = 0
+        while position + length < count, bytes[position + length] == marker { length += 1 }
+        return length >= 3 ? (marker, length) : nil
+    }
+
     private func isMarkdownRule() -> Bool {
         var marks = 0
         for position in index..<count {
@@ -794,15 +828,16 @@ private struct Scanner {
     private mutating func markdownInline() {
         while index < count {
             let b = bytes[index]
-            if b == Byte.backtick, let close = position(of: Byte.backtick, from: index + 1) {
+            if b == Byte.backtick, let close = Self.position(of: Byte.backtick, from: index + 1, in: bytes, memo: &backtick) {
                 emit(index, close + 1, .string)
                 index = close + 1
-            } else if b == Byte.openSquare, let close = position(of: Byte.closeSquare, from: index + 1), byte(close + 1) == Byte.open,
-                      let end = position(of: Byte.close, from: close + 2) {
+            } else if b == Byte.openSquare, let close = Self.position(of: Byte.closeSquare, from: index + 1, in: bytes, memo: &closeSquare),
+                      byte(close + 1) == Byte.open, let end = Self.position(of: Byte.close, from: close + 2, in: bytes, memo: &closeParen) {
                 emit(index, close + 1, .plain)
                 emit(close + 1, end + 1, .comment)
                 index = end + 1
-            } else if b == Byte.less, has("http", at: index + 1), let close = position(of: Byte.greater, from: index + 1) {
+            } else if b == Byte.less, has("http", at: index + 1),
+                      let close = Self.position(of: Byte.greater, from: index + 1, in: bytes, memo: &closeAngle) {
                 emit(index, close + 1, .comment)
                 index = close + 1
             } else {
@@ -811,13 +846,14 @@ private struct Scanner {
         }
     }
 
-    private func position(of unit: UInt8, from start: Int) -> Int? {
-        var look = start
-        while look < count {
-            if bytes[look] == unit { return look }
-            look += 1
+    private static func position(of unit: UInt8, from start: Int, in bytes: UnsafeBufferPointer<UInt8>, memo: inout Lookahead) -> Int? {
+        if memo.from <= start, memo.found.map({ $0 >= start }) ?? true {
+            return memo.found
         }
-        return nil
+        var look = start
+        while look < bytes.count, bytes[look] != unit { look += 1 }
+        memo = Lookahead(from: start, found: look < bytes.count ? look : nil)
+        return memo.found
     }
 
     private static func isCPunctuation(_ b: UInt8) -> Bool {

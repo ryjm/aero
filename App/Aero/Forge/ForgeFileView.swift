@@ -26,11 +26,13 @@ struct ForgeFileView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
-                .padding(.horizontal, 20)
-                .padding(.top, 18)
-                .padding(.bottom, 14)
-            ForgeRule()
+            if !scrollsHeader {
+                header
+                    .padding(.horizontal, 20)
+                    .padding(.top, 18)
+                    .padding(.bottom, 14)
+                ForgeRule()
+            }
             content
         }
         .forgeSheet()
@@ -40,7 +42,13 @@ struct ForgeFileView: View {
     }
 
     private var scale: Double {
-        ForgeCodeScale.pinched(ForgeCodeScale.clamp(storedScale), by: Double(pinch))
+        ForgeCodeScale.clamp(storedScale)
+    }
+
+    private var scrollsHeader: Bool {
+        guard typeSize.isAccessibilitySize else { return false }
+        if case .text? = file.body.value { return true }
+        return false
     }
 
     private var wraps: Bool {
@@ -171,6 +179,7 @@ struct ForgeFileView: View {
             .padding(.vertical, 12)
             .frame(minWidth: width, alignment: .leading)
             .coordinateSpace(.named("forge-code"))
+            .scaleEffect(ForgeCodeScale.live(storedScale, by: Double(pinch)), anchor: .topLeading)
         }
         .scrollBounceBehavior(.basedOnSize)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewport = $0 }
@@ -181,6 +190,17 @@ struct ForgeFileView: View {
     }
 
     @ViewBuilder private func rows(_ lines: [String], omitted: Int, style: ForgeCodeStyle, segments: [BlameSegment]) -> some View {
+        if scrollsHeader {
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                    .padding(.leading, style.wraps ? 20 : 4)
+                    .padding(.trailing, 20)
+                    .padding(.bottom, 14)
+                ForgeRule()
+            }
+            .padding(.bottom, 8)
+            .modifier(ForgeCodeChrome(width: viewport, wraps: style.wraps))
+        }
         if case let .failed(problem) = file.blame {
             VStack(spacing: 0) {
                 ForgeProblemView(problem: problem, retry: { retryBlame() }, openWeb: openWeb)
@@ -352,7 +372,7 @@ private struct ForgeCodeLine: View {
         }
         .fixedSize(horizontal: !style.wraps, vertical: true)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(line.isEmpty ? "Blank line" : line)
+        .accessibilityLabel(ForgeCodeSpeech.label(line))
         .accessibilityValue("line \(number)")
         .accessibilityIdentifier("forge-line-\(number)")
     }
@@ -384,8 +404,7 @@ private struct ForgeCodeLine: View {
     }
 
     @ViewBuilder private var code: some View {
-        let tokens = style.highlight?.tokens(line: number) ?? []
-        let text = line.isEmpty ? Text(" ") : Text(ForgeCodeRuns.attributed(line, tokens))
+        let text = ForgeCodeText(number: number, line: line, highlight: style.highlight).equatable()
         if style.wraps {
             text
                 .font(style.font)

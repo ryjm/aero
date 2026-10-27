@@ -379,6 +379,7 @@ enum ForgeFixtures {
     ::  seer: spaced repetition on your ship
     /-  *seer
     /+  default-agent, dbug, verb
+
     |%
     +$  versioned-state
       $%  state-0

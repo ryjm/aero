@@ -409,8 +409,9 @@ final class ForgeUITests: XCTestCase {
         XCTAssertEqual(first.value as? String, "line 1")
         let rune = element("forge-line-2", app)
         XCTAssertEqual(rune.label, "/-  *seer", "a rune line reads \(rune.label), not its text")
-        let blank = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "forge-line-", "Blank line")).firstMatch
-        XCTAssertTrue(blank.exists, "a blank Hoon line is not announced as blank")
+        let blank = element("forge-line-5", app)
+        XCTAssertEqual(blank.label, "Blank line", "a blank Hoon line is not announced as blank")
+        XCTAssertEqual(blank.value as? String, "line 5")
         let hundred = reveal("forge-line-100", app)
         XCTAssertEqual(hundred.value as? String, "line 100")
         XCTAssertFalse(hundred.label.isEmpty)
@@ -433,6 +434,20 @@ final class ForgeUITests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(first.frame.minX, sheet.frame.minX, "the first line starts left of its sheet")
         XCTAssertGreaterThan(first.frame.height, 30, "the code did not grow with Dynamic Type")
+    }
+
+    func testLargeTextHeaderScrollsAwayWithTheCode() {
+        let app = launch(scene: "file-hoon", arguments: Self.largeText)
+        defer { app.terminate() }
+        let sheet = element("forge-file", app)
+        let commit = element("forge-file-commit", app)
+        XCTAssertTrue(commit.waitForExistence(timeout: 10))
+        settle(commit)
+        let line = reveal("forge-line-20", app)
+        XCTAssertTrue(sheet.frame.contains(line.frame), "forge-line-20 is not inside the sheet: \(line.frame)")
+        XCTAssertFalse(commit.exists && commit.isHittable && sheet.frame.intersects(commit.frame), "the file header stayed pinned over the code at AX XXXL")
+        let restored = scrollBack(to: "forge-file-commit", app)
+        XCTAssertTrue(sheet.frame.contains(restored.frame), "the file header did not come back when scrolling to the top")
     }
 
     func testAccessibilityAudit() throws {
