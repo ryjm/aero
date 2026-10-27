@@ -430,6 +430,12 @@ final class ForgeUITests: XCTestCase {
                 let counts = element("forge-caption-counts-diff", app)
                 XCTAssertTrue(counts.waitForExistence(timeout: 5), "the diff header has no counts, so the audit never sees them")
                 XCTAssertEqual(counts.label, "6 added, 6 deleted", "the counts read \(counts.label), so VoiceOver hears signs instead of words")
+                XCTAssertEqual(element("forge-diff-line-1-4", app).label, "deleted,     static let pageLimit = 50")
+                for (part, drawn) in [("sign-1-4", "−"), ("code-1-4", "    static let pageLimit = 50"), ("sign-1-5", "+")] {
+                    let glyphs = element("forge-diff-\(part)", app)
+                    XCTAssertTrue(glyphs.exists, "forge-diff-\(part) has no identifier, so the audit cannot tell it from the other rows drawing '\(drawn)' and cannot check its pixels")
+                    XCTAssertEqual(glyphs.label, drawn)
+                }
             }
             if scene == "diff-added" {
                 XCTAssertEqual(target.label, "added, # Notes")
