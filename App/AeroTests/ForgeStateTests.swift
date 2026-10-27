@@ -497,6 +497,29 @@ func forgeRepoStateSwitchesRefAndReloadsWhatIsShowing() async throws {
 }
 
 @Test(.timeLimit(.minutes(1)))
+func forgeHistoryReloadsWhenABranchGivesWayToATagOfTheSameName() async throws {
+    let repository = try await UrgitClient(ForgeStageAccess(scene: .repos)).repository(try #require(RepositoryName("aero")))
+    let branch = try #require(RefName.branch("v0.9.0"))
+    let tag = try #require(RefName("refs/tags/v0.9.0"))
+    let route = ForgeRoute.repo(repository.name)
+    let page = try await UrgitClient(ForgeStageAccess(scene: .history)).commits(repository.name, at: .ref(repository.head))
+    let branchHistory = HistoryState(page)
+    #expect(branchHistory != .empty)
+    var repo = RepoState(repository: repository, revision: .ref(branch))
+    repo.select(.history)
+    let loadingBranch = HistoryLoadKey(route: route, revision: repo.revision, attempt: 0, history: repo.history)
+    repo.switchRef(tag)
+    #expect(repo.history == .loading)
+    #expect(HistoryLoadKey(route: route, revision: repo.revision, attempt: 0, history: repo.history) != loadingBranch)
+    repo.landHistory(branchHistory, for: .ref(branch))
+    #expect(repo.history == .loading)
+    repo.landHistory(.empty, for: .ref(tag))
+    #expect(repo.history == .empty)
+    repo.landHistory(branchHistory, for: .ref(tag))
+    #expect(repo.history == .empty)
+}
+
+@Test(.timeLimit(.minutes(1)))
 func forgeRepoStateLandsATreeAndFindsTheReadmeAtTheCurrentFolder() async throws {
     let repository = try await UrgitClient(ForgeStageAccess(scene: .repos)).repository(try #require(RepositoryName("aero")))
     let tree = FileTree(try await UrgitClient(ForgeStageAccess(scene: .repo)).files(repository.name, at: .ref(repository.head)))

@@ -56,6 +56,16 @@ private typealias Block = MarkdownBlocks.Block
     ])
 }
 
+@Test func markdownDropsOnlyASpaceSeparatedClosingHashRun() {
+    #expect(MarkdownBlocks("# C#").blocks == [.heading(level: 1, text: "C#")])
+    #expect(MarkdownBlocks("## F# and C##").blocks == [.heading(level: 2, text: "F# and C##")])
+    #expect(MarkdownBlocks("# #hashtag").blocks == [.heading(level: 1, text: "#hashtag")])
+    #expect(MarkdownBlocks("# Title ##").blocks == [.heading(level: 1, text: "Title")])
+    #expect(MarkdownBlocks("## Title #   ").blocks == [.heading(level: 2, text: "Title")])
+    #expect(MarkdownBlocks("# C# #").blocks == [.heading(level: 1, text: "C#")])
+    #expect(MarkdownBlocks("# Title\t#").blocks == [.heading(level: 1, text: "Title")])
+}
+
 @Test func markdownKeepsAnUnclosedFenceAndIgnoresHeadingDepthPastSix() {
     #expect(MarkdownBlocks("```\ncode\nmore").blocks == [.code("code\nmore")])
     #expect(MarkdownBlocks("####### not a heading").blocks == [.paragraph("####### not a heading")])

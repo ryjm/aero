@@ -23,17 +23,10 @@ struct ForgeRepoView: View {
     private static let lazyAbove = 1_000
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForgeRepoHeader(repo: repo, revisionName: revisionName, selectTab: selectTab, openRefs: { setChoosingRef(true) })
-                .padding(.horizontal, 20)
-                .padding(.top, 18)
-                .padding(.bottom, 10)
-            ForgeRule()
-            ZStack {
-                content
-            }
-            .clipped()
+        ZStack {
+            content
         }
+        .clipped()
         .forgeSheet()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("forge-repo")
@@ -51,13 +44,25 @@ struct ForgeRepoView: View {
 
     private var iconWidth: CGFloat { min(scaledIcon, 36) }
 
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForgeRepoHeader(repo: repo, revisionName: revisionName, selectTab: selectTab, openRefs: { setChoosingRef(true) })
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 10)
+            ForgeRule()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     @ViewBuilder private var content: some View {
         switch repo.tab {
         case .code:
             tree
         case .history:
             ForgeHistoryView(
-                history: repo.history, route: .repo(repo.repository.name), attempt: attempt, revisionName: revisionName, now: now,
+                header: AnyView(header), history: repo.history, route: .repo(repo.repository.name), attempt: attempt,
+                revision: repo.revision, revisionName: revisionName, now: now,
                 openCommit: openCommit, loadHistory: loadHistory, loadMore: loadMore, retry: retry, openWeb: openWeb
             )
         }
@@ -66,11 +71,20 @@ struct ForgeRepoView: View {
     @ViewBuilder private var tree: some View {
         switch repo.tree {
         case .loading:
-            placeholderRows
+            ScrollView {
+                VStack(spacing: 0) {
+                    header
+                    placeholderRows
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
         case let .failed(problem):
             ScrollView {
-                ForgeProblemView(problem: problem, retry: { retry() }, openWeb: openWeb)
-                    .padding(16)
+                VStack(spacing: 0) {
+                    header
+                    ForgeProblemView(problem: problem, retry: { retry() }, openWeb: openWeb)
+                        .padding(16)
+                }
             }
             .scrollBounceBehavior(.basedOnSize)
         case let .loaded(tree), let .refreshing(tree):
@@ -78,10 +92,12 @@ struct ForgeRepoView: View {
             ScrollView {
                 if nodes.count > Self.lazyAbove {
                     LazyVStack(spacing: 0) {
+                        header
                         treeRows(nodes)
                     }
                 } else {
                     VStack(spacing: 0) {
+                        header
                         treeRows(nodes)
                     }
                 }
@@ -191,7 +207,6 @@ private struct ForgeTreeRowLabel: View {
                         .font(.body.monospaced())
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
-                        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                         .accessibilityLabel(node.name)
                         .accessibilityIdentifier("forge-name-node-\(node.name)")
                     Spacer(minLength: 0)

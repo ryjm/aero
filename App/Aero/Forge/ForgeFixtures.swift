@@ -6,6 +6,7 @@ enum ForgeScene: String, CaseIterable, Sendable {
     case repos
     case repo
     case repoReadme = "repo-readme"
+    case repoLong = "repo-long"
     case branches
     case file
     case binary
@@ -82,7 +83,7 @@ struct ForgeStageAccess: ShipAccess {
                 return Self.json(ForgeFixtures.repositories)
             }
         case "\(repository)/aero":
-            return Self.json(ForgeFixtures.aero)
+            return Self.json(scene == .repoLong ? ForgeFixtures.aeroLong : ForgeFixtures.aero)
         case "\(repository)/seer":
             return Self.json(ForgeFixtures.seer)
         case "\(repository)/scratch":
@@ -151,6 +152,11 @@ enum ForgeFixtures {
     static let noRepositories = #"{"repositories":[]}"#
 
     static let repositories = "{\"repositories\":[\(aero),\(scratch),\(seer)]}"
+
+    static let aeroLong = aero.replacingOccurrences(
+        of: #""description": "Native Urbit client for iPhone""#,
+        with: #""description": "Native Urbit client for iPhone and iPad. It opens the apps on your ship as native screens whenever a desk ships an aero.json manifest, keeps the web page as the fallback for every desk that does not, and reads repositories, history, blame and diffs straight from urgit without a separate server. Notifications, the island chrome and the native modules share one ship connection so nothing drains the battery in the background.""#
+    )
 
     static let aero = #"""
     {

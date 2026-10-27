@@ -219,8 +219,7 @@ struct ForgeScreen: View {
         case .loading:
             await ForgeLoader.history(client: client, repo: repo.repository.name, at: repo.revision) { loaded in
                 state.stack.update(route: route) { level in
-                    guard level.repo?.history == .loading, level.repo?.revision == repo.revision else { return }
-                    level.repo?.history = loaded
+                    level.repo?.landHistory(loaded, for: repo.revision)
                 }
             }
         case let .loaded(_, _, .loading(cursor)):

@@ -132,7 +132,6 @@ struct ForgeTabSwitcher: View {
                 tabs
             }
         }
-        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: selected)
     }
 

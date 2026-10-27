@@ -131,8 +131,12 @@ public struct MarkdownBlocks: Hashable, Sendable {
         let rest = line.dropFirst(hashes)
         guard rest.first == " " else { return nil }
         var text = rest.trimmingCharacters(in: .whitespaces)
-        while text.hasSuffix("#") { text.removeLast() }
-        text = text.trimmingCharacters(in: .whitespaces)
+        let closing = text.reversed().prefix { $0 == "#" }.count
+        if closing == text.count {
+            text = ""
+        } else if closing > 0, text.dropLast(closing).last.map({ $0 == " " || $0 == "\t" }) == true {
+            text = text.dropLast(closing).trimmingCharacters(in: .whitespaces)
+        }
         guard !text.isEmpty else { return nil }
         return (hashes, text)
     }

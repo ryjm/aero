@@ -3,9 +3,11 @@ import SwiftUI
 import UrgitKit
 
 struct ForgeHistoryView: View {
+    let header: AnyView
     let history: HistoryState
     let route: ForgeRoute
     let attempt: Int
+    let revision: GitRevision
     let revisionName: String
     let now: @MainActor () -> Date
     let openCommit: @MainActor (CommitID) -> Void
@@ -22,21 +24,33 @@ struct ForgeHistoryView: View {
         VStack(spacing: 0) {
             switch history {
             case .idle, .loading:
-                placeholderRows
+                ScrollView {
+                    VStack(spacing: 0) {
+                        header
+                        placeholderRows
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
             case .empty:
                 ScrollView {
-                    Text("No commits on \(revisionName)")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.primary.opacity(0.8))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(20)
-                        .accessibilityIdentifier("forge-history-empty")
+                    VStack(spacing: 0) {
+                        header
+                        Text("No commits on \(revisionName)")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.primary.opacity(0.8))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(20)
+                            .accessibilityIdentifier("forge-history-empty")
+                    }
                 }
                 .scrollBounceBehavior(.basedOnSize)
             case let .failed(problem):
                 ScrollView {
-                    ForgeProblemView(problem: problem, retry: { retry() }, openWeb: openWeb)
-                        .padding(16)
+                    VStack(spacing: 0) {
+                        header
+                        ForgeProblemView(problem: problem, retry: { retry() }, openWeb: openWeb)
+                            .padding(16)
+                    }
                 }
                 .scrollBounceBehavior(.basedOnSize)
             case let .loaded(rows, total, more):
@@ -45,7 +59,7 @@ struct ForgeHistoryView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("forge-history")
-        .task(id: ForgeHistoryKey(route: route, revisionName: revisionName, attempt: attempt, history: history)) { await loadHistory() }
+        .task(id: HistoryLoadKey(route: route, revision: revision, attempt: attempt, history: history)) { await loadHistory() }
     }
 
     private func list(_ rows: [CommitRow], total: HistoryCount, more: HistoryState.More) -> some View {
@@ -53,14 +67,14 @@ struct ForgeHistoryView: View {
             ScrollView {
                 if rows.count > Self.lazyAbove {
                     LazyVStack(spacing: 0) {
+                        header
                         listRows(rows, total: total, more: more, viewportHeight: viewport.size.height)
                     }
-                    .padding(.vertical, 6)
                 } else {
                     VStack(spacing: 0) {
+                        header
                         listRows(rows, total: total, more: more, viewportHeight: viewport.size.height)
                     }
-                    .padding(.vertical, 6)
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
@@ -69,10 +83,12 @@ struct ForgeHistoryView: View {
     }
 
     @ViewBuilder private func listRows(_ rows: [CommitRow], total: HistoryCount, more: HistoryState.More, viewportHeight: CGFloat) -> some View {
+        Color.clear.frame(height: 6)
         ForEach(rows) { row in
             commitRow(row)
         }
         footer(more, total: total, viewportHeight: viewportHeight)
+        Color.clear.frame(height: 6)
     }
 
     private func commitRow(_ row: CommitRow) -> some View {
@@ -310,22 +326,6 @@ struct CommitFact: Identifiable {
     }
 
     var id: Kind { kind }
-}
-
-private struct ForgeHistoryKey: Equatable {
-    let route: ForgeRoute
-    let revisionName: String
-    let attempt: Int
-    let phase: HistoryState.Phase
-    let cursor: CommitCursor?
-
-    init(route: ForgeRoute, revisionName: String, attempt: Int, history: HistoryState) {
-        self.route = route
-        self.revisionName = revisionName
-        self.attempt = attempt
-        phase = history.phase
-        cursor = history.loadingCursor
-    }
 }
 
 extension CommitRow {

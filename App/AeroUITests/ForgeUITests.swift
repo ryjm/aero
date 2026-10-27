@@ -103,6 +103,35 @@ final class ForgeUITests: XCTestCase {
         XCTAssertEqual(github.label, ".github")
     }
 
+    func testLargeTextLongDescriptionScrollsAwayToTheTree() {
+        let app = launch(scene: "repo-long", arguments: Self.largeText)
+        defer { app.terminate() }
+        let sheet = element("forge-repo", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        let branch = element("forge-branch", app)
+        XCTAssertTrue(branch.waitForExistence(timeout: 10))
+        XCTAssertTrue(element("forge-node-Sources", app).waitForExistence(timeout: 10))
+        let last = reveal("forge-node-README.md", app)
+        settle(last)
+        XCTAssertTrue(last.isHittable, "the last tree row stays out of reach under a long description")
+        XCTAssertTrue(sheet.frame.contains(last.frame), "the last tree row \(last.frame) is outside its sheet \(sheet.frame)")
+        XCTAssertFalse(branch.exists && sheet.frame.contains(branch.frame), "the header stayed pinned while the tree scrolled")
+        last.tap()
+        XCTAssertTrue(element("forge-file", app).waitForExistence(timeout: 10), "the last tree row did not open its file")
+        back(to: "aero", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        let control = scrollBack(to: "forge-branch", app)
+        control.tap()
+        XCTAssertTrue(element("forge-branches", app).waitForExistence(timeout: 10), "the branch control is unreachable under a long description")
+        element("forge-ref-refs/heads/main", app).tap()
+        let history = scrollBack(to: "forge-tab-history", app)
+        history.tap()
+        let first = element("forge-commit-row-a1a1a1a", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10), "history is unreachable under a long description")
+        let reached = reveal("forge-commit-row-a1a1a1a", app)
+        XCTAssertTrue(reached.isHittable, "the first commit stays out of reach under a long description")
+    }
+
     func testLargeTextKeepsRepositoryRowsReadable() {
         let app = launch(scene: "repos", arguments: Self.largeText)
         defer { app.terminate() }
@@ -424,13 +453,14 @@ final class ForgeUITests: XCTestCase {
         let app = launch(scene: "repo")
         defer { app.terminate() }
         XCTAssertTrue(element("forge-node-Sources", app).waitForExistence(timeout: 10))
-        let readme = reveal("forge-readme", app)
-        let file = element("forge-readme-file", app)
-        XCTAssertTrue(file.waitForExistence(timeout: 5), "the README section does not name its file")
+        let readme = element("forge-readme", app)
+        XCTAssertTrue(readme.waitForExistence(timeout: 10), "the repository home shows no README")
+        let file = reveal("forge-readme-file", app)
         XCTAssertEqual(file.label, "README.md")
         let lastRow = element("forge-node-README.md", app)
         XCTAssertTrue(lastRow.exists, "the README.md tree row is gone")
         XCTAssertGreaterThanOrEqual(readme.frame.minY, lastRow.frame.maxY - 1, "the README \(readme.frame) sits above the last tree row \(lastRow.frame)")
+        XCTAssertGreaterThanOrEqual(file.frame.minY, lastRow.frame.maxY - 1, "the README file row \(file.frame) sits above the last tree row \(lastRow.frame)")
         let heading = element("forge-readme-heading-1", app)
         XCTAssertTrue(heading.waitForExistence(timeout: 5), "the first README heading is not queryable")
         XCTAssertEqual(heading.label, "aero")
@@ -484,7 +514,7 @@ final class ForgeUITests: XCTestCase {
     func testAccessibilityAudit() throws {
         var records: [AuditRecord] = []
         let scenes: [(scene: String, ready: String, pane: String?, reach: String?)] = [
-            ("repos", "forge-card-aero", nil, nil), ("repo", "forge-node-Sources", "forge-repo", "forge-readme"),
+            ("repos", "forge-card-aero", nil, nil), ("repo", "forge-node-Sources", "forge-repo", "forge-readme-file"),
             ("branches", "forge-ref-refs/heads/main", nil, nil), ("file", "forge-line-1", "forge-file", nil),
             ("binary", "forge-withheld", "forge-file", nil),
             ("history", "forge-commit-row-a1a1a1a", "forge-repo", "forge-history-end"),
@@ -717,8 +747,8 @@ final class ForgeUITests: XCTestCase {
                 if reach == "forge-diff-no-newline" {
                     XCTAssertEqual(footer.label, "No newline at end of file")
                 }
-                if reach == "forge-readme" {
-                    XCTAssertEqual(element("forge-readme-file", app).label, "README.md")
+                if reach == "forge-readme-file" {
+                    XCTAssertEqual(footer.label, "README.md")
                     XCTAssertEqual(element("forge-readme-heading-1", app).label, "aero")
                 }
                 if reach == "forge-blame-band-51" {

@@ -291,6 +291,12 @@ func forgeStagePresetsEachScene() async throws {
     #expect(repo.stack.repo?.readme == ReadmeState.none)
     #expect(repo.stack.repo?.choosingRef == false)
 
+    let long = await ForgeStage.initialState(.repoLong)
+    #expect(long.stack.routes == [.repo(aero)])
+    #expect(long.stack.repo?.tree == .loading)
+    #expect((long.stack.repo?.repository.description.count ?? 0) > 400)
+    #expect(long.stack.repo?.repository.head == repo.stack.repo?.repository.head)
+
     let branches = await ForgeStage.initialState(.branches)
     #expect(branches.stack.routes == [.repo(aero)])
     #expect(branches.stack.repo?.choosingRef == true)

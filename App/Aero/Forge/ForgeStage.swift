@@ -51,7 +51,7 @@ struct ForgeStage: View {
         let revision = GitRevision.ref(repository.head)
         state.stack.openRepo(repository, at: revision)
         switch scene {
-        case .repos, .empty, .failed, .repo:
+        case .repos, .empty, .failed, .repo, .repoLong:
             break
         case .branches:
             state.stack.update(route: .repo(name)) { $0.repo?.choosingRef = true }

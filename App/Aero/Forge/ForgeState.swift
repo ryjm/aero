@@ -386,6 +386,11 @@ struct RepoState: Equatable, Sendable {
         history = tab == .history ? .loading : .idle
     }
 
+    mutating func landHistory(_ loaded: HistoryState, for landed: GitRevision) {
+        guard history == .loading, revision == landed else { return }
+        history = loaded
+    }
+
     mutating func land(_ loaded: Loadable<FileTree>) {
         tree = loaded
         if let tree = loaded.value, tree.children(at: directory) == nil {
@@ -413,6 +418,22 @@ struct RepoState: Equatable, Sendable {
         if readme.path != entry.path {
             readme = .loading(entry.path)
         }
+    }
+}
+
+struct HistoryLoadKey: Equatable {
+    let route: ForgeRoute
+    let revision: GitRevision
+    let attempt: Int
+    let phase: HistoryState.Phase
+    let cursor: CommitCursor?
+
+    init(route: ForgeRoute, revision: GitRevision, attempt: Int, history: HistoryState) {
+        self.route = route
+        self.revision = revision
+        self.attempt = attempt
+        phase = history.phase
+        cursor = history.loadingCursor
     }
 }
 
