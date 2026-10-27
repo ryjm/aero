@@ -17,6 +17,7 @@ struct ForgeRepoView: View {
     let chooseRef: @MainActor (RefName) -> Void
     let setChoosingRef: @MainActor (Bool) -> Void
     let openBranches: @MainActor () -> Void
+    let openCompare: @MainActor () -> Void
     let openWeb: @MainActor () async -> Void
     let slide: AnyTransition
     @ScaledMetric(relativeTo: .body) private var scaledIcon = 24.0
@@ -48,7 +49,8 @@ struct ForgeRepoView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForgeRepoHeader(
-                repo: repo, revisionName: revisionName, selectTab: selectTab, openRefs: { setChoosingRef(true) }, openBranches: openBranches
+                repo: repo, revisionName: revisionName, selectTab: selectTab, openRefs: { setChoosingRef(true) }, openBranches: openBranches,
+                openCompare: openCompare
             )
                 .padding(.horizontal, 20)
                 .padding(.top, 18)

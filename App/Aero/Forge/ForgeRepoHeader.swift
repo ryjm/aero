@@ -8,6 +8,7 @@ struct ForgeRepoHeader: View {
     let selectTab: @MainActor (ForgeTab) -> Void
     let openRefs: @MainActor () -> Void
     let openBranches: @MainActor () -> Void
+    let openCompare: @MainActor () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -84,7 +85,10 @@ struct ForgeRepoHeader: View {
             }
             VStack(alignment: .leading, spacing: 10) {
                 branch
-                branchList
+                HStack(alignment: .center, spacing: 4) {
+                    branchList
+                    compareLink
+                }
                 ForgeTabSwitcher(selected: repo.tab, select: selectTab)
             }
         }
@@ -94,6 +98,7 @@ struct ForgeRepoHeader: View {
         HStack(alignment: .center, spacing: 4) {
             branch
             branchList
+            compareLink
         }
     }
 
@@ -115,6 +120,23 @@ struct ForgeRepoHeader: View {
             .buttonStyle(.plain)
             .accessibilityHint("Compares each branch with \(repo.repository.head.short)")
             .accessibilityIdentifier("forge-branch-list-open")
+        }
+    }
+
+    @ViewBuilder private var compareLink: some View {
+        if repo.compared != nil {
+            Button(action: openCompare) {
+                Text("Compare")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.tide)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Compares two branches or tags")
+            .accessibilityIdentifier("forge-compare-open")
         }
     }
 

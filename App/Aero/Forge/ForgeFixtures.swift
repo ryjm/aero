@@ -79,7 +79,7 @@ struct ForgeStageAccess: ShipAccess {
             for pair in target[target.index(after: mark)...].split(separator: "&") {
                 let parts = pair.split(separator: "=", maxSplits: 1)
                 guard parts.count == 2, let value = String(parts[1]).removingPercentEncoding else { continue }
-                query[String(parts[0])] = value
+                query[String(parts[0])] = ForgeFixtures.aeroRef(at: value)
             }
         } else {
             path = target
@@ -691,6 +691,12 @@ enum ForgeFixtures {
         case wakeBranch: wakeCommits + historyIndices(from: 2).map(historyCommit)
         default: nil
         }
+    }
+
+    static let aeroTipRefs = ["refs/heads/main", "refs/heads/docs", "refs/heads/feat/x", "refs/tags/v0.9.0", wakeBranch]
+
+    static func aeroRef(at revision: String) -> String {
+        aeroTipRefs.first { aeroTip($0) == revision } ?? revision
     }
 
     static func aeroTip(_ ref: String) -> String? {

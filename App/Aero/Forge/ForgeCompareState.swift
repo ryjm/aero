@@ -122,7 +122,9 @@ struct CompareDisplay: Equatable, Sendable {
             return "\(head.short) has no commits beyond \(base.short)"
         }
         var parts: [String] = []
-        if ahead.value > 0 || !ahead.isCapped {
+        if ahead.isCapped, ahead.value == 0 {
+            parts.append("Commits too far apart to count")
+        } else {
             let noun = ahead.value == 1 && !ahead.isCapped ? "commit" : "commits"
             parts.append("\(DivergenceText.number(ahead)) \(noun)")
         }
@@ -214,14 +216,21 @@ struct DivergenceReport: Equatable, Sendable {
 
 actor ForgeCommitPages {
     private enum Key: Hashable {
-        case first(RepositoryName, GitRevision)
+        case first(RepositoryName, GitOID)
         case next(CommitCursor)
     }
 
-    private var pages: [Key: Task<CommitPage, any Error>] = [:]
+    private struct Flight {
+        let id: UUID
+        let task: Task<Void, Never>
+        var waiters: [UUID: CheckedContinuation<CommitPage, any Error>]
+    }
 
-    func first(_ client: UrgitClient, repo: RepositoryName, at revision: GitRevision) async throws -> CommitPage {
-        try await page(.first(repo, revision)) { try await client.commits(repo, at: revision) }
+    private var landed: [Key: CommitPage] = [:]
+    private var flights: [Key: Flight] = [:]
+
+    func first(_ client: UrgitClient, repo: RepositoryName, at tip: GitOID) async throws -> CommitPage {
+        try await page(.first(repo, tip)) { try await client.commits(repo, at: .commit(tip)) }
     }
 
     func next(_ client: UrgitClient, cursor: CommitCursor) async throws -> CommitPage {
@@ -229,18 +238,57 @@ actor ForgeCommitPages {
     }
 
     private func page(_ key: Key, fetch: @escaping @Sendable () async throws -> CommitPage) async throws -> CommitPage {
-        let task: Task<CommitPage, any Error>
-        if let known = pages[key] {
-            task = known
-        } else {
-            task = Task { try await fetch() }
-            pages[key] = task
+        if let page = landed[key] { return page }
+        try Task.checkCancellation()
+        let waiter = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                join(key, waiter: waiter, continuation: continuation, fetch: fetch)
+            }
+        } onCancel: {
+            Task { await self.leave(key, waiter: waiter) }
         }
-        do {
-            return try await task.value
-        } catch {
-            if pages[key] == task { pages[key] = nil }
-            throw error
+    }
+
+    private func join(
+        _ key: Key, waiter: UUID, continuation: CheckedContinuation<CommitPage, any Error>,
+        fetch: @escaping @Sendable () async throws -> CommitPage
+    ) {
+        if var flight = flights[key] {
+            flight.waiters[waiter] = continuation
+            flights[key] = flight
+            return
+        }
+        let id = UUID()
+        let task = Task { [weak self] in
+            let result: Result<CommitPage, any Error>
+            do {
+                result = .success(try await fetch())
+            } catch {
+                result = .failure(error)
+            }
+            await self?.land(result, for: key, flight: id)
+        }
+        flights[key] = Flight(id: id, task: task, waiters: [waiter: continuation])
+    }
+
+    private func leave(_ key: Key, waiter: UUID) {
+        guard var flight = flights[key], let continuation = flight.waiters.removeValue(forKey: waiter) else { return }
+        continuation.resume(throwing: CancellationError())
+        if flight.waiters.isEmpty {
+            flight.task.cancel()
+            flights[key] = nil
+        } else {
+            flights[key] = flight
+        }
+    }
+
+    private func land(_ result: Result<CommitPage, any Error>, for key: Key, flight id: UUID) {
+        guard let flight = flights[key], flight.id == id else { return }
+        flights[key] = nil
+        if case let .success(page) = result { landed[key] = page }
+        for continuation in flight.waiters.values {
+            continuation.resume(with: result)
         }
     }
 }
@@ -254,18 +302,18 @@ extension ForgeLoader {
         let name = repository.name
         var tips: [RefName: Result<CommitSummary?, ForgeProblem>] = [:]
         await withTaskGroup(of: (RefName, Result<CommitSummary?, ForgeProblem>).self) { group in
-            var pending = branches.map(\.name).makeIterator()
-            func enqueue(_ ref: RefName) {
+            var pending = branches.makeIterator()
+            func enqueue(_ entry: RefEntry) {
                 group.addTask {
                     do {
-                        return (ref, .success(try await pages.first(client, repo: name, at: .ref(ref)).commits.first))
+                        return (entry.name, .success(try await pages.first(client, repo: name, at: entry.commit).commits.first))
                     } catch {
-                        return (ref, .failure(ForgeProblem(error)))
+                        return (entry.name, .failure(ForgeProblem(error)))
                     }
                 }
             }
             for _ in 0..<branchTipWidth {
-                if let ref = pending.next() { enqueue(ref) }
+                if let entry = pending.next() { enqueue(entry) }
             }
             for await (ref, tip) in group {
                 tips[ref] = tip
@@ -289,13 +337,23 @@ extension ForgeLoader {
         return .loaded(BranchesState.order(rows))
     }
 
+    static func counts(client: UrgitClient, pages: ForgeCommitPages, repository: Repository, for name: RefName) async -> BranchCounts {
+        guard let head = repository.branches.first(where: { $0.name == name })?.commit, let base = repository.headCommit else {
+            return .failed
+        }
+        switch await divergence(client: client, pages: pages, repo: repository.name, head: head, base: base) {
+        case let .success(report): return .loaded(report.divergence)
+        case .failure: return .failed
+        }
+    }
+
     static func divergence(
-        client: UrgitClient, pages: ForgeCommitPages, repo: RepositoryName, head: RefName, base: RefName,
+        client: UrgitClient, pages: ForgeCommitPages, repo: RepositoryName, head: GitOID, base: GitOID,
         budget: Int = Divergence<CommitID>.standardBudget
     ) async -> Result<DivergenceReport, ForgeProblem> {
         do {
-            async let headFirst = pages.first(client, repo: repo, at: .ref(head))
-            async let baseFirst = pages.first(client, repo: repo, at: .ref(base))
+            async let headFirst = pages.first(client, repo: repo, at: head)
+            async let baseFirst = pages.first(client, repo: repo, at: base)
             var headPages = [try await headFirst]
             var basePages = [try await baseFirst]
             while true {
@@ -324,21 +382,17 @@ extension ForgeLoader {
 
     static func compare(client: UrgitClient, pages: ForgeCommitPages, repo: RepositoryName, base: RefName, head: RefName) async -> CompareLoad {
         guard base != head else { return .same }
-        async let report = divergence(client: client, pages: pages, repo: repo, head: head, base: base)
-        async let changes = comparison(client: client, repo: repo, base: base, head: head)
-        switch (await report, await changes) {
-        case let (.success(report), .success(comparison)):
-            return .loaded(CompareDisplay(base: base, head: head, report: report, comparison: comparison))
-        case let (.failure(problem), _), let (_, .failure(problem)):
-            return .failed(problem)
-        }
-    }
-
-    private static func comparison(client: UrgitClient, repo: RepositoryName, base: RefName, head: RefName) async -> Result<Comparison, ForgeProblem> {
+        let comparison: Comparison
         do {
-            return .success(try await client.compare(repo, base: .ref(base), head: .ref(head)))
+            comparison = try await client.compare(repo, base: .ref(base), head: .ref(head))
         } catch {
-            return .failure(ForgeProblem(error))
+            return .failed(ForgeProblem(error))
+        }
+        switch await divergence(client: client, pages: pages, repo: repo, head: comparison.head, base: comparison.base) {
+        case let .success(report):
+            return .loaded(CompareDisplay(base: base, head: head, report: report, comparison: comparison))
+        case let .failure(problem):
+            return .failed(problem)
         }
     }
 

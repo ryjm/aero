@@ -497,6 +497,18 @@ struct RepoState: Equatable, Sendable {
 
     var refs: RefList { RefList(repository, revision: revision) }
 
+    var compared: (base: RefName, head: RefName)? {
+        let list = refs
+        let names = (list.branches + list.tags).map(\.name)
+        let base = names.contains(repository.head) ? repository.head : names.first
+        guard let base else { return nil }
+        if case let .ref(current) = revision, current != base, names.contains(current) {
+            return (base, current)
+        }
+        guard let head = names.first(where: { $0 != base }) else { return nil }
+        return (base, head)
+    }
+
     mutating func select(_ tab: ForgeTab) {
         self.tab = tab
         if tab == .history, history == .idle {
@@ -1016,6 +1028,12 @@ struct ForgeStack: Equatable, Sendable {
     @discardableResult mutating func openBranches() -> Bool {
         guard case let .repo(repo)? = levels.last else { return false }
         levels.append(.branches(BranchesState(repository: repo.repository)))
+        return true
+    }
+
+    @discardableResult mutating func openCompare() -> Bool {
+        guard case let .repo(repo)? = levels.last, let compared = repo.compared else { return false }
+        levels.append(.compare(CompareState(repository: repo.repository, base: compared.base, head: compared.head)))
         return true
     }
 

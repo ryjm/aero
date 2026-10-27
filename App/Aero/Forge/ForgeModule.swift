@@ -120,7 +120,7 @@ struct ForgeScreen: View {
             ForgeRepoView(
                 repo: repo, attempt: attempt, now: now, selectTab: selectTab, enter: enter, openFile: openFile, openCommit: openCommit,
                 loadHistory: loadHistory, loadMore: loadMore, retry: retry, retryReadme: retryReadme, chooseRef: chooseRef,
-                setChoosingRef: setChoosingRef, openBranches: openBranches, openWeb: openWeb, slide: slide
+                setChoosingRef: setChoosingRef, openBranches: openBranches, openCompare: openRepoCompare, openWeb: openWeb, slide: slide
             )
             .transition(slide)
         case let .file(file):
@@ -263,15 +263,8 @@ struct ForgeScreen: View {
     private func loadCounts(_ name: RefName) async {
         guard case let .branches(branches)? = state.stack.top, branches.needsCounts(for: name) else { return }
         let route = ForgeRoute.branches(branches.repository.name)
-        let measured = await ForgeLoader.divergence(
-            client: client, pages: pages, repo: branches.repository.name, head: name, base: branches.repository.head
-        )
+        let counts = await ForgeLoader.counts(client: client, pages: pages, repository: branches.repository, for: name)
         guard !Task.isCancelled else { return }
-        let counts: BranchCounts
-        switch measured {
-        case let .success(report): counts = .loaded(report.divergence)
-        case .failure: counts = .failed
-        }
         withAnimation(reduceMotion ? nil : OceanSpring.fade) {
             state.stack.update(route: route) { level in
                 level.branches?.land(counts, for: name)
@@ -506,6 +499,12 @@ struct ForgeScreen: View {
     private func openCompare(base: RefName, head: RefName) {
         navigate(forward: true) { state in
             state.stack.openCompare(base: base, head: head)
+        }
+    }
+
+    private func openRepoCompare() {
+        navigate(forward: true) { state in
+            state.stack.openCompare()
         }
     }
 
