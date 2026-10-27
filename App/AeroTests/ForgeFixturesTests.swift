@@ -353,7 +353,8 @@ func forgeFixtureCodeFilesDecodeAndHighlight() async throws {
     #expect(hoon.blob == .text(ForgeFixtures.seerHoonText))
     let lines = TextLines(ForgeFixtures.seerHoonText).texts
     #expect(lines.count >= 100, "the Hoon fixture needs three gutter digits")
-    let highlight = try #require(ForgeHighlight.make(lines: lines, language: Syntax.Language(try #require(FilePath("app/seer.hoon")))))
+    let path = try #require(FilePath("app/seer.hoon"))
+    let highlight = try #require(ForgeHighlight.make(lines: lines, language: Syntax.Language(path)))
     #expect(highlight.language == .hoon)
     let kinds = Set((1...lines.count).flatMap { highlight.tokens(line: $0).map(\.kind) })
     #expect(kinds.isSuperset(of: [.rune, .comment, .attribute, .type, .string, .number]))
