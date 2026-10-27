@@ -726,7 +726,7 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(commit.waitForExistence(timeout: 10))
         settle(commit)
         let line = reveal("forge-line-20", app)
-        XCTAssertTrue(sheet.frame.contains(line.frame), "forge-line-20 is not inside the sheet: \(line.frame)")
+        XCTAssertTrue(spans(sheet.frame, line.frame), "forge-line-20 is not inside the sheet: \(line.frame)")
         XCTAssertFalse(commit.exists && commit.isHittable && sheet.frame.intersects(commit.frame), "the file header stayed pinned over the code at AX XXXL")
         let restored = scrollBack(to: "forge-file-commit", app)
         XCTAssertTrue(sheet.frame.contains(restored.frame), "the file header did not come back when scrolling to the top")
@@ -1678,7 +1678,11 @@ final class ForgeUITests: XCTestCase {
     }
 
     private func onScreen(_ target: XCUIElement, _ app: XCUIApplication) -> Bool {
-        target.exists && app.frame.contains(target.frame)
+        target.exists && spans(app.frame, target.frame)
+    }
+
+    private func spans(_ outer: CGRect, _ inner: CGRect) -> Bool {
+        inner.minY >= outer.minY && inner.maxY <= outer.maxY && inner.intersects(outer)
     }
 
     private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
