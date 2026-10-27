@@ -4,14 +4,26 @@ import UrgitKit
 
 struct ForgeReposView: View {
     @Binding var repos: ReposState
+    let ticker: ActivityTicker
     let client: UrgitClient
     let ship: Ship
     let now: @MainActor () -> Date
     let open: @MainActor (RepoCard) -> Void
+    let openActivity: @MainActor () -> Void
     let openWeb: @MainActor () async -> Void
     @State private var attempt = 0
 
     var body: some View {
+        VStack(spacing: 0) {
+            TimelineView(.everyMinute) { _ in
+                ForgeTicker(event: ticker.shown, arrivals: ticker.arrivals, now: now(), open: openActivity)
+            }
+            sheet
+        }
+        .task(id: attempt) { await flow.resume() }
+    }
+
+    private var sheet: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -44,7 +56,6 @@ struct ForgeReposView: View {
         .forgeSheet()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("forge-repos")
-        .task(id: attempt) { await flow.resume() }
     }
 
     private var flow: ForgeReposFlow {
@@ -77,13 +88,19 @@ struct ForgeReposView: View {
     @Binding var repos: ReposState
     @Binding var attempt: Int
 
+    func load() async {
+        guard case .loading = repos else { return }
+        let loaded = await ForgeLoader.repos(client: client)
+        guard !Task.isCancelled else { return }
+        repos = loaded
+    }
+
     func resume() async {
         switch repos {
         case .loading:
-            let loaded = await ForgeLoader.repos(client: client)
-            guard !Task.isCancelled else { return }
-            repos = loaded
-            if let cards = loaded.cards { await upgrade(cards) }
+            await load()
+            guard !Task.isCancelled, let cards = repos.cards else { return }
+            await upgrade(cards)
         case let .refreshing(cards):
             repos = .loaded(cards)
             await upgrade(cards)

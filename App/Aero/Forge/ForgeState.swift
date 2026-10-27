@@ -715,6 +715,7 @@ struct DiffState: Equatable, Sendable {
 }
 
 enum ForgeRoute: Equatable, Sendable {
+    case activity
     case repo(RepositoryName)
     case file(RepositoryName, FilePath)
     case commit(RepositoryName, CommitID)
@@ -722,6 +723,7 @@ enum ForgeRoute: Equatable, Sendable {
 }
 
 enum ForgeLevel: Equatable, Sendable {
+    case activity
     case repo(RepoState)
     case file(FileState)
     case commit(CommitState)
@@ -729,6 +731,7 @@ enum ForgeLevel: Equatable, Sendable {
 
     var route: ForgeRoute {
         switch self {
+        case .activity: .activity
         case let .repo(repo): .repo(repo.repository.name)
         case let .file(file): .file(file.repository, file.path)
         case let .commit(commit): .commit(commit.repository, commit.id)
@@ -738,6 +741,8 @@ enum ForgeLevel: Equatable, Sendable {
 
     var title: String {
         switch self {
+        case .activity:
+            "Activity"
         case let .repo(repo):
             repo.tab == .history ? repo.repository.name.value : (repo.directory.name ?? repo.repository.name.value)
         case let .file(file):
@@ -795,7 +800,7 @@ struct ForgeStack: Equatable, Sendable {
     var backTitle: String {
         guard let top = levels.last else { return "Forge" }
         if case let .repo(repo) = top {
-            guard let parent = Self.folderAbove(repo) else { return "Forge" }
+            guard let parent = Self.folderAbove(repo) else { return levels.dropLast().last?.title ?? "Forge" }
             return parent.name ?? repo.repository.name.value
         }
         return levels.dropLast().last?.title ?? "Forge"
@@ -811,8 +816,14 @@ struct ForgeStack: Equatable, Sendable {
     var file: FileState? { levels.lazy.compactMap(\.file).first }
     var commit: CommitState? { levels.lazy.compactMap(\.commit).first }
 
-    @discardableResult mutating func openRepo(_ repository: Repository, at revision: GitRevision) -> Bool {
+    @discardableResult mutating func openActivity() -> Bool {
         guard levels.isEmpty else { return false }
+        levels.append(.activity)
+        return true
+    }
+
+    @discardableResult mutating func openRepo(_ repository: Repository, at revision: GitRevision) -> Bool {
+        guard levels.isEmpty || levels == [.activity] else { return false }
         levels.append(.repo(RepoState(repository: repository, revision: revision)))
         return true
     }
@@ -837,7 +848,7 @@ struct ForgeStack: Equatable, Sendable {
             levels.append(.commit(CommitState(repository: repo.repository.name, id: id)))
         case let .file(file)?:
             levels.append(.commit(CommitState(repository: file.repository, id: id)))
-        case .commit?, .diff?, nil:
+        case .activity?, .commit?, .diff?, nil:
             return false
         }
         return true
@@ -874,6 +885,301 @@ struct ForgeStack: Equatable, Sendable {
 struct ForgeScreenState: Equatable, Sendable {
     var repos: ReposState = .loading
     var stack = ForgeStack()
+    var activity = ActivityState()
+}
+
+struct ActivityEvent: Equatable, Sendable, Identifiable {
+    enum Part: Equatable, Sendable {
+        case words(String)
+        case ship(String)
+        case repository(String)
+
+        var text: String {
+            switch self {
+            case let .words(text), let .ship(text), let .repository(text): text
+            }
+        }
+    }
+
+    let id: String
+    let kind: PeerActivity.Kind
+    let direction: PeerActivity.Direction
+    let status: PeerActivity.Status
+    let ship: Ship
+    let repository: String
+    let message: String
+    let when: Date
+
+    init(_ activity: PeerActivity) {
+        id = activity.id
+        kind = activity.kind
+        direction = activity.direction
+        status = activity.status
+        ship = activity.ship
+        repository = activity.repository
+        message = activity.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        when = activity.when
+    }
+
+    var word: String {
+        switch kind {
+        case .fork: "Fork"
+        case .serve: "Serve"
+        case .push: "Push"
+        case .pullRequest: "PR"
+        }
+    }
+
+    var symbol: String {
+        switch kind {
+        case .fork: "arrow.triangle.branch"
+        case .serve: "shippingbox"
+        case .push: "arrow.up"
+        case .pullRequest: "arrow.triangle.pull"
+        }
+    }
+
+    var parts: [Part] {
+        let who = Part.ship(ship.name)
+        let what = Part.repository(repository)
+        switch (kind, direction) {
+        case (.fork, .incoming): return [who, .words(" forked "), what]
+        case (.fork, .outgoing): return [.words("Forked "), what, .words(" from "), who]
+        case (.serve, .incoming): return [.words("Served "), what, .words(" to "), who]
+        case (.serve, .outgoing): return [who, .words(" served "), what]
+        case (.push, .incoming): return [who, .words(" pushed to "), what]
+        case (.push, .outgoing): return [.words("Pushed "), what, .words(" to "), who]
+        case (.pullRequest, .incoming): return [who, .words(" opened a PR on "), what]
+        case (.pullRequest, .outgoing): return [.words("Sent a PR on "), what, .words(" to "), who]
+        }
+    }
+
+    var sentence: String { parts.map(\.text).joined() }
+
+    var statusWord: String? {
+        switch status {
+        case .success: nil
+        case .active: "in progress"
+        case .failure: "failed"
+        }
+    }
+
+    func spoken(now: Date) -> String {
+        var pieces = [sentence]
+        if !message.isEmpty { pieces.append(message) }
+        if let statusWord { pieces.append(statusWord) }
+        pieces.append(Age.describe(when, from: now))
+        return pieces.joined(separator: ", ")
+    }
+
+    func card(in repos: ReposState) -> RepoCard? {
+        repos.cards?.first { $0.name.value == repository }
+    }
+
+    func isNewer(than other: ActivityEvent) -> Bool {
+        when != other.when ? when > other.when : id > other.id
+    }
+}
+
+struct ActivityDay: Equatable, Sendable, Identifiable {
+    let start: Date
+    let events: [ActivityEvent]
+
+    var id: Date { start }
+
+    static func title(for start: Date, now: Date, calendar: Calendar) -> String {
+        let today = calendar.startOfDay(for: now)
+        let day = calendar.startOfDay(for: start)
+        let back = calendar.dateComponents([.day], from: day, to: today).day ?? 0
+        if back <= 0 { return "Today" }
+        if back == 1 { return "Yesterday" }
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.locale = calendar.locale ?? .current
+        formatter.timeZone = calendar.timeZone
+        if back < 7 {
+            formatter.setLocalizedDateFormatFromTemplate("EEEE")
+        } else if calendar.component(.year, from: day) == calendar.component(.year, from: today) {
+            formatter.setLocalizedDateFormatFromTemplate("MMMd")
+        } else {
+            formatter.setLocalizedDateFormatFromTemplate("yMMMd")
+        }
+        return formatter.string(from: day)
+    }
+}
+
+struct ActivityFeed: Equatable, Sendable {
+    let events: [ActivityEvent]
+    let days: [ActivityDay]
+
+    var newest: ActivityEvent? { events.first }
+
+    init(_ snapshot: ActivitySnapshot, calendar: Calendar) {
+        var latest: [String: ActivityEvent] = [:]
+        for activity in snapshot.activity {
+            let event = ActivityEvent(activity)
+            if let known = latest[event.id], !event.isNewer(than: known) { continue }
+            latest[event.id] = event
+        }
+        let events = latest.values.sorted { $0.isNewer(than: $1) }
+        var days: [ActivityDay] = []
+        var start: Date?
+        var bucket: [ActivityEvent] = []
+        for event in events {
+            let day = calendar.startOfDay(for: event.when)
+            if let start, start != day {
+                days.append(ActivityDay(start: start, events: bucket))
+                bucket.removeAll()
+            }
+            start = day
+            bucket.append(event)
+        }
+        if let start { days.append(ActivityDay(start: start, events: bucket)) }
+        self.events = events
+        self.days = days
+    }
+}
+
+struct ActivityTicker: Equatable, Sendable {
+    enum Step: Equatable, Sendable {
+        case none
+        case settle
+        case arrive
+        case wait(until: ContinuousClock.Instant)
+    }
+
+    static let spacing: Duration = .seconds(1)
+
+    private(set) var shown: ActivityEvent?
+    private(set) var pending: ActivityEvent?
+    private(set) var arrivals = 0
+    private var primed = false
+    private var lastArrival: ContinuousClock.Instant?
+
+    var due: ContinuousClock.Instant? {
+        guard pending != nil else { return nil }
+        return lastArrival.map { $0 + Self.spacing }
+    }
+
+    mutating func offer(_ newest: ActivityEvent?, at now: ContinuousClock.Instant) -> Step {
+        defer { primed = true }
+        guard let newest else {
+            pending = nil
+            guard shown != nil else { return .none }
+            shown = nil
+            return .settle
+        }
+        guard primed else {
+            shown = newest
+            return .settle
+        }
+        if let latest = pending ?? shown, !newest.isNewer(than: latest) {
+            return refresh(newest)
+        }
+        pending = newest
+        return flush(at: now)
+    }
+
+    private mutating func refresh(_ newest: ActivityEvent) -> Step {
+        if let pending, pending.id == newest.id, pending.when == newest.when {
+            self.pending = newest
+            return .none
+        }
+        guard let shown, shown.id == newest.id, shown.when == newest.when, shown != newest else { return .none }
+        self.shown = newest
+        return .settle
+    }
+
+    mutating func flush(at now: ContinuousClock.Instant) -> Step {
+        guard let pending else { return .none }
+        if let lastArrival, now < lastArrival + Self.spacing {
+            return .wait(until: lastArrival + Self.spacing)
+        }
+        shown = pending
+        self.pending = nil
+        lastArrival = now
+        arrivals += 1
+        return .arrive
+    }
+}
+
+struct ActivityBackoff: Equatable, Sendable {
+    static let first: Duration = .seconds(1)
+    static let cap: Duration = .seconds(30)
+
+    private var failures = 0
+
+    mutating func next() -> Duration {
+        let doubled = Self.first * (1 << min(failures, 16))
+        failures += 1
+        return min(doubled, Self.cap)
+    }
+
+    mutating func reset() {
+        failures = 0
+    }
+}
+
+struct ActivityState: Equatable, Sendable {
+    private(set) var feed: ActivityFeed?
+    private(set) var problem: ForgeProblem?
+    private(set) var ticker = ActivityTicker()
+
+    var display: Loadable<ActivityFeed> {
+        if let feed { return problem == nil ? .loaded(feed) : .refreshing(feed) }
+        return problem.map { .failed($0) } ?? .loading
+    }
+
+    mutating func land(_ feed: ActivityFeed, at now: ContinuousClock.Instant) -> ActivityTicker.Step {
+        self.feed = feed
+        problem = nil
+        return ticker.offer(feed.newest, at: now)
+    }
+
+    mutating func fail(_ problem: ForgeProblem) {
+        self.problem = problem
+    }
+
+    mutating func retry() {
+        problem = nil
+    }
+
+    mutating func flush(at now: ContinuousClock.Instant) -> ActivityTicker.Step {
+        ticker.flush(at: now)
+    }
+}
+
+enum ActivityUpdate: Equatable, Sendable {
+    case snapshot(ActivityFeed)
+    case failed(ForgeProblem)
+}
+
+enum ForgeActivityStream {
+    static func run(
+        client: UrgitClient, calendar: Calendar, sleep: @Sendable (Duration) async throws -> Void,
+        update: @MainActor (ActivityUpdate) -> Void
+    ) async {
+        var backoff = ActivityBackoff()
+        while !Task.isCancelled {
+            do {
+                for try await snapshot in try await client.activity() {
+                    let feed = ActivityFeed(snapshot, calendar: calendar)
+                    guard !Task.isCancelled else { return }
+                    backoff.reset()
+                    await update(.snapshot(feed))
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await update(.failed(ForgeProblem(error)))
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                try await sleep(backoff.next())
+            } catch {
+                return
+            }
+        }
+    }
 }
 
 enum Age {

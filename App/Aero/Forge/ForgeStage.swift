@@ -11,12 +11,23 @@ struct ForgeStage: View {
 
     static let now = Date(timeIntervalSince1970: 1_793_059_385)
 
+    static let calendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        calendar.locale = Locale(identifier: "en_US")
+        return calendar
+    }()
+
     static let heldDiffs: ForgeDiffWork = { _, _ in
         _ = try? await Task.sleep(for: .seconds(86_400))
     }
 
-    private static func delay(for scene: ForgeScene) -> Duration {
-        scene == .historyMoreFailed ? .seconds(2) : .milliseconds(150)
+    static func delay(for scene: ForgeScene) -> Duration {
+        switch scene {
+        case .historyMoreFailed: .seconds(2)
+        case .reposLiveSlow: .seconds(4)
+        default: .milliseconds(150)
+        }
     }
 
     var body: some View {
@@ -28,6 +39,7 @@ struct ForgeStage: View {
                     openWeb: {},
                     initial: initial,
                     now: { Self.now },
+                    calendar: Self.calendar,
                     diffs: scene == .commitPending ? Self.heldDiffs : ForgeDiffs.standard
                 )
                 .modifier(IslandChrome(chrome: chrome, actions: actions(site: site)))
@@ -39,6 +51,14 @@ struct ForgeStage: View {
 
     static func initialState(_ scene: ForgeScene) async -> ForgeScreenState {
         var state = ForgeScreenState()
+        switch scene {
+        case .activity, .activityEmpty, .activityFailed:
+            state.repos = await ForgeLoader.repos(client: UrgitClient(ForgeStageAccess(scene: scene)))
+            state.stack.openActivity()
+            return state
+        default:
+            break
+        }
         guard let repositoryName = repositoryName(for: scene) else { return state }
         let client = UrgitClient(ForgeStageAccess(scene: scene))
         guard let name = RepositoryName(repositoryName), let repository = try? await client.repository(name) else { return state }
@@ -51,7 +71,7 @@ struct ForgeStage: View {
         let revision = GitRevision.ref(repository.head)
         state.stack.openRepo(repository, at: revision)
         switch scene {
-        case .repos, .empty, .failed, .repo, .repoLong:
+        case .repos, .empty, .failed, .repo, .repoLong, .reposLive, .reposLiveSlow, .activity, .activityEmpty, .activityFailed:
             break
         case .branches:
             state.stack.update(route: .repo(name)) { $0.repo?.choosingRef = true }
@@ -120,7 +140,7 @@ struct ForgeStage: View {
 
     private static func repositoryName(for scene: ForgeScene) -> String? {
         switch scene {
-        case .repos, .empty, .failed: nil
+        case .repos, .empty, .failed, .reposLive, .reposLiveSlow, .activity, .activityEmpty, .activityFailed: nil
         case .historyClay, .commitClay: "seer"
         case .historyEmpty: "scratch"
         default: "aero"
@@ -164,6 +184,8 @@ struct ForgeStage: View {
 }
 
 #Preview("Repos") { ForgeStage(scene: .repos) }
+#Preview("Live") { ForgeStage(scene: .reposLive) }
+#Preview("Activity") { ForgeStage(scene: .activity) }
 #Preview("Repo") { ForgeStage(scene: .repo) }
 #Preview("Branches") { ForgeStage(scene: .branches) }
 #Preview("README") { ForgeStage(scene: .repoReadme) }
