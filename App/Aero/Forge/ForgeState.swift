@@ -485,6 +485,278 @@ struct RefList: Equatable, Sendable {
     }
 }
 
+struct PendingCommits: Equatable, Sendable {
+    let rows: [CommitRow]
+    let isComplete: Bool
+
+    init(_ commits: [CommitSummary], head: GitOID, base: GitOID) {
+        var parents: [GitOID: [GitOID]] = [:]
+        var children: [GitOID: [GitOID]] = [:]
+        for case let .git(commit) in commits {
+            parents[commit.oid] = commit.parents
+            for parent in commit.parents {
+                children[parent, default: []].append(commit.oid)
+            }
+        }
+        var synced: Set<GitOID> = []
+        var baseKnown = true
+        var stack = [base]
+        while let oid = stack.popLast() {
+            guard synced.insert(oid).inserted else { continue }
+            guard let next = parents[oid] else {
+                baseKnown = false
+                continue
+            }
+            stack += next
+        }
+        var descendants: Set<GitOID> = []
+        stack = [base]
+        while let oid = stack.popLast() {
+            guard descendants.insert(oid).inserted else { continue }
+            stack += children[oid] ?? []
+        }
+        var reached: Set<GitOID> = []
+        var complete = true
+        stack = [head]
+        while let oid = stack.popLast() {
+            guard !synced.contains(oid), !reached.contains(oid) else { continue }
+            guard let next = parents[oid] else {
+                complete = false
+                continue
+            }
+            reached.insert(oid)
+            stack += next
+        }
+        var rows: [CommitRow] = []
+        for commit in commits {
+            guard case let .git(git) = commit, reached.contains(git.oid) else { continue }
+            if baseKnown || descendants.contains(git.oid) {
+                rows.append(CommitRow(commit))
+            } else {
+                complete = false
+            }
+        }
+        self.rows = rows
+        isComplete = complete
+    }
+
+    var count: Int? { isComplete ? rows.count : nil }
+}
+
+struct DeskReading: Equatable, Sendable {
+    let sync: DeskSync
+    let pending: PendingCommits?
+    let checked: Date
+}
+
+private extension DeskReading {
+    var deskAhead: Int? {
+        guard case let .bound(status) = sync, let clay = status.clayRevision else { return nil }
+        let ahead = clay.number - (status.mappedRevision?.number ?? 0)
+        return ahead > 0 ? ahead : nil
+    }
+
+    var behind: (count: Int, atLeast: Bool)? {
+        guard let pending else { return nil }
+        if let count = pending.count { return (count, false) }
+        return pending.rows.isEmpty ? nil : (pending.rows.count, true)
+    }
+
+    var behindWord: String? {
+        behind.map { $0.atLeast ? "\($0.count)+" : "\($0.count)" }
+    }
+
+    var behindSpoken: String? {
+        behind.map { "\($0.atLeast ? "at least " : "")\(Self.plural($0.count, "commit")) behind" }
+    }
+
+    var aheadSpoken: String? {
+        deskAhead.map { "\(Self.plural($0, "revision")) ahead" }
+    }
+
+    static func plural(_ count: Int, _ noun: String) -> String {
+        "\(count) \(noun)\(count == 1 ? "" : "s")"
+    }
+
+    func spoken(repository: RepositoryName) -> String {
+        guard case let .bound(status) = sync else { return "No desk is bound to \(repository.value)" }
+        let desk = "Desk \(status.desk.value)"
+        let branch = status.branch.short
+        switch status.relation {
+        case .inSync:
+            return status.contentsMatch
+                ? "\(desk) is in sync with \(branch)"
+                : "\(desk) is in sync with \(branch) but its files differ"
+        case .clayAhead:
+            return aheadSpoken.map { "\(desk) is \($0) of \(branch)" } ?? "\(desk) is ahead of \(branch)"
+        case .gitAhead:
+            return behindSpoken.map { "\(desk) is \($0) \(branch)" } ?? "\(desk) is behind \(branch)"
+        case .diverged:
+            let sides = [aheadSpoken, behindSpoken].compactMap { $0 }
+            guard !sides.isEmpty else { return "\(desk) has diverged from \(branch)" }
+            return "\(desk) has diverged from \(branch): \(sides.joined(separator: " and "))"
+        case .unmapped:
+            return "\(desk) has never synced with \(branch)"
+        }
+    }
+
+    var word: String {
+        guard case let .bound(status) = sync else { return "No desk" }
+        switch status.relation {
+        case .inSync:
+            return status.contentsMatch ? "In sync" : "Files differ"
+        case .clayAhead:
+            return deskAhead.map { "Ahead \($0)" } ?? "Ahead"
+        case .gitAhead:
+            return behindWord.map { "Behind \($0)" } ?? "Behind"
+        case .diverged:
+            guard let ahead = deskAhead, let behind = behindWord else { return "Diverged" }
+            return "Diverged \(ahead)/\(behind)"
+        case .unmapped:
+            return "Not synced"
+        }
+    }
+
+    var symbol: String {
+        guard case let .bound(status) = sync else { return "minus.circle" }
+        switch status.relation {
+        case .inSync: return status.contentsMatch ? "checkmark.circle" : "exclamationmark.circle"
+        case .clayAhead: return "arrow.up.circle"
+        case .gitAhead: return "arrow.down.circle"
+        case .diverged: return "arrow.up.arrow.down.circle"
+        case .unmapped: return "questionmark.circle"
+        }
+    }
+}
+
+struct DeskBadge: Equatable, Sendable {
+    enum Action: Equatable, Sendable {
+        case details
+        case retry
+        case wait
+    }
+
+    let word: String
+    let symbol: String?
+    let spoken: String
+    let hint: String?
+    let action: Action
+
+    init(_ sync: Loadable<DeskReading>, repository: RepositoryName) {
+        switch sync {
+        case .loading:
+            word = "Checking"
+            symbol = nil
+            spoken = "Checking the desk"
+            hint = nil
+            action = .wait
+        case .failed:
+            word = "Retry"
+            symbol = "exclamationmark.triangle"
+            spoken = "Desk status did not load"
+            hint = "Loads the desk status again"
+            action = .retry
+        case let .loaded(reading), let .refreshing(reading):
+            word = reading.word
+            symbol = reading.symbol
+            spoken = reading.spoken(repository: repository)
+            hint = "Shows the desk status"
+            action = .details
+        }
+    }
+}
+
+struct DeskFact: Equatable, Sendable, Identifiable {
+    let id: String
+    let label: String
+    let values: [String]
+    let spoken: String
+}
+
+struct DeskReport: Equatable, Sendable {
+    let desk: String?
+    let headline: String
+    let symbol: String
+    let status: String
+    let next: String
+    let facts: [DeskFact]
+    let pending: [CommitRow]
+    let pendingTitle: String?
+    let pendingMayContinue: Bool
+    let checked: String
+
+    init(_ reading: DeskReading, repository: RepositoryName, now: Date) {
+        headline = reading.word
+        symbol = reading.symbol
+        status = reading.spoken(repository: repository) + "."
+        let age = Age.describe(reading.checked, from: now)
+        checked = age == "now" ? "Checked just now" : "Checked \(age) ago"
+        guard case let .bound(bound) = reading.sync else {
+            desk = nil
+            next = "Bind a desk to \(repository.value) from urgit on the web to compare it with a branch."
+            facts = []
+            pending = []
+            pendingTitle = nil
+            pendingMayContinue = false
+            return
+        }
+        desk = bound.desk.value
+        next = Self.next(bound)
+        let branch = bound.branch.short
+        let revision = bound.clayRevision.map { "r\($0.number)" }
+        let revisionSpoken = bound.clayRevision.map { "revision \($0.number)" } ?? "empty"
+        let head = bound.branchCommit?.short
+        var synced: [String] = []
+        var syncedSpoken: [String] = []
+        if let revision = bound.mappedRevision {
+            synced.append("r\(revision.number)")
+            syncedSpoken.append("revision \(revision.number)")
+        }
+        if let commit = bound.mappedCommit {
+            synced.append(commit.short)
+            syncedSpoken.append("commit \(commit.short)")
+        }
+        facts = [
+            DeskFact(id: "desk", label: "Desk", values: [revision ?? "Empty"], spoken: "Desk, \(revisionSpoken)"),
+            DeskFact(
+                id: "branch", label: branch, values: [head ?? "No commits"],
+                spoken: head.map { "\(branch), commit \($0)" } ?? "\(branch), no commits"
+            ),
+            DeskFact(
+                id: "synced", label: "Last sync", values: synced.isEmpty ? ["Never"] : synced,
+                spoken: synced.isEmpty ? "Last sync, never" : "Last sync, " + syncedSpoken.joined(separator: ", ")
+            ),
+        ]
+        let missing = bound.relation == .gitAhead || bound.relation == .diverged ? reading.pending : nil
+        let rows = missing?.rows ?? []
+        pending = rows
+        pendingTitle = rows.isEmpty ? nil : "Not on the desk"
+        pendingMayContinue = !rows.isEmpty && missing?.isComplete == false
+    }
+
+    private static func next(_ status: DeskSyncStatus) -> String {
+        let branch = status.branch.short
+        switch status.relation {
+        case .inSync:
+            return status.contentsMatch
+                ? "Nothing to do until \(branch) or the desk changes."
+                : "The last sync matched, but some desk files differ from \(branch); open urgit on the web to see which."
+        case .gitAhead:
+            return status.canApply
+                ? "Apply \(branch) to the desk from urgit on the web to bring it up to date."
+                : "urgit cannot apply \(branch) to this desk; open urgit on the web to see why."
+        case .clayAhead:
+            return status.canPublish
+                ? "Publish the desk to \(branch) from urgit on the web so the repository has its changes."
+                : "urgit cannot publish this desk to \(branch); open urgit on the web to see why."
+        case .diverged:
+            return "Both sides changed since the last sync; reconcile them from urgit on the web."
+        case .unmapped:
+            return "Sync the desk with \(branch) once from urgit on the web so Aero can compare them."
+        }
+    }
+}
+
 struct RepoState: Equatable, Sendable {
     let repository: Repository
     var revision: GitRevision
@@ -494,6 +766,8 @@ struct RepoState: Equatable, Sendable {
     var history: HistoryState = .idle
     var readme: ReadmeState = .none
     var choosingRef = false
+    var sync: Loadable<DeskReading> = .loading
+    var showingDesk = false
 
     var refs: RefList { RefList(repository, revision: revision) }
 
@@ -541,6 +815,10 @@ struct RepoState: Equatable, Sendable {
     mutating func move(to target: DirectoryPath) {
         directory = target
         refreshReadme()
+    }
+
+    mutating func retrySync() {
+        if case .failed = sync { sync = .loading }
     }
 
     mutating func retryReadme() {
@@ -862,6 +1140,7 @@ struct DiffState: Equatable, Sendable {
 }
 
 enum ForgeRoute: Equatable, Sendable {
+    case activity
     case repo(RepositoryName)
     case file(RepositoryName, FilePath)
     case commit(RepositoryName, CommitID)
@@ -871,6 +1150,7 @@ enum ForgeRoute: Equatable, Sendable {
 }
 
 enum ForgeLevel: Equatable, Sendable {
+    case activity
     case repo(RepoState)
     case file(FileState)
     case commit(CommitState)
@@ -880,6 +1160,7 @@ enum ForgeLevel: Equatable, Sendable {
 
     var route: ForgeRoute {
         switch self {
+        case .activity: .activity
         case let .repo(repo): .repo(repo.repository.name)
         case let .file(file): .file(file.repository, file.path)
         case let .commit(commit): .commit(commit.repository, commit.id)
@@ -891,6 +1172,8 @@ enum ForgeLevel: Equatable, Sendable {
 
     var title: String {
         switch self {
+        case .activity:
+            "Activity"
         case let .repo(repo):
             repo.tab == .history ? repo.repository.name.value : (repo.directory.name ?? repo.repository.name.value)
         case let .file(file):
@@ -972,7 +1255,7 @@ struct ForgeStack: Equatable, Sendable {
     var backTitle: String {
         guard let top = levels.last else { return "Forge" }
         if case let .repo(repo) = top {
-            guard let parent = Self.folderAbove(repo) else { return "Forge" }
+            guard let parent = Self.folderAbove(repo) else { return levels.dropLast().last?.title ?? "Forge" }
             return parent.name ?? repo.repository.name.value
         }
         return levels.dropLast().last?.title ?? "Forge"
@@ -990,8 +1273,14 @@ struct ForgeStack: Equatable, Sendable {
     var branches: BranchesState? { levels.lazy.compactMap(\.branches).first }
     var compare: CompareState? { levels.lazy.compactMap(\.compare).first }
 
-    @discardableResult mutating func openRepo(_ repository: Repository, at revision: GitRevision) -> Bool {
+    @discardableResult mutating func openActivity() -> Bool {
         guard levels.isEmpty else { return false }
+        levels.append(.activity)
+        return true
+    }
+
+    @discardableResult mutating func openRepo(_ repository: Repository, at revision: GitRevision) -> Bool {
+        guard levels.isEmpty || levels == [.activity] else { return false }
         levels.append(.repo(RepoState(repository: repository, revision: revision)))
         return true
     }
@@ -1019,7 +1308,7 @@ struct ForgeStack: Equatable, Sendable {
             levels.append(.commit(CommitState(repository: file.repository, id: id)))
         case let .compare(compare)?:
             levels.append(.commit(CommitState(repository: compare.repository.name, id: id)))
-        case .commit?, .diff?, .branches?, nil:
+        case .activity?, .commit?, .diff?, .branches?, nil:
             return false
         }
         return true
@@ -1074,6 +1363,301 @@ struct ForgeStack: Equatable, Sendable {
 struct ForgeScreenState: Equatable, Sendable {
     var repos: ReposState = .loading
     var stack = ForgeStack()
+    var activity = ActivityState()
+}
+
+struct ActivityEvent: Equatable, Sendable, Identifiable {
+    enum Part: Equatable, Sendable {
+        case words(String)
+        case ship(String)
+        case repository(String)
+
+        var text: String {
+            switch self {
+            case let .words(text), let .ship(text), let .repository(text): text
+            }
+        }
+    }
+
+    let id: String
+    let kind: PeerActivity.Kind
+    let direction: PeerActivity.Direction
+    let status: PeerActivity.Status
+    let ship: Ship
+    let repository: String
+    let message: String
+    let when: Date
+
+    init(_ activity: PeerActivity) {
+        id = activity.id
+        kind = activity.kind
+        direction = activity.direction
+        status = activity.status
+        ship = activity.ship
+        repository = activity.repository
+        message = activity.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        when = activity.when
+    }
+
+    var word: String {
+        switch kind {
+        case .fork: "Fork"
+        case .serve: "Serve"
+        case .push: "Push"
+        case .pullRequest: "PR"
+        }
+    }
+
+    var symbol: String {
+        switch kind {
+        case .fork: "arrow.triangle.branch"
+        case .serve: "shippingbox"
+        case .push: "arrow.up"
+        case .pullRequest: "arrow.triangle.pull"
+        }
+    }
+
+    var parts: [Part] {
+        let who = Part.ship(ship.name)
+        let what = Part.repository(repository)
+        switch (kind, direction) {
+        case (.fork, .incoming): return [who, .words(" forked "), what]
+        case (.fork, .outgoing): return [.words("Forked "), what, .words(" from "), who]
+        case (.serve, .incoming): return [.words("Served "), what, .words(" to "), who]
+        case (.serve, .outgoing): return [who, .words(" served "), what]
+        case (.push, .incoming): return [who, .words(" pushed to "), what]
+        case (.push, .outgoing): return [.words("Pushed "), what, .words(" to "), who]
+        case (.pullRequest, .incoming): return [who, .words(" opened a PR on "), what]
+        case (.pullRequest, .outgoing): return [.words("Sent a PR on "), what, .words(" to "), who]
+        }
+    }
+
+    var sentence: String { parts.map(\.text).joined() }
+
+    var statusWord: String? {
+        switch status {
+        case .success: nil
+        case .active: "in progress"
+        case .failure: "failed"
+        }
+    }
+
+    func spoken(now: Date) -> String {
+        var pieces = [sentence]
+        if !message.isEmpty { pieces.append(message) }
+        if let statusWord { pieces.append(statusWord) }
+        pieces.append(Age.describe(when, from: now))
+        return pieces.joined(separator: ", ")
+    }
+
+    func card(in repos: ReposState) -> RepoCard? {
+        repos.cards?.first { $0.name.value == repository }
+    }
+
+    func isNewer(than other: ActivityEvent) -> Bool {
+        when != other.when ? when > other.when : id > other.id
+    }
+}
+
+struct ActivityDay: Equatable, Sendable, Identifiable {
+    let start: Date
+    let events: [ActivityEvent]
+
+    var id: Date { start }
+
+    static func title(for start: Date, now: Date, calendar: Calendar) -> String {
+        let today = calendar.startOfDay(for: now)
+        let day = calendar.startOfDay(for: start)
+        let back = calendar.dateComponents([.day], from: day, to: today).day ?? 0
+        if back <= 0 { return "Today" }
+        if back == 1 { return "Yesterday" }
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.locale = calendar.locale ?? .current
+        formatter.timeZone = calendar.timeZone
+        if back < 7 {
+            formatter.setLocalizedDateFormatFromTemplate("EEEE")
+        } else if calendar.component(.year, from: day) == calendar.component(.year, from: today) {
+            formatter.setLocalizedDateFormatFromTemplate("MMMd")
+        } else {
+            formatter.setLocalizedDateFormatFromTemplate("yMMMd")
+        }
+        return formatter.string(from: day)
+    }
+}
+
+struct ActivityFeed: Equatable, Sendable {
+    let events: [ActivityEvent]
+    let days: [ActivityDay]
+
+    var newest: ActivityEvent? { events.first }
+
+    init(_ snapshot: ActivitySnapshot, calendar: Calendar) {
+        var latest: [String: ActivityEvent] = [:]
+        for activity in snapshot.activity {
+            let event = ActivityEvent(activity)
+            if let known = latest[event.id], !event.isNewer(than: known) { continue }
+            latest[event.id] = event
+        }
+        let events = latest.values.sorted { $0.isNewer(than: $1) }
+        var days: [ActivityDay] = []
+        var start: Date?
+        var bucket: [ActivityEvent] = []
+        for event in events {
+            let day = calendar.startOfDay(for: event.when)
+            if let start, start != day {
+                days.append(ActivityDay(start: start, events: bucket))
+                bucket.removeAll()
+            }
+            start = day
+            bucket.append(event)
+        }
+        if let start { days.append(ActivityDay(start: start, events: bucket)) }
+        self.events = events
+        self.days = days
+    }
+}
+
+struct ActivityTicker: Equatable, Sendable {
+    enum Step: Equatable, Sendable {
+        case none
+        case settle
+        case arrive
+        case wait(until: ContinuousClock.Instant)
+    }
+
+    static let spacing: Duration = .seconds(1)
+
+    private(set) var shown: ActivityEvent?
+    private(set) var pending: ActivityEvent?
+    private(set) var arrivals = 0
+    private var primed = false
+    private var lastArrival: ContinuousClock.Instant?
+
+    var due: ContinuousClock.Instant? {
+        guard pending != nil else { return nil }
+        return lastArrival.map { $0 + Self.spacing }
+    }
+
+    mutating func offer(_ newest: ActivityEvent?, at now: ContinuousClock.Instant) -> Step {
+        defer { primed = true }
+        guard let newest else {
+            pending = nil
+            guard shown != nil else { return .none }
+            shown = nil
+            return .settle
+        }
+        guard primed else {
+            shown = newest
+            return .settle
+        }
+        if let latest = pending ?? shown, !newest.isNewer(than: latest) {
+            return refresh(newest)
+        }
+        pending = newest
+        return flush(at: now)
+    }
+
+    private mutating func refresh(_ newest: ActivityEvent) -> Step {
+        if let pending, pending.id == newest.id, pending.when == newest.when {
+            self.pending = newest
+            return .none
+        }
+        guard let shown, shown.id == newest.id, shown.when == newest.when, shown != newest else { return .none }
+        self.shown = newest
+        return .settle
+    }
+
+    mutating func flush(at now: ContinuousClock.Instant) -> Step {
+        guard let pending else { return .none }
+        if let lastArrival, now < lastArrival + Self.spacing {
+            return .wait(until: lastArrival + Self.spacing)
+        }
+        shown = pending
+        self.pending = nil
+        lastArrival = now
+        arrivals += 1
+        return .arrive
+    }
+}
+
+struct ActivityBackoff: Equatable, Sendable {
+    static let first: Duration = .seconds(1)
+    static let cap: Duration = .seconds(30)
+
+    private var failures = 0
+
+    mutating func next() -> Duration {
+        let doubled = Self.first * (1 << min(failures, 16))
+        failures += 1
+        return min(doubled, Self.cap)
+    }
+
+    mutating func reset() {
+        failures = 0
+    }
+}
+
+struct ActivityState: Equatable, Sendable {
+    private(set) var feed: ActivityFeed?
+    private(set) var problem: ForgeProblem?
+    private(set) var ticker = ActivityTicker()
+
+    var display: Loadable<ActivityFeed> {
+        if let feed { return problem == nil ? .loaded(feed) : .refreshing(feed) }
+        return problem.map { .failed($0) } ?? .loading
+    }
+
+    mutating func land(_ feed: ActivityFeed, at now: ContinuousClock.Instant) -> ActivityTicker.Step {
+        self.feed = feed
+        problem = nil
+        return ticker.offer(feed.newest, at: now)
+    }
+
+    mutating func fail(_ problem: ForgeProblem) {
+        self.problem = problem
+    }
+
+    mutating func retry() {
+        problem = nil
+    }
+
+    mutating func flush(at now: ContinuousClock.Instant) -> ActivityTicker.Step {
+        ticker.flush(at: now)
+    }
+}
+
+enum ActivityUpdate: Equatable, Sendable {
+    case snapshot(ActivityFeed)
+    case failed(ForgeProblem)
+}
+
+enum ForgeActivityStream {
+    static func run(
+        client: UrgitClient, calendar: Calendar, sleep: @Sendable (Duration) async throws -> Void,
+        update: @MainActor (ActivityUpdate) -> Void
+    ) async {
+        var backoff = ActivityBackoff()
+        while !Task.isCancelled {
+            do {
+                for try await snapshot in try await client.activity() {
+                    let feed = ActivityFeed(snapshot, calendar: calendar)
+                    guard !Task.isCancelled else { return }
+                    backoff.reset()
+                    await update(.snapshot(feed))
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await update(.failed(ForgeProblem(error)))
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                try await sleep(backoff.next())
+            } catch {
+                return
+            }
+        }
+    }
 }
 
 enum Age {
@@ -1147,6 +1731,26 @@ enum ByteSize {
         let loaded: Loadable<FileTree>
         do {
             loaded = .loaded(FileTree(try await client.files(repo, at: revision)))
+        } catch {
+            loaded = .failed(ForgeProblem(error))
+        }
+        guard !Task.isCancelled else { return }
+        update(loaded)
+    }
+
+    static func deskSync(
+        client: UrgitClient, repo: RepositoryName, now: @MainActor () -> Date, update: @MainActor (Loadable<DeskReading>) -> Void
+    ) async {
+        let loaded: Loadable<DeskReading>
+        do {
+            let sync = try await client.deskSync(repo)
+            var pending: PendingCommits?
+            if case let .bound(status) = sync, status.relation == .gitAhead || status.relation == .diverged,
+               let head = status.branchCommit, let base = status.mappedCommit,
+               let page = try? await client.commits(repo, at: .ref(status.branch)) {
+                pending = PendingCommits(page.commits, head: head, base: base)
+            }
+            loaded = .loaded(DeskReading(sync: sync, pending: pending, checked: now()))
         } catch {
             loaded = .failed(ForgeProblem(error))
         }

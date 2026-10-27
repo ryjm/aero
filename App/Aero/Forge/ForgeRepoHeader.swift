@@ -9,6 +9,8 @@ struct ForgeRepoHeader: View {
     let openRefs: @MainActor () -> Void
     let openBranches: @MainActor () -> Void
     let openCompare: @MainActor () -> Void
+    let openDesk: @MainActor () -> Void
+    let retrySync: @MainActor () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -84,7 +86,15 @@ struct ForgeRepoHeader: View {
                 ForgeTabSwitcher(selected: repo.tab, select: selectTab)
             }
             VStack(alignment: .leading, spacing: 10) {
-                branch
+                HStack(alignment: .center, spacing: 4) {
+                    refAndDesk
+                    branchList
+                }
+                compareLink
+                ForgeTabSwitcher(selected: repo.tab, select: selectTab)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                refAndDesk
                 HStack(alignment: .center, spacing: 4) {
                     branchList
                     compareLink
@@ -93,6 +103,7 @@ struct ForgeRepoHeader: View {
             }
             VStack(alignment: .leading, spacing: 10) {
                 branch
+                sync
                 branchList
                 compareLink
                 ForgeTabSwitcher(selected: repo.tab, select: selectTab)
@@ -102,7 +113,7 @@ struct ForgeRepoHeader: View {
 
     private var refControls: some View {
         HStack(alignment: .center, spacing: 4) {
-            branch
+            refAndDesk
             branchList
             compareLink
         }
@@ -146,6 +157,28 @@ struct ForgeRepoHeader: View {
         }
     }
 
+    @ViewBuilder private var refAndDesk: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 10) {
+                branch
+                sync
+            }
+        } else {
+            HStack(alignment: .center, spacing: 8) {
+                branch
+                sync
+            }
+        }
+    }
+
+    private var sync: some View {
+        ForgeSyncBadge(
+            badge: DeskBadge(repo.sync, repository: repo.repository.name),
+            openDesk: openDesk,
+            retry: retrySync
+        )
+    }
+
     private var revisionKind: (noun: String, symbol: String) {
         switch repo.revision {
         case let .ref(name) where name.kind == .tag: ("Tag", "tag")
@@ -182,6 +215,64 @@ struct ForgeRepoHeader: View {
         .accessibilityLabel("\(kind.noun) \(revisionName)")
         .accessibilityHint("Chooses a branch or tag")
         .accessibilityIdentifier("forge-branch")
+    }
+}
+
+struct ForgeSyncBadge: View {
+    let badge: DeskBadge
+    let openDesk: @MainActor () -> Void
+    let retry: @MainActor () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Button(action: act) {
+            HStack(alignment: .center, spacing: 6) {
+                mark
+                Text(badge.word)
+                    .font(.subheadline.weight(.medium))
+                    .monospacedDigit()
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+            }
+            .font(.subheadline)
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(minWidth: 44, minHeight: 44)
+            .overlay(Capsule().strokeBorder(ForgeInk.hairline, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(TactilePress())
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
+        .disabled(badge.action == .wait)
+        .accessibilityLabel(badge.spoken)
+        .accessibilityHint(badge.hint ?? "")
+        .accessibilityShowsLargeContentViewer {
+            Text(badge.word)
+        }
+        .accessibilityIdentifier("forge-sync")
+    }
+
+    @ViewBuilder private var mark: some View {
+        if let symbol = badge.symbol {
+            Image(systemName: symbol)
+                .foregroundStyle(Color.tide)
+                .accessibilityHidden(true)
+        } else {
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func act() {
+        switch badge.action {
+        case .details: openDesk()
+        case .retry: retry()
+        case .wait: break
+        }
     }
 }
 

@@ -1061,6 +1061,264 @@ final class ForgeUITests: XCTestCase {
         XCTAssertEqual(element("forge-compare-head", compare).label, "Head fix/wake-on-ship-sleep")
     }
 
+    func testLiveTickerShowsTheNewestEventThenTheNextArrivalAndOpensTheFeed() {
+        let app = launch(scene: "repos-live")
+        defer { app.terminate() }
+        let ticker = element("forge-ticker", app)
+        XCTAssertTrue(ticker.waitForExistence(timeout: 10), "the repository list has no activity ticker")
+        let sheet = element("forge-repos", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        XCTAssertLessThanOrEqual(ticker.frame.maxY, sheet.frame.minY + 0.5, "the ticker \(ticker.frame) is not above the repository sheet \(sheet.frame)")
+        XCTAssertGreaterThanOrEqual(ticker.frame.height, 44, "the ticker is \(ticker.frame.height) pt tall")
+        let newest = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "~sampel-palnet forked aero, 12 min"), object: ticker)
+        XCTAssertEqual(XCTWaiter.wait(for: [newest], timeout: 10), .completed, "the ticker reads \(ticker.label), not the newest event")
+        releaseNextActivity()
+        let arrived = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "~dister-dozzod pushed to seer, now"), object: ticker)
+        XCTAssertEqual(XCTWaiter.wait(for: [arrived], timeout: 10), .completed, "the ticker never showed the second event; it reads \(ticker.label)")
+        settle(ticker)
+        XCTAssertTrue(element("forge-card-aero", app).exists, "the arrival took the repository list with it")
+        ticker.tap()
+        let feed = element("forge-activity", app)
+        XCTAssertTrue(feed.waitForExistence(timeout: 10), "the ticker did not open the activity feed")
+        let first = element("forge-activity-row-0v13", app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10), "the feed does not list the event that just arrived")
+        XCTAssertEqual(first.label, "~dister-dozzod pushed to seer, now")
+        XCTAssertEqual(element("forge-activity-day-Today", app).label, "Today")
+        let today = element("forge-activity-day-Today", app)
+        XCTAssertLessThan(today.frame.minY, first.frame.minY, "the Today header is not above the newest row")
+        back(to: "Forge", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        XCTAssertTrue(ticker.waitForExistence(timeout: 10))
+        XCTAssertEqual(ticker.label, "~dister-dozzod pushed to seer, now", "the ticker lost the newest event on the way back")
+    }
+
+    func testFeedOpenedBeforeTheListLoadsStillOpensRepositories() {
+        let app = launch(scene: "repos-live-slow")
+        defer { app.terminate() }
+        let ticker = element("forge-ticker", app)
+        XCTAssertTrue(ticker.waitForExistence(timeout: 10))
+        let newest = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "~sampel-palnet forked aero, 12 min"), object: ticker)
+        XCTAssertEqual(XCTWaiter.wait(for: [newest], timeout: 10), .completed, "the ticker reads \(ticker.label), not the newest event")
+        XCTAssertFalse(element("forge-card-aero", app).exists, "the list landed before the feed opened, so this proves nothing")
+        ticker.tap()
+        XCTAssertTrue(element("forge-activity", app).waitForExistence(timeout: 10), "the ticker did not open the activity feed")
+        let row = app.buttons["forge-activity-row-0v11"]
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "the feed never learned the repositories, so its rows cannot open them")
+        row.tap()
+        XCTAssertTrue(element("forge-repo", app).waitForExistence(timeout: 15), "the aero row did not open the repository")
+    }
+
+    func testActivityFeedGroupsByDayAndOpensARepository() {
+        let app = launch(scene: "activity")
+        defer { app.terminate() }
+        let feed = element("forge-activity", app)
+        XCTAssertTrue(feed.waitForExistence(timeout: 10))
+        let newest = element("forge-activity-row-0v1a", app)
+        XCTAssertTrue(newest.waitForExistence(timeout: 10))
+        XCTAssertEqual(newest.label, "~dister-dozzod pushed to aero, pushed 3 commits to main, 2 min")
+        XCTAssertEqual(element("forge-activity-kind-0v1a", app).label, "Push")
+        XCTAssertEqual(element("forge-activity-ship-0v1a", app).label, "~dister-dozzod")
+        for (title, row) in [("Yesterday", "0v2b"), ("Saturday", "0v4d"), ("Oct 12", "0v6f")] {
+            let header = reveal("forge-activity-day-\(title)", inside: feed, app)
+            XCTAssertEqual(header.label, title)
+            let first = reveal("forge-activity-row-\(row)", inside: feed, app)
+            XCTAssertLessThan(header.frame.maxY, first.frame.minY + 1, "the \(title) header is not above its first row")
+        }
+        let failed = reveal("forge-activity-row-0v5e", inside: feed, app)
+        XCTAssertTrue(failed.label.contains("failed"), "the failed push reads \(failed.label)")
+        let unlisted = reveal("forge-activity-row-0v7g", inside: feed, app)
+        XCTAssertFalse(app.buttons["forge-activity-row-0v7g"].exists, "a row for a repository the list does not know is still a button: \(unlisted.label)")
+        let seer = scrollBack(to: "forge-activity-row-0v6f", inside: feed, app)
+        XCTAssertTrue(app.buttons["forge-activity-row-0v6f"].exists, "the seer row is not a button")
+        seer.tap()
+        XCTAssertTrue(element("forge-repo", app).waitForExistence(timeout: 10), "the seer row did not open the repository")
+        back(to: "Activity", app)
+        XCTAssertTrue(feed.waitForExistence(timeout: 10))
+        back(to: "Forge", app)
+        XCTAssertTrue(element("forge-repos", app).waitForExistence(timeout: 10))
+        XCTAssertTrue(element("forge-ticker", app).waitForExistence(timeout: 10))
+    }
+
+    func testActivityEmptyAndFailedSayWhatToDoNext() {
+        let empty = launch(scene: "activity-empty")
+        let blank = element("forge-activity-empty", empty)
+        XCTAssertTrue(blank.waitForExistence(timeout: 10), "an empty feed has no empty state")
+        XCTAssertTrue(empty.staticTexts["No activity yet"].exists)
+        XCTAssertTrue(empty.staticTexts["Forks, pushes and pull requests from other ships will show up here."].exists)
+        empty.terminate()
+        let failed = launch(scene: "activity-failed")
+        defer { failed.terminate() }
+        let problem = element("forge-problem", failed)
+        XCTAssertTrue(problem.waitForExistence(timeout: 10), "a failed feed has no problem state")
+        XCTAssertTrue(failed.staticTexts["Check your connection and try again."].exists)
+        let retry = element("forge-retry", failed)
+        XCTAssertTrue(retry.exists, "a failed feed offers no Retry")
+        retry.tap()
+        XCTAssertTrue(problem.waitForExistence(timeout: 10), "retrying a feed that still fails left no problem on screen")
+    }
+
+    func testLargeTextKeepsTheTickerAndTheFeedWhole() {
+        let live = launch(scene: "repos-live", arguments: Self.largeText)
+        let ticker = element("forge-ticker", live)
+        XCTAssertTrue(ticker.waitForExistence(timeout: 10))
+        let first = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "~sampel-palnet forked aero, 12 min"), object: ticker)
+        XCTAssertEqual(XCTWaiter.wait(for: [first], timeout: 10), .completed, "the ticker reads \(ticker.label), not the first event")
+        releaseNextActivity()
+        let arrived = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "~dister-dozzod pushed to seer, now"), object: ticker)
+        XCTAssertEqual(XCTWaiter.wait(for: [arrived], timeout: 10), .completed)
+        settle(ticker)
+        XCTAssertGreaterThanOrEqual(ticker.frame.minX, live.frame.minX, "the ticker leaks off the left edge: \(ticker.frame)")
+        XCTAssertLessThanOrEqual(ticker.frame.maxX, live.frame.maxX, "the ticker leaks off the right edge: \(ticker.frame)")
+        XCTAssertGreaterThanOrEqual(ticker.frame.height, 44)
+        let sentence = element("forge-ticker-sentence", live)
+        XCTAssertTrue(sentence.exists, "the ticker sentence is not queryable at AX XXXL")
+        XCTAssertTrue(ticker.frame.contains(sentence.frame), "the sentence \(sentence.frame) left the ticker \(ticker.frame)")
+        live.terminate()
+        let app = launch(scene: "activity", arguments: Self.largeText)
+        defer { app.terminate() }
+        let feed = element("forge-activity", app)
+        XCTAssertTrue(feed.waitForExistence(timeout: 10))
+        let row = element("forge-activity-row-0v1a", app)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        settle(row)
+        let short = element("forge-activity-ship-0v1a", app)
+        let kind = element("forge-activity-kind-0v1a", app)
+        XCTAssertEqual(short.label, "~dister-dozzod")
+        XCTAssertLessThanOrEqual(short.frame.height, kind.frame.height * 2 + 2, "~dister-dozzod took more lines than it has words at AX XXXL, so it broke inside a word: \(short.frame) against \(kind.frame)")
+        XCTAssertGreaterThanOrEqual(short.frame.minY, kind.frame.maxY - 1, "the ship sits beside the kind word instead of under it at AX XXXL")
+        XCTAssertGreaterThanOrEqual(row.frame.height, 44, "0v1a is \(row.frame.height) pt tall")
+        XCTAssertGreaterThanOrEqual(row.frame.minX, app.frame.minX, "0v1a leaks off the left edge")
+        XCTAssertLessThanOrEqual(row.frame.maxX, app.frame.maxX, "0v1a leaks off the right edge")
+        let moonRow = reveal("forge-activity-row-0v4d", inside: feed, app)
+        let moon = element("forge-activity-ship-0v4d", app)
+        XCTAssertEqual(moon.label, "~dister-dozzod-sampel-palnet")
+        XCTAssertTrue(moonRow.frame.contains(moon.frame), "the moon name \(moon.frame) left its row \(moonRow.frame)")
+        XCTAssertGreaterThanOrEqual(moonRow.frame.height, 44, "0v4d is \(moonRow.frame.height) pt tall")
+        XCTAssertGreaterThanOrEqual(moonRow.frame.minX, app.frame.minX, "0v4d leaks off the left edge")
+        XCTAssertLessThanOrEqual(moonRow.frame.maxX, app.frame.maxX, "0v4d leaks off the right edge")
+    }
+
+    func testSyncBadgeReadsEachDeskStateBesideTheBranch() {
+        let expected: [(scene: String, label: String)] = [
+            ("repo", "Desk aero is in sync with main"),
+            ("repo-sync-ahead", "Desk aero is 2 revisions ahead of main"),
+            ("repo-sync-behind", "Desk aero is 2 commits behind main"),
+            ("repo-sync-diverged", "Desk aero has diverged from main: 3 revisions ahead and 2 commits behind"),
+            ("repo-sync-unbound", "No desk is bound to aero"),
+            ("repo-sync-failed", "Desk status did not load"),
+        ]
+        for (scene, label) in expected {
+            let app = launch(scene: scene)
+            defer { app.terminate() }
+            XCTAssertTrue(element("forge-node-Sources", app).waitForExistence(timeout: 10), "the \(scene) tree never showed")
+            let badge = waitForSync(label, app)
+            XCTAssertGreaterThanOrEqual(badge.frame.height, 43.5, "the \(scene) badge is \(badge.frame.height) pt tall")
+            XCTAssertGreaterThanOrEqual(badge.frame.width, 43.5, "the \(scene) badge is \(badge.frame.width) pt wide")
+            let branch = element("forge-branch", app)
+            XCTAssertTrue(branch.exists)
+            XCTAssertEqual(branch.frame.midY, badge.frame.midY, accuracy: 2, "the \(scene) badge \(badge.frame) is not beside the branch pill \(branch.frame)")
+            XCTAssertFalse(branch.frame.intersects(badge.frame), "the \(scene) badge overlaps the branch pill")
+            XCTAssertEqual(element("forge-desk-sheet", app).exists, false)
+        }
+    }
+
+    func testSyncBadgeFollowsTheHistoryTab() {
+        let app = launch(scene: "repo-sync-behind")
+        defer { app.terminate() }
+        tap("forge-tab-history", app)
+        XCTAssertTrue(element("forge-commit-row-a1a1a1a", app).waitForExistence(timeout: 10))
+        let badge = waitForSync("Desk aero is 2 commits behind main", app)
+        badge.tap()
+        XCTAssertTrue(element("forge-desk-sheet", app).waitForExistence(timeout: 10), "the History tab badge opened no sheet")
+    }
+
+    func testFailedDeskStatusRetriesInPlaceWithoutTheTree() {
+        let app = launch(scene: "repo-sync-failed")
+        defer { app.terminate() }
+        XCTAssertTrue(element("forge-node-Sources", app).waitForExistence(timeout: 10), "a failed desk status held back the tree")
+        let badge = waitForSync("Desk status did not load", app)
+        XCTAssertFalse(element("forge-problem", app).exists, "a failed desk status replaced the tree with a problem")
+        XCTAssertEqual(app.alerts.count, 0, "a failed desk status raised an alert")
+        badge.tap()
+        let checking = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Checking the desk"), object: badge)
+        XCTAssertEqual(XCTWaiter.wait(for: [checking], timeout: 5), .completed, "Retry did not ask for the desk again: \(badge.label)")
+        XCTAssertFalse(element("forge-desk-sheet", app).exists, "Retry opened the sheet instead of asking again")
+        _ = waitForSync("Desk status did not load", app)
+        XCTAssertTrue(element("forge-node-Sources", app).exists, "retrying the desk status dropped the tree")
+    }
+
+    func testDeskSheetOpensFromTheBadgeReadsTheDeskAndCloses() {
+        let app = launch(scene: "repo-sync-behind")
+        defer { app.terminate() }
+        let badge = waitForSync("Desk aero is 2 commits behind main", app)
+        badge.tap()
+        let sheet = element("forge-desk-sheet", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "tapping the badge opened no sheet")
+        XCTAssertEqual(element("forge-desk-sheet-name", app).label, "Desk aero")
+        XCTAssertEqual(element("forge-desk-sheet-status", app).label, "Desk aero is 2 commits behind main.")
+        XCTAssertEqual(element("forge-desk-sheet-next", app).label, "Apply main to the desk from urgit on the web to bring it up to date.")
+        XCTAssertEqual(element("forge-desk-sheet-checked", app).label, "Checked just now")
+        XCTAssertEqual(element("forge-desk-fact-desk", app).label, "Desk, revision 12")
+        XCTAssertEqual(element("forge-desk-fact-branch", app).label, "main, commit a1a1a1a")
+        XCTAssertEqual(element("forge-desk-fact-synced", app).label, "Last sync, revision 12, commit 0020020")
+        let buttons = sheet.buttons.allElementsBoundByIndex.map(\.label)
+        XCTAssertTrue(Set(buttons).isSubset(of: ["Copy desk name", "Close"]), "the read-only sheet offers \(buttons)")
+        XCTAssertTrue(buttons.contains("Copy desk name"), "the sheet has no Copy desk name")
+        let copy = element("forge-desk-copy", app)
+        XCTAssertTrue(copy.isHittable, "Copy desk name is out of reach")
+        XCTAssertGreaterThanOrEqual(copy.frame.height, 40, "Copy desk name is \(copy.frame.height) pt tall in the medium-detent sheet")
+        copy.tap()
+        XCTAssertTrue(sheet.exists, "copying the desk name closed the sheet")
+        XCTAssertEqual(reveal("forge-desk-pending-a1a1a1a", inside: sheet, app).label, "Add ShipRoute, Jake, 3 h, a1a1a1a")
+        XCTAssertEqual(reveal("forge-desk-pending-d4d4d4d", inside: sheet, app).label, "Wire up client, Ada Lovelace, 16 h, d4d4d4d")
+        XCTAssertFalse(element("forge-desk-pending-more", app).exists, "a complete walk says more commits may be missing")
+        element("forge-desk-sheet-close", app).tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 10), .completed, "Close left the desk sheet open")
+        XCTAssertEqual(badge.label, "Desk aero is 2 commits behind main")
+        badge.tap()
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "the badge did not open the sheet a second time")
+        sheet.swipeDown(velocity: .fast)
+        let swiped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
+        XCTAssertEqual(XCTWaiter.wait(for: [swiped], timeout: 10), .completed, "swiping down left the desk sheet open")
+    }
+
+    func testDeskSheetSceneOpensOnTheDivergedDesk() {
+        let app = launch(scene: "desk-sheet")
+        defer { app.terminate() }
+        let status = element("forge-desk-sheet-status", app)
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertEqual(status.label, "Desk aero has diverged from main: 3 revisions ahead and 2 commits behind.")
+        XCTAssertEqual(element("forge-desk-sheet-next", app).label, "Both sides changed since the last sync; reconcile them from urgit on the web.")
+        XCTAssertEqual(element("forge-desk-fact-desk", app).label, "Desk, revision 15")
+    }
+
+    func testLargeTextKeepsTheSyncBadgeAndSheetWhole() {
+        let app = launch(scene: "repo-sync-diverged", arguments: Self.largeText)
+        defer { app.terminate() }
+        let pane = element("forge-repo", app)
+        XCTAssertTrue(pane.waitForExistence(timeout: 10))
+        let label = "Desk aero has diverged from main: 3 revisions ahead and 2 commits behind"
+        _ = waitForSync(label, app)
+        let badge = reveal("forge-sync", inside: pane, app)
+        XCTAssertTrue(pane.frame.contains(badge.frame), "the badge left its pane: \(badge.frame) outside \(pane.frame)")
+        XCTAssertLessThanOrEqual(badge.frame.maxX, app.frame.maxX, "the badge leaks off the right edge")
+        XCTAssertGreaterThanOrEqual(badge.frame.height, 43.5, "the badge is \(badge.frame.height) pt tall at AX XXXL")
+        let branch = element("forge-branch", app)
+        XCTAssertFalse(branch.frame.intersects(badge.frame), "the badge overlaps the branch pill at AX XXXL")
+        badge.tap()
+        let sheet = element("forge-desk-sheet", app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        for id in ["forge-desk-sheet-name", "forge-desk-sheet-status", "forge-desk-sheet-next", "forge-desk-fact-synced"] {
+            let part = reveal(id, inside: sheet, app)
+            XCTAssertLessThanOrEqual(part.frame.maxX, app.frame.maxX, "\(id) leaks off the right edge at AX XXXL")
+            XCTAssertGreaterThanOrEqual(part.frame.minX, app.frame.minX, "\(id) leaks off the left edge at AX XXXL")
+        }
+        let close = element("forge-desk-sheet-close", app)
+        XCTAssertTrue(close.exists, "the desk sheet has no Close at AX XXXL")
+        XCTAssertTrue(close.isHittable, "the desk sheet Close is out of reach at AX XXXL")
+    }
+
     func testAccessibilityAudit() throws {
         var records: [AuditRecord] = []
         let scenes: [(scene: String, ready: String, pane: String?, reach: String?)] = [
@@ -1094,6 +1352,16 @@ final class ForgeUITests: XCTestCase {
             ("blame-truncated", "forge-blame-notice", "forge-file", nil),
             ("blame-mismatched", "forge-blame-notice", "forge-file", nil),
             ("blame-failed", "forge-blame-problem", "forge-file", nil),
+            ("repo-sync-ahead", "forge-node-Sources", "forge-repo", nil),
+            ("repo-sync-behind", "forge-node-Sources", "forge-repo", nil),
+            ("repo-sync-diverged", "forge-node-Sources", "forge-repo", nil),
+            ("repo-sync-unbound", "forge-node-Sources", "forge-repo", nil),
+            ("repo-sync-failed", "forge-node-Sources", "forge-repo", nil),
+            ("desk-sheet", "forge-desk-sheet-status", nil, "forge-desk-pending-d4d4d4d"),
+            ("repos-live", "forge-ticker", nil, nil),
+            ("activity", "forge-activity-row-0v1a", "forge-activity", "forge-activity-row-0v7g"),
+            ("activity-empty", "forge-activity-empty", "forge-activity", nil),
+            ("activity-failed", "forge-problem", "forge-activity", nil),
         ]
         for (scene, ready, pane, reach) in scenes {
             let app = launch(scene: scene)
@@ -1104,6 +1372,16 @@ final class ForgeUITests: XCTestCase {
                 waitForCards(app)
             }
             settle(target)
+            if let sync = Self.syncLabels[scene] {
+                let badge = waitForSync(sync, app)
+                settle(badge)
+            }
+            if scene == "desk-sheet" {
+                XCTAssertEqual(target.label, "Desk aero has diverged from main: 3 revisions ahead and 2 commits behind.")
+                XCTAssertEqual(element("forge-desk-sheet-name", app).label, "Desk aero")
+                XCTAssertTrue(element("forge-desk-sheet-checked", app).exists, "the checked time is not queryable, so the audit never sees it")
+                XCTAssertTrue(element("forge-desk-fact-synced", app).exists, "the last-sync fact is not queryable, so the audit never sees it")
+            }
             if scene == "history" {
                 XCTAssertEqual(target.label, "Add ShipRoute, Jake, 3 h, a1a1a1a, HEAD, branch main, tag v1.0.0", "the first commit row reads \(target.label)")
                 let age = element("forge-caption-age-commit-a1a1a1a", app)
@@ -1115,6 +1393,22 @@ final class ForgeUITests: XCTestCase {
                 let subject = element("forge-subject-commit-a1a1a1a", app)
                 XCTAssertTrue(subject.waitForExistence(timeout: 5), "the commit-row subject is not queryable, so the audit never sees it")
                 XCTAssertEqual(subject.label, "Add ShipRoute")
+            }
+            if scene == "repos-live" {
+                let first = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "~sampel-palnet forked aero, 12 min"), object: target)
+                XCTAssertEqual(XCTWaiter.wait(for: [first], timeout: 10), .completed, "the ticker reads \(target.label), not the first event")
+                releaseNextActivity()
+                let arrived = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "~dister-dozzod pushed to seer, now"), object: target)
+                XCTAssertEqual(XCTWaiter.wait(for: [arrived], timeout: 10), .completed, "the second event never arrived, so the audit would race its slide")
+                settle(target)
+                XCTAssertTrue(element("forge-ticker-sentence", app).exists, "the ticker sentence is not queryable, so the audit never sees it")
+            }
+            if scene == "activity" {
+                XCTAssertEqual(target.label, "~dister-dozzod pushed to aero, pushed 3 commits to main, 2 min")
+                let age = element("forge-activity-age-0v1a", app)
+                XCTAssertTrue(age.waitForExistence(timeout: 5), "the row age is not queryable, so the audit never sees it")
+                XCTAssertEqual(age.label, "2 min")
+                XCTAssertEqual(element("forge-activity-day-Today", app).label, "Today")
             }
             if scene == "history-clay" {
                 XCTAssertEqual(target.label, "Clay revision 12, ~zod, 12 h, r12", "the first clay row reads \(target.label)")
@@ -1147,6 +1441,7 @@ final class ForgeUITests: XCTestCase {
                 let desk = element("forge-desk", app)
                 XCTAssertTrue(desk.waitForExistence(timeout: 5), "the desk line is not queryable, so the audit never sees it")
                 XCTAssertEqual(desk.label, "Desk aero")
+                XCTAssertEqual(waitForSync("Desk aero is in sync with main", app).label, "Desk aero is in sync with main")
                 XCTAssertEqual(element("forge-branch", app).label, "Branch main")
                 XCTAssertTrue(element("forge-tab-code", app).isSelected)
                 let age = captions(prefix: "forge-caption-age-node-", app).firstMatch
@@ -1343,6 +1638,22 @@ final class ForgeUITests: XCTestCase {
         print("Advisory accessibility audit, not a failure: \(flagged.count) issue(s)")
     }
 
+    private static let syncLabels = [
+        "repo-sync-ahead": "Desk aero is 2 revisions ahead of main",
+        "repo-sync-behind": "Desk aero is 2 commits behind main",
+        "repo-sync-diverged": "Desk aero has diverged from main: 3 revisions ahead and 2 commits behind",
+        "repo-sync-unbound": "No desk is bound to aero",
+        "repo-sync-failed": "Desk status did not load",
+    ]
+
+    @discardableResult private func waitForSync(_ label: String, _ app: XCUIApplication) -> XCUIElement {
+        let badge = element("forge-sync", app)
+        XCTAssertTrue(badge.waitForExistence(timeout: 10), "the repository header has no sync badge")
+        let landed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: badge)
+        XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 10), .completed, "the sync badge reads \(badge.label), not \(label)")
+        return badge
+    }
+
     private func waitForCards(_ app: XCUIApplication) {
         let landed = [("forge-card-seer", "Grade cards in place"), ("forge-card-aero", "Add ShipRoute")].map { id, subject in
             XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", subject), object: element(id, app))
@@ -1360,6 +1671,11 @@ final class ForgeUITests: XCTestCase {
             return stable >= 2
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 20), .completed)
+    }
+
+    private func releaseNextActivity() {
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterPostNotification(center, CFNotificationName("ryjm.aero.forge-stage.next" as CFString), nil, nil, true)
     }
 
     private func launch(scene: String? = nil, arguments: [String] = []) -> XCUIApplication {

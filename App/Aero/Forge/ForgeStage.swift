@@ -25,8 +25,12 @@ struct ForgeStage: View {
         _ = try? await Task.sleep(for: .seconds(86_400))
     }
 
-    private static func delay(for scene: ForgeScene) -> Duration {
-        scene == .historyMoreFailed ? .seconds(2) : .milliseconds(150)
+    static func delay(for scene: ForgeScene) -> Duration {
+        switch scene {
+        case .historyMoreFailed, .repoSyncFailed: .seconds(2)
+        case .reposLiveSlow: .seconds(4)
+        default: .milliseconds(150)
+        }
     }
 
     var body: some View {
@@ -38,6 +42,7 @@ struct ForgeStage: View {
                     openWeb: {},
                     initial: initial,
                     now: { Self.now },
+                    calendar: Self.calendar,
                     diffs: scene == .commitPending ? Self.heldDiffs : ForgeDiffs.standard
                 )
                 .modifier(IslandChrome(chrome: chrome, actions: actions(site: site)))
@@ -72,6 +77,14 @@ struct ForgeStage: View {
 
     static func initialState(_ scene: ForgeScene) async -> ForgeScreenState {
         var state = ForgeScreenState()
+        switch scene {
+        case .activity, .activityEmpty, .activityFailed:
+            state.repos = await ForgeLoader.repos(client: UrgitClient(ForgeStageAccess(scene: scene)))
+            state.stack.openActivity()
+            return state
+        default:
+            break
+        }
         guard let repositoryName = repositoryName(for: scene) else { return state }
         let client = UrgitClient(ForgeStageAccess(scene: scene))
         guard let name = RepositoryName(repositoryName), let repository = try? await client.repository(name) else { return state }
@@ -85,8 +98,10 @@ struct ForgeStage: View {
         let revision = GitRevision.ref(repository.head)
         state.stack.openRepo(repository, at: revision)
         switch scene {
-        case .repos, .empty, .failed, .repo, .repoLong:
+        case .repos, .empty, .failed, .repo, .repoLong, .repoSyncAhead, .repoSyncBehind, .repoSyncDiverged, .repoSyncUnbound, .repoSyncFailed, .reposLive, .reposLiveSlow, .activity, .activityEmpty, .activityFailed:
             break
+        case .deskSheet:
+            state.stack.update(route: .repo(name)) { $0.repo?.showingDesk = true }
         case .branches:
             state.stack.update(route: .repo(name)) { $0.repo?.choosingRef = true }
         case .branchList:
@@ -170,7 +185,7 @@ struct ForgeStage: View {
 
     private static func repositoryName(for scene: ForgeScene) -> String? {
         switch scene {
-        case .repos, .empty, .failed: nil
+        case .repos, .empty, .failed, .reposLive, .reposLiveSlow, .activity, .activityEmpty, .activityFailed: nil
         case .historyClay, .commitClay, .fileHoon: "seer"
         case .historyEmpty: "scratch"
         default: "aero"
@@ -230,6 +245,8 @@ struct ForgeStage: View {
 }
 
 #Preview("Repos") { ForgeStage(scene: .repos) }
+#Preview("Live") { ForgeStage(scene: .reposLive) }
+#Preview("Activity") { ForgeStage(scene: .activity) }
 #Preview("Repo") { ForgeStage(scene: .repo) }
 #Preview("Branches") { ForgeStage(scene: .branches) }
 #Preview("Branch list") { ForgeStage(scene: .branchList) }
@@ -243,4 +260,6 @@ struct ForgeStage: View {
 #Preview("Diff, several files") { ForgeStage(scene: .diffMulti) }
 #Preview("Blame") { ForgeStage(scene: .blame) }
 #Preview("Failed") { ForgeStage(scene: .failed) }
+#Preview("Desk behind") { ForgeStage(scene: .repoSyncBehind) }
+#Preview("Desk sheet") { ForgeStage(scene: .deskSheet) }
 #endif

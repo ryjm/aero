@@ -29,11 +29,13 @@ struct ForgeScreen: View {
     let openWeb: @MainActor () async -> Void
     private let client: UrgitClient
     private let now: @MainActor () -> Date
+    private let calendar: Calendar
     private let diffs: ForgeDiffWork
     @State private var state: ForgeScreenState
     @State private var direction = 1
     @State private var attempt = 0
     @State private var pages = ForgeCommitPages()
+    @State private var activityAttempt = 0
     @Environment(AppChrome.self) private var chrome: AppChrome?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -43,12 +45,14 @@ struct ForgeScreen: View {
         openWeb: @escaping @MainActor () async -> Void,
         initial: ForgeScreenState = ForgeScreenState(),
         now: @escaping @MainActor () -> Date = { Date() },
+        calendar: Calendar = .autoupdatingCurrent,
         diffs: @escaping ForgeDiffWork = ForgeDiffs.standard
     ) {
         client = UrgitClient(access)
         self.ship = ship
         self.openWeb = openWeb
         self.now = now
+        self.calendar = calendar
         self.diffs = diffs
         _state = State(initialValue: initial)
     }
@@ -57,9 +61,21 @@ struct ForgeScreen: View {
         reduceMotion ? OceanSpring.fade : ChromeMotion.morph
     }
 
+    private var arrival: Animation {
+        reduceMotion ? OceanSpring.fade : .spring(duration: 0.55, bounce: 0.2)
+    }
+
+    private var streamsActivity: Bool {
+        switch state.stack.top {
+        case nil, .activity?: true
+        case .repo?, .file?, .commit?, .diff?, .branches?, .compare?: false
+        }
+    }
+
     private var title: String {
         switch state.stack.top {
         case nil: "Forge"
+        case .activity: "Activity"
         case let .repo(repo): repo.repository.name.value
         case let .file(file): file.path.name
         case let .commit(commit): commit.id.label
@@ -109,18 +125,31 @@ struct ForgeScreen: View {
         }
         .onDisappear { chrome?.inner = nil }
         .task(id: ForgeLoadKey(state.stack, attempt: attempt)) { await load() }
+        .task(id: ActivityStreamKey(streams: streamsActivity, attempt: activityAttempt)) { await streamActivity() }
+        .task(id: state.activity.ticker.due) { await flushTicker() }
+        .task(id: ForgeDeskKey(state.stack)) { await loadDesk() }
     }
 
     @ViewBuilder private var level: some View {
         switch state.stack.top {
         case nil:
-            ForgeReposView(repos: $state.repos, client: client, ship: ship, now: now, open: open, openWeb: openWeb)
-                .transition(slide)
+            ForgeReposView(
+                repos: $state.repos, ticker: state.activity.ticker, client: client, ship: ship, now: now, open: open,
+                openActivity: openActivity, openWeb: openWeb
+            )
+            .transition(slide)
+        case .activity:
+            ForgeActivityView(
+                activity: state.activity.display, repos: $state.repos, client: client, now: now, calendar: calendar, open: open,
+                retry: retryActivity, openWeb: openWeb
+            )
+            .transition(slide)
         case let .repo(repo):
             ForgeRepoView(
                 repo: repo, attempt: attempt, now: now, selectTab: selectTab, enter: enter, openFile: openFile, openCommit: openCommit,
                 loadHistory: loadHistory, loadMore: loadMore, retry: retry, retryReadme: retryReadme, chooseRef: chooseRef,
-                setChoosingRef: setChoosingRef, openBranches: openBranches, openCompare: openRepoCompare, openWeb: openWeb, slide: slide
+                setChoosingRef: setChoosingRef, openBranches: openBranches, openCompare: openRepoCompare, setShowingDesk: setShowingDesk,
+                retrySync: retrySync, openWeb: openWeb, slide: slide
             )
             .transition(slide)
         case let .file(file):
@@ -155,9 +184,53 @@ struct ForgeScreen: View {
         return commit.detail.value?.files ?? []
     }
 
+    private func streamActivity() async {
+        guard streamsActivity else { return }
+        await ForgeActivityStream.run(client: client, calendar: calendar, sleep: { try await Task.sleep(for: $0) }) { update in
+            var next = state.activity
+            switch update {
+            case let .snapshot(feed):
+                let step = next.land(feed, at: ContinuousClock.now)
+                applyActivity(next, step)
+            case let .failed(problem):
+                next.fail(problem)
+                state.activity = next
+            }
+        }
+    }
+
+    private func flushTicker() async {
+        while let due = state.activity.ticker.due {
+            do {
+                try await Task.sleep(until: due, clock: .continuous)
+            } catch {
+                return
+            }
+            var next = state.activity
+            let step = next.flush(at: ContinuousClock.now)
+            applyActivity(next, step)
+        }
+    }
+
+    private func applyActivity(_ next: ActivityState, _ step: ActivityTicker.Step) {
+        guard step == .arrive else {
+            state.activity = next
+            return
+        }
+        withAnimation(arrival) { state.activity = next }
+        if let shown = next.ticker.shown {
+            AccessibilityNotification.Announcement(shown.spoken(now: now())).post()
+        }
+    }
+
+    private func retryActivity() {
+        state.activity.retry()
+        activityAttempt += 1
+    }
+
     private func load() async {
         switch state.stack.top {
-        case nil:
+        case nil, .activity:
             return
         case let .commit(commit):
             let route = ForgeRoute.commit(commit.repository, commit.id)
@@ -282,6 +355,17 @@ struct ForgeScreen: View {
         }
     }
 
+    private func loadDesk() async {
+        guard let repo = state.stack.repo, repo.sync == .loading else { return }
+        let route = ForgeRoute.repo(repo.repository.name)
+        await ForgeLoader.deskSync(client: client, repo: repo.repository.name, now: now) { loaded in
+            state.stack.update(route: route) { level in
+                guard level.repo?.sync == .loading else { return }
+                level.repo?.sync = loaded
+            }
+        }
+    }
+
     private func resumeDiffs(_ display: CommitDisplay, route: ForgeRoute, first: FilePath?) async {
         var files = display.files
         guard files.contains(where: { $0.diff == .pending }) else { return }
@@ -321,7 +405,7 @@ struct ForgeScreen: View {
 
     private func retry() {
         switch state.stack.top {
-        case nil, .diff:
+        case nil, .activity, .diff:
             return
         case let .branches(branches):
             state.stack.update(route: .branches(branches.repository.name)) { level in
@@ -436,6 +520,20 @@ struct ForgeScreen: View {
         }
     }
 
+    private func setShowingDesk(_ showing: Bool) {
+        guard let name = state.stack.repository else { return }
+        state.stack.update(route: .repo(name)) { level in
+            level.repo?.showingDesk = showing
+        }
+    }
+
+    private func retrySync() {
+        guard let name = state.stack.repository else { return }
+        state.stack.update(route: .repo(name)) { level in
+            level.repo?.retrySync()
+        }
+    }
+
     private func selectTab(_ tab: ForgeTab) {
         guard let name = state.stack.repository else { return }
         state.stack.update(route: .repo(name)) { level in
@@ -468,6 +566,12 @@ struct ForgeScreen: View {
     private func open(_ card: RepoCard) {
         navigate(forward: true) { state in
             state.stack.openRepo(card.repository, at: .ref(card.head))
+        }
+    }
+
+    private func openActivity() {
+        navigate(forward: true) { state in
+            state.stack.openActivity()
         }
     }
 
@@ -534,6 +638,21 @@ private struct ForgeLoadKey: Equatable {
         readme = stack.top?.repo?.readme.loadingPath
         compared = stack.top?.compare.map { [$0.base, $0.head] }
         self.attempt = attempt
+    }
+}
+
+private struct ActivityStreamKey: Equatable {
+    let streams: Bool
+    let attempt: Int
+}
+
+private struct ForgeDeskKey: Equatable {
+    let repository: RepositoryName?
+    let loading: Bool
+
+    init(_ stack: ForgeStack) {
+        repository = stack.repository
+        loading = stack.repo?.sync == .loading
     }
 }
 
