@@ -29,6 +29,7 @@ struct ForgeHistoryView: View {
                         header
                         placeholderRows
                     }
+                    .forgeHistoryContent()
                 }
                 .scrollBounceBehavior(.basedOnSize)
             case .empty:
@@ -42,6 +43,7 @@ struct ForgeHistoryView: View {
                             .padding(20)
                             .accessibilityIdentifier("forge-history-empty")
                     }
+                    .forgeHistoryContent()
                 }
                 .scrollBounceBehavior(.basedOnSize)
             case let .failed(problem):
@@ -51,14 +53,13 @@ struct ForgeHistoryView: View {
                         ForgeProblemView(problem: problem, retry: { retry() }, openWeb: openWeb)
                             .padding(16)
                     }
+                    .forgeHistoryContent()
                 }
                 .scrollBounceBehavior(.basedOnSize)
             case let .loaded(rows, total, more):
                 list(rows, total: total, more: more)
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("forge-history")
         .task(id: HistoryLoadKey(route: route, revision: revision, attempt: attempt, history: history)) { await loadHistory() }
     }
 
@@ -70,11 +71,13 @@ struct ForgeHistoryView: View {
                         header
                         listRows(rows, total: total, more: more, viewportHeight: viewport.size.height)
                     }
+                    .forgeHistoryContent()
                 } else {
                     VStack(spacing: 0) {
                         header
                         listRows(rows, total: total, more: more, viewportHeight: viewport.size.height)
                     }
+                    .forgeHistoryContent()
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
@@ -340,5 +343,12 @@ extension CommitRow {
 
     func spoken(age: String?) -> String {
         ([subject] + facts(age: age).map(\.text)).joined(separator: ", ")
+    }
+}
+
+private extension View {
+    func forgeHistoryContent() -> some View {
+        accessibilityElement(children: .contain)
+            .accessibilityIdentifier("forge-history")
     }
 }

@@ -53,8 +53,7 @@ final class ForgeUITests: XCTestCase {
             XCTAssertGreaterThanOrEqual(row.frame.minX, app.frame.minX, "\(row.identifier) leaks off the left edge")
             XCTAssertLessThanOrEqual(row.frame.maxX, app.frame.maxX, "\(row.identifier) leaks off the right edge")
         }
-        let branch = element("forge-branch", app)
-        XCTAssertTrue(branch.exists)
+        let branch = reveal("forge-branch", inside: sheet, app)
         XCTAssertTrue(sheet.frame.contains(branch.frame), "the branch pill left its card: \(branch.frame) outside \(sheet.frame)")
         XCTAssertLessThanOrEqual(branch.frame.maxX, app.frame.maxX)
         XCTAssertGreaterThanOrEqual(branch.frame.height, 44, "the branch control is \(branch.frame.height) pt tall at AX XXXL")
@@ -66,10 +65,12 @@ final class ForgeUITests: XCTestCase {
         XCTAssertEqual(code.frame.minY, history.frame.minY, accuracy: 1, "the tabs stacked into bars at AX XXXL: code \(code.frame), history \(history.frame)")
         XCTAssertLessThan(code.frame.maxX, history.frame.minX, "the tabs overlap at AX XXXL: code \(code.frame), history \(history.frame)")
         XCTAssertGreaterThanOrEqual(code.frame.height, 44, "the Code tab is \(code.frame.height) pt tall at AX XXXL")
+        _ = reveal("forge-tab-history", inside: sheet, app)
         XCTAssertTrue(sheet.frame.contains(history.frame), "the History tab left its sheet: \(history.frame) outside \(sheet.frame)")
         let meta = element("forge-caption-meta-repo", app)
         XCTAssertTrue(meta.waitForExistence(timeout: 5), "the repository meta line is not queryable at AX XXXL")
         XCTAssertEqual(meta.label, "Public, 3 branches, 2 tags, default main")
+        _ = reveal("forge-caption-meta-repo", inside: sheet, app)
         XCTAssertTrue(sheet.frame.contains(meta.frame), "the meta line left its sheet: \(meta.frame) outside \(sheet.frame)")
         let age = captions(prefix: "forge-caption-age-node-", app).firstMatch
         let subject = captions(prefix: "forge-caption-subject-node-", app).firstMatch
@@ -111,8 +112,7 @@ final class ForgeUITests: XCTestCase {
         let branch = element("forge-branch", app)
         XCTAssertTrue(branch.waitForExistence(timeout: 10))
         XCTAssertTrue(element("forge-node-Sources", app).waitForExistence(timeout: 10))
-        let last = reveal("forge-node-README.md", app)
-        settle(last)
+        let last = reveal("forge-node-README.md", inside: sheet, app)
         XCTAssertTrue(last.isHittable, "the last tree row stays out of reach under a long description")
         XCTAssertTrue(sheet.frame.contains(last.frame), "the last tree row \(last.frame) is outside its sheet \(sheet.frame)")
         XCTAssertFalse(branch.exists && sheet.frame.contains(branch.frame), "the header stayed pinned while the tree scrolled")
@@ -128,7 +128,7 @@ final class ForgeUITests: XCTestCase {
         history.tap()
         let first = element("forge-commit-row-a1a1a1a", app)
         XCTAssertTrue(first.waitForExistence(timeout: 10), "history is unreachable under a long description")
-        let reached = reveal("forge-commit-row-a1a1a1a", app)
+        let reached = reveal("forge-commit-row-a1a1a1a", inside: sheet, app)
         XCTAssertTrue(reached.isHittable, "the first commit stays out of reach under a long description")
     }
 
@@ -169,7 +169,7 @@ final class ForgeUITests: XCTestCase {
         let first = element("forge-commit-row-a1a1a1a", app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         settle(first)
-        let tab = element("forge-tab-history", app)
+        let tab = reveal("forge-tab-history", inside: sheet, app)
         XCTAssertTrue(tab.isSelected, "the History tab does not read as selected at AX XXXL")
         XCTAssertTrue(sheet.frame.contains(tab.frame), "the History tab left its sheet: \(tab.frame) outside \(sheet.frame)")
         let rows = captions(prefix: "forge-commit-row-", app).allElementsBoundByIndex
@@ -400,16 +400,15 @@ final class ForgeUITests: XCTestCase {
         let main = element("forge-ref-refs/heads/main", app)
         XCTAssertTrue(main.waitForExistence(timeout: 5))
         XCTAssertTrue(main.isSelected, "the current branch does not read as selected")
-        let refs = captions(prefix: "forge-ref-", app).allElementsBoundByIndex.map(\.identifier)
+        var refs = listedRefs(app)
+        _ = reveal("forge-ref-refs/tags/v0.9.0", inside: sheet, app)
+        refs += listedRefs(app).filter { !refs.contains($0) }
         XCTAssertEqual(refs, [
             "forge-ref-refs/heads/main", "forge-ref-refs/heads/docs", "forge-ref-refs/heads/feat/x",
             "forge-ref-refs/tags/v1.0.0", "forge-ref-refs/tags/v0.9.0",
         ], "the sheet lists \(refs)")
         XCTAssertFalse(app.searchFields.firstMatch.exists, "five refs do not need a search field")
-        for ref in refs {
-            XCTAssertGreaterThanOrEqual(element(ref, app).frame.height, 44, "\(ref) is shorter than 44 pt")
-        }
-        element("forge-ref-refs/heads/feat/x", app).tap()
+        reveal("forge-ref-refs/heads/feat/x", inside: sheet, app).tap()
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
         XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 10), .completed, "choosing a branch left the sheet open")
         let renamed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Branch feat/x"), object: branch)
@@ -420,7 +419,7 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(sheet.waitForExistence(timeout: 10))
         XCTAssertTrue(element("forge-ref-refs/heads/feat/x", app).isSelected, "feat/x does not read as the current branch")
         XCTAssertFalse(element("forge-ref-refs/heads/main", app).isSelected, "main still reads as current")
-        element("forge-ref-refs/tags/v0.9.0", app).tap()
+        reveal("forge-ref-refs/tags/v0.9.0", inside: sheet, app).tap()
         let retagged = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Tag v0.9.0"), object: branch)
         XCTAssertEqual(XCTWaiter.wait(for: [retagged], timeout: 10), .completed, "the header still reads \(branch.label)")
         XCTAssertTrue(element("forge-node-LICENSE", app).waitForExistence(timeout: 10))
@@ -828,7 +827,7 @@ final class ForgeUITests: XCTestCase {
     private static let blankLineContrastFalsePositive = "Blank code lines draw a single space; there is no glyph whose contrast could be measured."
 
     private static let clippedContent = [
-        "forge-repo": ["forge-history", "forge-tree"], "forge-file": ["forge-file-lines"], "forge-diff": ["forge-diff-lines"],
+        "forge-repo": ["forge-repo"], "forge-file": ["forge-file-lines"], "forge-diff": ["forge-diff-lines"],
         "forge-commit": ["forge-commit"],
     ]
 
@@ -1047,6 +1046,33 @@ final class ForgeUITests: XCTestCase {
         }
         XCTAssertTrue(onScreen(target, app), "\(id) never came on screen")
         return target
+    }
+
+    private func reveal(_ id: String, inside pane: XCUIElement, _ app: XCUIApplication) -> XCUIElement {
+        let target = element(id, app)
+        func shown() -> Bool { target.exists && pane.frame.intersection(app.frame).contains(target.frame) }
+        for _ in 0..<40 where !shown() {
+            drag(pane, up: !target.exists || target.frame.midY > pane.frame.intersection(app.frame).midY, app)
+            if target.exists { settle(target) }
+        }
+        XCTAssertTrue(shown(), "\(id) never came inside \(pane.identifier)")
+        return target
+    }
+
+    private func drag(_ pane: XCUIElement, up: Bool, _ app: XCUIApplication) {
+        let visible = pane.frame.intersection(app.frame)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let low = origin.withOffset(CGVector(dx: visible.midX, dy: visible.minY + visible.height * 0.7))
+        let high = origin.withOffset(CGVector(dx: visible.midX, dy: visible.minY + visible.height * 0.3))
+        let (start, end) = up ? (low, high) : (high, low)
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+    }
+
+    private func listedRefs(_ app: XCUIApplication) -> [String] {
+        captions(prefix: "forge-ref-", app).allElementsBoundByIndex.map { ref in
+            XCTAssertGreaterThanOrEqual(ref.frame.height, 44, "\(ref.identifier) is shorter than 44 pt")
+            return ref.identifier
+        }
     }
 
     private func scrollBack(to id: String, _ app: XCUIApplication) -> XCUIElement {

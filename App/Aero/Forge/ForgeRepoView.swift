@@ -95,16 +95,18 @@ struct ForgeRepoView: View {
                         header
                         treeRows(nodes)
                     }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("forge-tree")
                 } else {
                     VStack(spacing: 0) {
                         header
                         treeRows(nodes)
                     }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("forge-tree")
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("forge-tree")
             .id(repo.directory)
             .transition(slide)
         }
