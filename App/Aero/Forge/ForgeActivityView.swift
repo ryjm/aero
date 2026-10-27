@@ -108,12 +108,12 @@ private struct ForgeActivityDayHeader: View {
         Text(title)
             .font(ForgeType.heading)
             .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("forge-activity-day-\(title)")
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20)
             .padding(.top, 18)
             .padding(.bottom, 4)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("forge-activity-day-\(title)")
     }
 }
 
@@ -173,8 +173,8 @@ private struct ForgeActivityRow: View {
                     Text(event.message)
                         .font(.footnote)
                         .foregroundStyle(ForgeInk.secondary)
-                        .lineLimit(large ? nil : 2)
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(event.message)
                 }
                 if large {
                     ageCaption(age)
