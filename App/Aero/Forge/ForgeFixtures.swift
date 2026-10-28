@@ -42,6 +42,7 @@ enum ForgeScene: String, CaseIterable, Sendable {
     case branchList = "branch-list"
     case compare
     case compareSame = "compare-same"
+    case compareStale = "compare-stale"
     case repoSyncAhead = "repo-sync-ahead"
     case repoSyncBehind = "repo-sync-behind"
     case repoSyncDiverged = "repo-sync-diverged"
@@ -56,7 +57,7 @@ enum ForgeScene: String, CaseIterable, Sendable {
 
     var isBranched: Bool {
         switch self {
-        case .branchList, .compare, .compareSame: true
+        case .branchList, .compare, .compareSame, .compareStale: true
         default: false
         }
     }
@@ -894,24 +895,47 @@ enum ForgeFixtures {
                author: signature("Jake", "jake@example.com", 1_793_050_000, "+0000"), committer: signature("Jake", "jake@example.com", 1_793_050_000, "+0000")),
     ]
 
+    typealias Change = (path: String, status: String, old: Data?, new: Data?)
+
+    static let wakeBaseOID = historyOID(2)
+
+    static let wakeChanges: [Change] = [
+        ("/Sources/Kit/Client.swift", "modified", Data(clientOldText.utf8), Data(clientNewText.utf8)),
+        ("/Sources/Kit/Routes.swift", "modified", Data(routesOldText.utf8), Data(routesNewText.utf8)),
+        ("/docs/reconnect.md", "added", nil, Data(reconnectNotesText.utf8)),
+        ("/assets/icons/wake.png", "added", nil, pngSignature),
+    ]
+
+    static let addRouteChange: Change = (
+        "/README.md", "modified",
+        Data(readme.replacingOccurrences(of: "- `Sources/UrgitKit` reads repositories through urgit's HTTP API.\n", with: "").utf8), Data(readme.utf8)
+    )
+
+    static let wireClientChange: Change = (
+        "/Sources/App/Main.swift", "modified",
+        Data(mainSwiftText.replacingOccurrences(of: "registry: aeroRegistry(),", with: "registry: NativeRegistry([]),").utf8), Data(mainSwiftText.utf8)
+    )
+
+    static func aeroCommit(_ revision: String) -> String? {
+        (historyIndices(from: 0).map(historyOID) + [wakeTipOID, wakeMiddleOID, wakeFirstOID]).contains(revision) ? revision : nil
+    }
+
     static func comparison(base: String, head: String) -> String? {
-        guard let baseTip = aeroTip(base), let headTip = aeroTip(head) else { return nil }
-        let changes: [String]
+        guard let baseTip = aeroTip(base) ?? aeroCommit(base), let headTip = aeroTip(head) ?? aeroCommit(head) else { return nil }
+        let changes: [Change]
         switch (base, head) {
+        case (wakeBaseOID, wakeBranch):
+            changes = wakeChanges
+        case (wakeBaseOID, "refs/heads/main"):
+            changes = [addRouteChange, wireClientChange]
         case ("refs/heads/main", wakeBranch):
-            changes = [
-                change("/Sources/Kit/Client.swift", "modified", old: Data(clientOldText.utf8), new: Data(clientNewText.utf8)),
-                change("/Sources/Kit/Routes.swift", "modified", old: Data(routesOldText.utf8), new: Data(routesNewText.utf8)),
-                change("/docs/reconnect.md", "added", old: nil, new: Data(reconnectNotesText.utf8)),
-                change("/assets/icons/wake.png", "added", old: nil, new: pngSignature),
-            ]
+            changes = wakeChanges + reverted([addRouteChange, wireClientChange])
         case (wakeBranch, "refs/heads/main"):
-            changes = [
-                change("/Sources/Kit/Client.swift", "modified", old: Data(clientNewText.utf8), new: Data(clientOldText.utf8)),
-                change("/Sources/Kit/Routes.swift", "modified", old: Data(routesNewText.utf8), new: Data(routesOldText.utf8)),
-                change("/docs/reconnect.md", "deleted", old: Data(reconnectNotesText.utf8), new: nil),
-                change("/assets/icons/wake.png", "deleted", old: pngSignature, new: nil),
-            ]
+            changes = reverted(wakeChanges) + [addRouteChange, wireClientChange]
+        case ("refs/heads/main", "refs/heads/docs"):
+            changes = reverted([addRouteChange])
+        case ("refs/heads/main", "refs/heads/feat/x"):
+            changes = reverted([addRouteChange, wireClientChange])
         default:
             changes = []
         }
@@ -923,10 +947,17 @@ enum ForgeFixtures {
           "changedCount": \(changes.count),
           "changesTruncated": false,
           "changes": [
-            \(changes.joined(separator: ",\n    "))
+            \(changes.map { change($0.path, $0.status, old: $0.old, new: $0.new) }.joined(separator: ",\n    "))
           ]
         }
         """
+    }
+
+    private static func reverted(_ changes: [Change]) -> [Change] {
+        changes.map { change in
+            let status = change.status == "added" ? "deleted" : change.status == "deleted" ? "added" : change.status
+            return (change.path, status, change.new, change.old)
+        }
     }
 
     static let clientOldText = """

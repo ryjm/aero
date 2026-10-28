@@ -86,6 +86,30 @@ private func capped(_ value: Int) -> Walk.Count {
     #expect(walk.aheadCommits == ["merge", "f2", "f1"])
 }
 
+@Test func aMergeOfTheBaseTipMeetsAtTheBaseTipWhenPagesFollowFirstParents() {
+    let head = [entry("h", "f", "b"), entry("f", "r"), entry("r")]
+    let base = [entry("b", "r"), entry("r")]
+    let walk = Walk(head: head, base: base)
+    #expect(walk.ahead == exact(2))
+    #expect(walk.behind == exact(0))
+    #expect(walk.mergeBase == "b")
+    #expect(walk.aheadCommits == ["h", "f"])
+    let advanced = Walk(head: head, base: [entry("b2", "b")] + base)
+    #expect(advanced.ahead == exact(2))
+    #expect(advanced.behind == exact(1))
+    #expect(advanced.mergeBase == "b")
+    #expect(advanced.aheadCommits == ["h", "f"])
+}
+
+@Test func twoEquallyCloseCommonCommitsLeaveTheMergeBaseUnknown() {
+    let head = [entry("h", "x", "y"), entry("x", "r"), entry("r")]
+    let base = [entry("g", "y", "x"), entry("y", "r"), entry("r")]
+    let walk = Walk(head: head, base: base)
+    #expect(walk.ahead == exact(1))
+    #expect(walk.behind == exact(1))
+    #expect(walk.mergeBase == nil)
+}
+
 @Test func bothParentsOfAMergeOnTheHeadSideCountOnce() {
     let head = [entry("merge", "left", "right"), entry("left", "m"), entry("right", "m"), entry("m")]
     let base = [entry("m")]

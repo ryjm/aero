@@ -8,8 +8,13 @@ final class ForgeUITests: XCTestCase {
         let app = launch()
         defer { app.terminate() }
         connectToFakeShip(app, to: ship, expectedApp: "Forge")
+        XCTAssertEqual(element("dock-app-urgit", app).label, "Forge", "the dock shows the docket title instead of the screen's name")
+        XCTAssertFalse(app.buttons["urgit"].exists, "the urgit docket title is still on the home screen")
         app.buttons["Forge"].tap()
         XCTAssertTrue(element("forge-repos", app).waitForExistence(timeout: 10))
+        let island = element("chrome-island", app)
+        XCTAssertTrue(island.waitForExistence(timeout: 10))
+        XCTAssertEqual(island.label, "Forge", "the island names the app by its docket title")
         XCTAssertTrue(element("forge-card-aero", app).waitForExistence(timeout: 10))
         XCTAssertTrue(element("forge-card-scratch", app).exists)
         XCTAssertFalse(element("ship-web", app).exists)
@@ -979,7 +984,7 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(element("forge-commit-row-a1a1a1a", app).waitForExistence(timeout: 10), "the swapped compare does not list main's commits")
         XCTAssertFalse(element("forge-commit-row-4e4e4e4", app).exists, "the swapped compare still lists the branch's commits")
         let summary = element("forge-compare-summary", app)
-        XCTAssertTrue(summary.label.hasPrefix("2 commits, 4 files changed"), "the summary reads \(summary.label)")
+        XCTAssertTrue(summary.label.hasPrefix("2 commits, 2 files changed"), "the summary reads \(summary.label)")
         swap.tap()
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Base main"), object: base)
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 10), .completed, "swapping twice did not restore the base")
@@ -1003,8 +1008,11 @@ final class ForgeUITests: XCTestCase {
         let renamed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Head docs"), object: head)
         XCTAssertEqual(XCTWaiter.wait(for: [renamed], timeout: 10), .completed, "the head still reads \(head.label)")
         let summary = element("forge-compare-summary", app)
-        let behind = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "docs has no commits beyond main"), object: summary)
+        let behind = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "Nothing to compare. docs has no commits beyond main"), object: summary
+        )
         XCTAssertEqual(XCTWaiter.wait(for: [behind], timeout: 10), .completed, "the summary reads \(summary.label)")
+        XCTAssertEqual(captions(prefix: "forge-diff-file-", app).count, 0, "a branch behind main lists main's own changes")
         element("forge-compare-base", app).tap()
         XCTAssertTrue(sheet.waitForExistence(timeout: 10), "the base picker opened no ref sheet")
         reveal("forge-ref-refs/heads/docs", inside: sheet, app).tap()
@@ -1024,6 +1032,22 @@ final class ForgeUITests: XCTestCase {
         XCTAssertFalse(element("forge-compare-summary", app).exists, "the same refs still show a summary")
         XCTAssertEqual(captions(prefix: "forge-commit-row-", app).count, 0, "the same refs still list commits")
         XCTAssertEqual(captions(prefix: "forge-diff-file-", app).count, 0, "the same refs still list file changes")
+        XCTAssertFalse(element("forge-problem", app).exists)
+    }
+
+    func testCompareOfAStaleBranchSaysThereIsNothingToCompare() {
+        let app = launch(scene: "compare-stale")
+        defer { app.terminate() }
+        let summary = element("forge-compare-summary", app)
+        XCTAssertTrue(summary.waitForExistence(timeout: 10), "the stale compare shows no summary")
+        XCTAssertEqual(summary.label, "Nothing to compare. feat/x has no commits beyond main")
+        XCTAssertEqual(element("forge-compare-base", app).label, "Base main")
+        XCTAssertEqual(element("forge-compare-head", app).label, "Head feat/x")
+        XCTAssertEqual(captions(prefix: "forge-commit-row-", app).count, 0, "the stale compare lists commits")
+        XCTAssertEqual(captions(prefix: "forge-diff-file-", app).count, 0, "the stale compare lists the files main changed since")
+        XCTAssertEqual(captions(prefix: "forge-compare-file-", app).count, 0, "the stale compare lists withheld files")
+        XCTAssertFalse(element("forge-compare-pending", app).exists)
+        XCTAssertFalse(element("forge-compare-same", app).exists)
         XCTAssertFalse(element("forge-problem", app).exists)
     }
 

@@ -23,7 +23,7 @@ final class ForgeShotTests: XCTestCase {
         Capture("diff"), Capture("diff", reveal: "forge-diff-no-newline"), Capture("diff-withheld"),
         Capture("diff-multi"), Capture("diff-multi", reveal: "forge-diff-hunk-f3-1"),
         Capture("blame"), Capture("blame-truncated"), Capture("blame-collapsed"),
-        Capture("branch-list"), Capture("compare"), Capture("compare", reveal: "forge-diff-file-f2"), Capture("compare-same"),
+        Capture("branch-list"), Capture("compare"), Capture("compare", reveal: "forge-diff-file-f2"), Capture("compare-same"), Capture("compare-stale"),
         Capture("repo-sync-diverged"), Capture("desk-sheet"),
         Capture("repos-live"), Capture("activity"), Capture("activity-empty"), Capture("activity-failed"),
     ]
@@ -126,6 +126,7 @@ final class ForgeShotTests: XCTestCase {
         case "branch-list": element("forge-branch-row-main", app)
         case "compare": element("forge-commit-row-4e4e4e4", app)
         case "compare-same": element("forge-compare-same", app)
+        case "compare-stale": element("forge-compare-summary", app)
         case "desk-sheet": element("forge-desk-sheet-status", app)
         default: element("forge-withheld", app)
         }

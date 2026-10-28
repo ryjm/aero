@@ -561,7 +561,7 @@ final class FakeSeerShip: @unchecked Sendable {
 
     static let workbenchCharges = #"{"initial":{"obelisk":{"title":"Obelisk","href":{"site":"/apps/obelisk"},"chad":{"site":null}},"graph-viz":{"title":"Graph Viz","href":{"site":"/apps/graph-viz"},"chad":{"site":null}},"heathcliff":{"title":"Heathcliff","href":{"site":"/heathcliff"},"chad":{"site":null}}}}"#
 
-    static let urgitCharges = #"{"initial":{"urgit":{"title":"Forge","color":"0x1f.5a.64","href":{"site":"/apps/urgit"},"chad":{"site":null}}}}"#
+    static let urgitCharges = #"{"initial":{"urgit":{"title":"urgit","color":"0x1f.5a.64","href":{"site":"/apps/urgit"},"chad":{"site":null}}}}"#
 
     static let urgitRepositories = #"""
     {"repositories":[

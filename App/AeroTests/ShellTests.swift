@@ -331,6 +331,33 @@ func removedShipStaysSavedAndUnboardableUntilItsWebDataIsWiped(path: String) asy
     #expect(h.store.load() == h.shell.fleet)
 }
 
+@Test(.timeLimit(.minutes(1))) @MainActor func listedChargesTakeTheNameOfTheirNativeScreenBeforeAnyManifest() async throws {
+    let ship = ScriptedShip()
+    ship.shipValue = try planet()
+    ship.rows = [try charge("seer"), try charge("talk"), try charge("urgit")]
+    let address = try shipAddress()
+    let shell = ShipShell(registry: try aeroRegistry(), codes: MemoryCodes(), fleet: MemoryFleet(), makeSession: { _ in ship })
+    async let connecting: Void = shell.connect(urlText: address.url.absoluteString, codeText: "test-code")
+    await ship.waitUntilEntered("seer")
+    ship.finish("seer", manifest: nil)
+    await connecting
+    #expect(!ship.hasEntered("urgit"), "the label waited for the urgit manifest")
+    guard case let .ready(_, _, .loaded(rows)) = shell.connection else {
+        Issue.record("the charges did not load: \(shell.connection)")
+        return
+    }
+    #expect(rows.map(\.desk.value) == ["seer", "talk", "urgit"])
+    #expect(rows.map(\.title) == ["seer", "talk", "Forge"])
+    let forge = try #require(rows.last)
+    let opening = Task { await shell.open(forge) }
+    await ship.waitUntilEntered("urgit")
+    ship.finish("urgit", manifest: try manifest("urgit"))
+    await opening.value
+    #expect(openedID(shell) == "urgit")
+    #expect(shell.openedCharge?.title == "Forge")
+    await shell.disconnect()
+}
+
 @Test(.timeLimit(.minutes(1))) @MainActor func homeSeerSubscribesOnlyForACompatibleNativeManifest() async throws {
     for minimum in ["1.0.0", "2.0.0", nil] as [String?] {
         let ship = ScriptedShip()
