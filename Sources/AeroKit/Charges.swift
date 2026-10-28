@@ -19,7 +19,7 @@ func charges(in json: JSONValue) throws -> [Charge] {
 
 public struct Charge: Equatable, Sendable {
     public let desk: Term
-    public let title: String
+    public private(set) var title: String
     public let color: String
     public let href: ChargeHref
     public let image: String?
@@ -50,6 +50,12 @@ public struct Charge: Equatable, Sendable {
             version = nil
         }
         chad = Chad.parse(fields["chad"] ?? .null)
+    }
+
+    func titled(_ title: String) -> Charge {
+        var titled = self
+        titled.title = title
+        return titled
     }
 
     var manifestPath: String? {

@@ -122,7 +122,7 @@ struct RepoCard: Equatable, Sendable, Identifiable {
         branchCount = repository.branches.count
         head = repository.head
         self.listing = listing
-        lastSubject = newest?.subject
+        lastSubject = newest.map { CommitSubject.shortened($0.subject) }
         lastWhen = newest.flatMap { $0.committer?.when?.instant ?? $0.author?.when?.instant }
     }
 }

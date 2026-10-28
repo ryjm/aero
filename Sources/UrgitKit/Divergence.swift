@@ -55,8 +55,7 @@ public struct Divergence<ID: Hashable & Sendable>: Hashable, Sendable {
         ahead = Self.count(headOnly.count, open: headOpen, otherOpen: baseOpen)
         behind = Self.count(baseOnly.count, open: baseOpen, otherOpen: headOpen)
         aheadCommits = ahead.value > 0 || !ahead.isCapped ? headOnly : []
-        mergeBase = headList.first { fromHead.contains($0.id) && fromBase.contains($0.id) }?.id
-            ?? baseList.first { fromHead.contains($0.id) && fromBase.contains($0.id) }?.id
+        mergeBase = Self.best(fromHead.intersection(fromBase), parents: parents)
     }
 
     private static func reach(_ tip: ID, parents: [ID: [ID]]) -> Set<ID> {
@@ -68,6 +67,14 @@ public struct Divergence<ID: Hashable & Sendable>: Hashable, Sendable {
             }
         }
         return seen
+    }
+
+    private static func best(_ common: Set<ID>, parents: [ID: [ID]]) -> ID? {
+        var best = common
+        for id in common {
+            best.subtract(parents[id] ?? [])
+        }
+        return best.count == 1 ? best.first : nil
     }
 
     private static func ordered(_ list: [Entry], in reached: Set<ID>, outside other: Set<ID>) -> [ID] {

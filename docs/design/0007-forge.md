@@ -51,6 +51,8 @@ Order at every level is directories first, then names compared byte by byte afte
 
 `directory(at: [])` is nil and `children(at: [])` is the root. A path that names a file, or that does not exist, is nil for both. Ten thousand paths at depth six build in well under 50 ms on the Linux job, asserted with `ContinuousClock`.
 
+Subjects that clay and urgit write carry whole `@uv` hashes, such as `import from ~dister-littel-wolfur %fuel at 0vj.vgd0c.gnv8f.…`. `CommitSubject.shortened` in UrgitKit cuts each such hash to `0v`, its leading group and the first full group, then `…`, so the line reads `… %fuel at 0vj.vgd0c…`. It only touches a `0v` token standing on its own with at least three dot-separated base-32 groups, every group after the first exactly five characters; `0v2b` and ordinary words stay as they are. The repository card, branch rows, history rows, tree rows and the desk sheet's pending rows use it for the line and its VoiceOver label. The commit screen, blame and the file's last change show the whole subject.
+
 ### State
 
 Every piece of screen state is a `Sendable`, `Equatable` value with no boolean standing in for a phase.

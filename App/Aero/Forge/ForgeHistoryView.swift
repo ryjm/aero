@@ -281,7 +281,7 @@ struct ForgeCommitRowView: View {
     private func rowLabel(_ row: CommitRow, age: String?, refs: [CommitRef], gutter: CGFloat) -> some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(row.subject)
+                Text(CommitSubject.shortened(row.subject))
                     .font(.body)
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -429,7 +429,7 @@ extension CommitRow {
     }
 
     func spoken(age: String?, refs: [CommitRef]) -> String {
-        ([subject] + facts(age: age).map(\.text) + refs.map(\.spoken)).joined(separator: ", ")
+        ([CommitSubject.shortened(subject)] + facts(age: age).map(\.text) + refs.map(\.spoken)).joined(separator: ", ")
     }
 }
 

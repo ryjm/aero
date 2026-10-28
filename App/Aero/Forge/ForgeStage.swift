@@ -106,9 +106,14 @@ struct ForgeStage: View {
             state.stack.update(route: .repo(name)) { $0.repo?.choosingRef = true }
         case .branchList:
             state.stack.openBranches()
-        case .compare, .compareSame:
+        case .compare, .compareSame, .compareStale:
             state.stack.openBranches()
-            let head = scene == .compare ? RefName(ForgeFixtures.wakeBranch) : repository.head
+            let head: RefName?
+            switch scene {
+            case .compare: head = RefName(ForgeFixtures.wakeBranch)
+            case .compareStale: head = RefName.branch("feat/x")
+            default: head = repository.head
+            }
             if let head { state.stack.openCompare(base: repository.head, head: head) }
         case .repoReadme:
             if let listing = try? await client.files(name, at: revision) {
@@ -230,11 +235,11 @@ struct ForgeStage: View {
     }
 
     private var charge: Charge? {
-        guard let desk = try? Term("urgit") else { return nil }
-        return Charge(desk: desk, json: .object([
-            "title": .string("Forge"), "color": .string("0x1f.5a.64"),
+        guard let desk = try? Term("urgit"), let registry = try? aeroRegistry(), let charge = Charge(desk: desk, json: .object([
+            "title": .string("urgit"), "color": .string("0x1f.5a.64"),
             "href": .object(["site": .string("/apps/urgit")]), "chad": .object(["site": .null])
-        ]))
+        ])) else { return nil }
+        return registry.labeled([charge]).first
     }
 
     private func actions(site: URL) -> IslandActions {

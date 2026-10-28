@@ -5,6 +5,7 @@ import UrgitKit
 struct ForgeModule: NativeScreen {
     let id: ModuleID
     let version: ModuleVersion
+    let title: String? = "Forge"
 
     init() throws {
         id = try ModuleID("urgit")

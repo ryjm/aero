@@ -256,7 +256,7 @@ private struct ForgeDeskPendingRow: View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(row.subject)
+                    Text(CommitSubject.shortened(row.subject))
                         .font(.body)
                         .lineLimit(large ? nil : 2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -278,7 +278,7 @@ private struct ForgeDeskPendingRow: View {
             ForgeRule()
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(([row.subject] + meta + [row.label]).joined(separator: ", "))
+        .accessibilityLabel(([CommitSubject.shortened(row.subject)] + meta + [row.label]).joined(separator: ", "))
         .accessibilityIdentifier("forge-desk-pending-\(row.label)")
     }
 

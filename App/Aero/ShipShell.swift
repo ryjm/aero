@@ -468,7 +468,7 @@ final class ShipShell {
 
     private func loadCharges(_ session: any ShipSession) async -> Bool {
         do {
-            let rows = try await session.charges()
+            let rows = registry.labeled(try await session.charges())
             guard self.session === session else { return false }
             connection = transition(connection, .listed(rows))
             recordGlance()

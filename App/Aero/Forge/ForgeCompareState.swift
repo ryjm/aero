@@ -95,21 +95,23 @@ struct CompareDisplay: Equatable, Sendable {
     let head: RefName
     let ahead: Divergence<CommitID>.Count
     let isEven: Bool
+    let comparesFiles: Bool
     let commits: [CommitRow]
     var files: [FileChangeRow]
     let total: Int
 
     var missing: Int { total - files.count }
 
-    init(base: RefName, head: RefName, report: DivergenceReport, comparison: Comparison) {
+    init(base: RefName, head: RefName, report: DivergenceReport, comparison: Comparison?) {
+        let compared = report.diffBase == nil ? nil : comparison
         self.base = base
         self.head = head
         ahead = report.divergence.ahead
         isEven = report.divergence.isSettled && report.divergence.ahead.value == 0 && report.divergence.behind.value == 0
-            && comparison.changes.total == 0
+        comparesFiles = compared != nil
         commits = HistoryState.layOut(report.commits)
-        files = comparison.changes.items.map(FileChangeRow.init)
-        total = comparison.changes.total
+        files = compared?.changes.items.map(FileChangeRow.init) ?? []
+        total = compared?.changes.total ?? 0
     }
 
     mutating func set(_ diff: DiffDisplay, at path: FilePath) {
@@ -118,16 +120,20 @@ struct CompareDisplay: Equatable, Sendable {
     }
 
     var summary: String {
-        if !ahead.isCapped, ahead.value == 0, total == 0 {
-            return "\(head.short) has no commits beyond \(base.short)"
+        if !ahead.isCapped, ahead.value == 0 {
+            return "Nothing to compare. \(head.short) has no commits beyond \(base.short)"
         }
-        var parts: [String] = []
+        let commitCount: String
         if ahead.isCapped, ahead.value == 0 {
-            parts.append("Commits too far apart to count")
+            commitCount = "Commits too far apart to count"
         } else {
             let noun = ahead.value == 1 && !ahead.isCapped ? "commit" : "commits"
-            parts.append("\(DivergenceText.number(ahead)) \(noun)")
+            commitCount = "\(DivergenceText.number(ahead)) \(noun)"
         }
+        guard comparesFiles else {
+            return "\(commitCount). No common commit with \(base.short) found to compare files from"
+        }
+        var parts = [commitCount]
         parts.append(total == 1 ? "1 file changed" : "\(ForgeHistoryView.grouped(total)) files changed")
         if !files.contains(where: { $0.diff == .pending }) {
             let counted = files.compactMap(\.counts)
@@ -212,6 +218,11 @@ struct CompareState: Equatable, Sendable {
 struct DivergenceReport: Equatable, Sendable {
     let divergence: Divergence<CommitID>
     let commits: [CommitSummary]
+
+    var diffBase: GitOID? {
+        guard !divergence.ahead.isCapped, divergence.ahead.value > 0, case let .git(oid)? = divergence.mergeBase else { return nil }
+        return oid
+    }
 }
 
 actor ForgeCommitPages {
@@ -330,7 +341,7 @@ extension ForgeLoader {
         let rows = branches.map { entry in
             let tip = (try? tips[entry.name]?.get()) ?? nil
             return BranchRow(
-                name: entry.name, isDefault: entry.name == repository.head, subject: tip?.subject,
+                name: entry.name, isDefault: entry.name == repository.head, subject: tip.map { CommitSubject.shortened($0.subject) },
                 when: tip?.committer?.when?.instant ?? tip?.author?.when?.instant
             )
         }
@@ -382,17 +393,31 @@ extension ForgeLoader {
 
     static func compare(client: UrgitClient, pages: ForgeCommitPages, repo: RepositoryName, base: RefName, head: RefName) async -> CompareLoad {
         guard base != head else { return .same }
-        let comparison: Comparison
+        let refs: [RefEntry]
         do {
-            comparison = try await client.compare(repo, base: .ref(base), head: .ref(head))
+            refs = try await client.repository(repo).refs
         } catch {
             return .failed(ForgeProblem(error))
         }
-        switch await divergence(client: client, pages: pages, repo: repo, head: comparison.head, base: comparison.base) {
-        case let .success(report):
+        func tip(_ name: RefName) -> GitOID? {
+            refs.first { $0.name == name }?.commit
+        }
+        guard let baseTip = tip(base), let headTip = tip(head) else {
+            return .failed(.gone(message: "\(tip(base) == nil ? base.short : head.short) is no longer in \(repo.value)"))
+        }
+        let report: DivergenceReport
+        switch await divergence(client: client, pages: pages, repo: repo, head: headTip, base: baseTip) {
+        case let .success(measured): report = measured
+        case let .failure(problem): return .failed(problem)
+        }
+        guard let mergeBase = report.diffBase else {
+            return .loaded(CompareDisplay(base: base, head: head, report: report, comparison: nil))
+        }
+        do {
+            let comparison = try await client.compare(repo, base: .commit(mergeBase), head: .commit(headTip))
             return .loaded(CompareDisplay(base: base, head: head, report: report, comparison: comparison))
-        case let .failure(problem):
-            return .failed(problem)
+        } catch {
+            return .failed(ForgeProblem(error))
         }
     }
 
