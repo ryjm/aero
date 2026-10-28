@@ -98,6 +98,8 @@ The pick is the protocol and the registry. The binary is the source of truth, an
 
 `resolve` takes the charge and the manifest. The charge decides whether the app is served. The manifest names the hint. Neither input is fetched inside `resolve`, so tests pass a value and read the result.
 
+A module may carry a `title`, the name its native screen uses for itself. `NativeRegistry.labeled` gives that title to every charge whose desk equals a module id, and the shell applies it when the charge list loads, before any manifest is fetched, so the dock, the app list, the island and the opening cover all use the screen's name. `ForgeModule` is `urgit` and titles its desk "Forge"; the other modules carry no title and keep the docket's. A desk whose manifest names a module with another id keeps its docket title, since the match runs before any manifest arrives.
+
 ## Synthesis
 
 `aero.json` is the base for the hint. Nothing was grafted from the PWA shape. Its platform list would matter if one file had to name iOS and another client. This package is the iOS client, and a second platform can be a later key that old parsers ignore.

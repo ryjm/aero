@@ -693,3 +693,17 @@ func forgeRepoCardMetaNamesVisibilityDefaultBranchAndOtherOwners() async throws 
     #expect(landed.spoken(ship: zod, now: ForgeStage.now) == "seer, Spaced repetition on your ship, Private, main, Grade cards in place, 1 d")
     #expect(cards[1].spoken(ship: zod, now: ForgeStage.now) == "scratch, Public, main")
 }
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func forgeRepoCardShortensTheHashInItsLastSubject() async throws {
+    let state = await ForgeLoader.repos(client: UrgitClient(ForgeStageAccess(scene: .repos)))
+    let seer = try #require(state.cards?[2])
+    let synced = ForgeFixtures.seerFiles.replacingOccurrences(
+        of: "Grade cards in place", with: "sync from dister %lift 0vb.8ivkc.j8dj1.aoka3.7mcsr.tq18d.prnh1.4lh7h.dadnr.f2oj9.lided"
+    )
+    let listing = try await UrgitClient(ForgeTestAccess(responses: [ForgeTestAccess.json(synced)])).files(seer.name, at: .ref(seer.head))
+    let card = RepoCard(seer.repository, answer: .success(listing))
+    #expect(card.lastSubject == "sync from dister %lift 0vb.8ivkc…")
+    let zod = try #require(Ship("~zod"))
+    #expect(card.spoken(ship: zod, now: ForgeStage.now) == "seer, Spaced repetition on your ship, Private, main, sync from dister %lift 0vb.8ivkc…, 1 d")
+}

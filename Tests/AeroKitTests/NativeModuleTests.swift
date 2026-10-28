@@ -7,6 +7,12 @@ private struct StubModule: NativeModule {
     var version: ModuleVersion
 }
 
+private struct NamedModule: NativeModule {
+    var id: ModuleID
+    var version: ModuleVersion
+    var title: String?
+}
+
 @Test func manifestTreatsHtmlAndBadJSONAsWeb() throws {
     let html = Data("<!doctype html><html><body>index</body></html>".utf8)
     #expect(NativeManifest.interpret(contentType: "text/html", body: html) == nil)
@@ -101,6 +107,34 @@ private struct StubModule: NativeModule {
     #expect(throws: NativeModuleError.duplicate(try ModuleID("seer"))) {
         try NativeRegistry([module, module])
     }
+}
+
+@Test func registryLabelsAChargeWithTheNameOfTheScreenWhoseIDIsItsDesk() throws {
+    let registry = try NativeRegistry([
+        NamedModule(id: try ModuleID("urgit"), version: try ModuleVersion("1.0.0"), title: "Forge"),
+        StubModule(id: try ModuleID("seer"), version: try ModuleVersion("1.0.0")),
+    ])
+    let raw = #"""
+    {"initial":{
+      "urgit":{"title":"urgit","color":"0x1f.5a.64","href":{"site":"/apps/urgit"},"chad":{"site":null}},
+      "seer":{"title":"Seer","color":"0x35.5f.8a","href":{"site":"/apps/seer"},"chad":{"site":null}},
+      "mirror":{"title":"mirror","href":{"site":"/apps/mirror"},"chad":{"site":null}},
+      "groups":{"title":"Groups","href":{"glob":{"base":"groups","glob-reference":{"hash":"0v1","location":{"http":"https://example.com"}}}},"chad":{"glob":null}}
+    }}
+    """#
+    let listed = try charges(in: try JSONValue.parse(Data(raw.utf8)))
+    let labeled = registry.labeled(listed)
+    #expect(labeled.map(\.desk.value) == ["groups", "mirror", "seer", "urgit"])
+    #expect(labeled.map(\.title) == ["Groups", "mirror", "Seer", "Forge"])
+    let urgit = try #require(listed.last)
+    let forge = try #require(labeled.last)
+    #expect(forge.color == urgit.color)
+    #expect(forge.href == urgit.href)
+    #expect(forge.chad == urgit.chad)
+    let ship = try #require(URL(string: "https://ship.example"))
+    #expect(forge.pageURL(on: ship) == urgit.pageURL(on: ship))
+    #expect(moduleID(registry.resolve(charge: forge, manifest: try manifest("urgit", "1.0.0"))) == "urgit")
+    #expect(try NativeRegistry([]).labeled(listed) == listed)
 }
 
 private func manifest(_ id: String, _ version: String) throws -> NativeManifest {

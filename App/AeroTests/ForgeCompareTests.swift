@@ -31,13 +31,21 @@ private func divergence(ahead: Divergence<CommitID>.Count, behind: Divergence<Co
 @MainActor private final class CountingAccess: ShipAccess {
     private let inner: ForgeStageAccess
     private(set) var targets: [String] = []
+    var refused: String?
 
     init(scene: ForgeScene) {
         inner = ForgeStageAccess(scene: scene)
     }
 
+    var compares: [String] {
+        targets.filter { $0.contains("/compare?") }
+    }
+
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
         targets.append(route.target)
+        if let refused, route.target.contains(refused) {
+            return ShipResponse(status: 500, contentType: "text/html", body: Data(ForgeFixtures.eyreCrash.utf8))
+        }
         return try await inner.request(request, route: route)
     }
 
@@ -92,6 +100,95 @@ private func divergence(ahead: Divergence<CommitID>.Count, behind: Divergence<Co
             throw error
         }
         return try await inner.request(request, route: route)
+    }
+
+    func scry(app: Term, path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
+    func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
+    func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription { throw AeroError.closed }
+    func unsubscribe(_ subscription: Subscription) async throws { throw AeroError.closed }
+}
+
+@MainActor private final class OrphanAccess: ShipAccess {
+    static let tip = String(repeating: "5a", count: 20)
+    private let inner = ForgeStageAccess(scene: .compare)
+    private(set) var targets: [String] = []
+
+    func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
+        targets.append(route.target)
+        if route.target == "/apps/urgit/api/repository/aero" {
+            let listed = ForgeFixtures.aeroBranched
+                .replacingOccurrences(
+                    of: #"{"name": "refs/heads/main","#,
+                    with: "{\"name\": \"refs/heads/pages\", \"oid\": \"\(Self.tip)\", \"targetOid\": \"\(Self.tip)\", \"clayRevision\": 0},\n    "
+                        + #"{"name": "refs/heads/main","#
+                )
+                .replacingOccurrences(of: #""branchCount": 4"#, with: #""branchCount": 5"#)
+            return ForgeTestAccess.json(listed)
+        }
+        if route.target.hasPrefix("/apps/urgit/api/repository/aero/commits?ref=\(Self.tip)&offset=0&") {
+            return ForgeTestAccess.json("""
+            {"repository": "aero", "head": "\(Self.tip)", "historyKind": "git", "commitCount": 1, "commitCountExact": true,
+             "offset": 0, "nextOffset": 1, "hasMore": false,
+             "commits": [{"oid": "\(Self.tip)", "parent": "", "parents": [], "subject": "Publish the site", "author": null, "committer": null}]}
+            """)
+        }
+        return try await inner.request(request, route: route)
+    }
+
+    func scry(app: Term, path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
+    func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
+    func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription { throw AeroError.closed }
+    func unsubscribe(_ subscription: Subscription) async throws { throw AeroError.closed }
+}
+
+@MainActor private final class MergedAccess: ShipAccess {
+    static let tip = String(repeating: "6b", count: 20)
+    static let feature = String(repeating: "6a", count: 20)
+    private static let api = "/apps/urgit/api/repository/aero"
+    private let inner = ForgeStageAccess(scene: .compare)
+
+    func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
+        if route.target == Self.api {
+            let listed = ForgeFixtures.aeroBranched
+                .replacingOccurrences(
+                    of: #"{"name": "refs/heads/main","#,
+                    with: "{\"name\": \"refs/heads/feat/notes\", \"oid\": \"\(Self.tip)\", \"targetOid\": \"\(Self.tip)\", \"clayRevision\": 0},\n    "
+                        + #"{"name": "refs/heads/main","#
+                )
+                .replacingOccurrences(of: #""branchCount": 4"#, with: #""branchCount": 5"#)
+            return ForgeTestAccess.json(listed)
+        }
+        if route.target.hasPrefix("\(Self.api)/commits?ref=\(Self.tip)&offset=0&") {
+            let merge = "{\"oid\": \"\(Self.tip)\", \"parent\": \"\(Self.feature)\", \"parents\": [\"\(Self.feature)\", \"\(ForgeFixtures.addRouteOID)\"], "
+                + "\"subject\": \"Merge main into feat/notes\", \"author\": null, \"committer\": null}"
+            let written = "{\"oid\": \"\(Self.feature)\", \"parent\": \"\(ForgeFixtures.wireClientOID)\", \"parents\": [\"\(ForgeFixtures.wireClientOID)\"], "
+                + "\"subject\": \"Write the release notes\", \"author\": null, \"committer\": null}"
+            return ForgeTestAccess.json("""
+            {"repository": "aero", "head": "\(Self.tip)", "historyKind": "git", "commitCount": 119, "commitCountExact": true,
+             "offset": 0, "nextOffset": 3, "hasMore": true,
+             "commits": [\(merge), \(written), \(ForgeFixtures.historyCommit(1))]}
+            """)
+        }
+        let notes: ForgeFixtures.Change = ("/docs/release-notes.md", "added", nil, Data("# Release notes\n".utf8))
+        switch route.target {
+        case "\(Self.api)/compare?base=\(ForgeFixtures.addRouteOID)&head=\(Self.tip)":
+            return Self.comparison(base: ForgeFixtures.addRouteOID, [notes])
+        case "\(Self.api)/compare?base=\(ForgeFixtures.wireClientOID)&head=\(Self.tip)":
+            return Self.comparison(base: ForgeFixtures.wireClientOID, [ForgeFixtures.addRouteChange, notes])
+        default:
+            return try await inner.request(request, route: route)
+        }
+    }
+
+    private static func comparison(base: String, _ changes: [ForgeFixtures.Change]) -> ShipResponse {
+        let items = changes.map { change in
+            "{\"path\": \"\(change.path)\", \"status\": \"\(change.status)\", \"oldSize\": \(change.old?.count ?? 0), \"newSize\": \(change.new?.count ?? 0), "
+                + "\"oldContent\": \"\(change.old?.base64EncodedString() ?? "")\", \"newContent\": \"\(change.new?.base64EncodedString() ?? "")\", \"truncated\": false}"
+        }
+        return ForgeTestAccess.json("""
+        {"repository": "aero", "base": "\(base)", "head": "\(tip)", "changedCount": \(changes.count), "changesTruncated": false,
+         "changes": [\(items.joined(separator: ", "))]}
+        """)
     }
 
     func scry(app: Term, path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
@@ -321,6 +418,25 @@ func forgeBranchRowsReadNameSubjectAgeAndCounts() throws {
     #expect(main.spoken(age: nil) == "main, default, Add ShipRoute")
 }
 
+@Test(.timeLimit(.minutes(1))) @MainActor
+func forgeBranchRowsShortenTheHashInTheTipSubject() async throws {
+    let aero = try #require(RepositoryName("aero"))
+    let lone = ForgeFixtures.aero
+        .components(separatedBy: "\n")
+        .filter { !$0.contains(#"{"name": "refs/heads/docs""#) && !$0.contains(#"{"name": "refs/heads/feat/x""#) }
+        .joined(separator: "\n")
+        .replacingOccurrences(of: #""branchCount": 3"#, with: #""branchCount": 1"#)
+    let repository = try await UrgitClient(ForgeTestAccess(responses: [ForgeTestAccess.json(lone)])).repository(aero)
+    let imported = ForgeFixtures.aeroCommits(offset: 0).replacingOccurrences(
+        of: "Add ShipRoute", with: "import from ~dister-littel-wolfur %fuel at 0vj.vgd0c.gnv8f.ov94b.3vgfo.8pcvr.q1j9k.okcbl.66cdn.j1fsr.0jv1a"
+    )
+    let access = ForgeTestAccess(responses: [ForgeTestAccess.json(imported)])
+    let loaded = await ForgeLoader.branchTips(client: UrgitClient(access), pages: ForgeCommitPages(), repository: repository)
+    let row = try #require(loaded.value?.first)
+    #expect(row.subject == "import from ~dister-littel-wolfur %fuel at 0vj.vgd0c…")
+    #expect(row.spoken(age: nil) == "main, default, import from ~dister-littel-wolfur %fuel at 0vj.vgd0c…")
+}
+
 @Test(.timeLimit(.minutes(1)))
 func forgeStackOpensBranchesFromTheRepositoryAndCompareFromBranches() async throws {
     let repository = try await branched()
@@ -418,15 +534,17 @@ func forgeCompareLandsOnlyForTheRefsItWasAskedFor() async throws {
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
-func forgeCompareLoadsCommitsAndChangesBetweenTwoBranches() async throws {
+func forgeCompareListsTheBranchCommitsAndOnlyTheFilesTheyChanged() async throws {
     let repository = try await branched()
-    let client = UrgitClient(ForgeStageAccess(scene: .compare))
+    let access = CountingAccess(scene: .compare)
+    let client = UrgitClient(access)
     let main = try branch("main")
     let loaded = await ForgeLoader.compare(client: client, pages: ForgeCommitPages(), repo: repository.name, base: main, head: try wake())
     guard case var .loaded(display) = loaded else {
         Issue.record("compare did not load: \(loaded)")
         return
     }
+    #expect(access.compares == ["/apps/urgit/api/repository/aero/compare?base=\(ForgeFixtures.wakeBaseOID)&head=\(ForgeFixtures.wakeTipOID)"])
     #expect(display.commits.map(\.label) == ["4e4e4e4", "3f3f3f3", "3e3e3e3"])
     #expect(display.commits.map(\.subject) == [
         "Keep the last event id across sleeps", "Back off between channel retries", "Reconnect when the ship wakes",
@@ -453,52 +571,108 @@ func forgeCompareLoadsCommitsAndChangesBetweenTwoBranches() async throws {
         return
     }
     #expect(back.commits.map(\.label) == ["a1a1a1a", "d4d4d4d"])
-    #expect(back.files.map(\.kind) == [.modified, .modified, .deleted, .deleted])
-    #expect(back.summary == "2 commits, 4 files changed")
+    #expect(back.files.map(\.id.segments.last) == ["README.md", "Main.swift"], "the swapped compare does not list only main's own changes")
+    #expect(back.files.map(\.kind) == [.modified, .modified])
+    #expect(back.summary == "2 commits, 2 files changed")
+    #expect(access.compares.last == "/apps/urgit/api/repository/aero/compare?base=\(ForgeFixtures.wakeBaseOID)&head=\(ForgeFixtures.addRouteOID)")
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
-func forgeCompareSaysWhenCommitsWereTooFarApartToCount() async throws {
+func forgeCompareListsNoFilesWithoutAMergeBaseToDiffFrom() async throws {
     let repository = try await branched()
     let client = UrgitClient(ForgeStageAccess(scene: .compare))
     let main = try branch("main")
-    let tag = try #require(RefName("refs/tags/v1.0.0"))
-    let identical = try await client.compare(repository.name, base: .ref(main), head: .ref(tag))
+    let tips = try await client.compare(repository.name, base: .ref(main), head: .ref(try wake()))
     let uncounted = DivergenceReport(divergence: divergence(ahead: count(0, capped: true), behind: count(0, capped: true)), commits: [])
-    let display = CompareDisplay(base: main, head: tag, report: uncounted, comparison: identical)
-    #expect(!display.isEven)
-    #expect(display.commits.isEmpty)
-    #expect(display.summary == "Commits too far apart to count, 0 files changed")
-    let changed = try await client.compare(repository.name, base: .ref(main), head: .ref(try wake()))
-    let wide = CompareDisplay(base: main, head: try wake(), report: uncounted, comparison: changed)
-    #expect(wide.summary == "Commits too far apart to count, 4 files changed")
+    let wide = CompareDisplay(base: main, head: try wake(), report: uncounted, comparison: tips)
+    #expect(!wide.isEven)
+    #expect(wide.commits.isEmpty)
+    #expect(wide.files.isEmpty)
+    #expect(wide.missing == 0)
+    #expect(wide.summary == "Commits too far apart to count. No common commit with main found to compare files from")
     let many = DivergenceReport(divergence: divergence(ahead: count(500, capped: true), behind: count(0, capped: true)), commits: [])
-    #expect(CompareDisplay(base: main, head: try wake(), report: many, comparison: changed).summary == "500+ commits, 4 files changed")
+    let far = CompareDisplay(base: main, head: try wake(), report: many, comparison: tips)
+    #expect(far.files.isEmpty)
+    #expect(far.summary == "500+ commits. No common commit with main found to compare files from")
+    let clay = DivergenceReport(
+        divergence: Divergence(ahead: count(3), behind: count(1), mergeBase: .clay(try #require(ClayRevision(5))), aheadCommits: []), commits: []
+    )
+    let onClay = CompareDisplay(base: main, head: try wake(), report: clay, comparison: tips)
+    #expect(onClay.files.isEmpty)
+    #expect(onClay.summary == "3 commits. No common commit with main found to compare files from")
+    let mergeBase = try #require(GitOID(ForgeFixtures.wakeBaseOID))
+    let found = DivergenceReport(divergence: Divergence(ahead: count(3), behind: count(2), mergeBase: .git(mergeBase), aheadCommits: []), commits: [])
+    let fromBase = try await client.compare(repository.name, base: .commit(mergeBase), head: .ref(try wake()))
+    #expect(CompareDisplay(base: main, head: try wake(), report: found, comparison: fromBase).summary == "3 commits, 4 files changed")
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
-func forgeCompareOfABranchBehindTheBaseSaysItHasNothingNew() async throws {
-    let repository = try await branched()
-    let client = UrgitClient(ForgeStageAccess(scene: .compare))
+func forgeCompareOfUnrelatedHistoriesCountsTheCommitsAndAsksForNoDiff() async throws {
+    let access = OrphanAccess()
     let loaded = await ForgeLoader.compare(
-        client: client, pages: ForgeCommitPages(), repo: repository.name, base: try branch("main"), head: try branch("docs")
+        client: UrgitClient(access), pages: ForgeCommitPages(), repo: try #require(RepositoryName("aero")), base: try branch("main"),
+        head: try branch("pages")
     )
+    guard case let .loaded(display) = loaded else {
+        Issue.record("compare did not load: \(loaded)")
+        return
+    }
+    #expect(display.commits.map(\.label) == ["5a5a5a5"])
+    #expect(display.files.isEmpty)
+    #expect(display.missing == 0)
+    #expect(!display.isEven)
+    #expect(display.summary == "1 commit. No common commit with main found to compare files from")
+    #expect(!access.targets.contains { $0.contains("/compare?") }, "a diff was asked for without a merge base")
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func forgeCompareOfABranchThatMergedTheBaseListsOnlyTheBranchFiles() async throws {
+    let loaded = await ForgeLoader.compare(
+        client: UrgitClient(MergedAccess()), pages: ForgeCommitPages(), repo: try #require(RepositoryName("aero")), base: try branch("main"),
+        head: try branch("feat/notes")
+    )
+    guard case let .loaded(display) = loaded else {
+        Issue.record("compare did not load: \(loaded)")
+        return
+    }
+    #expect(display.commits.map(\.label) == ["6b6b6b6", "6a6a6a6"])
+    #expect(display.files.map(\.id.segments.last) == ["release-notes.md"], "the files include main's own changes")
+    #expect(display.files.map(\.kind) == [.added])
+    #expect(display.summary == "2 commits, 1 file changed")
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func forgeCompareOfABranchBehindTheBaseSaysThereIsNothingToCompare() async throws {
+    let repository = try await branched()
+    let access = CountingAccess(scene: .compare)
+    let client = UrgitClient(access)
+    let main = try branch("main")
+    let loaded = await ForgeLoader.compare(client: client, pages: ForgeCommitPages(), repo: repository.name, base: main, head: try branch("docs"))
     guard case let .loaded(display) = loaded else {
         Issue.record("compare did not load: \(loaded)")
         return
     }
     #expect(display.commits.isEmpty)
     #expect(display.files.isEmpty)
+    #expect(display.missing == 0)
     #expect(!display.isEven)
-    #expect(display.summary == "docs has no commits beyond main")
+    #expect(display.summary == "Nothing to compare. docs has no commits beyond main")
+    let stale = await ForgeLoader.compare(client: client, pages: ForgeCommitPages(), repo: repository.name, base: main, head: try branch("feat/x"))
+    guard case let .loaded(older) = stale else {
+        Issue.record("compare did not load: \(stale)")
+        return
+    }
+    #expect(older.files.isEmpty)
+    #expect(older.summary == "Nothing to compare. feat/x has no commits beyond main")
     let tagged = await ForgeLoader.compare(
-        client: client, pages: ForgeCommitPages(), repo: repository.name, base: try branch("main"), head: try #require(RefName("refs/tags/v1.0.0"))
+        client: client, pages: ForgeCommitPages(), repo: repository.name, base: main, head: try #require(RefName("refs/tags/v1.0.0"))
     )
     guard case let .loaded(even) = tagged else {
         Issue.record("compare did not load: \(tagged)")
         return
     }
     #expect(even.isEven)
+    #expect(access.compares.isEmpty, "a compare with nothing to show asked for a diff: \(access.compares)")
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
@@ -508,13 +682,23 @@ func forgeCompareFailsWithAProblemThatSaysWhatToDo() async throws {
     let loaded = await ForgeLoader.compare(
         client: client, pages: ForgeCommitPages(), repo: repository.name, base: try branch("main"), head: try branch("nope")
     )
-    #expect(loaded == .failed(.gone(message: "not found")))
+    #expect(loaded == .failed(.gone(message: "nope is no longer in aero")))
+    let gone = await ForgeLoader.compare(
+        client: client, pages: ForgeCommitPages(), repo: repository.name, base: try branch("gone"), head: try wake()
+    )
+    #expect(gone == .failed(.gone(message: "gone is no longer in aero")))
     let offline = await ForgeLoader.compare(
         client: UrgitClient(ForgeTestAccess(error: AeroError.closed)), pages: ForgeCommitPages(), repo: repository.name,
         base: try branch("main"), head: try wake()
     )
     #expect(offline == .failed(.transport))
     #expect(ForgeProblem.transport.message == "Check your connection and try again.")
+    let refusing = CountingAccess(scene: .compare)
+    refusing.refused = "/compare?"
+    let refused = await ForgeLoader.compare(
+        client: UrgitClient(refusing), pages: ForgeCommitPages(), repo: repository.name, base: try branch("main"), head: try wake()
+    )
+    #expect(refused == .failed(.notUrgit(status: 500)))
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
@@ -535,8 +719,15 @@ func forgeStageOpensTheBranchAndCompareScenes() async throws {
     #expect(same.stack.compare?.base == main)
     #expect(same.stack.compare?.head == main)
     #expect(same.stack.compare?.load == .same)
+    let stale = await ForgeStage.initialState(.compareStale)
+    #expect(stale.stack.routes == [.repo(aero), .branches(aero), .compare(aero)])
+    #expect(stale.stack.compare?.base == main)
+    #expect(stale.stack.compare?.head == (try branch("feat/x")))
+    #expect(stale.stack.compare?.load == .loading)
+    #expect(stale.stack.repo?.repository.branches.count == 4)
     #expect(ForgeScene(rawValue: "branch-list") == .branchList)
     #expect(ForgeScene(rawValue: "compare-same") == .compareSame)
+    #expect(ForgeScene(rawValue: "compare-stale") == .compareStale)
     let plain = await ForgeStage.initialState(.repo)
     #expect(plain.stack.repo?.repository.branches.count == 3, "only the branch scenes carry the fourth branch")
 }

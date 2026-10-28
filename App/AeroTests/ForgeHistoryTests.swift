@@ -304,6 +304,16 @@ func forgeHistoryLanesSurviveAppendingPages() async throws {
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
+func forgeHistoryRowsSpeakAShortHashButKeepTheWholeSubject() async throws {
+    let subject = "import from ~dister-littel-wolfur %toil at 0v1a.94p0e.q8f2e.k3au5.uqipj.ounvh.dc5mt.gr0qu.2ukj0.cpuc8.h2jb8"
+    let imported = ForgeFixtures.aeroCommits(offset: 0).replacingOccurrences(of: "Add ShipRoute", with: subject)
+    let page = try await UrgitClient(ForgeTestAccess(responses: [ForgeTestAccess.json(imported)])).commits(try #require(RepositoryName("aero")))
+    let row = CommitRow(try #require(page.commits.first))
+    #expect(row.spoken(age: "3 h", refs: [.head]) == "import from ~dister-littel-wolfur %toil at 0v1a.94p0e…, Jake, 3 h, a1a1a1a, HEAD")
+    #expect(row.subject == subject, "the commit itself keeps the whole subject")
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
 func forgeHistoryRowsWearTheRefsThatPointAtThem() async throws {
     let client = UrgitClient(ForgeStageAccess(scene: .history))
     let name = try #require(RepositoryName("aero"))

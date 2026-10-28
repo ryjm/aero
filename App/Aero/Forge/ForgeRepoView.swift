@@ -187,7 +187,7 @@ struct ForgeRepoView: View {
                 Button("Copy path", systemImage: "doc.on.doc") { ForgeClipboard.copy(path) }
             }
             .accessibilityLabel(
-                ["\(isDirectory ? "Folder" : "File") \(node.name)", node.lastCommit?.subject, age]
+                ["\(isDirectory ? "Folder" : "File") \(node.name)", node.lastCommit.map { CommitSubject.shortened($0.subject) }, age]
                     .compactMap { $0 }
                     .joined(separator: ", ")
             )
@@ -234,7 +234,7 @@ private struct ForgeTreeRowLabel: View {
                 if let age, large {
                     ageCaption(age)
                 }
-                if let subject = node.lastCommit?.subject {
+                if let subject = node.lastCommit.map({ CommitSubject.shortened($0.subject) }) {
                     Text(subject)
                         .font(.footnote)
                         .foregroundStyle(ForgeInk.secondary)

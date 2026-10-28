@@ -60,6 +60,11 @@ public struct NativeManifest: Equatable, Sendable {
 public protocol NativeModule: Sendable {
     var id: ModuleID { get }
     var version: ModuleVersion { get }
+    var title: String? { get }
+}
+
+extension NativeModule {
+    public var title: String? { nil }
 }
 
 public struct NativeRegistry: Sendable {
@@ -82,6 +87,13 @@ public struct NativeRegistry: Sendable {
         }
         guard module.version.isAtLeast(manifest.minVersion) else { return nil }
         return module
+    }
+
+    public func labeled(_ charges: [Charge]) -> [Charge] {
+        charges.map { charge in
+            guard let id = try? ModuleID(charge.desk.value), let title = modules[id]?.title else { return charge }
+            return charge.titled(title)
+        }
     }
 }
 
