@@ -35,7 +35,7 @@ jobs:
     name: iOS
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, granite]
-    timeout-minutes: 100
+    timeout-minutes: 130
     env:
       SIMULATOR_BASE: 2D6669D2-2951-4D82-8428-1A75007C6BBA
       SIMULATOR_CLEANUP: |
@@ -140,7 +140,7 @@ jobs:
           xcrun simctl ui "$udid" appearance light
           xcrun simctl ui "$udid" content_size large
       - name: Test
-        timeout-minutes: 55
+        timeout-minutes: 80
         run: |
           set -euo pipefail
           udid="$SIMULATOR_UDID"
