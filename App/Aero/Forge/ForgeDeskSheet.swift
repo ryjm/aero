@@ -24,7 +24,7 @@ struct ForgeDeskSheet: View {
             .background(ForgeInk.surface)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .primaryAction) {
                     Button(action: close) {
                         Image(systemName: "xmark")
                             .frame(minWidth: 44, minHeight: 44)

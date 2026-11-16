@@ -256,6 +256,11 @@ struct IslandChrome: ViewModifier {
         content
             .accessibilityHidden(expanded)
             .toolbar(.hidden, for: .navigationBar)
+            .background {
+                if actions.kind == .web, let page = chrome.pageBackground {
+                    SideStatusBacking(color: page)
+                }
+            }
             .background { EdgeSwipeBack(chrome: chrome) { pull = $0 }.accessibilityHidden(true) }
             .safeAreaInset(edge: .top, spacing: 0) {
                 Group {
@@ -414,6 +419,23 @@ private struct StatusBacking: View {
             }
             .ignoresSafeArea(edges: .top)
         }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct SideStatusBacking: View {
+    let color: Color
+
+    var body: some View {
+        GeometryReader { proxy in
+            HStack(spacing: 0) {
+                color.frame(width: proxy.safeAreaInsets.leading)
+                Spacer(minLength: 0)
+                color.frame(width: proxy.safeAreaInsets.trailing)
+            }
+        }
+        .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

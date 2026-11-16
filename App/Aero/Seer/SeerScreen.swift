@@ -57,7 +57,7 @@ struct SeerScreen: View {
         .navigationBarBackButtonHidden(source != nil)
         .toolbar {
             if chrome == nil, source != nil {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .navigation) {
                     Button("Seer", systemImage: "chevron.backward") {
                         withAnimation(motion) { source = nil }
                     }
@@ -67,7 +67,7 @@ struct SeerScreen: View {
                 }
             }
             if chrome == nil {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .primaryAction) {
                     OpenOnWebButton(openWeb: context.openWeb)
                         .accessibilityIdentifier("seer-toolbar-web")
                 }
