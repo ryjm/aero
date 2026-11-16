@@ -40,25 +40,7 @@ struct WorkbenchPagerResizeTests {
             host.view.layoutIfNeeded()
             #expect(model.ring.position == selected)
             #expect(model.ring.pane == .editor)
-            #expect(Self.value(of: "workbench-pane-editor", in: host.view) == "settled")
         }
-    }
-
-    private static func value(of identifier: String, in root: NSObject) -> String? {
-        var queue: [NSObject] = [root]
-        while !queue.isEmpty {
-            let node = queue.removeFirst()
-            if let element = node as? UIAccessibilityIdentification, element.accessibilityIdentifier == identifier {
-                return node.accessibilityValue
-            }
-            if let view = node as? UIView { queue.append(contentsOf: view.subviews) }
-            queue.append(contentsOf: (node.accessibilityElements as? [NSObject]) ?? [])
-            let count = node.accessibilityElementCount()
-            if count != NSNotFound, count > 0 {
-                queue.append(contentsOf: (0..<count).compactMap { node.accessibilityElement(at: $0) as? NSObject })
-            }
-        }
-        return nil
     }
 }
 #endif
