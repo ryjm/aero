@@ -12,6 +12,25 @@ import Testing
     #expect(!ShipRail.shows(width: 951, ships: 1))
 }
 
+@Test func navigationMovesToTheSideOnlyOnWideLayouts() {
+    #expect(ChromePlacement(width: 393) == .top)
+    #expect(ChromePlacement(width: 466) == .top)
+    #expect(ChromePlacement(width: 599) == .top)
+    #expect(ChromePlacement(width: 600) == .side)
+    #expect(ChromePlacement(width: 669) == .side)
+    #expect(ChromePlacement(width: 951) == .side)
+}
+
+@Test func unmeasuredWidthKeepsTheTopBar() {
+    #expect(ChromePlacement(width: 0) == .top)
+}
+
+@Test func shipRailAndSideNavigationShareOneThreshold() {
+    for width: CGFloat in [393, 466, 599, 600, 669, 852, 951] {
+        #expect(ShipRail.shows(width: width, ships: 3) == (ChromePlacement(width: width) == .side))
+    }
+}
+
 @Test func diffSplitsByAvailableWidth() {
     #expect(!ForgeDiffView.splits(width: 466, accessibilitySize: false))
     #expect(!ForgeDiffView.splits(width: 669, accessibilitySize: false))
