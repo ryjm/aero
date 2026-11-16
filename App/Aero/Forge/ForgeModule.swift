@@ -121,6 +121,7 @@ struct ForgeScreen: View {
                 }
             }
         }
+        .modifier(SideToolbars())
         .onChange(of: ForgeChromeKey(isEmpty: state.stack.isEmpty, backTitle: state.stack.backTitle), initial: true) {
             chrome?.inner = state.stack.isEmpty ? nil : InnerBack(title: state.stack.backTitle) { pop() }
         }

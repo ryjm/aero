@@ -382,10 +382,8 @@ private struct ShipRowIn: ViewModifier {
 }
 
 struct ShipRail: View {
-    static let minimumWidth: CGFloat = 600
-
     static func shows(width: CGFloat, ships: Int) -> Bool {
-        width >= minimumWidth && ships > 1
+        ChromePlacement(width: width) == .side && ships > 1
     }
 
     let ships: [SavedShip]

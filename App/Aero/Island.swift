@@ -63,6 +63,31 @@ struct IslandActions {
     var menu: IslandMenu { IslandMenu(current: charge?.desk, kind: kind, charges: charges) }
 }
 
+enum ChromePlacement: Equatable {
+    case top, side
+
+    static let wideWidth: CGFloat = 600
+
+    init(width: CGFloat) {
+        self = width >= Self.wideWidth ? .side : .top
+    }
+}
+
+struct SideToolbars: ViewModifier {
+    @State private var width: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        let measured = content.onGeometryChange(for: CGFloat.self) {
+            $0.size.width + $0.safeAreaInsets.leading + $0.safeAreaInsets.trailing
+        } action: { width = $0 }
+        if #available(iOS 27.1, *) {
+            measured.toolbarVerticalBehavior(ChromePlacement(width: width) == .side ? .automatic : .disabled)
+        } else {
+            measured
+        }
+    }
+}
+
 enum ChromeMotion {
     static let morph = Animation.interpolatingSpring(mass: 0.8, stiffness: 380, damping: 34)
 }
@@ -93,21 +118,59 @@ private struct ChromeIdentity: View {
 struct IslandBar: View {
     let chrome: AppChrome
     let actions: IslandActions
+    var placement: ChromePlacement = .top
     let toggle: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let large = typeSize.isAccessibilitySize
-        HStack(spacing: 8) {
-            Button { chrome.goBack(toApps: actions.apps) } label: {
-                Image(systemName: "chevron.backward")
-                    .font(.body.weight(.semibold))
-                    .padding(12)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .chromeBacking(Circle())
+        switch placement {
+        case .top: row
+        case .side: column
+        }
+    }
+
+    private var back: some View {
+        Button { chrome.goBack(toApps: actions.apps) } label: {
+            Image(systemName: "chevron.backward")
+                .font(.body.weight(.semibold))
+                .padding(12)
+                .frame(minWidth: 44, minHeight: 44)
+                .chromeBacking(Circle())
+        }
+        .accessibilityLabel(chrome.backLabel)
+        .accessibilityIdentifier("chrome-back")
+    }
+
+    private var column: some View {
+        VStack(spacing: 12) {
+            back
+            Button(action: toggle) {
+                VStack(spacing: 4) {
+                    ChromeIdentity(actions: actions, size: 28)
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.bold))
+                        .accessibilityHidden(true)
+                }
+                .padding(.vertical, 8)
+                .frame(width: 52)
+                .frame(minHeight: 44)
+                .chromeBacking(Capsule())
             }
-            .accessibilityLabel(chrome.backLabel)
-            .accessibilityIdentifier("chrome-back")
+            .accessibilityLabel(actions.title)
+            .accessibilityHint("Shows other apps and actions")
+            .accessibilityIdentifier("chrome-island")
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.primary)
+        .buttonStyle(TactilePress())
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+
+    private var row: some View {
+        let large = typeSize.isAccessibilitySize
+        return HStack(spacing: 8) {
+            back
             Spacer(minLength: 0)
             Button(action: toggle) {
                 HStack(spacing: 8) {
@@ -250,7 +313,11 @@ struct IslandChrome: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
     @State private var barHeight: CGFloat = 56
+    @State private var barWidth: CGFloat = 72
+    @State private var width: CGFloat = 0
     @State private var pull: CGFloat?
+
+    private var placement: ChromePlacement { ChromePlacement(width: width) }
 
     func body(content: Content) -> some View {
         content
@@ -264,7 +331,9 @@ struct IslandChrome: ViewModifier {
             .background { EdgeSwipeBack(chrome: chrome) { pull = $0 }.accessibilityHidden(true) }
             .safeAreaInset(edge: .top, spacing: 0) {
                 Group {
-                    if expanded {
+                    if placement == .side {
+                        Color.clear.frame(height: 0)
+                    } else if expanded {
                         Spacer(minLength: 0).frame(height: barHeight)
                     } else {
                         IslandBar(chrome: chrome, actions: actions) { setExpanded(true) }
@@ -276,6 +345,19 @@ struct IslandChrome: ViewModifier {
                     if actions.kind == .web, let page = chrome.pageBackground {
                         StatusBacking(color: page)
                     }
+                }
+            }
+            .safeAreaInset(edge: .leading, spacing: 0) {
+                if placement == .side {
+                    Group {
+                        if expanded {
+                            Spacer(minLength: 0).frame(width: barWidth)
+                        } else {
+                            IslandBar(chrome: chrome, actions: actions, placement: .side) { setExpanded(true) }
+                                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
+                        }
+                    }
+                    .frame(maxHeight: .infinity)
                 }
             }
             .overlay(alignment: .top) {
@@ -306,11 +388,13 @@ struct IslandChrome: ViewModifier {
             }
             .sensoryFeedback(.selection, trigger: expanded)
             .sensoryFeedback(.impact(weight: .light), trigger: (pull ?? 0) >= EdgeSwipeBack.reach) { _, reached in reached }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
     private var menuPanel: some View {
         IslandPanel(actions: actions) { setExpanded(false) }
             .padding(.horizontal, 12)
+            .padding(.leading, placement == .side ? barWidth : 0)
             .padding(.top, 4)
             .padding(.bottom, 20)
     }

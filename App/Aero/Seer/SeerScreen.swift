@@ -73,6 +73,7 @@ struct SeerScreen: View {
                 }
             }
         }
+        .modifier(SideToolbars())
         .onChange(of: source, initial: true) {
             chrome?.inner = source == nil ? nil : InnerBack(title: "Seer") {
                 withAnimation(motion) { source = nil }
