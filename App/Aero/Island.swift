@@ -479,6 +479,7 @@ struct IslandChrome: ViewModifier {
                     IslandBar(chrome: chrome, actions: actions, placement: .trailing) { setExpanded(true) }
                         .frame(width: trailingColumnWidth)
                         .padding(.top, statusBottom + 8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .ignoresSafeArea(edges: [.top, .trailing])
                         .transition(.opacity)
                 }
@@ -522,7 +523,7 @@ struct IslandChrome: ViewModifier {
         return status.height > status.width ? status.width : layout.insets.trailing
     }
 
-    private var trailingColumnWidth: CGFloat { max(statusColumnWidth, 60) }
+    private var trailingColumnWidth: CGFloat { statusColumnWidth >= 44 ? statusColumnWidth : 60 }
 
     private var statusBottom: CGFloat {
         max(layout.status.frame.maxY, layout.frame.minY)
@@ -544,7 +545,7 @@ struct IslandChrome: ViewModifier {
         IslandPanel(actions: actions) { setExpanded(false) }
             .padding(.horizontal, 12)
             .padding(.leading, placement == .leading ? barWidth : 0)
-            .padding(.trailing, placement == .trailing ? trailingColumnWidth : 0)
+            .padding(.trailing, placement == .trailing ? max(0, trailingColumnWidth - layout.insets.trailing) : 0)
             .padding(.top, 4)
             .padding(.bottom, 20)
     }
