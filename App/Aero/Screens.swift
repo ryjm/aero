@@ -528,7 +528,7 @@ struct ChargeListView: View {
             if let opened = shell.opened {
                 OpenedView(opened: opened, charge: shell.openedCharge, ship: address.url)
                     .equatable()
-                    .modifier(IslandChrome(chrome: chrome, actions: actions(for: opened)))
+                    .modifier(AppToolbar(chrome: chrome, actions: actions(for: opened)))
             }
         }
     }
@@ -576,12 +576,12 @@ struct ChargeListView: View {
         switch opened {
         case let .native(_, context):
             return IslandActions(
-                charge: shell.openedCharge, ship: address.url, charges: charges, kind: .native,
+                charge: shell.openedCharge, charges: charges, kind: .native,
                 apps: apps, openWeb: { Task { await context.openWeb() } }, reload: nil, switchTo: launch
             )
         case .web:
             return IslandActions(
-                charge: shell.openedCharge, ship: address.url, charges: charges, kind: .web,
+                charge: shell.openedCharge, charges: charges, kind: .web,
                 apps: apps, openWeb: nil, reload: { chrome.web?.retry() }, switchTo: launch
             )
         }
@@ -620,6 +620,7 @@ private struct OpenedView: View, Equatable {
         case let .web(seed):
             ShipWebView(seed: seed, chrome: chrome, charge: charge, ship: ship)
                 .id(seed.token)
+                .navigationBarTitleDisplayMode(.inline)
         }
     }
 }

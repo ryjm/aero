@@ -93,12 +93,10 @@ struct WorkbenchStage: View {
 
     var body: some View {
         NavigationStack {
-            if let ship = URL(string: "http://localhost") {
-                WorkbenchScreen(session: session)
-                    .environment(\.workbenchReduceMotion, UserDefaults.standard.bool(forKey: "ryjm.aero.workbench-reduce-motion"))
-                    .modifier(IslandChrome(chrome: chrome, actions: actions(ship: ship)))
-                    .onChange(of: session.current.app.id) { _, _ in chrome.switched() }
-            }
+            WorkbenchScreen(session: session)
+                .environment(\.workbenchReduceMotion, UserDefaults.standard.bool(forKey: "ryjm.aero.workbench-reduce-motion"))
+                .modifier(AppToolbar(chrome: chrome, actions: actions))
+                .onChange(of: session.current.app.id) { _, _ in chrome.switched() }
         }
     }
 
@@ -118,8 +116,8 @@ struct WorkbenchStage: View {
         ]))
     }
 
-    private func actions(ship: URL) -> IslandActions {
-        IslandActions(charge: charge(session.current.app), ship: ship,
+    private var actions: IslandActions {
+        IslandActions(charge: charge(session.current.app),
                       charges: session.models.compactMap { charge($0.app) }, kind: .native,
                       apps: {}, openWeb: nil, reload: nil, switchTo: { charge in
             if let id = WorkbenchApp.ID(rawValue: charge.desk.value) { session.switchTo(id) }
