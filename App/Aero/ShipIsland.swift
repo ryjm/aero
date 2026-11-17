@@ -383,7 +383,7 @@ private struct ShipRowIn: ViewModifier {
 
 struct ShipRail: View {
     static func shows(width: CGFloat, ships: Int) -> Bool {
-        ChromePlacement(width: width) == .side && ships > 1
+        ChromePlacement(width: width) == .leading && ships > 1
     }
 
     let ships: [SavedShip]

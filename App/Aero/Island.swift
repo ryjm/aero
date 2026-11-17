@@ -64,24 +64,40 @@ struct IslandActions {
 }
 
 enum ChromePlacement: Equatable {
-    case top, side
+    case top, leading, trailing
 
     static let wideWidth: CGFloat = 600
+    static let sideStatusMargin: CGFloat = 12
 
-    init(width: CGFloat) {
-        self = width >= Self.wideWidth ? .side : .top
+    init(width: CGFloat, insets: EdgeInsets = EdgeInsets()) {
+        if width >= Self.wideWidth {
+            self = .leading
+        } else if insets.trailing > insets.top + Self.sideStatusMargin {
+            self = .trailing
+        } else if insets.leading > insets.top + Self.sideStatusMargin {
+            self = .leading
+        } else {
+            self = .top
+        }
     }
 }
 
+struct ChromeLayout: Equatable {
+    var width: CGFloat = 0
+    var insets = EdgeInsets()
+
+    var placement: ChromePlacement { ChromePlacement(width: width, insets: insets) }
+}
+
 struct SideToolbars: ViewModifier {
-    @State private var width: CGFloat = 0
+    @State private var layout = ChromeLayout()
 
     func body(content: Content) -> some View {
-        let measured = content.onGeometryChange(for: CGFloat.self) {
-            $0.size.width + $0.safeAreaInsets.leading + $0.safeAreaInsets.trailing
-        } action: { width = $0 }
+        let measured = content.onGeometryChange(for: ChromeLayout.self) {
+            ChromeLayout(width: $0.size.width + $0.safeAreaInsets.leading + $0.safeAreaInsets.trailing, insets: $0.safeAreaInsets)
+        } action: { layout = $0 }
         if #available(iOS 27.1, *) {
-            measured.toolbarVerticalBehavior(ChromePlacement(width: width) == .side ? .automatic : .disabled)
+            measured.toolbarVerticalBehavior(layout.placement == .top ? .disabled : .automatic)
         } else {
             measured
         }
@@ -125,7 +141,7 @@ struct IslandBar: View {
     var body: some View {
         switch placement {
         case .top: row
-        case .side: column
+        case .leading, .trailing: column
         }
     }
 
@@ -314,10 +330,10 @@ struct IslandChrome: ViewModifier {
     @State private var expanded = false
     @State private var barHeight: CGFloat = 56
     @State private var barWidth: CGFloat = 72
-    @State private var width: CGFloat = 0
+    @State private var layout = ChromeLayout()
     @State private var pull: CGFloat?
 
-    private var placement: ChromePlacement { ChromePlacement(width: width) }
+    private var placement: ChromePlacement { layout.placement }
 
     func body(content: Content) -> some View {
         content
@@ -331,7 +347,7 @@ struct IslandChrome: ViewModifier {
             .background { EdgeSwipeBack(chrome: chrome) { pull = $0 }.accessibilityHidden(true) }
             .safeAreaInset(edge: .top, spacing: 0) {
                 Group {
-                    if placement == .side {
+                    if placement != .top {
                         Color.clear.frame(height: 0)
                     } else if expanded {
                         Spacer(minLength: 0).frame(height: barHeight)
@@ -348,17 +364,10 @@ struct IslandChrome: ViewModifier {
                 }
             }
             .safeAreaInset(edge: .leading, spacing: 0) {
-                if placement == .side {
-                    Group {
-                        if expanded {
-                            Spacer(minLength: 0).frame(width: barWidth)
-                        } else {
-                            IslandBar(chrome: chrome, actions: actions, placement: .side) { setExpanded(true) }
-                                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
-                        }
-                    }
-                    .frame(maxHeight: .infinity)
-                }
+                if placement == .leading { sideColumn }
+            }
+            .safeAreaInset(edge: .trailing, spacing: 0) {
+                if placement == .trailing { sideColumn }
             }
             .overlay(alignment: .top) {
                 if expanded {
@@ -388,13 +397,28 @@ struct IslandChrome: ViewModifier {
             }
             .sensoryFeedback(.selection, trigger: expanded)
             .sensoryFeedback(.impact(weight: .light), trigger: (pull ?? 0) >= EdgeSwipeBack.reach) { _, reached in reached }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .onGeometryChange(for: ChromeLayout.self) {
+                ChromeLayout(width: $0.size.width, insets: $0.safeAreaInsets)
+            } action: { layout = $0 }
+    }
+
+    private var sideColumn: some View {
+        Group {
+            if expanded {
+                Spacer(minLength: 0).frame(width: barWidth)
+            } else {
+                IslandBar(chrome: chrome, actions: actions, placement: placement) { setExpanded(true) }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
+            }
+        }
+        .frame(maxHeight: .infinity)
     }
 
     private var menuPanel: some View {
         IslandPanel(actions: actions) { setExpanded(false) }
             .padding(.horizontal, 12)
-            .padding(.leading, placement == .side ? barWidth : 0)
+            .padding(.leading, placement == .leading ? barWidth : 0)
+            .padding(.trailing, placement == .trailing ? barWidth : 0)
             .padding(.top, 4)
             .padding(.bottom, 20)
     }
