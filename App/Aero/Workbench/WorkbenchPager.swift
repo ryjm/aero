@@ -11,6 +11,8 @@ struct WorkbenchPager: View {
     @State private var paneOpacity = 1.0
     @State private var outgoingPane: WorkbenchPane?
     @State private var scrollPosition: Int?
+    @State private var width: CGFloat = 0
+    @State private var held: Int?
 
     init(model: WorkbenchModel) {
         self.model = model
@@ -19,32 +21,45 @@ struct WorkbenchPager: View {
 
     var body: some View {
         GeometryReader { geometry in
-            ZStack {
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: 16) {
-                        ForEach(0..<6000, id: \.self) { index in
-                            WorkbenchPanel(model: model, pane: PaneRing(position: index).pane, visible: index == model.ring.position, crossfading: outgoingPane != nil)
-                                .frame(width: max(1, geometry.size.width - 2 * Self.inset), height: geometry.size.height)
-                                .id(index)
+            ScrollViewReader { reader in
+                ZStack {
+                    ScrollView(.horizontal) {
+                        LazyHStack(spacing: 16) {
+                            ForEach(0..<6000, id: \.self) { index in
+                                WorkbenchPanel(model: model, pane: PaneRing(position: index).pane, visible: index == model.ring.position, crossfading: outgoingPane != nil)
+                                    .frame(width: max(1, geometry.size.width - 2 * Self.inset), height: geometry.size.height)
+                                    .id(index)
+                            }
                         }
+                        .scrollTargetLayout()
                     }
-                    .scrollTargetLayout()
+                    .contentMargins(.horizontal, Self.inset, for: .scrollContent)
+                    .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
+                    .scrollPosition(id: $scrollPosition, anchor: .center)
+                    .scrollIndicators(.hidden)
+                    .scrollDismissesKeyboard(.interactively)
+                    .opacity(paneOpacity)
+                    if let outgoingPane {
+                        WorkbenchPanel(model: model, pane: outgoingPane, visible: false, crossfading: true)
+                            .frame(width: max(1, geometry.size.width - 2 * Self.inset), height: geometry.size.height)
+                            .opacity(1 - paneOpacity)
+                    }
                 }
-                .contentMargins(.horizontal, Self.inset, for: .scrollContent)
-                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
-                .scrollPosition(id: $scrollPosition, anchor: .center)
-                .scrollIndicators(.hidden)
-                .scrollDismissesKeyboard(.interactively)
-                .opacity(paneOpacity)
-                if let outgoingPane {
-                    WorkbenchPanel(model: model, pane: outgoingPane, visible: false, crossfading: true)
-                        .frame(width: max(1, geometry.size.width - 2 * Self.inset), height: geometry.size.height)
-                        .opacity(1 - paneOpacity)
+                .animation(LogbookMotion.fade, value: paneOpacity)
+                .coordinateSpace(name: Self.space)
+                .task(id: width) {
+                    guard let position = held else { return }
+                    do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+                    withTransaction(Self.still) {
+                        scrollPosition = position
+                        model.ring.position = position
+                        reader.scrollTo(position, anchor: .center)
+                    }
+                    held = nil
                 }
             }
-            .animation(LogbookMotion.fade, value: paneOpacity)
-            .coordinateSpace(name: Self.space)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { resized(to: $0) }
         .padding(.vertical, TaskLook.selected.sheet ? 0 : 12)
         .confirmationDialog("Discard edits to \(model.document?.title ?? "Untitled")?", isPresented: Binding(
             get: { model.pendingDiscard != nil },
@@ -67,7 +82,7 @@ struct WorkbenchPager: View {
             withAnimation(reduceMotion ? nil : ChromeMotion.morph) { scrollPosition = next }
         }
         .onChange(of: scrollPosition) { _, next in
-            guard let next else { return }
+            guard let next, held == nil else { return }
             model.ring.position = next
         }
         .task(id: outgoingPane) {
@@ -92,6 +107,22 @@ struct WorkbenchPager: View {
         .task {
             if case .idle = model.reference { await model.loadReference() }
         }
+    }
+
+    private static var still: Transaction {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        return transaction
+    }
+
+    private func resized(to next: CGFloat) {
+        guard next != width else { return }
+        let first = width == 0
+        width = next
+        guard !first else { return }
+        let position = held ?? model.ring.position
+        held = position
+        withTransaction(Self.still) { scrollPosition = position }
     }
 }
 

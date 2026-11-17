@@ -107,7 +107,7 @@ struct ForgeScreen: View {
         .navigationBarBackButtonHidden(!state.stack.isEmpty)
         .toolbar {
             if chrome == nil, !state.stack.isEmpty {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .navigation) {
                     Button(state.stack.backTitle, systemImage: "chevron.backward") { pop() }
                         .labelStyle(.titleAndIcon)
                         .accessibilityLabel("Back to \(state.stack.backTitle)")
@@ -115,12 +115,13 @@ struct ForgeScreen: View {
                 }
             }
             if chrome == nil {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .primaryAction) {
                     OpenOnWebButton(openWeb: openWeb)
                         .accessibilityIdentifier("forge-toolbar-web")
                 }
             }
         }
+        .modifier(SideToolbars())
         .onChange(of: ForgeChromeKey(isEmpty: state.stack.isEmpty, backTitle: state.stack.backTitle), initial: true) {
             chrome?.inner = state.stack.isEmpty ? nil : InnerBack(title: state.stack.backTitle) { pop() }
         }

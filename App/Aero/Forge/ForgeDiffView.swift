@@ -10,7 +10,6 @@ struct ForgeDiffView: View {
     var lead: AnyView?
     var identifier = "forge-diff"
     @ScaledMetric(relativeTo: .body) private var digitWidth = 8.5
-    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var decor: [FilePath: ForgeDiffDecor] = [:]
@@ -18,10 +17,12 @@ struct ForgeDiffView: View {
     @State private var headerHeights: [FilePath: CGFloat] = [:]
     @State private var above: Set<FilePath>?
     @State private var viewport: CGFloat = 0
+    @State private var width: CGFloat = 0
     @State private var contentHeight: CGFloat = 0
     @State private var finalHunkTop: CGFloat?
     @AccessibilityFocusState private var focusedHunk: ForgeHunkAnchor?
 
+    static let splitWidth: CGFloat = 760
     private static let lazyAbove = 1_000
     private static let reachSlack: CGFloat = 28
     private static let estimatedHeader: CGFloat = 110
@@ -43,7 +44,11 @@ struct ForgeDiffView: View {
     }
 
     private var splits: Bool {
-        sizeClass == .regular && !typeSize.isAccessibilitySize
+        Self.splits(width: width, accessibilitySize: typeSize.isAccessibilitySize)
+    }
+
+    static func splits(width: CGFloat, accessibilitySize: Bool) -> Bool {
+        width >= splitWidth && !accessibilitySize
     }
 
     var body: some View {
@@ -62,6 +67,7 @@ struct ForgeDiffView: View {
             }
         }
         .forgeSheet()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }

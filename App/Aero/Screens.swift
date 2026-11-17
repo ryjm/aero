@@ -424,6 +424,7 @@ struct ChargeListView: View {
     @State private var cachedSentence: String?
     @State private var pillRoom: CGFloat = .infinity
     @State private var boarding = 0
+    @State private var pageWidth: CGFloat = 0
     @Namespace private var island
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -487,6 +488,13 @@ struct ChargeListView: View {
                 .accessibilityLabel("Apps")
                 .accessibilityHidden(expanded || closing)
         }
+        .safeAreaInset(edge: .trailing, spacing: 0) {
+            if ShipRail.shows(width: pageWidth, ships: shell.fleet.ships.count) {
+                ShipRail(ships: shell.fleet.ships, active: requested?.id ?? shell.fleet.active, board: board)
+                    .allowsHitTesting(requested == nil)
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .environment(\.oceanCovered, shell.opened != nil)
         .toolbar(.hidden, for: .navigationBar)
         .sensoryFeedback(.impact(weight: .light), trigger: opening)
@@ -738,7 +746,7 @@ struct OceanTopScrim: View {
             .init(color: .black.opacity(0.45), location: 0.7),
             .init(color: .clear, location: 1)
         ], startPoint: .top, endPoint: .bottom)
-        .frame(height: 440)
+        .containerRelativeFrame(.vertical) { height, _ in height * 0.52 }
         .ignoresSafeArea()
         .accessibilityHidden(true)
     }

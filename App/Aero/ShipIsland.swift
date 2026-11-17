@@ -380,3 +380,60 @@ private struct ShipRowIn: ViewModifier {
             }
     }
 }
+
+struct ShipRail: View {
+    static func shows(width: CGFloat, ships: Int) -> Bool {
+        ChromePlacement(width: width) == .leading && ships > 1
+    }
+
+    let ships: [SavedShip]
+    let active: ShipKey?
+    let board: (SavedShip) -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                ForEach(Array(ships.enumerated()), id: \.element.id) { index, entry in
+                    item(entry, index: index)
+                }
+            }
+            .padding(.vertical, 16)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.hidden)
+        .frame(width: 76)
+        .foregroundStyle(.white)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Ships")
+    }
+
+    private func item(_ entry: SavedShip, index: Int) -> some View {
+        let selected = entry.id == active
+        return Button {
+            if !selected { board(entry) }
+        } label: {
+            VStack(spacing: 4) {
+                ShipMark(name: entry.displayName, size: 40)
+                    .overlay {
+                        Circle()
+                            .strokeBorder(Color.white, lineWidth: 2)
+                            .padding(-4)
+                            .opacity(selected ? 1 : 0)
+                    }
+                    .padding(4)
+                Text(entry.displayName)
+                    .font(.caption2.weight(selected ? .semibold : .regular))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(width: 68)
+            .frame(minHeight: 44)
+            .opacity(selected ? 1 : 0.7)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(TactilePress())
+        .accessibilityLabel(entry.displayName)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityIdentifier("ship-rail-\(index)")
+    }
+}
