@@ -35,7 +35,7 @@ struct ForgeStage: View {
 
     var body: some View {
         NavigationStack {
-            if let initial, let defaults, let ship = Ship("~zod"), let site = URL(string: "http://localhost") {
+            if let initial, let defaults, let ship = Ship("~zod") {
                 ForgeScreen(
                     access: ForgeStageAccess(scene: scene, delay: Self.delay(for: scene)),
                     ship: ship,
@@ -45,7 +45,7 @@ struct ForgeStage: View {
                     calendar: Self.calendar,
                     diffs: scene == .commitPending ? Self.heldDiffs : ForgeDiffs.standard
                 )
-                .modifier(IslandChrome(chrome: chrome, actions: actions(site: site)))
+                .modifier(AppToolbar(chrome: chrome, actions: actions))
                 .defaultAppStorage(defaults)
                 .environment(\.calendar, Self.calendar)
                 .environment(\.timeZone, Self.calendar.timeZone)
@@ -242,9 +242,9 @@ struct ForgeStage: View {
         return registry.labeled([charge]).first
     }
 
-    private func actions(site: URL) -> IslandActions {
+    private var actions: IslandActions {
         let charge = charge
-        return IslandActions(charge: charge, ship: site, charges: charge.map { [$0] } ?? [], kind: .native,
+        return IslandActions(charge: charge, charges: charge.map { [$0] } ?? [], kind: .native,
                              apps: {}, openWeb: nil, reload: nil, switchTo: { _ in })
     }
 }

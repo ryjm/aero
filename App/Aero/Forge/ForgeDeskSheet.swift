@@ -24,7 +24,7 @@ struct ForgeDeskSheet: View {
             .background(ForgeInk.surface)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItem(placement: .cancellationAction) {
                     Button(action: close) {
                         Image(systemName: "xmark")
                             .frame(minWidth: 44, minHeight: 44)
@@ -34,7 +34,6 @@ struct ForgeDeskSheet: View {
                     .accessibilityIdentifier("forge-desk-sheet-close")
                 }
             }
-            .modifier(SideToolbars(followsSideStatus: false))
         }
         .tint(.tide)
         .presentationDetents([.medium, .large])

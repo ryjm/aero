@@ -214,14 +214,11 @@ final class FlowShotTests: XCTestCase {
         let island = element("chrome-island", app)
         XCTAssertTrue(island.waitForExistence(timeout: 5))
         island.tap()
-        settle(element("chrome-island-dismiss", app))
+        Thread.sleep(forTimeInterval: 0.5)
     }
 
     private func closeIsland(_ app: XCUIApplication) {
-        let dismiss = element("chrome-island-dismiss", app)
-        dismiss.tap()
-        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: dismiss)
-        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "island menu never closed")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.9)).tap()
         settle(element("chrome-island", app))
     }
 

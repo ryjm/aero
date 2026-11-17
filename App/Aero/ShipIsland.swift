@@ -81,7 +81,7 @@ struct ShipMark: View {
     }
 
     var body: some View {
-        Image(uiImage: image)
+        Image(uiImage: image).renderingMode(.original)
             .frame(width: size, height: size)
             .accessibilityHidden(true)
     }
@@ -94,65 +94,21 @@ private struct StatusDot: View {
     }
 }
 
-struct ShipPill: View {
+struct ShipSwitcher: View {
     let entry: SavedShip
-    let namespace: Namespace.ID
-    let expanded: Bool
-    let concealed: Bool
-    var room: CGFloat = .infinity
     let open: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.colorSchemeContrast) private var contrast
-    @ScaledMetric(relativeTo: .caption) private var chevron: CGFloat = 12
 
     var body: some View {
         Button(action: open) {
-            HStack(spacing: 8) {
-                ShipNameRoll(text: entry.displayName, room: room - 28 - 8 - chevron)
-                    .font(AeroTypography.control)
-                Image(systemName: "chevron.down")
-                    .font(.caption.weight(.bold))
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, typeSize.isAccessibilitySize ? 12 : 0)
-            .frame(minHeight: 44)
-            .background {
-                if !expanded {
-                    if reduceMotion {
-                        surface
-                    } else {
-                        surface.matchedGeometryEffect(id: "ship-island", in: namespace, anchor: .topLeading)
-                    }
-                }
+            Label {
+                Text(entry.displayName)
+            } icon: {
+                ShipMark(name: entry.displayName, size: 28)
             }
         }
         .accessibilityLabel(entry.displayName)
-        .accessibilityHidden(concealed)
         .accessibilityHint("Shows your ships")
         .accessibilityIdentifier("ship-switcher")
-        .foregroundStyle(Color.black)
-        .buttonStyle(.plain)
-    }
-
-    private var surface: some View {
-        let stroke = Color.black.opacity(contrast == .increased ? 1 : 0.12)
-        return Group {
-            if typeSize.isAccessibilitySize {
-                RoundedRectangle(cornerRadius: HomeStyle.panelRadius, style: .continuous)
-                    .fill(Color.shoreLight)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: HomeStyle.panelRadius, style: .continuous)
-                            .strokeBorder(stroke, lineWidth: 1)
-                    }
-            } else {
-                Capsule().fill(Color.shoreLight)
-                    .overlay(Capsule().strokeBorder(stroke, lineWidth: 1))
-            }
-        }
-        .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
-        .accessibilityHidden(true)
     }
 }
 
@@ -231,19 +187,16 @@ struct ShipLogbook: View {
 
 struct ShipPanel: View {
     let shell: ShipShell
-    let namespace: Namespace.ID
     let close: () -> Void
     let add: () -> Void
     let board: (SavedShip) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var rows: [SavedShip]
     @State private var active: ShipKey?
     @State private var connection: Connection
 
-    init(shell: ShipShell, namespace: Namespace.ID, close: @escaping () -> Void, add: @escaping () -> Void, board: @escaping (SavedShip) -> Void) {
+    init(shell: ShipShell, close: @escaping () -> Void, add: @escaping () -> Void, board: @escaping (SavedShip) -> Void) {
         self.shell = shell
-        self.namespace = namespace
         self.close = close
         self.add = add
         self.board = board
@@ -280,13 +233,7 @@ struct ShipPanel: View {
         .padding(16)
         .foregroundStyle(.primary)
         .buttonStyle(TactilePress())
-        .background {
-            if reduceMotion {
-                surface
-            } else {
-                surface.matchedGeometryEffect(id: "ship-island", in: namespace, anchor: .topLeading)
-            }
-        }
+        .background { surface }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Ships")
         .accessibilityAction(.escape, close)
@@ -382,8 +329,8 @@ private struct ShipRowIn: ViewModifier {
 }
 
 struct ShipRail: View {
-    static func shows(width: CGFloat, ships: Int) -> Bool {
-        ChromePlacement(width: width) == .leading && ships > 1
+    static func shows(sizeClass: UserInterfaceSizeClass?, ships: Int) -> Bool {
+        sizeClass == .regular && ships > 1
     }
 
     let ships: [SavedShip]

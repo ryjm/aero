@@ -19,13 +19,6 @@ final class LargeTextUITests: XCTestCase {
         super.tearDown()
     }
 
-    func testTheIslandKeepsTheAppNameOnOneLine() {
-        let island = element("chrome-island")
-        XCTAssertTrue(island.waitForExistence(timeout: 10))
-        let back = element("chrome-back")
-        XCTAssertLessThanOrEqual(island.frame.height, back.frame.height * 1.6, "The island grew to \(island.frame.height) pt")
-    }
-
     func testEditingKeepsLinesOfTheScriptAndRevertInView() {
         open("workbench-ref-scripts/intake/txt")
         let editor = element("workbench-editor")

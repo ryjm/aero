@@ -85,7 +85,7 @@ struct ShipWebView: View {
         var veil: WebOpeningVeil?
         if opening != .none, let charge, let ship { veil = WebOpeningVeil(opening: opening, charge: charge, ship: ship) }
         self.veil = veil
-        _page = State(initialValue: ShipPage(home: seed.url, veil: veil?.fill))
+        _page = State(initialValue: ShipPage(home: seed.url))
     }
 
     var body: some View {
@@ -229,7 +229,6 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
     nonisolated static let readiness = "aeroReady"
     private(set) var load = WebLoad()
     @ObservationIgnored private let home: URL
-    @ObservationIgnored private let veil: Color?
     @ObservationIgnored private weak var view: WKWebView?
     @ObservationIgnored private weak var chrome: AppChrome?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
@@ -239,9 +238,8 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
     @ObservationIgnored private var failedFollowing = false
     @ObservationIgnored private var loading: OSSignpostIntervalState?
 
-    init(home: URL, veil: Color? = nil) {
+    init(home: URL) {
         self.home = home
-        self.veil = veil
     }
 
     func attach(_ view: WKWebView, chrome: AppChrome?) {
@@ -251,9 +249,6 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
         view.uiDelegate = self
         chrome?.web = self
         observations = [
-            view.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak self] _, _ in
-                Task { @MainActor [weak self] in self?.paint() }
-            },
             view.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
                 Task { @MainActor [weak self, weak view] in
                     guard let self, let view else { return }
@@ -298,18 +293,6 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
     private func uncover() {
         guard load.uncover() else { return }
         historyChanged()
-        paint()
-    }
-
-    private func paint() {
-        guard let view, let chrome, chrome.web === self else { return }
-        if load.failure != nil {
-            chrome.pageBackground = .shore
-        } else if load.opening, let veil {
-            chrome.pageBackground = veil
-        } else {
-            chrome.pageBackground = Color(uiColor: view.underPageBackgroundColor)
-        }
     }
 
     private func historyChanged() {
@@ -329,13 +312,11 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
         failedFollowing = following
         following = false
         historyChanged()
-        paint()
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         load.start()
         historyChanged()
-        paint()
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
@@ -410,12 +391,10 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         load.commit(url: webView.url)
-        paint()
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         load.ready()
-        paint()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -436,7 +415,6 @@ final class ShipPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
         failedFollowing = following
         following = false
         historyChanged()
-        paint()
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

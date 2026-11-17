@@ -422,10 +422,8 @@ struct ChargeListView: View {
     @State private var boardingStarted: Date?
     @State private var showBoarding = false
     @State private var cachedSentence: String?
-    @State private var pillRoom: CGFloat = .infinity
     @State private var boarding = 0
-    @State private var pageWidth: CGFloat = 0
-    @Namespace private var island
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var address: ShipAddress { entry.address }
@@ -451,12 +449,6 @@ struct ChargeListView: View {
         OceanPage {
             ZStack(alignment: .topLeading) {
                 VStack(spacing: 32) {
-                    ShipPill(entry: visibleStage.entry, namespace: island, expanded: expanded, concealed: expanded || closing, room: pillRoom) {
-                        if requested == nil { setExpanded(true) }
-                    }
-                    .allowsHitTesting(requested == nil)
-                    .frame(maxWidth: .infinity)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pillRoom = $0 }
                     ShipLogbook(stage: visibleStage, sentence: statusSentence, concealed: expanded || closing) {
                         if stage.failure == .connection(.rejected) || stage.failure == .connection(.storage) {
                             reconnect()
@@ -471,8 +463,8 @@ struct ChargeListView: View {
                 }
                 .allowsHitTesting(!expanded)
                 if expanded {
-                    ShipPanel(shell: shell, namespace: island, close: { setExpanded(false) }, add: add, board: board)
-                        .transition(reduceMotion ? .opacity.animation(LogbookMotion.fade) : .identity)
+                    ShipPanel(shell: shell, close: { setExpanded(false) }, add: add, board: board)
+                        .transition(.opacity)
                 }
             }
         } content: {
@@ -488,15 +480,21 @@ struct ChargeListView: View {
                 .accessibilityLabel("Apps")
                 .accessibilityHidden(expanded || closing)
         }
-        .safeAreaInset(edge: .trailing, spacing: 0) {
-            if ShipRail.shows(width: pageWidth, ships: shell.fleet.ships.count) {
+        .safeAreaInset(edge: .leading, spacing: 0) {
+            if ShipRail.shows(sizeClass: sizeClass, ships: shell.fleet.ships.count) {
                 ShipRail(ships: shell.fleet.ships, active: requested?.id ?? shell.fleet.active, board: board)
                     .allowsHitTesting(requested == nil)
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .environment(\.oceanCovered, shell.opened != nil)
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                ShipSwitcher(entry: visibleStage.entry) {
+                    if requested == nil { setExpanded(!expanded) }
+                }
+                .disabled(requested != nil)
+            }
+        }
         .sensoryFeedback(.impact(weight: .light), trigger: opening)
         .sensoryFeedback(.success, trigger: visibleStage.isLive)
         .onChange(of: shell.openedCharge?.desk) { chrome.switched() }
@@ -530,7 +528,7 @@ struct ChargeListView: View {
             if let opened = shell.opened {
                 OpenedView(opened: opened, charge: shell.openedCharge, ship: address.url)
                     .equatable()
-                    .modifier(IslandChrome(chrome: chrome, actions: actions(for: opened)))
+                    .modifier(AppToolbar(chrome: chrome, actions: actions(for: opened)))
             }
         }
     }
@@ -578,12 +576,12 @@ struct ChargeListView: View {
         switch opened {
         case let .native(_, context):
             return IslandActions(
-                charge: shell.openedCharge, ship: address.url, charges: charges, kind: .native,
+                charge: shell.openedCharge, charges: charges, kind: .native,
                 apps: apps, openWeb: { Task { await context.openWeb() } }, reload: nil, switchTo: launch
             )
         case .web:
             return IslandActions(
-                charge: shell.openedCharge, ship: address.url, charges: charges, kind: .web,
+                charge: shell.openedCharge, charges: charges, kind: .web,
                 apps: apps, openWeb: nil, reload: { chrome.web?.retry() }, switchTo: launch
             )
         }
@@ -622,6 +620,7 @@ private struct OpenedView: View, Equatable {
         case let .web(seed):
             ShipWebView(seed: seed, chrome: chrome, charge: charge, ship: ship)
                 .id(seed.token)
+                .navigationBarTitleDisplayMode(.inline)
         }
     }
 }
