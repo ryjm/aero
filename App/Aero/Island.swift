@@ -119,8 +119,18 @@ struct ChromeLayout: Equatable {
 }
 
 struct StatusBarGeometry: Equatable {
+    static let navigationGap: CGFloat = 8
+    static let unmeasuredSideBottom: CGFloat = 158
+
     var frame = CGRect.zero
     var sceneWidth: CGFloat = 0
+
+    var isSideColumn: Bool { frame.width > 0 && frame.height > frame.width }
+
+    func navigationTop(containerTop: CGFloat = 0) -> CGFloat {
+        let bottom = isSideColumn ? frame.maxY : max(frame.maxY, Self.unmeasuredSideBottom)
+        return max(bottom, containerTop) + Self.navigationGap
+    }
 }
 
 private struct StatusBarProbe: UIViewRepresentable {
@@ -478,7 +488,7 @@ struct IslandChrome: ViewModifier {
                 if placement == .trailing, !expanded {
                     IslandBar(chrome: chrome, actions: actions, placement: .trailing) { setExpanded(true) }
                         .frame(width: trailingColumnWidth)
-                        .padding(.top, statusBottom + 8)
+                        .padding(.top, layout.status.navigationTop(containerTop: layout.frame.minY))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .ignoresSafeArea(edges: [.top, .trailing])
                         .transition(.opacity)
@@ -518,15 +528,10 @@ struct IslandChrome: ViewModifier {
             .measuresStatusBar { layout.status = $0 }
     }
 
-    private var statusColumnWidth: CGFloat {
-        let status = layout.status.frame
-        return status.height > status.width ? status.width : layout.insets.trailing
-    }
-
     private var trailingColumnWidth: CGFloat { statusColumnWidth >= 44 ? statusColumnWidth : 60 }
 
-    private var statusBottom: CGFloat {
-        max(layout.status.frame.maxY, layout.frame.minY)
+    private var statusColumnWidth: CGFloat {
+        layout.status.isSideColumn ? layout.status.frame.width : layout.insets.trailing
     }
 
     private var sideColumn: some View {
