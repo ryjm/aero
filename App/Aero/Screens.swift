@@ -480,7 +480,7 @@ struct ChargeListView: View {
                 .accessibilityLabel("Apps")
                 .accessibilityHidden(expanded || closing)
         }
-        .safeAreaInset(edge: .trailing, spacing: 0) {
+        .safeAreaInset(edge: .leading, spacing: 0) {
             if ShipRail.shows(sizeClass: sizeClass, ships: shell.fleet.ships.count) {
                 ShipRail(ships: shell.fleet.ships, active: requested?.id ?? shell.fleet.active, board: board)
                     .allowsHitTesting(requested == nil)
