@@ -49,7 +49,7 @@ final class AeroUITests: XCTestCase {
             waitForExpectations(timeout: 10)
             stack.tap()
             XCTAssertTrue(front.waitForExistence(timeout: 5))
-            openIsland(app)
+            openOverflow(app)
             app.buttons["Open on web"].tap()
             XCTAssertTrue(element("ship-web", in: app).waitForExistence(timeout: 10))
             XCTAssertTrue(app.webViews.staticTexts["Fake Seer web"].waitForExistence(timeout: 10))
@@ -403,60 +403,44 @@ final class AeroUITests: XCTestCase {
         return false
     }
 
-    func testOpenedAppsWearTheIslandInsteadOfANavigationBar() throws {
+    func testOpenedAppsKeepTheirControlsInTheSystemToolbar() throws {
         try withShip(reviewCount: 165, chargesJSON: Self.harbor) { app, ship in
             connect(app, to: ship)
             app.buttons["Talk"].tap()
             XCTAssertTrue(element("ship-web", in: app).waitForExistence(timeout: 10))
-            let heading = app.webViews.staticTexts["Fake Talk"]
-            XCTAssertTrue(heading.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 5), "An opened app keeps its controls in the system bar")
             let island = element("chrome-island", in: app)
             XCTAssertTrue(island.waitForExistence(timeout: 5))
             XCTAssertEqual(island.label, "Talk")
-            XCTAssertFalse(app.navigationBars.firstMatch.exists, "An opened app must not sit under a navigation bar")
             let back = element("chrome-back", in: app)
             XCTAssertEqual(back.label, "Apps")
-            XCTAssertLessThanOrEqual(island.frame.height, 60)
             let web = element("ship-web", in: app)
-            let placed = Date().addingTimeInterval(5)
-            var headerClear = false
-            while Date() < placed {
-                if web.frame.minY < island.frame.minY,
-                   web.frame.maxY >= app.frame.maxY - 1,
-                   heading.frame.minY >= island.frame.maxY - 0.5 {
-                    headerClear = true
-                    break
-                }
-                Thread.sleep(forTimeInterval: 0.2)
-            }
-            XCTAssertTrue(headerClear, "web \(web.frame) heading \(heading.frame) island \(island.frame)")
-            XCTAssertLessThan(web.frame.minY, island.frame.minY, "The page background extends above the island")
-            XCTAssertGreaterThanOrEqual(web.frame.maxY, app.frame.maxY - 1, "The page background reaches the bottom edge")
-            XCTAssertGreaterThanOrEqual(heading.frame.minY, island.frame.maxY - 0.5, "The page header sits below the island")
-            XCTAssertGreaterThanOrEqual(island.frame.minY, 20, "The island sits below the status bar")
-            openIsland(app)
-            XCTAssertTrue(app.buttons["Reload"].isHittable)
+            XCTAssertLessThanOrEqual(web.frame.minY, app.frame.minY + 0.5, "The page runs under the bar to the top edge")
+            XCTAssertGreaterThanOrEqual(web.frame.maxY, app.frame.maxY - 1, "The page reaches the bottom edge")
+            openOverflow(app)
+            XCTAssertTrue(app.buttons["Reload"].waitForExistence(timeout: 5))
             XCTAssertFalse(app.buttons["Open on web"].exists)
-            XCTAssertFalse(app.buttons["Switch to Talk"].exists)
-            app.buttons["Switch to Seer"].tap()
+            dismissMenu(app)
+            openIsland(app)
+            let seer = app.buttons["Seer"].firstMatch
+            XCTAssertTrue(seer.waitForExistence(timeout: 5))
+            seer.tap()
             let due = element("seer-due", in: app)
             XCTAssertTrue(due.waitForExistence(timeout: 10))
             expectation(for: NSPredicate(format: "label == %@", "165 due"), evaluatedWith: due)
             waitForExpectations(timeout: 10)
             XCTAssertEqual(island.label, "Seer")
-            XCTAssertFalse(app.navigationBars.firstMatch.exists)
-            XCTAssertGreaterThanOrEqual(due.frame.minY, island.frame.maxY, "The island covers Seer's count")
-            XCTAssertGreaterThanOrEqual(due.frame.minY, back.frame.maxY)
             element("seer-stack-practice", in: app).tap()
             XCTAssertTrue(element("seer-card-front", in: app).waitForExistence(timeout: 5))
             XCTAssertEqual(back.label, "Back to Seer")
             back.tap()
             XCTAssertTrue(element("seer-stack-practice", in: app).waitForExistence(timeout: 5))
             XCTAssertEqual(back.label, "Apps")
-            openIsland(app)
-            XCTAssertTrue(app.buttons["Open on web"].isHittable)
+            openOverflow(app)
+            XCTAssertTrue(app.buttons["Open on web"].waitForExistence(timeout: 5))
             XCTAssertFalse(app.buttons["Reload"].exists)
-            element("chrome-island-dismiss", in: app).tap()
+            dismissMenu(app)
             XCTAssertFalse(app.buttons["Open on web"].waitForExistence(timeout: 1))
             returnToApps(app)
         }
@@ -621,13 +605,13 @@ final class AeroUITests: XCTestCase {
                     print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
                     return false
                 }
-                openIsland(app)
+                openOverflow(app)
                 try waitForSettledFrame(of: app.buttons["Reload"])
                 try audit(app) { issue in
                     print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
                     return false
                 }
-                element("chrome-island-dismiss", in: app).tap()
+                dismissMenu(app)
                 XCTAssertFalse(app.buttons["Reload"].waitForExistence(timeout: 1))
                 returnToApps(app)
                 for _ in 0..<6 where !app.buttons["Seer"].isHittable {
@@ -1277,7 +1261,16 @@ final class AeroUITests: XCTestCase {
         let island = element("chrome-island", in: app)
         XCTAssertTrue(island.waitForExistence(timeout: 5))
         island.tap()
-        XCTAssertTrue(element("chrome-island-dismiss", in: app).waitForExistence(timeout: 5))
+    }
+
+    private func openOverflow(_ app: XCUIApplication) {
+        let more = app.navigationBars.buttons["More"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5), "The system overflow button is missing")
+        more.tap()
+    }
+
+    private func dismissMenu(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.9)).tap()
     }
 
     private func audit(_ app: XCUIApplication, _ handler: @escaping (XCUIAccessibilityAuditIssue) throws -> Bool) throws {
