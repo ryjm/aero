@@ -54,7 +54,7 @@ struct SeerScreen: View {
         .accessibilityIdentifier("seer-screen")
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(source == nil ? .large : .inline)
-        .navigationBarBackButtonHidden(source != nil)
+        .navigationBarBackButtonHidden(chrome != nil || source != nil)
         .toolbar {
             if chrome == nil, source != nil {
                 ToolbarItem(placement: .navigation) {
@@ -73,7 +73,6 @@ struct SeerScreen: View {
                 }
             }
         }
-        .modifier(SideToolbars())
         .onChange(of: source, initial: true) {
             chrome?.inner = source == nil ? nil : InnerBack(title: "Seer") {
                 withAnimation(motion) { source = nil }

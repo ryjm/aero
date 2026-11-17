@@ -104,7 +104,7 @@ struct ForgeScreen: View {
         .accessibilityIdentifier("forge-screen")
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(state.stack.isEmpty ? .large : .inline)
-        .navigationBarBackButtonHidden(!state.stack.isEmpty)
+        .navigationBarBackButtonHidden(chrome != nil || !state.stack.isEmpty)
         .toolbar {
             if chrome == nil, !state.stack.isEmpty {
                 ToolbarItem(placement: .navigation) {
@@ -121,7 +121,6 @@ struct ForgeScreen: View {
                 }
             }
         }
-        .modifier(SideToolbars())
         .onChange(of: ForgeChromeKey(isEmpty: state.stack.isEmpty, backTitle: state.stack.backTitle), initial: true) {
             chrome?.inner = state.stack.isEmpty ? nil : InnerBack(title: state.stack.backTitle) { pop() }
         }

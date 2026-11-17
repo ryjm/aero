@@ -22,13 +22,12 @@ struct ForgeRefSheet: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItem(placement: .cancellationAction) {
                     Button("Close", systemImage: "xmark", action: close)
                         .labelStyle(.iconOnly)
                         .accessibilityIdentifier("forge-branches-close")
                 }
             }
-            .modifier(SideToolbars(followsSideStatus: false))
         }
         .tint(.tide)
         .presentationDetents([.medium, .large])
