@@ -658,7 +658,7 @@ final class AeroUITests: XCTestCase {
         }
     }
 
-    func testPillSettlesOnTheExactNameSwitchingBothWays() throws {
+    func testSwitcherKeepsOneSizeWhateverTheShipName() throws {
         let short = try FakeSeerShip(shipName: "~sampel-palnet")
         defer { short.stop() }
         let long = try FakeSeerShip(shipName: "~mister-dozzod-sampel-palnet")
@@ -676,7 +676,7 @@ final class AeroUITests: XCTestCase {
         element("ship-add", in: app).tap()
         connect(app, to: long)
         let w2 = settledWidth(pill)
-        XCTAssertGreaterThan(w2, w1)
+        XCTAssertEqual(w2, w1, accuracy: 1, "The ship name leaked into the toolbar item")
 
         openShipPanel(app)
         let shortRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(short.shipName),")).firstMatch
