@@ -40,6 +40,47 @@ import Testing
     #expect(ChromePlacement(width: 393, insets: EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)) == .top)
 }
 
+@Test func tallNarrowStatusBarAtTheRightEdgePutsNavigationOnTheRight() {
+    let column = CGRect(x: 378, y: 0, width: 44, height: 200)
+    #expect(ChromePlacement(width: 422, insets: EdgeInsets(top: 59, leading: 0, bottom: 20, trailing: 0), statusBar: column, sceneWidth: 422) == .trailing)
+}
+
+@Test func tallNarrowStatusBarAtTheLeftEdgePutsNavigationOnTheLeft() {
+    let column = CGRect(x: 0, y: 0, width: 44, height: 200)
+    #expect(ChromePlacement(width: 422, insets: EdgeInsets(top: 59, leading: 0, bottom: 20, trailing: 0), statusBar: column, sceneWidth: 422) == .leading)
+}
+
+@Test func wideStatusBarAlongTheTopKeepsTheTopBar() {
+    let strip = CGRect(x: 0, y: 0, width: 422, height: 54)
+    #expect(ChromePlacement(width: 422, insets: EdgeInsets(top: 54, leading: 0, bottom: 20, trailing: 0), statusBar: strip, sceneWidth: 422) == .top)
+}
+
+@Test func tallStatusBarAwayFromTheEdgeKeepsTheTopBar() {
+    let floating = CGRect(x: 200, y: 0, width: 44, height: 200)
+    #expect(ChromePlacement(width: 422, insets: EdgeInsets(top: 59, leading: 0, bottom: 20, trailing: 0), statusBar: floating, sceneWidth: 422) == .top)
+}
+
+@Test func unmeasuredStatusBarKeepsTheTopBar() {
+    #expect(ChromePlacement(width: 422, insets: EdgeInsets(top: 59, leading: 0, bottom: 20, trailing: 0), statusBar: .zero, sceneWidth: 422) == .top)
+}
+
+@Test func forcedPlacementWinsOverEverySignal() {
+    let portrait = EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
+    let column = CGRect(x: 378, y: 0, width: 44, height: 200)
+    #expect(ChromePlacement(width: 393, insets: portrait, forced: .trailing) == .trailing)
+    #expect(ChromePlacement(width: 393, insets: portrait, forced: .leading) == .leading)
+    #expect(ChromePlacement(width: 951, insets: portrait, forced: .top) == .top)
+    #expect(ChromePlacement(width: 422, insets: portrait, statusBar: column, sceneWidth: 422, forced: .top) == .top)
+}
+
+@Test func overrideArgumentParsesKnownPlacementsOnly() {
+    #expect(ChromePlacement(argument: "top") == .top)
+    #expect(ChromePlacement(argument: "leading") == .leading)
+    #expect(ChromePlacement(argument: "trailing") == .trailing)
+    #expect(ChromePlacement(argument: "sideways") == nil)
+    #expect(ChromePlacement(argument: nil) == nil)
+}
+
 @Test func wideLayoutsKeepTheLeadingColumnWhateverTheInsets() {
     let landscape = EdgeInsets(top: 0, leading: 0, bottom: 21, trailing: 59)
     #expect(ChromePlacement(width: 734, insets: landscape) == .leading)
