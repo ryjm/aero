@@ -81,6 +81,26 @@ import Testing
     #expect(ChromePlacement(argument: nil) == nil)
 }
 
+@Test func sideNavigationStartsUnderTheMeasuredStatusColumn() {
+    let pill = StatusBarGeometry(frame: CGRect(x: 391, y: 20, width: 55, height: 138), sceneWidth: 466)
+    #expect(pill.navigationTop() == 158 + StatusBarGeometry.navigationGap)
+    let short = StatusBarGeometry(frame: CGRect(x: 422, y: 0, width: 44, height: 90), sceneWidth: 466)
+    #expect(short.navigationTop() == 90 + StatusBarGeometry.navigationGap)
+}
+
+@Test func sideNavigationClearsTheStatusColumnWhenNoneIsMeasured() {
+    let clear = StatusBarGeometry.unmeasuredSideBottom + StatusBarGeometry.navigationGap
+    #expect(StatusBarGeometry().navigationTop() == clear)
+    #expect(StatusBarGeometry(frame: CGRect(x: 0, y: 0, width: 466, height: 0), sceneWidth: 466).navigationTop() == clear)
+    #expect(StatusBarGeometry(frame: CGRect(x: 0, y: 0, width: 466, height: 54), sceneWidth: 466).navigationTop() == clear)
+}
+
+@Test func sideNavigationNeverStartsAboveItsContainer() {
+    let pill = StatusBarGeometry(frame: CGRect(x: 391, y: 20, width: 55, height: 138), sceneWidth: 466)
+    #expect(pill.navigationTop(containerTop: 300) == 300 + StatusBarGeometry.navigationGap)
+    #expect(pill.navigationTop(containerTop: 40) == 158 + StatusBarGeometry.navigationGap)
+}
+
 @Test func wideLayoutsKeepTheLeadingColumnWhateverTheInsets() {
     let landscape = EdgeInsets(top: 0, leading: 0, bottom: 21, trailing: 59)
     #expect(ChromePlacement(width: 734, insets: landscape) == .leading)
