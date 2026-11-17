@@ -12,22 +12,43 @@ import Testing
     #expect(!ShipRail.shows(width: 951, ships: 1))
 }
 
-@Test func navigationMovesToTheSideOnlyOnWideLayouts() {
+@Test func navigationMovesToTheLeadingSideOnWideLayouts() {
     #expect(ChromePlacement(width: 393) == .top)
     #expect(ChromePlacement(width: 466) == .top)
     #expect(ChromePlacement(width: 599) == .top)
-    #expect(ChromePlacement(width: 600) == .side)
-    #expect(ChromePlacement(width: 669) == .side)
-    #expect(ChromePlacement(width: 951) == .side)
+    #expect(ChromePlacement(width: 600) == .leading)
+    #expect(ChromePlacement(width: 669) == .leading)
+    #expect(ChromePlacement(width: 951) == .leading)
 }
 
 @Test func unmeasuredWidthKeepsTheTopBar() {
     #expect(ChromePlacement(width: 0) == .top)
 }
 
-@Test func shipRailAndSideNavigationShareOneThreshold() {
+@Test func statusBarOnTheRightPutsNavigationOnTheRight() {
+    let folded = EdgeInsets(top: 0, leading: 0, bottom: 20, trailing: 44)
+    #expect(ChromePlacement(width: 422, insets: folded) == .trailing)
+}
+
+@Test func statusBarOnTheLeftPutsNavigationOnTheLeft() {
+    let folded = EdgeInsets(top: 0, leading: 44, bottom: 20, trailing: 0)
+    #expect(ChromePlacement(width: 422, insets: folded) == .leading)
+}
+
+@Test func normalPortraitInsetsKeepTheTopBar() {
+    #expect(ChromePlacement(width: 393, insets: EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)) == .top)
+    #expect(ChromePlacement(width: 393, insets: EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)) == .top)
+}
+
+@Test func wideLayoutsKeepTheLeadingColumnWhateverTheInsets() {
+    let landscape = EdgeInsets(top: 0, leading: 0, bottom: 21, trailing: 59)
+    #expect(ChromePlacement(width: 734, insets: landscape) == .leading)
+    #expect(ChromePlacement(width: 669, insets: EdgeInsets(top: 32, leading: 0, bottom: 20, trailing: 0)) == .leading)
+}
+
+@Test func shipRailOnlyShowsWithTheLeadingColumn() {
     for width: CGFloat in [393, 466, 599, 600, 669, 852, 951] {
-        #expect(ShipRail.shows(width: width, ships: 3) == (ChromePlacement(width: width) == .side))
+        #expect(ShipRail.shows(width: width, ships: 3) == (ChromePlacement(width: width) == .leading))
     }
 }
 
