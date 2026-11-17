@@ -90,14 +90,16 @@ struct ChromeLayout: Equatable {
 }
 
 struct SideToolbars: ViewModifier {
+    var followsSideStatus = true
     @State private var layout = ChromeLayout()
 
     func body(content: Content) -> some View {
         let measured = content.onGeometryChange(for: ChromeLayout.self) {
             ChromeLayout(width: $0.size.width + $0.safeAreaInsets.leading + $0.safeAreaInsets.trailing, insets: $0.safeAreaInsets)
         } action: { layout = $0 }
+        let placement = followsSideStatus ? layout.placement : ChromePlacement(width: layout.width)
         if #available(iOS 27.1, *) {
-            measured.toolbarVerticalBehavior(layout.placement == .top ? .disabled : .automatic)
+            measured.toolbarVerticalBehavior(placement == .top ? .disabled : .automatic)
         } else {
             measured
         }

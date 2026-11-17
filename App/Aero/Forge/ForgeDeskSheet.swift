@@ -34,7 +34,7 @@ struct ForgeDeskSheet: View {
                     .accessibilityIdentifier("forge-desk-sheet-close")
                 }
             }
-            .modifier(SideToolbars())
+            .modifier(SideToolbars(followsSideStatus: false))
         }
         .tint(.tide)
         .presentationDetents([.medium, .large])

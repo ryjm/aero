@@ -28,7 +28,7 @@ struct ForgeRefSheet: View {
                         .accessibilityIdentifier("forge-branches-close")
                 }
             }
-            .modifier(SideToolbars())
+            .modifier(SideToolbars(followsSideStatus: false))
         }
         .tint(.tide)
         .presentationDetents([.medium, .large])
