@@ -160,6 +160,7 @@ struct SeerStateScroll<Content: View>: View {
                 .padding(.horizontal, 20)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicatorsFlash(onAppear: true)
             .keepingReadingPosition($progress)
         }
         .padding(.vertical, 8)
