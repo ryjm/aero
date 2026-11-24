@@ -8,11 +8,12 @@ final class SeerAuditPixelTests: XCTestCase {
     private let screen = CGRect(x: 0, y: 0, width: 360, height: 200)
     private let target = CGRect(x: 8, y: 12, width: 240, height: 54)
     private let grey = UIColor(white: 0.65, alpha: 1)
+    private let scale: CGFloat = 3
 
     private func fixture(_ draw: (CGContext) -> Void) throws -> ScreenPixels {
         let format = UIGraphicsImageRendererFormat()
         format.opaque = true
-        format.scale = 3
+        format.scale = scale
         let image = UIGraphicsImageRenderer(bounds: screen, format: format).image { renderer in
             renderer.cgContext.setFillColor(UIColor.white.cgColor)
             renderer.cgContext.fill(screen)
@@ -103,6 +104,11 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertNotNil(try pixels.contrastEvidence(for: "Quiet target", frame: target.offsetBy(dx: 0, dy: 94), viewport: screen))
     }
 
+    /// A two-line label showing `line` at the top of `readable`; lines are one 34 pt pitch apart.
+    private func twoLineFrame(line: Int, readable: CGRect) -> CGRect {
+        CGRect(x: readable.minX, y: readable.minY - 34 * CGFloat(line), width: readable.width, height: 88)
+    }
+
     func testScrollOverlapRetainsMeasuredWordsButNeverBridgesAnUnmeasuredGap() throws {
         let label = SeerRecoveryAudit.Text(label: "Clear stable answer", element: XCUIApplication().staticTexts["Clear stable answer"])
         var reading = SeerRecoveryAudit.Progress(label)
@@ -120,21 +126,26 @@ final class SeerAuditPixelTests: XCTestCase {
             }
             return try XCTUnwrap(pixels.read(target))
         }
+        let top = twoLineFrame(line: 0, readable: target), below = twoLineFrame(line: 1, readable: target)
         let first = try exposure("Clear stable", ambiguous: false)
-        reading.observe(first, hittable: true)
-        gap.observe(try exposure("Clear stable", ambiguous: true), hittable: true)
+        reading.observe([first], frame: top, readable: target, scale: scale, actionable: false)
+        gap.observe([try exposure("Clear stable", ambiguous: true)], frame: top, readable: target, scale: scale, actionable: false)
         XCTAssertEqual(reading.count, 2)
         XCTAssertEqual(gap.count, 1)
 
         let second = try exposure("stable answer", ambiguous: true)
         XCTAssertTrue(second.readsEntire("stable answer"))
         XCTAssertNil(second.words.first?.ink, "Two solid inks in one word must not supply a ratio")
-        reading.observe(second, hittable: true)
-        gap.observe(second, hittable: true)
+        reading.observe([second], frame: below, readable: target, scale: scale, actionable: false)
+        gap.observe([second], frame: below, readable: target, scale: scale, actionable: false)
         XCTAssertTrue(reading.finished)
         XCTAssertTrue(reading.issues.isEmpty)
         XCTAssertFalse(gap.finished, "The middle word has never been measured")
-        gap.observe(try exposure("stable answer", ambiguous: false), hittable: true)
+        let clean = try exposure("stable answer", ambiguous: false)
+        var unmoved = gap
+        unmoved.observe([clean], frame: top.offsetBy(dx: 0, dy: -1), readable: target, scale: scale, actionable: false)
+        XCTAssertFalse(unmoved.finished, "A line where one was already read does not continue it")
+        gap.observe([clean], frame: below, readable: target, scale: scale, actionable: false)
         XCTAssertTrue(gap.finished)
     }
 
@@ -146,10 +157,119 @@ final class SeerAuditPixelTests: XCTestCase {
         }
         let label = SeerRecoveryAudit.Text(label: "Clear stable answer", element: XCUIApplication().staticTexts["Clear stable answer"])
         var reading = SeerRecoveryAudit.Progress(label)
-        reading.observe(try XCTUnwrap(pixels.read(target)), hittable: true)
-        reading.observe(try XCTUnwrap(pixels.read(target.offsetBy(dx: 0, dy: 94))), hittable: true)
+        let later = target.offsetBy(dx: 0, dy: 94)
+        reading.observe([try XCTUnwrap(pixels.read(target))], frame: twoLineFrame(line: 0, readable: target), readable: target,
+                        scale: scale, actionable: false)
+        reading.observe([try XCTUnwrap(pixels.read(later))], frame: twoLineFrame(line: 1, readable: later), readable: later,
+                        scale: scale, actionable: false)
         XCTAssertTrue(reading.finished)
         XCTAssertFalse(reading.issues.isEmpty, "A high-contrast second exposure must not erase the grey first exposure")
+    }
+
+    /// Vision's report of a crop: one row per 40 pt line, every word measured black on white.
+    private func reading(_ lines: [String], heights: [CGFloat]? = nil) throws -> ScreenPixels.Crop {
+        var words: [ScreenPixels.Word] = []
+        var y: CGFloat = 0
+        for (row, line) in lines.enumerated() {
+            let height = heights?[row] ?? 30
+            for (column, token) in ScreenPixels.tokens(line).enumerated() {
+                words.append(ScreenPixels.Word(text: token, box: CGRect(x: 10 + 90 * CGFloat(column), y: y, width: 80, height: height),
+                                               ink: ScreenPixels.Ink(fill: 0xFFFFFF, foreground: 0, contrast: 21)))
+            }
+            y += height + 10
+        }
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
+        return ScreenPixels.Crop(image: try XCTUnwrap(image.cgImage), words: words)
+    }
+
+    private func progress(_ label: String, action: Bool = false) -> SeerRecoveryAudit.Progress {
+        let element = action ? XCUIApplication().buttons[label] : XCUIApplication().staticTexts[label]
+        return SeerRecoveryAudit.Progress(SeerRecoveryAudit.Text(label: label, element: element, action: action))
+    }
+
+    func testOnlyTheLabelInItsOrderCertifiesIt() throws {
+        let expected = "Clear stable answer"
+        let whole = CGRect(x: 0, y: 0, width: 400, height: 120)
+        // Clipped above and below, where an edge line may be other text.
+        let clipped = (CGRect(x: 0, y: -10, width: 400, height: 200), CGRect(x: 0, y: 0, width: 400, height: 120))
+        var ordered = progress(expected)
+        ordered.observe([try reading([expected])], frame: whole, readable: whole, scale: 1, actionable: false)
+        XCTAssertTrue(ordered.finished)
+        var wrapped = progress(expected)
+        wrapped.observe([try reading(["Clear stable", "answer"])], frame: whole, readable: whole, scale: 1, actionable: false)
+        XCTAssertTrue(wrapped.finished)
+
+        for shown in [["stable answer Clear"], ["Clear not stable answer"], ["stable answer", "Clear"], ["Clear", "not", "stable answer"]] {
+            for (frame, readable) in [(whole, whole), clipped] {
+                // Both recognizers read the same pixels, in a second frame too.
+                var item = progress(expected)
+                let crop = try reading(shown)
+                item.observe([crop, crop], frame: frame, readable: readable, scale: 1, actionable: false)
+                item.observe([crop, crop], frame: frame, readable: readable, scale: 1, actionable: false)
+                XCTAssertFalse(item.finished, "\(shown) in \(readable) of \(frame) certified '\(expected)'")
+            }
+        }
+    }
+
+    func testTwoReadingsOfOneFrameNeverCombine() throws {
+        let parts = [try reading(["Clear"]), try reading(["stable answer"])]
+        let line = CGRect(x: 0, y: 0, width: 400, height: 40)
+        for (frame, readable) in [(line, line), (CGRect(x: 0, y: -10, width: 400, height: 60), line)] {
+            for readings in [parts, Array(parts.reversed())] {
+                var item = progress("Clear stable answer")
+                item.observe(readings, frame: frame, readable: readable, scale: 1, actionable: false)
+                item.observe(readings, frame: frame, readable: readable, scale: 1, actionable: false)
+                XCTAssertFalse(item.finished, "Readings \(readings.map { $0.words.map(\.text) }) of one frame combined")
+            }
+        }
+    }
+
+    func testAContinuationMustStartDirectlyBelowTheLastLineRead() throws {
+        let frame = CGRect(x: 0, y: 0, width: 400, height: 160)
+        let readable = CGRect(x: 0, y: 0, width: 400, height: 40)
+        var item = progress("Clear stable answer")
+        item.observe([try reading(["Clear stable"])], frame: frame, readable: readable, scale: 1, actionable: false)
+        XCTAssertEqual(item.count, 2)
+        // The next exposure starts two lines down: what lay between is unread.
+        var skipped = item
+        skipped.observe([try reading(["answer"])], frame: frame.offsetBy(dx: 0, dy: -80), readable: readable, scale: 1, actionable: false)
+        XCTAssertFalse(skipped.finished)
+        item.observe([try reading(["answer"])], frame: frame.offsetBy(dx: 0, dy: -40), readable: readable, scale: 1, actionable: false)
+        XCTAssertTrue(item.finished)
+    }
+
+    func testGrowthIsJudgedByTheSmallestLine() throws {
+        let expected = "Clear stable answer"
+        func height(_ heights: [CGFloat]) throws -> CGFloat {
+            var item = progress(expected)
+            let whole = CGRect(x: 0, y: 0, width: 400, height: 200)
+            item.observe([try reading(["Clear stable", "answer"], heights: heights)], frame: whole, readable: whole, scale: 1, actionable: false)
+            XCTAssertTrue(item.finished)
+            return try XCTUnwrap(item.minimumHeight)
+        }
+        let regular = [expected: try height([30, 30])]
+        XCTAssertEqual(SeerRecoveryAudit.ungrown(regular: regular, large: [expected: try height([60, 30])]), [expected],
+                       "An unscaled later line must fail the growth check")
+        XCTAssertEqual(SeerRecoveryAudit.ungrown(regular: regular, large: [expected: try height([30, 60])]), [expected])
+        XCTAssertEqual(SeerRecoveryAudit.ungrown(regular: regular, large: [expected: try height([60, 60])]), [])
+        XCTAssertEqual(SeerRecoveryAudit.ungrown(regular: regular, large: [:]), [expected], "Text not read at AX5 did not grow")
+        XCTAssertEqual(SeerRecoveryAudit.ungrown(regular: [:], large: [expected: 60]), [expected], "Text not read at regular size has no baseline")
+    }
+
+    func testAnActionCountsOnlyUnderItsNameWhileEnabled() throws {
+        XCTAssertNil(SeerRecoveryAudit.actionProblem(label: "Check result", enabled: true, expected: "Check result"))
+        XCTAssertNotNil(SeerRecoveryAudit.actionProblem(label: "Check result", enabled: false, expected: "Check result"))
+        XCTAssertNotNil(SeerRecoveryAudit.actionProblem(label: "Saving answer", enabled: true, expected: "Check result"))
+        XCTAssertNotNil(SeerRecoveryAudit.actionProblem(label: "", enabled: true, expected: "Check result"))
+        let whole = CGRect(x: 0, y: 0, width: 400, height: 40)
+        let crop = try reading(["Check result"])
+        var refused = progress("Check result", action: true)
+        refused.observe([crop], frame: whole, readable: whole, scale: 1, actionable: false)
+        XCTAssertEqual(refused.count, 2)
+        XCTAssertFalse(refused.finished, "A disabled or mislabelled action was recorded as reached")
+        var reached = progress("Check result", action: true)
+        reached.observe([crop], frame: whole, readable: whole, scale: 1, actionable: true)
+        XCTAssertTrue(reached.finished)
     }
 
     func testIdenticalLabelElsewhereDoesNotRescueMissingOrOccludedText() throws {

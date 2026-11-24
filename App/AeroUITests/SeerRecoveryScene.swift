@@ -6,8 +6,8 @@ enum SeerRecoveryScene: String {
 
     var fixture: (due: Int, library: String) {
         if self == .empty { return (0, FakeSeerShip.libraryJSON(own: [], queue: [])) }
-        if self == .dangling { return (1, FakeSeerShip.libraryJSON(own: [], queue: [("~zod", "absent", "gone")])) }
-        if self == .complete { return (1, FakeSeerShip.sameNamedStacks) }
+        if self == .dangling { return (1, FakeSeerShip.dangling) }
+        if self == .complete { return (1, FakeSeerShip.single) }
         return (3, FakeSeerShip.stacks)
     }
 
@@ -46,10 +46,35 @@ enum SeerRecoveryScene: String {
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
             tap("seer-grade-hard")
         }
-        XCTAssertTrue(inventory(in: app)[0].element.waitForExistence(timeout: 10), rawValue)
+        XCTAssertTrue(expected(in: app)[0].element.waitForExistence(timeout: 10), rawValue)
     }
 
+    /// The fixed inventory, then every other text and button the page shows: an
+    /// unexpected string is read and measured too, never skipped.
     func inventory(in app: XCUIApplication) -> [SeerRecoveryAudit.Text] {
+        let fixed = expected(in: app)
+        // A stack row combines its lines into one spoken label never displayed as such.
+        guard self != .stack else { return fixed }
+        let page = app.descendants(matching: .any)["seer-screen"].firstMatch
+        XCTAssertTrue(page.exists, "\(rawValue): no page to discover text in")
+        var known: [String: Int] = [:]
+        for item in fixed { known["\(item.action) \(item.label)", default: 0] += 1 }
+        var seen: [String: Int] = [:]
+        var found: [SeerRecoveryAudit.Text] = []
+        for (action, query) in [(false, page.staticTexts), (true, page.buttons)] {
+            for label in query.allElementsBoundByIndex.map(\.label) where !label.isEmpty {
+                let key = "\(action) \(label)"
+                let occurrence = seen[key, default: 0]
+                seen[key] = occurrence + 1
+                guard occurrence >= known[key, default: 0] else { continue }
+                let element = query.matching(NSPredicate(format: "label == %@", label)).element(boundBy: occurrence)
+                found.append(SeerRecoveryAudit.Text(label: label, element: element, action: action))
+            }
+        }
+        return fixed + found
+    }
+
+    private func expected(in app: XCUIApplication) -> [SeerRecoveryAudit.Text] {
         typealias Text = SeerRecoveryAudit.Text
         func text(_ label: String, _ id: String? = nil) -> Text {
             let element = app.staticTexts.matching(NSPredicate(format: "label == %@", label))
