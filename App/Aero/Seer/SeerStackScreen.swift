@@ -258,8 +258,15 @@ struct SeerStackScreen: View {
             ForEach(cards, id: \.name) { item in
                 row(item, library: library)
             }
-            Button("Stack sources", systemImage: "doc.text") { showingSources = true }
-                .accessibilityIdentifier("seer-stack-sources")
+            Button { showingSources = true } label: {
+                Text("Stack sources")
+                    .font(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("seer-stack-sources")
         }
     }
 
