@@ -264,16 +264,11 @@ final class SeerUITests: XCTestCase {
     }
 
     func testEmptyQueuePollRecoversFromOneFailureWithoutPush() throws {
-        let empty = FakeSeerShip.libraryJSON(own: [
-            FakeSeerDeck(owner: "~zod", name: "practice", title: "Practice", cards: [
-                FakeSeerCard(id: "missed", title: "Missed", front: "Returned prompt", back: "Returned answer")
-            ])
-        ], queue: [])
+        let empty = emptyLibrary()
         try withShip(reviewCount: 0, stacksJSON: empty) { app, ship in
             openSeer(app, due: 0)
             element("seer-start-review", in: app).tap()
             XCTAssertTrue(element("seer-review-empty", in: app).waitForExistence(timeout: 10))
-            try audit(app)
             ship.seer.returnAfterFailedPoll(owner: "~zod", stack: "practice", item: "missed")
             let front = element("seer-card-front", in: app)
             XCTAssertTrue(front.waitForExistence(timeout: 20))
@@ -281,6 +276,14 @@ final class SeerUITests: XCTestCase {
             XCTAssertTrue(ship.seer.formPosts.isEmpty)
             returnToApps(app)
         }
+    }
+
+    private func emptyLibrary() -> String {
+        FakeSeerShip.libraryJSON(own: [
+            FakeSeerDeck(owner: "~zod", name: "practice", title: "Practice", cards: [
+                FakeSeerCard(id: "missed", title: "Missed", front: "Returned prompt", back: "Returned answer")
+            ])
+        ], queue: [])
     }
 
     func testNonJSONLibraryHandsOffTheSameCharge() throws {
@@ -425,11 +428,32 @@ final class SeerUITests: XCTestCase {
 
     func testReviewPassesTheAuditInLightDarkAndLargestText() throws {
         let largest = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        let fresh = ["Nothing to review", "Cards you miss return here on their own.", "Open library"]
+        let complete = ["Session complete", "1 card reviewed. Missed cards return here in moments.", "Open library"]
+        var largestSizes: [String: CGFloat] = [:]
+        var regularSizes: [String: CGFloat] = [:]
         for (appearance, arguments) in [(XCUIDevice.Appearance.light, []), (.dark, []), (.light, largest)] {
             XCUIDevice.shared.appearance = appearance
             defer { XCUIDevice.shared.appearance = .light }
             let scheme = appearance == .dark ? "dark" : "light"
-            try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.sameNamedStacks, arguments: ["-ryjm.aero.appearance", scheme] + arguments) { app, ship in
+            let launch = ["-ryjm.aero.appearance", scheme] + arguments
+            func auditEmptyState(_ app: XCUIApplication, labels: [String]) throws {
+                let heights = try visibleTextHeights(labels, in: app)
+                if arguments.isEmpty { regularSizes.merge(heights) { _, new in new } }
+                else { largestSizes.merge(heights) { _, new in new } }
+                try audit(app, scaling: heights)
+            }
+            try withShip(reviewCount: 0, stacksJSON: emptyLibrary(), arguments: launch) { app, _ in
+                waitForAppearance(scheme, in: app)
+                openSeer(app, due: 0)
+                let start = element("seer-start-review", in: app)
+                for _ in 0..<4 where !start.isHittable { app.swipeUp() }
+                start.tap()
+                XCTAssertTrue(element("seer-review-empty", in: app).waitForExistence(timeout: 10))
+                try auditEmptyState(app, labels: fresh)
+                returnToApps(app)
+            }
+            try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.sameNamedStacks, arguments: launch) { app, ship in
                 waitForAppearance(scheme, in: app)
                 openSeer(app, due: 1)
                 try audit(app)
@@ -458,9 +482,14 @@ final class SeerUITests: XCTestCase {
                 waitFor(good.exists && good.isEnabled, "Refused card was not restored")
                 good.tap()
                 XCTAssertTrue(element("seer-review-empty", in: app).waitForExistence(timeout: 10))
-                try audit(app)
+                try auditEmptyState(app, labels: complete)
                 returnToApps(app)
             }
+        }
+        XCTAssertEqual(Set(regularSizes.keys), Set(fresh + complete))
+        XCTAssertEqual(Set(largestSizes.keys), Set(regularSizes.keys))
+        for (label, regular) in regularSizes {
+            XCTAssertGreaterThan(try XCTUnwrap(largestSizes[label]), regular * 1.5, "AX5 text did not grow: \(label)")
         }
     }
 
@@ -485,6 +514,28 @@ final class SeerUITests: XCTestCase {
         try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
         let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
         return text.localizedCaseInsensitiveContains(phrase)
+    }
+
+    /// Minimum recognized line height for each complete label, in screenshot pixels.
+    /// A clipped string is not evidence of scaling even if its first line grew.
+    private func visibleTextHeights(_ labels: [String], in app: XCUIApplication) throws -> [String: CGFloat] {
+        let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        let lines = (request.results ?? []).compactMap { row -> (words: [Substring], height: CGFloat)? in
+            guard let text = row.topCandidates(1).first?.string else { return nil }
+            return (text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }), row.boundingBox.height * CGFloat(image.height))
+        }
+        let words = lines.flatMap { line in line.words.map { (text: $0, height: line.height) } }
+        var result: [String: CGFloat] = [:]
+        for label in labels {
+            let expected = label.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            let start = try XCTUnwrap(words.indices.first { i in words[i...].prefix(expected.count).map(\.text) == expected },
+                                      "Not fully visible: \(label)")
+            result[label] = words[start...].prefix(expected.count).map(\.height).min()
+        }
+        return result
     }
 
     private func openSeer(_ app: XCUIApplication, due: Int) {
@@ -561,7 +612,7 @@ final class SeerUITests: XCTestCase {
         more.tap()
     }
 
-    private func audit(_ app: XCUIApplication) throws {
+    private func audit(_ app: XCUIApplication, scaling: [String: CGFloat] = [:]) throws {
         let bounds = app.frame
         let tally = element("seer-tally", in: app)
         let refusal = element("seer-review-problem", in: app).staticTexts.firstMatch
@@ -587,6 +638,12 @@ final class SeerUITests: XCTestCase {
             if issue.auditType == .contrast, let target = issue.element, target.elementType == .staticText,
                let match = measured.first(where: { $0.label == target.label && $0.frame == target.frame }), match.ratio >= 4.5 {
                 print("Visible text contrast measured in the audited frame:", match.ratio)
+                return true
+            }
+            // The caller fails the test unless this exact label is read in full
+            // at both sizes and the AX5 glyph lines actually grow.
+            if issue.auditType == .dynamicType, let label = issue.element?.label, let height = scaling[label] {
+                print("Checking Dynamic Type against the paired OCR measurement:", label, height)
                 return true
             }
             return false
