@@ -386,3 +386,26 @@ The second review examined `fa80b05..92add41`; the seventh round started at `92a
 | Design record | Accept. The previous section's claims are qualified by test and revision, `reapedWatchDoesNotTimeOutTheReplacement` is named as an AeroKit test, and the replay rule says the SDK's re-login resend does not apply to the answer form |
 
 **Shot settle.** `testLibraryAndReviewShots` timed out in `fa80b05`'s gate although the row had stopped: the run's screen recording shows no change after the swipe, but each frame read took 4–8 s, so four equal reads did not fit in 20 s. The wait now needs the frame unchanged for 3 s between reads, and any change restarts that span (`SeerShotSettleTests`). No timeout changed.
+
+**What ran.** On a copy of this round's final code (every tracked file identical to the last commit's, docs aside), on the iOS 26.5 simulator: app units, 553 total, 552 passed, 1 skipped (the opt-in live `readsLiveWorkbench`). SwiftPM, on the same SDK code: the three swift-testing runs passed 265, 230 and 1 tests, with the opt-in live ship test and `SDKPerformanceTests` skipped. Each commit of the round built on its own (app, unit and UI test bundles), from a fresh copy of that commit.
+
+Each new unit test was checked against its own fix: one patch at a time removed a fix, the app unit bundle (or the SwiftPM tests) ran, and the patch was reverted; the copy was unchanged afterwards.
+
+| Fix removed | Failed |
+| --- | --- |
+| Superseded reply as evidence (1) | `seerSupersededReplyShowingAnotherHeadNeedsANewRender` |
+| Consumer end marks the feed stopped (2) | `seerFailedFirstSnapshotLeavesNoWatchAndPullToRefreshRestartsBothFeeds` |
+| Only the current run's consumer (2) | `seerOldRunEndingLateDoesNotStopTheReplacementWatch` |
+| Pull to refresh restarts stopped feeds (2) | `seerFailedFirstSnapshotLeavesNoWatchAndPullToRefreshRestartsBothFeeds` |
+| Interruption pauses answers (2) | `seerChannelLossPausesAnswersUntilTheReplacementIsAcknowledgedAndReconciled`, `seerInvalidatedProofDoesNotReopenTheBackAfterAnUnsentAnswer` (which uses the interruption to break the proof) |
+| Resend needs a watched feed (2) | `seerResendNeedsALiveWatchButCheckingTheResultDoesNot` |
+| Ordered read at admission (clock-driven order) | `seerOrderChangedWithoutAFactBeforeAGradeSendsNothing` |
+| Presentation token | `seerGradeFromAnEarlierPresentationOfAnEqualFaceSendsNothing` |
+| Reopen only under the admitted proof | `seerInvalidatedProofDoesNotReopenTheBackAfterAnUnsentAnswer` |
+| Replay render shows the card's text (3) | `seerReplayNeedsARenderShowingTheCardsCurrentText` |
+| Refusal before dispatch is not sent (Seer) | `seerFormRefusedBeforeDispatchIsNotSentAndLeavesNoPendingAnswer` |
+| SDK yields `interrupted` | `lostWatchReportsTheInterruptionBeforeItsReplacement` and every channel test that now expects the event before a rebind or failure |
+| SDK `ShipRequestNotSent` in the session | `sendOnceRefusedBeforeDispatchIsReportedUnsent` (that run also timed out `reapedWatchDoesNotTimeOutTheReplacement`, which this patch does not touch, at a load average near 105) |
+| SDK `ShipRequestNotSent` in an ended scope | `sendOnceRefusedBeforeDispatchIsReportedUnsent` |
+
+Finding 5's tests, the UI fixture changes, the shot settle, the reading place, the traversal tests and the recovery audit changes were not checked this way. The Seer UI gate had not run for this round's code when this record was written: the machine's shared test slot was held by another job from 13:47 to 15:18 and then by the previous round's queued gate.
