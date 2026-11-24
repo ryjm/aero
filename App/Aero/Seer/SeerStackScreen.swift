@@ -214,8 +214,10 @@ struct SeerStackScreen: View {
                 .swipeActions(edge: .leading) {
                     Button("Review next", systemImage: "arrow.uturn.up", action: raise)
                 }
-                .swipeActions(edge: .trailing) {
-                    Button("Delete", systemImage: "trash", role: .destructive, action: remove)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    // This swipe selects a card. Only the confirmation may remove its row.
+                    Button("Delete", systemImage: "trash", action: remove)
+                        .tint(SeerTone.danger)
                 }
                 .contextMenu {
                     Button("Review next", systemImage: "arrow.uturn.up", action: raise)
