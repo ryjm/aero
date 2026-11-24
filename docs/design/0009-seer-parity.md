@@ -711,6 +711,10 @@ Open after the fifteenth round, with what each needs. B1–B6 and B8 are the six
 
 ## Library review decisions
 
+The library slice starts at `92add41`. Grading requires a settled, independently rendered face and a live primary watch. A library form that can change the displayed card or queue head also blocks grading while it runs. Grade and library forms both use `postOnce`; only the grade's explicit receipt and render checks can permit an identical-envelope replay. An uncertain library form may check its original receipt but never posts again.
+
+The editing capture waits for a quiet frame rather than a count of AX reads. The editor must keep the submitted field value across Return and dismiss the keyboard before the test scrolls. The results below belong to their named revisions.
+
 The outside review examined `db95cb8`, not the reviewed slice 1. Native line numbers in this table refer to that old library slice; `A`, `W`, `E` and `T` still refer to the pinned desk. These are source dispositions, not observations from a live ship.
 
 | Finding | Evidence and decision |
