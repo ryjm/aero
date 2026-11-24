@@ -23,6 +23,7 @@ actor SeerTestShip: ShipAccess {
         case delayed
         case unauthorized
         case forbiddenResponse
+        case badGateway
         /// The ship applies the request but the response is lost.
         case afterApply
         /// A form validation page which retained no receipt.
@@ -297,6 +298,7 @@ actor SeerTestShip: ShipAccess {
             // Eyre's answer for a route the agent lacks (`not-found:gen`): nothing is recorded.
             guard serves(action) else { return ShipResponse(status: 404, contentType: nil, body: Data()) }
             if drop == .forbiddenResponse { return ShipResponse(status: 403, contentType: nil, body: Data()) }
+            if drop == .badGateway { return ShipResponse(status: 502, contentType: "text/html", body: Data("Bad Gateway".utf8)) }
             if drop == .htmlWithoutReceipt {
                 return ShipResponse(status: 200, contentType: "text/html", body: Data("<p>Check the form.</p>".utf8))
             }

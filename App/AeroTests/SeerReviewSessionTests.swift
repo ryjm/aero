@@ -157,6 +157,43 @@ func seerPendingDeletionOfPresentedStackPreventsGradeDispatch() async throws {
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
+func seerQueueChangingFormsInAnotherStackBlockGradeDispatchUntilResolved() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    let notes = try StackName("field-notes")
+    let root = await desk.ship.stacks
+    var other = try SeerCursor(root).field("pubs").field("practice").value
+    other = try seerReplacing(other, ["info", "filename"], with: .string(notes.rawValue))
+    other = try seerReplacing(other, ["review-items"], with: .object([:]))
+    await desk.ship.replaceStacks(try seerReplacing(root, ["pubs", notes.rawValue], with: other))
+    #expect(await desk.store.refreshLibrary())
+    try await desk.openAndReveal()
+
+    let actions: [SeerAction] = [
+        .raiseItem(stack: notes, item: desk.next.item),
+        .newItem(stack: notes, id: try ItemName("orbit"), title: "Orbit", front: "Question", back: "Answer"),
+        .reviewStack(notes),
+    ]
+    for action in actions {
+        #expect(desk.review.canGrade)
+        // A refused form leaves the revealed face intact, so no queue fact can account for the lock.
+        await desk.ship.refuse(action.route, status: "unauthorized", reason: "operator-entrypoint-required")
+        await desk.ship.holdNext(.receipt)
+        let sending = try #require(desk.store.submit(action))
+        await desk.ship.waitUntilHeld(.receipt)
+        #expect(!desk.review.canGrade, "\(action.route) can change the head across stacks")
+        #expect(desk.grade(.easy) == nil, "Admitted a grade during \(action.route)")
+        await desk.ship.release(.receipt)
+        guard case .refused = await sending.value else { Issue.record("Missing refusal for \(action.route)"); return }
+    }
+    let grade = try #require(desk.grade(.good))
+    await grade.value
+    #expect(await desk.ship.posts.map(\.route) == ["raise-item", "new-item", "review-stack", "answer"])
+    #expect(await desk.ship.revlog.map(\.card) == [desk.first])
+    #expect(await desk.ship.revlog.map(\.grade) == [.good])
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
 func seerHeldKeyPhasesCannotSubmitAfterTheRevealSettles() async throws {
     let desk = try await ReviewDesk(twoCards: true)
     defer { desk.running.cancel() }

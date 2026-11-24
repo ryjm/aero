@@ -388,6 +388,29 @@ func seerCompletedLibraryPostAndExactMissReleaseWithoutReplay(_ failedFirstLooku
     #expect(queries.first == queries.last)
 }
 
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerBadGatewayAndExactMissKeepTheLibraryWriteUnconfirmed() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let store = try libraryStore(ship)
+    let action = SeerAction.deleteStack(try StackName("practice"))
+    await ship.drop(.badGateway)
+
+    let sending = try #require(store.submit(action))
+    #expect(await sending.value == .unknown)
+    #expect(store.mutationUnknown)
+    let checking = try #require(store.checkMutation())
+    #expect(await checking.value == .unknown)
+    #expect(store.mutationUnknown)
+    #expect(store.submit(action) == nil)
+
+    let posts = await ship.posts
+    #expect(posts.map(\.route) == ["delete-stack"])
+    let form = try #require(posts.first?.form)
+    let identity = ["operation-id": try #require(form["operation-id"]),
+                    "idempotency-epoch": try #require(form["idempotency-epoch"])]
+    #expect(await ship.receiptQueries == [identity, identity])
+}
+
 @Test(.timeLimit(.minutes(1)), arguments: ["operation_id", "idempotency_epoch", "action", "status", "reason", "effect"]) @MainActor
 func seerCompletedLibraryPostRequiresAnExactSyntheticMiss(_ field: String) async throws {
     let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
