@@ -257,10 +257,8 @@ struct SeerStackScreen: View {
                 .buttonStyle(SeerSecondaryButtonStyle())
                 .disabled(store.libraryActionsDisabled || !available)
                 .accessibilityIdentifier("seer-copy-stack")
-            Text(explanation)
-                .font(.footnote)
-                .foregroundStyle(Color(uiColor: .label))
-                .accessibilityIdentifier("seer-copy-explanation")
+            SeerReadingLabel(text: explanation, id: "seer-copy-explanation", textStyle: .footnote, alignment: .left)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

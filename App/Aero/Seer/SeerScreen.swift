@@ -42,6 +42,7 @@ struct SeerScreen: View {
     @State private var presentation = UUID()
     @Environment(AppChrome.self) private var chrome: AppChrome?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(context: NativeContext) {
         self.context = context
@@ -85,7 +86,7 @@ struct SeerScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-screen")
         .navigationTitle(title)
-        .navigationBarTitleDisplayMode(path.last == .review ? .inline : .large)
+        .navigationBarTitleDisplayMode(path.last == .review || (!path.isEmpty && typeSize.isAccessibilitySize) ? .inline : .large)
         .navigationBarBackButtonHidden(chrome != nil || !path.isEmpty)
         .toolbar {
             if chrome == nil, !path.isEmpty {
