@@ -227,7 +227,7 @@ private struct SeerStateLayout: Layout {
 
 /// Clipping hides a scrolled-away view but leaves its frame on screen, under the navigation bar.
 /// Move a view that is wholly out of view off screen, where the accessibility tree then reports it.
-private struct SeerOffscreenWhenHidden: ViewModifier {
+struct SeerOffscreenWhenHidden: ViewModifier {
     func body(content: Content) -> some View {
         content.visualEffect { content, proxy in
             let visible = proxy.bounds(of: .scrollView) ?? CGRect(origin: .zero, size: proxy.size)
@@ -237,7 +237,7 @@ private struct SeerOffscreenWhenHidden: ViewModifier {
     }
 }
 
-private extension View {
+extension View {
     /// A text size change otherwise keeps the offset in points, and drops a reader at
     /// the end back to the top whenever the smaller text fits. Hold the place they chose.
     @ViewBuilder func keepingReadingPosition(_ progress: Binding<Double>) -> some View {
