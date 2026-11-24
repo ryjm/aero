@@ -180,6 +180,12 @@ final class FakeSeerShip: @unchecked Sendable {
         emitReview(seer.queueCount)
     }
 
+    func deliverPublication(_ deck: FakeSeerDeck) -> Bool {
+        guard let fact = seer.receivePublication(deck) else { return false }
+        emitPrimary(fact)
+        return true
+    }
+
     func deleteStack(named name: String) {
         emitPrimary(seer.deleteStack(named: name))
         emitReview(seer.queueCount)
@@ -326,7 +332,7 @@ final class FakeSeerShip: @unchecked Sendable {
             channelRequest(request, fd: fd)
             return
         }
-        if request.method == "GET" {
+        if request.method == "GET" || (request.method == "POST" && request.path.hasPrefix("/apps/seer/actions/")) {
             let path = String(request.path.prefix { $0 != "?" })
             switch gate(path) {
             case .dropped?: return
