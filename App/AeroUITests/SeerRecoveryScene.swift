@@ -49,29 +49,13 @@ enum SeerRecoveryScene: String {
         XCTAssertTrue(expected(in: app)[0].element.waitForExistence(timeout: 10), rawValue)
     }
 
-    /// The fixed inventory, then every other text and button the page shows: an
-    /// unexpected string is read and measured too, never skipped.
-    func inventory(in app: XCUIApplication) -> [SeerRecoveryAudit.Text] {
-        let fixed = expected(in: app)
-        // A stack row combines its lines into one spoken label never displayed as such.
-        guard self != .stack else { return fixed }
+    /// The fixed inventory and the page in which every other text and button is
+    /// discovered as it appears: an unexpected string is read and measured too,
+    /// never skipped. A stack row's combined spoken label is read as its lines.
+    func inventory(in app: XCUIApplication) -> SeerRecoveryAudit.Inventory {
         let page = app.descendants(matching: .any)["seer-screen"].firstMatch
         XCTAssertTrue(page.exists, "\(rawValue): no page to discover text in")
-        var known: [String: Int] = [:]
-        for item in fixed { known["\(item.action) \(item.label)", default: 0] += 1 }
-        var seen: [String: Int] = [:]
-        var found: [SeerRecoveryAudit.Text] = []
-        for (action, query) in [(false, page.staticTexts), (true, page.buttons)] {
-            for label in query.allElementsBoundByIndex.map(\.label) where !label.isEmpty {
-                let key = "\(action) \(label)"
-                let occurrence = seen[key, default: 0]
-                seen[key] = occurrence + 1
-                guard occurrence >= known[key, default: 0] else { continue }
-                let element = query.matching(NSPredicate(format: "label == %@", label)).element(boundBy: occurrence)
-                found.append(SeerRecoveryAudit.Text(label: label, element: element, action: action))
-            }
-        }
-        return fixed + found
+        return SeerRecoveryAudit.Inventory(expected: expected(in: app), page: "seer-screen")
     }
 
     private func expected(in app: XCUIApplication) -> [SeerRecoveryAudit.Text] {

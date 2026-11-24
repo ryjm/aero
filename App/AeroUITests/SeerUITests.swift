@@ -834,7 +834,7 @@ final class SeerUITests: XCTestCase {
             XCUIDevice.shared.orientation = .portrait
         }
         let fixture = scene.fixture
-        var regular: [String: [String: CGFloat]] = [:]
+        var regular: [String: [String: [[CGFloat]]]] = [:]
         for appearance in [XCUIDevice.Appearance.light, .dark] {
             let scheme = appearance == .dark ? "dark" : "light"
             XCUIDevice.shared.appearance = appearance
