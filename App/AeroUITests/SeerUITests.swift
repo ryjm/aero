@@ -586,19 +586,19 @@ final class SeerUITests: XCTestCase {
         }
         let fixture = scene.fixture
         var regular: [String: [String: CGFloat]] = [:]
-        for large in [false, true] {
-            let size = large ? "ax5" : "regular"
-            XCUIDevice.shared.orientation = .portrait
-            XCUIDevice.shared.appearance = .light
-            let args = large ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : []
-            try withShip(reviewCount: fixture.due, stacksJSON: fixture.library, arguments: args) { app, ship in
-                if scene == .homeFailed { connectToFakeShip(app, to: ship) }
-                else { openSeer(app, due: fixture.due) }
-                scene.open(in: app, ship: ship)
-                for appearance in [XCUIDevice.Appearance.light, .dark] {
-                    let scheme = appearance == .dark ? "dark" : "light"
-                    XCUIDevice.shared.appearance = appearance
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            let scheme = appearance == .dark ? "dark" : "light"
+            XCUIDevice.shared.appearance = appearance
+            for large in [false, true] {
+                let size = large ? "ax5" : "regular"
+                XCUIDevice.shared.orientation = .portrait
+                var args = ["-ryjm.aero.appearance", scheme]
+                if large { args += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+                try withShip(reviewCount: fixture.due, stacksJSON: fixture.library, arguments: args) { app, ship in
                     waitForAppearance(scheme, in: app)
+                    if scene == .homeFailed { connectToFakeShip(app, to: ship) }
+                    else { openSeer(app, due: fixture.due) }
+                    scene.open(in: app, ship: ship)
                     for landscape in large ? [false, true] : [false] {
                         XCUIDevice.shared.orientation = landscape ? .landscapeLeft : .portrait
                         waitFor((app.frame.width > app.frame.height) == landscape, "App did not rotate")
@@ -617,9 +617,9 @@ final class SeerUITests: XCTestCase {
                             }
                         }
                     }
+                    XCUIDevice.shared.orientation = .portrait
+                    returnToApps(app)
                 }
-                XCUIDevice.shared.orientation = .portrait
-                returnToApps(app)
             }
         }
         XCTAssertTrue(findings.isEmpty, findings.joined(separator: "\n"))
