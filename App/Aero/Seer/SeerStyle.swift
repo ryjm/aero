@@ -26,6 +26,7 @@ struct SeerPalette {
 /// Grade inks on the adaptive capsule fill.
 enum SeerTone {
     static let danger = adaptive(light: (0xA1, 0x1B, 0x12), dark: (0xFF, 0x8A, 0x80))
+    static let destructiveFill = Color(red: 161 / 255.0, green: 27 / 255.0, blue: 18 / 255.0)
     static let warn = adaptive(light: (0x66, 0x40, 0x00), dark: (0xD9, 0xA9, 0x4E))
     static let ok = adaptive(light: (0x0F, 0x5E, 0x27), dark: (0x7E, 0xC4, 0x88))
 
@@ -323,8 +324,6 @@ struct SeerReadingLabel: UIViewRepresentable {
 struct SeerStateButton: UIViewRepresentable {
     let title: String
     let action: () -> Void
-    var destructive = false
-    var id: String? = nil
 
     final class Coordinator {
         var action: () -> Void
@@ -335,7 +334,7 @@ struct SeerStateButton: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIButton {
         let coordinator = context.coordinator
-        let action = UIAction(attributes: destructive ? .destructive : []) { _ in coordinator.action() }
+        let action = UIAction { _ in coordinator.action() }
         let button = UIButton(configuration: .gray(), primaryAction: action)
         button.titleLabel?.numberOfLines = 0
         button.titleLabel?.adjustsFontForContentSizeCategory = true
@@ -345,10 +344,9 @@ struct SeerStateButton: UIViewRepresentable {
     func updateUIView(_ button: UIButton, context: Context) {
         context.coordinator.action = action
         button.isEnabled = context.environment.isEnabled
-        if let id { button.accessibilityIdentifier = id }
         var configuration = UIButton.Configuration.gray()
         configuration.title = title
-        configuration.baseForegroundColor = destructive ? UIColor(SeerTone.danger) : .label
+        configuration.baseForegroundColor = .label
         configuration.titleLineBreakMode = .byWordWrapping
         let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: button.traitCollection)
         configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {

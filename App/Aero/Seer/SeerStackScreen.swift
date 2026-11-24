@@ -281,7 +281,7 @@ struct SeerStackScreen: View {
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     // This swipe selects a card. Only the confirmation may remove its row.
                     Button("Delete", systemImage: "trash", action: remove)
-                        .tint(Color(red: 161 / 255.0, green: 27 / 255.0, blue: 18 / 255.0))
+                        .tint(SeerTone.destructiveFill)
                 }
                 .contextMenu {
                     Button("Review next", systemImage: "arrow.uturn.up", action: raise)

@@ -27,15 +27,22 @@ struct SeerConfirmation: View {
     let confirm: () -> Void
 
     var body: some View {
-        Form {
-            SeerReadingLabel(text: message, id: "seer-confirm-consequence", alignment: .left)
-            SeerStateButton(title: action, action: confirm, destructive: true, id: identifier)
-                .disabled(!enabled)
-            if let cancelTitle {
-                Button(cancelTitle, action: cancel)
-                    .keyboardShortcut(.cancelAction)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                SeerReadingLabel(text: message, id: "seer-confirm-consequence", alignment: .left)
+                Button(action, role: .destructive, action: confirm)
+                    .buttonStyle(SeerFormSubmitStyle())
+                    .disabled(!enabled)
+                    .accessibilityIdentifier(identifier)
+                if let cancelTitle {
+                    Button(cancelTitle, action: cancel)
+                        .font(.body)
+                        .keyboardShortcut(.cancelAction)
+                }
             }
+            .padding(20)
         }
+        .scrollBounceBehavior(.basedOnSize)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

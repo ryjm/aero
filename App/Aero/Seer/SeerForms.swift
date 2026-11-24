@@ -46,7 +46,7 @@ struct SeerFormSheet<Fields: View>: View {
         .sensoryFeedback(.error, trigger: errors)
     }
 
-    private var editor: some View {
+    private var inputs: some View {
         Form {
             if let message = problem ?? (store.mutationUnknown || stoppedWaiting ? store.mutationMessage : nil) {
                 Section {
@@ -91,7 +91,11 @@ struct SeerFormSheet<Fields: View>: View {
             fields.disabled(observing || store.libraryActionsDisabled)
         }
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+    }
+
+    private var editor: some View {
+        VStack(spacing: 0) {
+            inputs
             if !observing && !store.mutationPending {
                 submitButton
                     .buttonStyle(SeerFormSubmitStyle())
@@ -162,16 +166,21 @@ struct SeerFormSheet<Fields: View>: View {
     }
 }
 
-private struct SeerFormSubmitStyle: ButtonStyle {
+struct SeerFormSubmitStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let destructive = configuration.role == .destructive && enabled
+        let fill = destructive ? SeerTone.destructiveFill : Color(uiColor: enabled ? .label : .tertiarySystemFill)
+        return configuration.label
             .font(.body.weight(.semibold))
-            .foregroundStyle(Color(uiColor: enabled ? .systemBackground : .label))
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(destructive ? .white : Color(uiColor: enabled ? .systemBackground : .label))
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 44)
-            .background(Color(uiColor: enabled ? .label : .tertiarySystemFill), in: Capsule())
+            .background(fill, in: RoundedRectangle(cornerRadius: 14))
             .opacity(configuration.isPressed ? 0.8 : 1)
     }
 }
