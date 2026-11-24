@@ -81,8 +81,9 @@ struct SeerMutationStatus: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: store.mutationPending)
         .onChange(of: store.mutationPending) { if store.mutationPending { hidden = false } }
         .onChange(of: store.mutationMessage) { hidden = false }
-        .onChange(of: store.mutationOutcomeMessage) { _, message in
-            if !store.mutationFormPresented, let message {
+        .onChange(of: store.pendingMutationAnnouncement, initial: true) { _, message in
+            if let message {
+                store.didPresentMutationOutcome()
                 AccessibilityNotification.Announcement(message).post()
             }
         }

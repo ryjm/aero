@@ -55,7 +55,11 @@ final class SeerStore {
     var mutationPending: Bool { mutations.pending }
     var mutationUnknown: Bool { mutations.unknown }
     var mutationMessage: String? { mutations.message }
-    var mutationOutcomeMessage: String? { mutations.outcomeMessage }
+    var pendingMutationAnnouncement: String? {
+        guard !mutationFormPresented, !mutations.outcomePresented, mutations.outcomeMessage != nil else { return nil }
+        return mutations.message
+    }
+    func didPresentMutationOutcome() { mutations.outcomePresented = true }
     func mutationBlocksGrade(of card: CardKey) -> Bool { mutations.blocksGrade(of: card) }
     var mutationNeedsSettings: Bool { mutations.needsSettings }
     var mutationFormPresented = false

@@ -22,6 +22,7 @@ final class SeerLibraryMutations {
     }
 
     private var state = State.idle(nil)
+    var outcomePresented = false
     @ObservationIgnored private var worker: Task<SeerMutationOutcome, Never>?
 
     var pending: Bool {
@@ -85,6 +86,7 @@ final class SeerLibraryMutations {
     func stopWaiting() -> Bool {
         guard case .unknown = state else { return false }
         state = .awaitingReload("Seer cannot tell whether this action ran. Check the related stack before submitting it again.")
+        outcomePresented = false
         return true
     }
 
@@ -187,6 +189,7 @@ final class SeerLibraryMutations {
     private func retain(_ submission: Submission, message: String) -> SeerMutationOutcome {
         if case .ended = state { return .unknown }
         state = .unknown(submission, message)
+        outcomePresented = false
         worker = nil
         return .unknown
     }
@@ -200,6 +203,7 @@ final class SeerLibraryMutations {
         case let .refused(message), let .notSent(message): state = needsSettings ? .receiptLimit(message) : .idle(message)
         case .unknown: preconditionFailure("An unconfirmed write must retain its envelope")
         }
+        outcomePresented = false
         worker = nil
         await store.finishDeferredHandoff()
         return outcome

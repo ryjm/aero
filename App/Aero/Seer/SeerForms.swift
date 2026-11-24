@@ -78,9 +78,10 @@ struct SeerFormSheet<Fields: View>: View {
                         .accessibilityIdentifier("seer-form-problem")
                         .id("seer-form-problem")
                         .task(id: errors) {
-                            guard focusedError != errors else { return }
+                            guard discard == nil, focusedError != errors else { return }
                             focusedError = errors
                             problemFocused = true
+                            store.didPresentMutationOutcome()
                         }
                 }
                 if store.mutationNeedsSettings, openSettings != nil {

@@ -79,6 +79,7 @@ func seerLibraryIntentAdmitsOneTapAndDuplicateIDRemainsAShipRefusal() async thro
     let id = try StackName("fresh")
     let action = SeerAction.newStack(id: id, title: "Fresh")
     #expect(await store.refreshLibrary())
+    store.mutationFormPresented = true
     await ship.holdNext(.postResponse)
     let task = try #require(store.submit(action))
     #expect(store.mutationPending)
@@ -93,10 +94,20 @@ func seerLibraryIntentAdmitsOneTapAndDuplicateIDRemainsAShipRefusal() async thro
     #expect(store.mutationMessage == receipt.outcome)
     #expect(!store.mutationPending)
     #expect(await ship.posts.count == 1)
+    #expect(store.pendingMutationAnnouncement == nil)
+    store.mutationFormPresented = false
+    #expect(store.pendingMutationAnnouncement == receipt.outcome)
+    store.didPresentMutationOutcome()
+    #expect(store.pendingMutationAnnouncement == nil)
+    store.mutationFormPresented = true
     let reads = await ship.stacksRequestCount
     let duplicate = try #require(store.submit(action))
     #expect(await duplicate.value == .refused(SeerReceipt.problem("stack-id-in-use")))
     #expect(await ship.stacksRequestCount == reads)
+    // The form focuses the refusal. Closing it must not repeat the message.
+    store.didPresentMutationOutcome()
+    store.mutationFormPresented = false
+    #expect(store.pendingMutationAnnouncement == nil)
 }
 
 @Test(.timeLimit(.minutes(1)), arguments: [false, true], [false, true]) @MainActor
