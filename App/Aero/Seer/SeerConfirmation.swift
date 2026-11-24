@@ -38,7 +38,8 @@ struct SeerConfirmation: View {
                     SeerReadingLabel(text: disabledReason, textStyle: .footnote, alignment: .left)
                 }
                 if let cancelTitle {
-                    SeerStateButton(title: cancelTitle, action: cancel)
+                    Button(cancelTitle, action: cancel)
+                        .buttonStyle(SeerSecondaryButtonStyle())
                         .keyboardShortcut(.cancelAction)
                 }
             }

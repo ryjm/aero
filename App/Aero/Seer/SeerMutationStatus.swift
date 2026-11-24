@@ -42,7 +42,8 @@ struct SeerMutationStatus: View {
                         .font(.subheadline)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("seer-grade-lock-reason")
-                    SeerStateButton(title: "Open Review", action: openReview)
+                    Button("Open Review", action: openReview)
+                        .buttonStyle(SeerSecondaryButtonStyle())
                         .accessibilityIdentifier("seer-grade-lock-review")
                 }
                 .padding(.horizontal, 16)
@@ -50,7 +51,8 @@ struct SeerMutationStatus: View {
             }
             if !store.mutationFormPresented && (store.mutationPending || (!hidden && store.mutationMessage != nil)) {
                 if typeSize.isAccessibilitySize {
-                    SeerStateButton(title: detailTitle) { showingDetails = true }
+                    Button(detailTitle) { showingDetails = true }
+                        .buttonStyle(SeerSecondaryButtonStyle())
                         .accessibilityHint("Opens the request details and available actions.")
                         .accessibilityIdentifier("seer-library-status-details")
                         .padding(.horizontal, 16)
@@ -138,7 +140,7 @@ struct SeerMutationStatus: View {
             ProgressView(store.mutationMessage ?? "Waiting for your ship")
         } else {
             if store.mutationNeedsSettings, let openSettings {
-                SeerStateButton(title: "Open Settings") {
+                Button("Open Settings") {
                     if showingDetails {
                         settingsAfterDismissal = true
                         showingDetails = false
@@ -146,12 +148,14 @@ struct SeerMutationStatus: View {
                         openSettings()
                     }
                 }
+                .buttonStyle(SeerSecondaryButtonStyle())
                 .accessibilityIdentifier("seer-library-settings")
             }
-            SeerStateButton(title: "Dismiss") {
+            Button("Dismiss") {
                 showingDetails = false
                 hidden = true
             }
+            .buttonStyle(SeerSecondaryButtonStyle())
             .accessibilityIdentifier("seer-library-dismiss")
         }
     }

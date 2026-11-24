@@ -43,14 +43,18 @@ struct SeerStackScreen: View {
                     SeerStateScroll {
                         if requestedDeletion {
                             SeerStateHeading(title: "Stack no longer listed", id: "seer-stack-unlisted")
-                            if let problem = store.readProblem { SeerLibraryReload(store: store, problem: problem) }
-                        } else if let problem = store.readProblem {
+                        } else if store.readProblem != nil {
                             SeerStateHeading(title: "Stack not refreshed", id: "seer-stack-stale")
-                            SeerLibraryReload(store: store, problem: problem)
                         } else {
                             SeerStateHeading(title: "Stack unavailable", id: "seer-stack-missing")
                             SeerStateDescription(text: "This stack is missing or the link is invalid.", id: "seer-stack-missing-description")
-                            SeerLibraryReload(store: store)
+                        }
+                        if let problem = store.readProblem {
+                            SeerStateDescription(text: problem, id: "seer-stack-read-problem")
+                        }
+                        if !requestedDeletion || store.readProblem != nil {
+                            SeerStateButton(title: "Reload") { Task { await store.refreshLibrary() } }
+                                .accessibilityIdentifier("seer-reload-library")
                         }
                         SeerStateButton(title: "Back", action: close)
                     }

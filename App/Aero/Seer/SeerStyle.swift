@@ -94,8 +94,10 @@ struct SeerChip: View {
     let text: String
 
     var body: some View {
-        SeerReadingLabel(text: text, textStyle: .caption1)
-            .fixedSize()
+        Text(text)
+            .font(.caption.weight(.medium))
+            .monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .overlay {
@@ -260,12 +262,17 @@ struct SeerStateHeading: View {
     let id: String
 
     var body: some View {
-        SeerReadingLabel(text: title, id: id, heading: true)
+        Text(title)
+            .font(.title2.bold())
+            .foregroundStyle(Color(uiColor: .label))
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier(id)
     }
 }
 
 struct SeerStateDescription: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
     private let sentences: [String]
     let id: String
 
@@ -280,8 +287,14 @@ struct SeerStateDescription: View {
 
     var body: some View {
         ForEach(sentences.indices, id: \.self) { index in
-            SeerReadingLabel(text: sentences[index], id: index == 0 ? id : "\(id)-\(index + 1)",
-                             alignment: typeSize.isAccessibilitySize ? .left : .center)
+            Text(sentences[index])
+                .font(.body)
+                .foregroundStyle(Color(uiColor: .label))
+                .lineLimit(nil)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier(index == 0 ? id : "\(id)-\(index + 1)")
         }
     }
 }
@@ -331,8 +344,21 @@ struct SeerStateButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(title, action: action)
-            .buttonStyle(SeerSecondaryButtonStyle())
+        Button(action: action) {
+            Text(title)
+                .lineLimit(nil)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .font(.body)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .frame(minHeight: 36)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .tint(.primary)
+        .foregroundStyle(Color(uiColor: .label))
+        .layoutValue(key: SeerStateActionKey.self, value: true)
     }
 }
 
