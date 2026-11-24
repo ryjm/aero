@@ -19,7 +19,10 @@ struct FakeSeerDeck {
     let cards: [FakeSeerCard]
 }
 
-/// `/seer/stacks.json` as `state-to-json` writes it (`desk/lib/seer-json.hoon`): every queued card sits in both `items` and `review-items`.
+/// `/seer/stacks.json` as `state-to-json` writes it (`desk/lib/seer-json.hoon`). The desk derives its queue from our own
+/// stacks' `review-items`, keyed by each item's author (`sm2-reviews`), so every queued card sits in both `items` and
+/// `review-items` of our own stack of that name. A followed key is our copy of the remote author's card; its face comes
+/// from the followed stack (`lookup-stack`).
 extension FakeSeerShip {
     static func libraryJSON(own: [FakeSeerDeck], followed: [FakeSeerDeck] = [], queue: [(String, String, String)]) -> String {
         let queued = Set(queue.map { "\($0.0)|\($0.1)|\($0.2)" })
@@ -35,13 +38,13 @@ extension FakeSeerShip {
                 "last-review": card.lastReview.map { $0 as Any } ?? NSNull(),
             ]
         }
-        func stack(_ deck: FakeSeerDeck) -> [String: Any] {
+        func stack(_ deck: FakeSeerDeck, own: Bool) -> [String: Any] {
             var items: [String: Any] = [:]
             var review: [String: Any] = [:]
             for card in deck.cards {
                 let encoded = item(card, owner: deck.owner)
                 items[card.id] = encoded
-                if queued.contains("\(deck.owner)|\(deck.name)|\(card.id)") { review[card.id] = encoded }
+                if own, queued.contains("\(card.author ?? deck.owner)|\(deck.name)|\(card.id)") { review[card.id] = encoded }
             }
             return [
                 "info": [
@@ -55,10 +58,10 @@ extension FakeSeerShip {
         }
         var subs: [String: [String: Any]] = [:]
         for deck in followed {
-            subs[String(deck.owner.dropFirst()), default: [:]][deck.name] = stack(deck)
+            subs[String(deck.owner.dropFirst()), default: [:]][deck.name] = stack(deck, own: false)
         }
         let root: [String: Any] = [
-            "pubs": Dictionary(uniqueKeysWithValues: own.map { ($0.name, stack($0)) }),
+            "pubs": Dictionary(uniqueKeysWithValues: own.map { ($0.name, stack($0, own: true)) }),
             "subs": subs,
             "review": queue.map { ["who": $0.0, "stack": $0.1, "item": $0.2] },
         ]
@@ -66,14 +69,33 @@ extension FakeSeerShip {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// Our own `shared` holds a copy of ~nec's card that ~nec still authors, as a fork leaves it, so the queue key
+    /// `[~nec shared remote]` is ours to review while its face comes from the followed stack.
     static let sameNamedStacks = libraryJSON(
         own: [FakeSeerDeck(owner: "~zod", name: "shared", title: "Local stack", cards: [
-            FakeSeerCard(id: "local", title: "Local card", front: "Local prompt", back: "Local answer")
+            FakeSeerCard(id: "local", title: "Local card", front: "Local prompt", back: "Local answer"),
+            FakeSeerCard(id: "remote", title: "Remote card", front: "Remote prompt", back: "Remote answer", author: "~nec"),
         ])],
         followed: [FakeSeerDeck(owner: "~nec", name: "shared", title: "Remote stack", cards: [
             FakeSeerCard(id: "remote", title: "Remote card", front: "Remote prompt", back: "Remote answer", box: 4)
         ])],
         queue: [("~nec", "shared", "remote")]
+    )
+
+    /// One owned card: grading it completes the session.
+    static let single = libraryJSON(
+        own: [FakeSeerDeck(owner: "~zod", name: "practice", title: "Practice", cards: [
+            FakeSeerCard(id: "only", title: "Only card", front: "Only front", back: "Only back"),
+        ])],
+        queue: [("~zod", "practice", "only")]
+    )
+
+    /// Our copy of ~nec's card is still due, but we no longer follow ~nec's stack: `lookup-stack` finds nothing.
+    static let dangling = libraryJSON(
+        own: [FakeSeerDeck(owner: "~zod", name: "absent", title: "Absent", cards: [
+            FakeSeerCard(id: "gone", title: "Gone card", front: "Gone front", back: "Gone back", author: "~nec"),
+        ])],
+        queue: [("~nec", "absent", "gone")]
     )
 
     static let stacks = libraryJSON(
@@ -91,7 +113,7 @@ extension FakeSeerShip {
 
     private static let day: Int64 = 86_400_000
 
-    /// A library that reads like a real one: Hoon runes, Urbit basics, a stack whose notes carry Seer's `;>` frontmatter, and a stack followed from another ship.
+    /// A library that reads like a real one: Hoon runes, Urbit basics, a stack whose notes carry Seer's `;>` frontmatter, and a stack followed from another ship whose first card we forked into our own stack of that name.
     static let library = libraryJSON(
         own: [
             FakeSeerDeck(owner: "~zod", name: "hoon-runes", title: "Hoon runes", cards: [
@@ -111,6 +133,9 @@ extension FakeSeerShip {
             FakeSeerDeck(owner: "~zod", name: "seer-arch-bridge", title: "Seer architecture: the bridge process", cards: [
                 FakeSeerCard(id: "canary", title: "Alignment canary", front: ":-  :~\n  [%author '~zod']\n  [%title 'Alignment canary']\n    ==\n;>\nWhat does check-ship-alignment.mjs verify?", back: ":-  :~\n  [%author '~zod']\n    ==\n;>\nA read-only release canary: every entry of the tool contract, the orientation read, a library read, watermark resume, and an unknown-operation receipt.\n\nExit 0 means aligned, 1 means drift, 2 means a configuration or connectivity problem."),
                 FakeSeerCard(id: "catalog", title: "Model catalog", front: ":-  :~\n  [%author '~zod']\n    ==\n;>\nWhere does the bridge learn which models a provider offers?", back: ":-  :~\n  [%author '~zod']\n    ==\n;>\nFrom the provider's catalog, which the ship refreshes when you ask it to. The bridge registers only profiles it can run."),
+            ]),
+            FakeSeerDeck(owner: "~zod", name: "japanese-kana", title: "Japanese kana", cards: [
+                FakeSeerCard(id: "ka", title: "か", front: "How is か read?", back: "ka", author: "~sampel-palnet"),
             ]),
         ],
         followed: [

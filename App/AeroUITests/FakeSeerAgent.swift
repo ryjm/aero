@@ -1,4 +1,5 @@
 import Foundation
+import XCTest
 
 /// The %seer agent behind `FakeSeerShip`: its JSON reads, the browser's form routes applied once per `[epoch operation]`, the receipts it keeps, and the review page render that stamps when the head card was shown.
 final class FakeSeerAgent: @unchecked Sendable {
@@ -22,14 +23,20 @@ final class FakeSeerAgent: @unchecked Sendable {
         var primary: [String] = []
     }
 
+    enum CopyOutcome: Equatable, Sendable {
+        case added
+        case refused(String)
+    }
+
     private let lock = NSLock()
     private var root: [String: Any]
-    private var queue: [[String: String]]
+    /// Orders the queue as the desk's map order would; membership comes only from our own stacks' review items.
+    private var order: [[String: String]]
     private var receipts: [String: [String: Any]] = [:]
     private var shown: [String: UInt64] = [:]
     private var grades: [Grade] = []
     private var copies: [(stack: String, item: String, source: [String: Any])] = []
-    private var queueAfterFailure: [[String: String]]?
+    private var queueAfterFailure: [String: String]?
     private var lookupIDs: [String] = []
     private var mismatchedReceipt = false
     private var skipNextCommand = false
@@ -48,7 +55,28 @@ final class FakeSeerAgent: @unchecked Sendable {
         self.our = our
         let parsed = (try? JSONSerialization.jsonObject(with: Data(stacksJSON.utf8))) as? [String: Any] ?? [:]
         root = parsed
-        queue = (parsed["review"] as? [[String: String]]) ?? []
+        order = (parsed["review"] as? [[String: String]]) ?? []
+        let due = Set(queue)
+        let unheld = order.filter { !due.contains($0) }
+        if !unheld.isEmpty { XCTFail("The desk cannot hold queue keys outside our own stacks' review items: \(unheld)") }
+    }
+
+    /// `sm2-reviews` in `desk/app/seer.hoon`: every review item of our own stacks, keyed by its author.
+    private var queue: [[String: String]] {
+        var due: Set<[String: String]> = []
+        for (name, stack) in root["pubs"] as? [String: [String: Any]] ?? [:] {
+            for (id, item) in stack["review-items"] as? [String: [String: Any]] ?? [:] {
+                guard let author = (item["content"] as? [String: Any])?["author"] as? String else { continue }
+                due.insert(["who": author, "stack": name, "item": id])
+            }
+        }
+        var seen: Set<[String: String]> = []
+        let ordered = order.filter { due.contains($0) && seen.insert($0).inserted }
+        return ordered + due.subtracting(ordered).sorted { Self.id($0) < Self.id($1) }
+    }
+
+    private static func id(_ key: [String: String]) -> String {
+        "\(key["who"] ?? "")|\(key["stack"] ?? "")|\(key["item"] ?? "")"
     }
 
     var formPosts: [Post] { locked { posts } }
@@ -56,8 +84,14 @@ final class FakeSeerAgent: @unchecked Sendable {
     var revlog: [Grade] { locked { grades } }
     func shownAt(_ key: String) -> UInt64? { locked { shown[key] } }
     var lookupOperations: [String] { locked { lookupIDs } }
+    /// The next ordered read fails; by the one after, this owned card is due again, with no fact pushed.
     func returnAfterFailedPoll(owner: String, stack: String, item: String) {
-        locked { queueAfterFailure = [["who": owner, "stack": stack, "item": item]] }
+        locked {
+            let pubs = root["pubs"] as? [String: [String: Any]]
+            let content = ((pubs?[stack]?["items"] as? [String: Any])?[item] as? [String: Any])?["content"] as? [String: Any]
+            XCTAssertEqual(content?["author"] as? String, owner, "Only a card in our own \(stack) authored by \(owner) can be due as that key")
+            queueAfterFailure = ["who": owner, "stack": stack, "item": item]
+        }
     }
     func mismatchReceipt(_ enabled: Bool) { locked { mismatchedReceipt = enabled } }
 
@@ -72,18 +106,28 @@ final class FakeSeerAgent: @unchecked Sendable {
             var pubs = root["pubs"] as! [String: Any]
             pubs.removeValue(forKey: name)
             root["pubs"] = pubs
-            queue.removeAll { $0["who"] == our && $0["stack"] == name }
             return json(["delete-stack": ["who": our, "stack": name]]).body
         }
     }
 
-    /// The later %new-item poke is separate from the answer receipt.
-    func deliverCopy() -> [String]? {
+    /// Our own stack of that name exactly as `/seer/stacks.json` serves it.
+    func ownStack(_ name: String) -> String? {
+        locked {
+            guard let stack = (root["pubs"] as? [String: Any])?[name],
+                  let data = try? JSONSerialization.data(withJSONObject: stack, options: [.sortedKeys]) else { return nil }
+            return String(decoding: data, as: UTF8.self)
+        }
+    }
+
+    /// The later local %new-item poke a followed grade emits, separate from its answer receipt. Like the desk, it
+    /// fails `card-id-in-use` with no change and no facts when our stack of that name already has the item id.
+    func deliverCopy() -> (outcome: CopyOutcome, facts: [String])? {
         locked {
             guard let copy = copies.first, var pubs = root["pubs"] as? [String: [String: Any]],
                   var stack = pubs[copy.stack], var items = stack["items"] as? [String: Any],
-                  items[copy.item] == nil, var content = copy.source["content"] as? [String: Any] else { return nil }
+                  var content = copy.source["content"] as? [String: Any] else { return nil }
             copies.removeFirst()
+            guard items[copy.item] == nil else { return (outcome: CopyOutcome.refused("card-id-in-use"), facts: [String]()) }
             content["author"] = our
             content["date-created"] = Int64(Date().timeIntervalSince1970 * 1000)
             let item: [String: Any] = ["name": copy.item, "content": content, "last-review": NSNull(),
@@ -96,12 +140,34 @@ final class FakeSeerAgent: @unchecked Sendable {
             stack["review-items"] = due
             pubs[copy.stack] = stack
             root["pubs"] = pubs
-            queue.append(["who": our, "stack": copy.stack, "item": copy.item])
-            return [
+            order.append(["who": our, "stack": copy.stack, "item": copy.item])
+            return (outcome: CopyOutcome.added, facts: [
                 json(["add-item": [our: [copy.stack: item]]]).body, added,
                 stackFact(owner: our, name: copy.stack, stack: stack), reviewFact()
-            ]
+            ])
         }
+    }
+
+    /// Takes `key` out of our own stack's review items, as an answer from elsewhere would.
+    private func dropReview(_ key: [String: String]) {
+        guard let name = key["stack"], let id = key["item"], var pubs = root["pubs"] as? [String: [String: Any]],
+              var stack = pubs[name], var due = stack["review-items"] as? [String: Any] else { return }
+        due.removeValue(forKey: id)
+        stack["review-items"] = due
+        pubs[name] = stack
+        root["pubs"] = pubs
+    }
+
+    /// `add-review-item` on our own stack.
+    private func requeue(_ key: [String: String]) {
+        guard let name = key["stack"], let id = key["item"], var pubs = root["pubs"] as? [String: [String: Any]],
+              var stack = pubs[name], let item = (stack["items"] as? [String: Any])?[id] else { return }
+        var due = stack["review-items"] as? [String: Any] ?? [:]
+        due[id] = item
+        stack["review-items"] = due
+        pubs[name] = stack
+        root["pubs"] = pubs
+        order.insert(key, at: 0)
     }
 
     private func reviewFact() -> String { json(["update-review": Array(queue.reversed())]).body }
@@ -133,7 +199,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             case ("GET", "/seer/update-review.json"):
                 if let next = queueAfterFailure {
                     queueAfterFailure = nil
-                    queue = next
+                    requeue(next)
                     return Reply(status: 500, contentType: "text/plain", body: "Queue unavailable")
                 }
                 return json(queue)
@@ -206,7 +272,7 @@ final class FakeSeerAgent: @unchecked Sendable {
         guard receipts.count + occupiedReceiptSlots < 4_096 else { return render() }
         if changeHeadOnMiss {
             changeHeadOnMiss = false
-            if !queue.isEmpty { queue.removeFirst() }
+            if let head = queue.first { dropReview(head) }
             var reply = render()
             reply.primary = [reviewFact()]
             reply.tile = queue.count
@@ -226,13 +292,14 @@ final class FakeSeerAgent: @unchecked Sendable {
             let card = "\(owner)|\(stack)|\(name)"
             let now = DispatchTime.now().uptimeNanoseconds
             grades.append(Grade(key: card, answer: answer, shownAt: shown.removeValue(forKey: card) ?? now, answeredAt: now))
-            queue.removeAll { $0 == ["who": owner, "stack": stack, "item": name] }
             if owner == our {
                 var pubs = root["pubs"] as! [String: [String: Any]]
                 var deck = pubs[stack]!
                 var due = deck["review-items"] as! [String: Any]
                 due.removeValue(forKey: name)
                 deck["review-items"] = due
+                pubs[stack] = deck
+                root["pubs"] = pubs
                 primary = [stackFact(owner: owner, name: stack, stack: deck), reviewFact()]
                 var updated = source
                 let learn = source["learn"] as! [String: String]
@@ -245,9 +312,10 @@ final class FakeSeerAgent: @unchecked Sendable {
                 root["pubs"] = pubs
                 primary.append(stackFact(owner: owner, name: stack, stack: deck))
             } else {
+                // Only the owner branch calls `update-learn` (`%answered-item`): a followed grade logs the review,
+                // leaves our review items and queue alone, and later pokes a separate local %new-item copy.
                 copies.append((stack, name, source))
                 effect = "none"
-                primary = [reviewFact()]
             }
         } else {
             status = "rejected"

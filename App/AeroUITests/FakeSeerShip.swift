@@ -155,11 +155,14 @@ final class FakeSeerShip: @unchecked Sendable {
         condition.broadcast()
     }
 
-    func deliverRemoteCopy() -> Bool {
-        guard let facts = seer.deliverCopy() else { return false }
-        emitPrimary(facts)
-        emitReview(seer.queueCount)
-        return true
+    /// Delivers the local copy a followed grade poked; only an added copy publishes facts.
+    func deliverRemoteCopy() -> FakeSeerAgent.CopyOutcome? {
+        guard let copy = seer.deliverCopy() else { return nil }
+        if !copy.facts.isEmpty {
+            emitPrimary(copy.facts)
+            emitReview(seer.queueCount)
+        }
+        return copy.outcome
     }
 
     func deleteStack(named name: String) {

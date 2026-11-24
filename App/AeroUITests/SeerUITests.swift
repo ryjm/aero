@@ -32,7 +32,9 @@ final class SeerUITests: XCTestCase {
             assertFace(element("seer-card-back", in: app), label: "First back")
             XCTAssertTrue(ship.seer.formPosts.isEmpty)
             XCTAssertTrue(ship.seer.revlog.isEmpty)
-            element("seer-grade-hard", in: app).tap()
+            let hard = element("seer-grade-hard", in: app)
+            waitFor(hard.isEnabled, "Hard never became ready")
+            hard.tap()
             assertFace(element("seer-card-front", in: app), label: "Second front")
             XCTAssertEqual(ship.seer.revlog.map(\.answer), ["hard"])
             returnToApps(app)
@@ -128,6 +130,8 @@ final class SeerUITests: XCTestCase {
             app.buttons["Show answer"].tap()
             let back = element("seer-card-back", in: app)
             assertFace(back, label: "First back")
+            let easy = element("seer-grade-easy", in: app)
+            waitFor(easy.isEnabled, "Easy never became ready")
 
             let queue = "/seer/update-review.json"
             ship.setPage(queue, .held)
@@ -141,7 +145,8 @@ final class SeerUITests: XCTestCase {
             let tally = element("seer-tally", in: app)
             waitFor(tally.label == "2 to go", "The removed stack still counts toward the queue")
             assertFace(back, label: "First back")
-            element("seer-grade-easy", in: app).tap()
+            waitFor(easy.isEnabled, "Easy is not ready after reconciliation")
+            easy.tap()
             assertFace(element("seer-card-front", in: app), label: "Second front")
             XCTAssertEqual(ship.seer.revlog.map(\.key), ["~zod|practice|first"])
             XCTAssertEqual(ship.stacksRequestCount, libraryReads)
@@ -156,7 +161,9 @@ final class SeerUITests: XCTestCase {
             assertFace(element("seer-card-front", in: app), label: "First front")
             app.buttons["Show answer"].tap()
             ship.seer.exhaustNextCommand()
-            element("seer-grade-good", in: app).tap()
+            let good = element("seer-grade-good", in: app)
+            waitFor(good.isEnabled, "Good never became ready")
+            good.tap()
             let settings = element("seer-open-settings", in: app)
             XCTAssertTrue(settings.waitForExistence(timeout: 10))
             assertNoControls(app)
@@ -177,7 +184,9 @@ final class SeerUITests: XCTestCase {
             assertFace(element("seer-card-front", in: app), label: "First front")
             app.buttons["Show answer"].tap()
             ship.seer.missNextCommandChangingHead()
-            element("seer-grade-hard", in: app).tap()
+            let hard = element("seer-grade-hard", in: app)
+            waitFor(hard.isEnabled, "Hard never became ready")
+            hard.tap()
             let leave = element("seer-leave-unconfirmed", in: app)
             XCTAssertTrue(leave.waitForExistence(timeout: 10))
             assertNoControls(app)
@@ -210,20 +219,84 @@ final class SeerUITests: XCTestCase {
             let back = element("seer-card-back", in: app)
             XCTAssertTrue(back.waitForExistence(timeout: 5), "The refused card left the table")
             XCTAssertEqual(element("seer-tally", in: app).label, "8 to go")
+            let refused = try XCTUnwrap(ship.seer.formPosts.first)
+            XCTAssertEqual(ship.seer.formPosts, [refused])
+            XCTAssertTrue(ship.seer.revlog.isEmpty, "A refused grade reached the revlog")
+            ship.seer.allow("answer")
             app.buttons["Dismiss"].tap()
             XCTAssertFalse(problem.waitForExistence(timeout: 2))
+            assertFace(back, label: "A gate: a core with one arm, $, and a sample.\n\n|=  a=@ud  (add a 1) is a function that adds one.")
+            let good = element("seer-grade-good", in: app)
+            waitFor(good.isEnabled, "The refused card is no longer gradable")
+            good.tap()
+            assertFace(front, label: "What is Nock?")
+            waitFor(element("seer-tally", in: app).label == "1 down · 7 to go", "The accepted grade was not counted once")
+            let posts = ship.seer.formPosts
+            XCTAssertEqual(posts.count, 2)
+            let accepted = posts[1]
+            XCTAssertEqual(accepted.fields["item"], "bartis")
+            XCTAssertEqual(accepted.fields["answer"], "good")
+            XCTAssertNotEqual(accepted.fields["operation-id"], refused.fields["operation-id"], "The grade after a refusal is a fresh operation")
+            XCTAssertEqual(ship.seer.revlog.map(\.key), ["~zod|hoon-runes|bartis"])
+            XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good"])
+            returnToApps(app)
+        }
+    }
+
+    func testRefusedGradeThenGoodOnTheSameCardCountsOnce() throws { try refusalThenGood(large: false) }
+    func testRefusedGradeThenGoodOnTheSameCardCountsOnceAtLargestText() throws { try refusalThenGood(large: true) }
+
+    /// Dismissing a refusal leaves the same card gradable: one fresh accepted form, one count, then completion.
+    private func refusalThenGood(large: Bool) throws {
+        let arguments = large ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : []
+        try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.single, arguments: arguments) { app, ship in
+            ship.seer.refuse("answer", status: "unauthorized", reason: "operator-entrypoint-required")
+            openSeer(app, due: 1)
+            let start = element("seer-start-review", in: app)
+            for _ in 0..<4 where !start.isHittable { app.swipeUp() }
+            start.tap()
+            assertFace(element("seer-card-front", in: app), label: "Only front")
+            let show = element("seer-show-answer", in: app)
+            if large { scroll(app, toReach: show) }
+            show.tap()
+            let good = element("seer-grade-good", in: app)
+            waitFor(good.exists && good.isEnabled, "Good never became ready")
+            if large { scroll(app, toReach: good) }
+            good.tap()
+            let message = app.staticTexts["This request does not have the required permission. Use Seer for manual actions."]
+            XCTAssertTrue(message.waitForExistence(timeout: 10))
+            let refused = try XCTUnwrap(ship.seer.formPosts.first)
+            XCTAssertEqual(ship.seer.formPosts, [refused])
+            XCTAssertTrue(ship.seer.revlog.isEmpty, "A refused grade reached the revlog")
+            XCTAssertEqual(element("seer-tally", in: app).label, "1 to go")
+            assertFace(element("seer-card-back", in: app), label: "Only back")
+            ship.seer.allow("answer")
+            let dismiss = app.buttons["Dismiss"]
+            if large { scroll(app, toReach: dismiss) }
+            dismiss.tap()
+            waitFor(!message.exists, "The refusal was not dismissed")
+            XCTAssertEqual(ship.seer.formPosts, [refused], "Dismissing sends nothing")
+            waitFor(good.exists && good.isEnabled, "The refused card is no longer gradable")
+            if large { scroll(app, toReach: good) }
+            good.tap()
+            XCTAssertTrue(app.staticTexts["Session complete"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts["1 card reviewed."].exists, "The accepted grade was not counted exactly once")
+            let posts = ship.seer.formPosts
+            XCTAssertEqual(posts.count, 2)
+            let accepted = posts[1]
+            for (field, value) in [("owner", "~zod"), ("stack", "practice"), ("item", "only"), ("answer", "good")] {
+                XCTAssertEqual(accepted.fields[field], value)
+            }
+            XCTAssertNotEqual(accepted.fields["operation-id"], refused.fields["operation-id"], "The grade after a refusal is a fresh operation")
+            XCTAssertEqual(ship.seer.revlog.map(\.key), ["~zod|practice|only"])
+            XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good"])
+            XCTAssertEqual(ship.seer.queueCount, 0)
             returnToApps(app)
         }
     }
 
     func testLastCardReceiptSurvivesPopAndReentryBeforeCompletion() throws {
-        let single = FakeSeerShip.libraryJSON(
-            own: [FakeSeerDeck(owner: "~zod", name: "practice", title: "Practice", cards: [
-                FakeSeerCard(id: "only", title: "Only card", front: "Only front", back: "Only back"),
-            ])],
-            queue: [("~zod", "practice", "only")]
-        )
-        try withShip(reviewCount: 1, stacksJSON: single) { app, ship in
+        try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.single) { app, ship in
             openSeer(app, due: 1)
             element("seer-start-review", in: app).tap()
             assertFace(element("seer-card-front", in: app), label: "Only front")
@@ -260,7 +333,7 @@ final class SeerUITests: XCTestCase {
         }
     }
 
-    func testLibraryRetryRestartsFeedsAndFollowedGradeCopiesOnlyAfterItemFact() throws {
+    func testLibraryRetryRestartsFeedsAndFollowedGradeKeepsTheHeadAndRefusesTheCopy() throws {
         try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.sameNamedStacks) { app, ship in
             connectToFakeShip(app, to: ship)
             ship.setPage("/seer/stacks.json", .serverError)
@@ -285,30 +358,49 @@ final class SeerUITests: XCTestCase {
             let good = element("seer-grade-good", in: app)
             waitFor(good.isEnabled, "Remote grade disabled")
             good.tap()
-            XCTAssertTrue(app.staticTexts["Session complete"].waitForExistence(timeout: 10))
+            // On the desk only the owner's branch updates learn, so a followed grade logs the
+            // review and leaves our own copy due: the reread head is the same followed card.
+            let tally = element("seer-tally", in: app)
+            waitFor(tally.label == "1 down · 1 to go", "The followed grade was not counted once: \(tally.label)")
+            let reread = "Question, Remote card, Remote stack · ~nec, Box 4, card 2 of 2"
+            waitFor(front.exists && front.value as? String == reread, "The reread head is not the followed card again")
+            assertFace(front, label: "Remote prompt")
+            XCTAssertTrue(element("seer-show-answer", in: app).exists)
+            XCTAssertNotNil(ship.seer.shownAt("~nec|shared|remote"), "The ship never rendered the unchanged head again")
+            XCTAssertEqual(ship.seer.queueCount, 1)
             XCTAssertEqual(ship.seer.revlog.map(\.key), ["~nec|shared|remote"])
-            element("seer-open-library", in: app).tap()
-            element("seer-stack-shared", in: app).tap()
+            let posts = ship.seer.formPosts
+            XCTAssertEqual(posts.count, 1)
+            for (field, value) in [("owner", "~nec"), ("stack", "shared"), ("item", "remote"), ("answer", "good")] {
+                XCTAssertEqual(posts.first?.fields[field], value)
+            }
+            backInSeer(app)
+            let stack = element("seer-stack-shared", in: app)
+            for _ in 0..<4 where !stack.isHittable { app.swipeUp() }
+            stack.tap()
             let header = element("seer-stack-header", in: app)
-            waitFor(header.label.contains("1 card · owned by ~zod"), "Not the original local stack")
-            let copy = element("seer-card-remote", in: app)
-            XCTAssertFalse(copy.exists, "Receipt alone must not create a local item")
-            XCTAssertTrue(ship.deliverRemoteCopy())
-            XCTAssertTrue(copy.waitForExistence(timeout: 10))
-            XCTAssertTrue(header.label.contains("2 cards · owned by ~zod"))
+            waitFor(header.label.contains("2 cards · owned by ~zod"), "Not our own stack: \(header.label)")
+            let fork = element("seer-card-remote", in: app)
+            XCTAssertTrue(fork.exists)
             XCTAssertTrue(element("seer-card-local", in: app).exists)
-            copy.tap()
+            let held = try XCTUnwrap(ship.seer.ownStack("shared"))
+            XCTAssertEqual(ship.deliverRemoteCopy(), .refused("card-id-in-use"), "Our stack already has the copied id")
+            XCTAssertNil(ship.deliverRemoteCopy(), "One followed grade pokes one copy")
+            XCTAssertEqual(ship.seer.ownStack("shared"), held, "A refused copy changed our stack")
+            XCTAssertEqual(ship.seer.queueCount, 1)
+            XCTAssertTrue(header.label.contains("2 cards · owned by ~zod"))
+            fork.tap()
             for text in ["Remote prompt", "Remote answer"] {
                 XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.waitForExistence(timeout: 5))
             }
-            XCTAssertEqual(ship.seer.formPosts.map(\.route), ["answer"])
+            XCTAssertEqual(ship.seer.formPosts, posts)
+            XCTAssertEqual(ship.seer.revlog.count, 1)
             returnToApps(app)
         }
     }
 
     func testDanglingHeadHasNoFlipOrGrade() throws {
-        let dangling = FakeSeerShip.libraryJSON(own: [], queue: [("~zod", "absent", "gone")])
-        try withShip(reviewCount: 1, stacksJSON: dangling) { app, ship in
+        try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.dangling) { app, ship in
             openSeer(app, due: 1)
             element("seer-start-review", in: app).tap()
             XCTAssertTrue(element("seer-card-missing", in: app).waitForExistence(timeout: 10))
@@ -385,7 +477,9 @@ final class SeerUITests: XCTestCase {
             assertFace(element("seer-card-front", in: app), label: "First front")
             app.buttons["Show answer"].tap()
             ship.seer.returnFormWithoutReceipt()
-            element("seer-grade-hard", in: app).tap()
+            let hard = element("seer-grade-hard", in: app)
+            waitFor(hard.isEnabled, "Hard never became ready")
+            hard.tap()
             let resend = element("seer-resend-original", in: app)
             XCTAssertTrue(resend.waitForExistence(timeout: 10))
             XCTAssertEqual(resend.label, "Resend Hard")
@@ -393,13 +487,70 @@ final class SeerUITests: XCTestCase {
             let original = try XCTUnwrap(ship.seer.formPosts.first)
             XCTAssertEqual(ship.seer.formPosts, [original], "HTML is not an instruction to resend")
             XCTAssertTrue(ship.seer.revlog.isEmpty)
+            let lookup = "/apps/seer/operation-result"
+            let lookups = ship.seer.lookupOperations.count
+            ship.setPage(lookup, .held)
+            defer { ship.setPage(lookup, nil) }
             app.buttons["Check result"].tap()
+            waitFor(ship.isHolding(lookup), "Check result did not ask for the receipt")
+            let checking = element("seer-review-checking", in: app)
+            XCTAssertTrue(checking.waitForExistence(timeout: 5), "Checking shows no busy page")
+            XCTAssertTrue(checking.label.contains("Checking result"), checking.label)
+            XCTAssertFalse(element("seer-review-saving", in: app).exists, "Checking is not sending")
+            assertPending(app)
+            XCTAssertEqual(ship.seer.formPosts, [original], "Checking the result is a GET")
+            ship.setPage(lookup, nil)
             XCTAssertTrue(resend.waitForExistence(timeout: 10))
+            XCTAssertEqual(ship.seer.lookupOperations.count, lookups + 1)
             XCTAssertEqual(ship.seer.formPosts, [original], "Checking the result is a GET")
             resend.tap()
             assertFace(element("seer-card-front", in: app), label: "Second front")
             XCTAssertEqual(ship.seer.formPosts, [original, original])
             XCTAssertEqual(ship.seer.revlog.map(\.answer), ["hard"])
+            returnToApps(app)
+        }
+    }
+
+    func testLeavingAnUnconfirmedLastCardKeepsItsStatusOnTheEmptyPage() throws {
+        try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.single) { app, ship in
+            openSeer(app, due: 1)
+            element("seer-start-review", in: app).tap()
+            assertFace(element("seer-card-front", in: app), label: "Only front")
+            app.buttons["Show answer"].tap()
+            let hard = element("seer-grade-hard", in: app)
+            waitFor(hard.isEnabled, "Hard never became ready")
+            ship.seer.missNextCommandChangingHead()
+            hard.tap()
+            let leave = element("seer-leave-unconfirmed", in: app)
+            XCTAssertTrue(leave.waitForExistence(timeout: 10))
+            assertPending(app)
+            XCTAssertEqual(ship.seer.queueCount, 0)
+            let original = try XCTUnwrap(ship.seer.formPosts.first)
+            XCTAssertEqual(ship.seer.formPosts, [original])
+            leave.tap()
+            let empty = element("seer-review-empty", in: app)
+            XCTAssertTrue(empty.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts["Nothing to review"].exists, "Leaving unconfirmed counted the answer")
+            XCTAssertFalse(app.staticTexts["Session complete"].exists)
+            let notice = "The original answer may still be recorded. It was not counted here."
+            let problem = element("seer-review-problem", in: app)
+            func noticeShown() -> Bool {
+                problem.exists && (problem.label == notice || problem.staticTexts[notice].exists)
+            }
+            waitFor(noticeShown(), "The empty page dropped the unconfirmed answer's status")
+            let dismiss = app.buttons["Dismiss"]
+            XCTAssertTrue(dismiss.exists)
+            XCTAssertFalse(element("seer-resend-original", in: app).exists)
+            let polls = ship.requestCount("/seer/update-review.json")
+            waitFor(ship.requestCount("/seer/update-review.json") > polls, "The empty page never polled", timeout: 15)
+            XCTAssertTrue(noticeShown(), "The status must stay until dismissed")
+            XCTAssertTrue(app.staticTexts["Nothing to review"].exists)
+            XCTAssertEqual(ship.seer.formPosts, [original], "Leaving unconfirmed resent the answer")
+            XCTAssertTrue(ship.seer.revlog.isEmpty)
+            dismiss.tap()
+            waitFor(!problem.exists, "Dismiss left the status")
+            XCTAssertTrue(empty.exists)
+            XCTAssertEqual(ship.seer.formPosts, [original])
             returnToApps(app)
         }
     }
@@ -637,8 +788,10 @@ final class SeerUITests: XCTestCase {
                         }
                         if !large { regular[scheme] = result.heights }
                         else if scene == .empty || scene == .complete {
-                            for (text, height) in regular[scheme] ?? [:] where text != "Review" {
-                                if (result.heights[text] ?? 0) <= height * 1.5 { findings.append("\(name): \(text) did not grow at AX5") }
+                            let before = (regular[scheme] ?? [:]).filter { $0.key != "Review" }
+                            if before.isEmpty { findings.append("\(name): no regular-size text to compare") }
+                            for text in SeerRecoveryAudit.ungrown(regular: before, large: result.heights.filter { $0.key != "Review" }) {
+                                findings.append("\(name): \(text) did not grow at AX5")
                             }
                         }
                     }
