@@ -255,19 +255,7 @@ struct SeerStackScreen: View {
         let disclosure = SeerCardRow(item: item, queued: library.queue.contains(card), expanded: Binding(
             get: { expanded.contains(item.name) },
             set: { if $0 { expanded.insert(item.name) } else { expanded.remove(item.name) } }
-        )) {
-            if writableID {
-                VStack(alignment: .leading, spacing: 8) {
-                    Button("Review next", action: raise)
-                        .accessibilityIdentifier("seer-raise-\(item.name.rawValue)")
-                    Button("Delete", action: remove)
-                        .foregroundStyle(SeerTone.danger)
-                        .accessibilityIdentifier("seer-delete-\(item.name.rawValue)")
-                }
-                .buttonStyle(SeerSecondaryButtonStyle())
-                .disabled(store.libraryActionsDisabled)
-            }
-        }
+        ))
         if owned, key.name.isFormAddressable, !item.name.isFormAddressable {
             VStack(alignment: .leading, spacing: 6) {
                 disclosure
@@ -295,6 +283,18 @@ struct SeerStackScreen: View {
         } else {
             disclosure
         }
+        // Row gestures and the disclosure's accessibility ID belong to the toggle,
+        // not to the two independently tappable controls below the expanded answer.
+        if expanded.contains(item.name), writableID, !store.libraryActionsDisabled {
+            VStack(alignment: .leading, spacing: 8) {
+                Button("Review next", action: raise)
+                    .accessibilityIdentifier("seer-raise-\(item.name.rawValue)")
+                Button("Delete", action: remove)
+                    .foregroundStyle(SeerTone.danger)
+                    .accessibilityIdentifier("seer-delete-\(item.name.rawValue)")
+            }
+            .buttonStyle(SeerSecondaryButtonStyle())
+        }
     }
 
     private func run(_ action: SeerAction, then: @escaping () -> Void = {}) {
@@ -319,11 +319,10 @@ struct SeerStackScreen: View {
     }
 }
 
-private struct SeerCardRow<Actions: View>: View {
+private struct SeerCardRow: View {
     let item: SeerItem
     let queued: Bool
     @Binding var expanded: Bool
-    @ViewBuilder let actions: () -> Actions
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
@@ -334,7 +333,6 @@ private struct SeerCardRow<Actions: View>: View {
                     .font(.footnote)
                     .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
-                actions()
             }
             .padding(.vertical, 6)
         } label: {
