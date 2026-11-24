@@ -10,6 +10,10 @@ enum GroupsScene: String, CaseIterable, Sendable {
     case empty
     case failed
     case slow
+    case thread
+    case replies
+    case notes
+    case gallery
 }
 
 struct GroupsStageAccess: ShipAccess {
@@ -44,6 +48,8 @@ struct GroupsStageAccess: ShipAccess {
             return GroupsFixture.heads
         case (_, "chat", "/dm"):
             return .array(GroupsFixture.dms.map { JSONValue.string($0.ship) })
+        case (_, "channels", _):
+            return try GroupsThreadFixture.respond(path)
         default:
             throw AeroError.closed
         }
@@ -322,6 +328,19 @@ struct GroupsStage: View {
             selection.select(ChannelNest(GroupsFixture.workshop))
         case .quiet:
             selection.open(GroupFlag(GroupsFixture.lighthouse))
+        case .thread:
+            selection.open(GroupFlag(GroupsFixture.tidepool))
+            selection.select(ChannelNest(GroupsFixture.workshop))
+        case .replies:
+            selection.open(GroupFlag(GroupsFixture.tidepool))
+            selection.select(ChannelNest(GroupsFixture.workshop))
+            selection.openThread(GroupsThreadFixture.firstWithReplies(GroupsFixture.workshop))
+        case .notes:
+            selection.open(GroupFlag(GroupsFixture.tidepool))
+            selection.select(ChannelNest(GroupsThreadFixture.notices))
+        case .gallery:
+            selection.open(GroupFlag(GroupsFixture.tidepool))
+            selection.select(ChannelNest(GroupsThreadFixture.screens))
         case .home, .empty, .failed, .slow:
             break
         }

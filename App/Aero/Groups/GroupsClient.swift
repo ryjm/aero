@@ -25,6 +25,20 @@ struct GroupsClient: Sendable {
         )
     }
 
+    static let pageSize = 50
+
+    func posts(nest: ChannelNest) async throws -> ThreadPage {
+        try GroupsPostsWire.page(try await scry("channels", "/v5/\(nest.wire)/posts/newest/\(Self.pageSize)/post"))
+    }
+
+    func older(nest: ChannelNest, cursor: PostID) async throws -> ThreadPage {
+        try GroupsPostsWire.page(try await scry("channels", "/v5/\(nest.wire)/posts/older/\(cursor.dotted)/\(Self.pageSize)/post"))
+    }
+
+    func post(nest: ChannelNest, id: PostID) async throws -> Post {
+        try GroupsPostsWire.single(try await scry("channels", "/v5/\(nest.wire)/posts/post/\(id.dotted)"))
+    }
+
     private func scry(_ app: String, _ path: String) async throws -> JSONValue {
         try await access.scry(app: try Term(app), path: try ShipPath(path))
     }

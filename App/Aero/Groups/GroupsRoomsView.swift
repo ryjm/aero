@@ -85,7 +85,7 @@ private struct GroupHeader: View {
     }
 }
 
-private struct LitPanel: View {
+struct LitPanel: View {
     let strength: Double
     let radius: CGFloat
 
@@ -104,7 +104,7 @@ private struct LitPanel: View {
     }
 }
 
-private struct WebButton: View {
+struct WebButton: View {
     @Binding var opening: Bool
 
     var body: some View {
@@ -166,7 +166,7 @@ struct KindMark: View {
     }
 }
 
-private struct RoomTime: View {
+struct RoomTime: View {
     let date: Date?
     let now: Date
     var font: Font = .footnote
@@ -425,104 +425,5 @@ private struct QuietBand: View {
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .background(isSelected ? Lantern.wash.opacity(0.16) : Color.clear)
         }
-    }
-}
-
-struct ChannelPage: View {
-    let group: GroupSummary
-    let room: RoomChannel
-    let now: Date
-    let openWeb: @MainActor () async -> Void
-    @State private var opening = false
-
-    var body: some View {
-        ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 20) {
-                header
-                if let head = room.head, !head.preview.isEmpty {
-                    latest(head)
-                }
-                WebButton(opening: $opening)
-            }
-            .padding(16)
-        }
-        .background(Color(.systemGroupedBackground))
-        .task(id: opening) {
-            guard opening else { return }
-            await openWeb()
-            opening = false
-        }
-        .accessibilityIdentifier("groups-channel-page")
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            KindMark(kind: room.channel.nest.kind, lit: room.unread.tone != .unlit, size: 56)
-            Text(room.channel.meta.title)
-                .font(.title2.weight(.semibold))
-                .lineLimit(3)
-                .truncationMode(.tail)
-                .minimumScaleFactor(0.85)
-                .accessibilityAddTraits(.isHeader)
-            if !room.channel.meta.description.isEmpty {
-                Text(room.channel.meta.description)
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-            }
-            Label(placeText, systemImage: room.channel.nest.kind.symbol)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            if room.restricted {
-                Label("Only some roles can read", systemImage: "lock")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            if room.unread.tone != .unlit {
-                Label(room.unread.spoken, systemImage: "circle.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(room.unread.tone == .notify ? Color.red : Lantern.color)
-            }
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(LitPanel(strength: room.unread.tone == .unlit ? 0.15 : Lantern.warmth(of: room.recency, now: now), radius: 22))
-    }
-
-    private func latest(_ head: ChannelHead) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 8) {
-                if let author = head.author {
-                    GroupGlyph(seed: author.name, size: 24)
-                    Text(author.name)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Spacer(minLength: 8)
-                RoomTime(date: head.recency, now: now)
-            }
-            Text(head.preview)
-                .font(.body)
-                .foregroundStyle(.primary)
-                .lineLimit(6)
-                .truncationMode(.tail)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(latestSpoken(head))
-    }
-
-    private var placeText: String {
-        room.section.isEmpty ? "\(room.channel.nest.kind.name) in \(group.meta.title)" : "\(room.channel.nest.kind.name) in \(room.section)"
-    }
-
-    private func latestSpoken(_ head: ChannelHead) -> String {
-        var parts = ["Latest post"]
-        if let author = head.author { parts.append("by \(author.name)") }
-        if let time = GroupsTime.spoken(head.recency, now: now) { parts.append(time) }
-        parts.append(head.preview)
-        return parts.joined(separator: ", ")
     }
 }

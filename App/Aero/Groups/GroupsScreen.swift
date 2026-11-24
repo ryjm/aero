@@ -32,6 +32,7 @@ enum GroupsPage: Hashable {
     case home
     case group(GroupFlag)
     case channel(GroupFlag, ChannelNest)
+    case replies(GroupFlag, ChannelNest, PostID)
     case pickChannel
 }
 
@@ -39,7 +40,9 @@ enum GroupsPages {
     static func visible(selection: GroupsSelection, layout: GroupsLayout) -> [GroupsPage] {
         let middle: GroupsPage = selection.group.map { .group($0) } ?? .home
         let detail: GroupsPage? = selection.group.flatMap { flag in
-            selection.channel.map { .channel(flag, $0) }
+            selection.channel.map { nest in
+                selection.thread.map { GroupsPage.replies(flag, nest, $0) } ?? GroupsPage.channel(flag, nest)
+            }
         }
         switch layout {
         case .stack:
@@ -54,6 +57,7 @@ enum GroupsPlace: Equatable, CaseIterable {
     case home
     case group
     case channel
+    case thread
 }
 
 enum GroupsToolbarItem: Equatable {
@@ -68,7 +72,7 @@ enum GroupsToolbar {
         if hosted { return [.back, .appSwitcher, .shellMenu] }
         switch place {
         case .home: return [.openWeb]
-        case .group, .channel: return [.back, .openWeb]
+        case .group, .channel, .thread: return [.back, .openWeb]
         }
     }
 }
@@ -95,6 +99,7 @@ struct GroupsScreen: View {
     let openWeb: @MainActor () async -> Void
     private let now: @MainActor () -> Date
     @State private var state: GroupsState
+    @State private var threads: GroupsThreads
     @State private var selection: GroupsSelection
     @State private var width: CGFloat = 0
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -108,7 +113,9 @@ struct GroupsScreen: View {
     ) {
         self.openWeb = openWeb
         self.now = now
-        _state = State(initialValue: GroupsState(client: GroupsClient(access)))
+        let client = GroupsClient(access)
+        _state = State(initialValue: GroupsState(client: client))
+        _threads = State(initialValue: GroupsThreads(client: client))
         _selection = State(initialValue: selection)
     }
 
@@ -123,8 +130,14 @@ struct GroupsScreen: View {
 
     private var place: GroupsPlace {
         let resolved = current
+        if resolved.thread != nil { return .thread }
         if resolved.channel != nil { return .channel }
         return resolved.group == nil ? .home : .group
+    }
+
+    private var openChannel: GroupChannel? {
+        guard let nest = current.channel else { return nil }
+        return openGroup?.channels[nest]
     }
 
     private var openGroup: GroupSummary? {
@@ -133,14 +146,21 @@ struct GroupsScreen: View {
     }
 
     private var title: String {
-        if layout == .stack, let group = openGroup, let nest = current.channel, let channel = group.channels[nest] {
+        if layout == .stack, place == .thread {
+            return "Replies"
+        }
+        if layout == .stack, let channel = openChannel {
             return channel.meta.title
         }
         return openGroup?.meta.title ?? "Groups"
     }
 
     private var backTitle: String {
-        place == .channel ? openGroup?.meta.title ?? "Groups" : "Groups"
+        switch place {
+        case .thread: openChannel?.meta.title ?? "Channel"
+        case .channel: openGroup?.meta.title ?? "Groups"
+        case .home, .group: "Groups"
+        }
     }
 
     private var standaloneItems: [GroupsToolbarItem] {
@@ -216,6 +236,7 @@ struct GroupsScreen: View {
             case .stack:
                 ForEach(pages, id: \.self) { item in
                     page(item, home: home)
+                        .task(id: item) { await threads.show(item) }
                 }
             case .split:
                 HStack(spacing: 0) {
@@ -224,6 +245,7 @@ struct GroupsScreen: View {
                         let column = Self.column(item, total: width)
                         page(item, home: home)
                             .frame(minWidth: column.min, maxWidth: column.max, maxHeight: .infinity)
+                            .task(id: item) { await threads.show(item) }
                     }
                 }
             }
@@ -255,8 +277,28 @@ struct GroupsScreen: View {
             }
         case let .channel(flag, nest):
             if let group = home.group(flag), let room = Self.room(nest, in: group, home: home, now: now()) {
-                ChannelPage(group: group, room: room, now: now(), openWeb: openWeb)
-                    .id(nest)
+                ThreadView(
+                    room: room,
+                    threads: threads,
+                    layout: layout,
+                    now: now(),
+                    openWeb: openWeb
+                ) { id in
+                    selection.openThread(id)
+                }
+                .id(nest)
+            }
+        case let .replies(flag, nest, id):
+            if let group = home.group(flag), let room = Self.room(nest, in: group, home: home, now: now()) {
+                ReplyView(
+                    room: room,
+                    id: id,
+                    threads: threads,
+                    now: now(),
+                    openWeb: openWeb,
+                    back: layout == .split ? { selection.openThread(nil) } : nil
+                )
+                .id(GroupsPage.replies(flag, nest, id))
             }
         case .pickChannel:
             ContentUnavailableView {
@@ -294,7 +336,7 @@ struct GroupsScreen: View {
         case .home, .group:
             let width = GroupsLayout.groupWidth(total: total)
             return (width, width)
-        case .channel, .pickChannel:
+        case .channel, .replies, .pickChannel:
             return (GroupsLayout.detailMin, .infinity)
         }
     }
