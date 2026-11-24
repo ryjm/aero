@@ -28,6 +28,12 @@ struct SeerAssistantControls {
 
     func tap(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
         let target = show(element(id), file: file, line: line)
+        let bar = app.navigationBars["Card assistant"]
+        if id != "seer-assistant-done", bar.exists, target.frame.midY <= bar.frame.maxY {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.40))
+            start.press(forDuration: 0.08, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.67)),
+                        withVelocity: .slow, thenHoldForDuration: 0)
+        }
         // A partly visible Form row can be hittable while its center is under Send.
         let send = element("seer-assistant-send")
         if id != "seer-assistant-send", send.exists, send.isHittable,
@@ -140,6 +146,10 @@ extension SeerUITests {
             app.buttons["Dismiss"].firstMatch.tap()
             waitFor(!receiptNotice.exists, "The receipt notice still covers the packet disclosure")
             ui.tap("seer-packet-disclosure")
+            var packetRef: String?
+            ship.seer.assistant { packetRef = $0.questions.first(where: { $0.id == question })?.packet }
+            let packetPath = "/~/scry/seer/context-packet/\(try XCTUnwrap(packetRef))/262.144.json"
+            waitFor(ship.requestCount(packetPath) > 0, "Opening Prepared sources must request this question's packet")
             let included = ui.show(ui.element("seer-packet-entry-" + id))
             XCTAssertEqual(included.label, "Gate notes")
             XCTAssertEqual(included.value as? String, "Included · \(quote.utf8.count) bytes")
