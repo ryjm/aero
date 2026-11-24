@@ -2,6 +2,20 @@ import Accessibility
 import AeroKit
 import SwiftUI
 
+func dispatchSeerReviewKey(_ key: KeyEquivalent, phase: KeyPress.Phases, revealed: Bool,
+                           flip: () -> Void, grade: (SeerGrade) -> Void) -> KeyPress.Result {
+    if key == .space {
+        if phase == .down {
+            if revealed { grade(.good) } else { flip() }
+        }
+    } else if let value = SeerGrade.allCases.first(where: { KeyEquivalent($0.key) == key }) {
+        if phase == .down { grade(value) }
+    } else {
+        return .ignored
+    }
+    return .handled
+}
+
 struct SeerReviewScreen: View {
     let store: SeerStore
     let openLibrary: () -> Void
@@ -170,16 +184,8 @@ struct SeerReviewScreen: View {
 
     private func reviewKey(_ press: KeyPress, from presented: SeerReviewSession.Page) -> KeyPress.Result {
         guard press.modifiers.isEmpty, case let .card(_, revealed) = presented else { return .ignored }
-        if press.key == .space {
-            if press.phase == .down {
-                if revealed { grade(.good, from: presented) } else { flip(from: presented) }
-            }
-        } else if let value = SeerGrade.allCases.first(where: { KeyEquivalent($0.key) == press.key }) {
-            if press.phase == .down { grade(value, from: presented) }
-        } else {
-            return .ignored
-        }
-        return .handled
+        return dispatchSeerReviewKey(press.key, phase: press.phase, revealed: revealed,
+                                     flip: { flip(from: presented) }, grade: { grade($0, from: presented) })
     }
 
     private func unavailable(_ title: String, message: String, id: String) -> some View {

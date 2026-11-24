@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Aero
 @testable import AeroKit
@@ -64,6 +65,37 @@ private struct ReviewDesk {
             return false
         }
     }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerHeldKeyPhasesCannotSubmitAfterTheRevealSettles() async throws {
+    let desk = try await ReviewDesk(twoCards: true)
+    defer { desk.running.cancel() }
+    desk.review.enter(desk.store, visit: desk.visit)
+    try await desk.waitForFace(desk.first)
+
+    var write: Task<Void, Never>?
+    @MainActor func send(_ key: KeyEquivalent, _ phase: KeyPress.Phases) {
+        guard case let .card(_, revealed) = desk.review.page else { return }
+        _ = dispatchSeerReviewKey(key, phase: phase, revealed: revealed, flip: desk.flip) { write = desk.grade($0) }
+    }
+    send(.space, .down)
+    try await desk.waitForFace(desk.first, revealed: true)
+    desk.clock.settle()
+    for key: KeyEquivalent in [.space, "1", "2", "3", "4"] {
+        send(key, .repeat)
+        send(key, .up)
+    }
+    #expect(write == nil)
+    #expect(await desk.ship.posts.isEmpty)
+    send(.space, .down)
+    let saved = try #require(write)
+    await saved.value
+    try await desk.waitForFace(desk.next)
+    send(.space, .repeat)
+    send(.space, .up)
+    try await desk.waitForFace(desk.next)
+    #expect(await desk.ship.revlog.map(\.grade) == [.good])
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
