@@ -781,6 +781,8 @@ The swipe finding was right about the need for a dark fill, but not about the ca
 
 At `ec258d1` the editing journey reached Follow in all four appearances. The system contrast audit still failed on Add at AX5 in light and dark. A separate failure occurred after **Keep editing**: the answer retained keyboard focus, the keyboard covered **Add**, and tapping Submit did not post the card. The draft values themselves were intact.
 
+The native confirmation toolbar keeps Submit clear of both the keyboard and the scrolling fields. At `1fb1aa6`, the isolated simulator run passed **3 of 3, 0 failed, 0 skipped**: `testLibraryEditingSurfaces`, `testLibraryDraftSurvivesPendingAndUnknownUntilExplicitDiscard`, and `testLibraryDuplicateCanBeCorrectedThenCardAndStackDeletesRequireConfirmation`. The editing test ran the system audit in light and dark at regular and AX5 text sizes.
+
 The receipt outcome, not sheet dismissal or a successful reload, is the source of the announcement. Defer a confirmed sheet result until the editor closes. A refusal that took focus in the editor must not be announced again on Home. Keep library writes serialized with an outstanding grade; Home and stack pages identify the unconfirmed answer and can open its existing Review session.
 
 Copy names the source and destination. A stack created at the destination before delivery loses its local cards. If the source contains queued cards, the copy would retain them as due after review. Neither warning changes the desk protocol. A stack containing only imported, ungradable card IDs remains browsable but does not offer **Start review**.
