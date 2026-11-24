@@ -58,7 +58,7 @@ struct SeerConfirmation: View {
     }
 }
 
-private struct SeerDestructiveButtonStyle: ButtonStyle {
+struct SeerDestructiveButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {

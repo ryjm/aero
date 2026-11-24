@@ -76,7 +76,28 @@ struct SeerSettingsScreen: View {
             }
         }
         .refreshable { await load() }
-        .onChange(of: showRetirement) { acknowledged = false }
+        .sheet(isPresented: $showRetirement) {
+            NavigationStack {
+                Form {
+                    Text("Clearing history invalidates old forms. Reload other open tabs afterward.")
+                    Toggle("I checked my outstanding requests.", isOn: $acknowledged)
+                        .accessibilityIdentifier("seer-ack-clear-history")
+                    Button("Clear activity history", role: .destructive) {
+                        if acknowledged, send(.retireOperationEpoch) { showRetirement = false }
+                    }
+                    .buttonStyle(SeerDestructiveButtonStyle())
+                    .accessibilityIdentifier("seer-confirm-clear-history")
+                    .disabled(!acknowledged || writesDisabled)
+                }
+                .navigationTitle("Clear history?")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        SeerSheetClose(title: "Cancel") { showRetirement = false }
+                    }
+                }
+            }
+        }
     }
 
     private func load() async {
@@ -275,17 +296,13 @@ struct SeerSettingsScreen: View {
         Section {
             Button("Find an action by ID") { open(.activity) }
                 .accessibilityIdentifier("seer-activity-lookup")
-            DisclosureGroup(isExpanded: $showRetirement) {
-                Text("Clearing history invalidates old forms. Reload other open tabs afterward.")
-                Toggle("I checked my outstanding requests.", isOn: $acknowledged)
-                    .accessibilityIdentifier("seer-ack-clear-history")
-                Button("Clear activity history", role: .destructive) {
-                    if acknowledged, send(.retireOperationEpoch) { acknowledged = false; showRetirement = false }
-                }
-                .tint(SeerTone.danger)
-                .disabled(!acknowledged || writesDisabled)
-                .accessibilityIdentifier("seer-confirm-clear-history")
-            } label: { Text("Clear activity history").accessibilityIdentifier("seer-clear-history") }
+            Button("Clear activity history", role: .destructive) {
+                acknowledged = false
+                showRetirement = true
+            }
+            .tint(SeerTone.danger)
+            .disabled(writesDisabled)
+            .accessibilityIdentifier("seer-clear-history")
         } header: { header("Activity") }
     }
 
