@@ -245,9 +245,10 @@ extension View {
         if #available(iOS 18, *) {
             defaultScrollAnchor(UnitPoint(x: 0.5, y: progress.wrappedValue), for: .initialOffset)
                 .defaultScrollAnchor(UnitPoint(x: 0.5, y: progress.wrappedValue), for: .sizeChanges)
-                .onScrollPhaseChange { _, phase, context in
-                    // Only the reader's own scrolling settles here; a size change does not.
-                    guard phase == .idle else { return }
+                .onScrollPhaseChange { old, phase, context in
+                    // Only the reader's own scrolling settles here; a size change does not. A new
+                    // scroll view also reports idle to idle, at the top, before its anchor applies.
+                    guard phase == .idle, old != .idle else { return }
                     let g = context.geometry
                     let range = g.contentSize.height + g.contentInsets.top + g.contentInsets.bottom - g.containerSize.height
                     progress.wrappedValue = range > 1 ? min(max((g.contentOffset.y + g.contentInsets.top) / range, 0), 1) : 0
