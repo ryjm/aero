@@ -38,12 +38,73 @@ struct SeerClient: Sendable {
         if case let .rwkvPredictions(batch) = action {
             return try SeerEnvelope(action: action, epoch: batch.epoch)
         }
+        let envelope = try await SeerEnvelope(action: action, epoch: currentEpoch())
+        try Task.checkCancellation()
+        return envelope
+    }
+
+    func currentEpoch() async throws -> SeerEpoch {
         let context = try await json("/~/scry/seer/agent-context.json")
         let raw = try SeerCursor(context).field("idempotency_epoch").string()
         guard let epoch = SeerEpoch(raw) else { throw SeerDecodeError(path: "idempotency_epoch", reason: "expected @da text") }
-        let envelope = try SeerEnvelope(action: action, epoch: epoch)
-        try Task.checkCancellation()
-        return envelope
+        return epoch
+    }
+
+    func accounts() async throws -> [SeerProvider: SeerAccount] {
+        try SeerAccount.all(try await json("/~/scry/seer/agent-context.json"))
+    }
+
+    func logins() async throws -> [SeerLogin] {
+        let path = "/~/scry/seer/logins.noun"
+        let response = try await access.request(.get, path: ShipPath(path))
+        guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
+        let type = response.contentType?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
+        guard type == "application/x-urb-jam" || type == "application/octet-stream" else {
+            throw SeerDecodeError(path: path, reason: "expected jammed sign-in map")
+        }
+        guard response.body.count <= SeerNoun.maximumJamBytes else {
+            throw SeerDecodeError(path: path, reason: "sign-in read exceeded its byte limit")
+        }
+        do {
+            return try SeerLogin.all(SeerNoun.cue(Array(response.body)))
+        } catch {
+            throw SeerDecodeError(path: path, reason: "expected redacted sign-in map")
+        }
+    }
+
+    func read(_ query: SeerReadQuery) async throws -> [SeerCursor] {
+        var query = query
+        var seen = Set([query.cursor].compactMap { $0 })
+        var rows: [SeerCursor] = []
+        for _ in 0..<64 {
+            try Task.checkCancellation()
+            let path = try query.path
+            let page = try SeerReadPage(try await json("/~/scry/seer\(path.wire).json"), kind: query.kind)
+            guard page.rows.count <= query.limit else { throw SeerDecodeError(path: "agent-read", reason: "row limit exceeded") }
+            rows.append(contentsOf: page.rows)
+            guard let next = page.nextCursor else { return rows }
+            guard seen.insert(next).inserted else { throw SeerDecodeError(path: "agent-read", reason: "repeated cursor") }
+            query.cursor = next
+        }
+        throw SeerDecodeError(path: "agent-read", reason: "page limit exceeded")
+    }
+
+    func models() async throws -> [SeerModel] {
+        SeerModel.ordered(try await read(SeerReadQuery(kind: .model)).map(SeerModel.init))
+    }
+
+    func lookup(operation: String, epoch: SeerEpoch, digest: String?) async throws -> SeerReceipt {
+        var route = try ShipRoute(ShipPath("/apps/seer/operation-result"))
+            .adding(query: "idempotency-epoch", epoch.rawValue)
+            .adding(query: "operation-id", operation)
+        if let digest { route = try route.adding(query: "digest", digest) }
+        let response = try await access.request(.get, route: route)
+        guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
+        let receipt = try SeerReceipt(JSONValue.parse(response.body))
+        guard receipt.epoch == epoch.rawValue, receipt.operation == operation else {
+            throw SeerDecodeError(path: "/apps/seer/operation-result", reason: "receipt identity mismatch")
+        }
+        return receipt
     }
 
     /// `watch` fences every send of this form, first and replay: the session sends it only while that primary
