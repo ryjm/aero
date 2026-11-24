@@ -104,31 +104,37 @@ struct SeerStackScreen: View {
         return info.owner == key.owner
     }
 
-    private func content(_ stack: SeerStack, library: SeerLibrary) -> some View {
+    @ViewBuilder private func content(_ stack: SeerStack, library: SeerLibrary) -> some View {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let cards = stack.matchingCards(needle)
-        return List {
+        let list = List {
             if let problem = store.readProblem { SeerLibraryReload(store: store, problem: problem) }
             Section {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("\(SeerHome.cards(stack.cards.count)) · owned by \(stack.key.owner.name)")
-                        .font(.subheadline)
-                        .monospacedDigit()
-                    Text(key.address)
-                        .font(.subheadline.monospaced())
-                        .textSelection(.enabled)
-                    if case let .failed(lines) = stack.header {
-                        Text(lines.joined(separator: "\n"))
-                            .font(.footnote.monospaced())
-                            .foregroundStyle(SeerTone.danger)
-                            .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(SeerHome.cards(stack.cards.count)) · owned by \(stack.key.owner.name)")
+                            .font(.subheadline)
+                            .monospacedDigit()
+                        Text(key.address)
+                            .font(.subheadline.monospaced())
+                            .textSelection(.enabled)
+                        if case let .failed(lines) = stack.header {
+                            Text(lines.joined(separator: "\n"))
+                                .font(.footnote.monospaced())
+                                .foregroundStyle(SeerTone.danger)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("seer-stack-header")
+                    if owned {
+                        Spacer(minLength: 4)
+                        ownerActions(stack)
                     }
                 }
                 .padding(.vertical, 4)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("seer-stack-header")
             }
-            actions(stack, library: library)
+            if !owned { followedActions(stack, library: library) }
             Section {
                 if stack.cards.isEmpty {
                     Text(owned ? "Add a card to start reviewing." : "This stack has no cards.")
@@ -146,34 +152,42 @@ struct SeerStackScreen: View {
                     .textCase(nil)
                     .accessibilityIdentifier("seer-cards-heading")
             }
-            if owned {
-                Button("Delete stack", role: .destructive) { confirmation = .deleteStack }
-                    .foregroundStyle(SeerTone.danger)
-                    .disabled(store.libraryActionsDisabled)
-                    .accessibilityIdentifier("seer-delete-stack")
-            }
         }
         .listStyle(.insetGrouped)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search cards")
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await store.refreshLibrary() }
+        if #available(iOS 26.0, *), typeSize.isAccessibilitySize {
+            list.searchToolbarBehavior(.minimize)
+        } else {
+            list
+        }
     }
 
-    @ViewBuilder private func actions(_ stack: SeerStack, library: SeerLibrary) -> some View {
-        Section {
-            if owned {
-                if !stack.cards.isEmpty {
-                    Button("Start review", systemImage: "rectangle.stack") {
-                        run(.reviewStack(key.name)) { open(.review) }
-                    }
+    private func ownerActions(_ stack: SeerStack) -> some View {
+        Menu {
+            Button("Add a card") { adding = true }
+                .accessibilityIdentifier("seer-add-card")
+            if !stack.cards.isEmpty {
+                Button("Start review") { run(.reviewStack(key.name)) { open(.review) } }
                     .accessibilityHint("Adds every card in this stack to the review queue")
-                    .disabled(store.libraryActionsDisabled)
                     .accessibilityIdentifier("seer-review-stack")
-                }
-                Button("Add a card", systemImage: "plus.rectangle.on.rectangle") { adding = true }
-                    .disabled(store.libraryActionsDisabled)
-                    .accessibilityIdentifier("seer-add-card")
-            } else if library.stack(local) != nil {
+            }
+            Button("Delete stack") { confirmation = .deleteStack }
+                .accessibilityIdentifier("seer-delete-stack")
+        } label: {
+            Label("Stack actions", systemImage: "ellipsis.circle")
+                .labelStyle(.iconOnly)
+                .font(.title3)
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .disabled(store.libraryActionsDisabled)
+        .accessibilityIdentifier("seer-stack-actions")
+    }
+
+    @ViewBuilder private func followedActions(_ stack: SeerStack, library: SeerLibrary) -> some View {
+        Section {
+            if library.stack(local) != nil {
                 Button("Open local stack", systemImage: "rectangle.stack") { open(.stack(local)) }
                     .accessibilityHint(local.address)
                     .accessibilityIdentifier("seer-open-local-stack")
