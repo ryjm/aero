@@ -4,9 +4,23 @@ import SwiftUI
 /// The first level: what is due, then the library and the stacks followed from other ships.
 struct SeerHome: View {
     let store: SeerStore
+    let isPresented: () -> Bool
     let open: (SeerRoute) -> Void
     @State private var sheet: Sheet?
     @Environment(\.scenePhase) private var phase
+    @State private var inboxCount: Int?
+    @State private var inboxRefresh = 0
+
+    private struct CountRequest: Equatable {
+        let active: Bool
+        let revision: Int
+        let refresh: Int
+    }
+
+    private var countRequest: CountRequest {
+        CountRequest(active: phase == .active && sheet == nil && store.library.value != nil,
+                     revision: store.contentRevision, refresh: inboxRefresh)
+    }
 
     private enum Sheet: String, Identifiable {
         case newStack, follow
@@ -44,6 +58,7 @@ struct SeerHome: View {
                             SeerLibraryReload(store: store, problem: problem)
                         }
                         stacks(library)
+                        inboxLink
                         Button("Settings", systemImage: "gearshape") { open(.settings) }
                             .buttonStyle(.bordered)
                             .accessibilityIdentifier("seer-open-settings")
@@ -53,7 +68,18 @@ struct SeerHome: View {
                 }
             }
         }
-        .refreshable { await store.reload() }
+        .refreshable {
+            inboxRefresh += 1
+            await store.reload()
+        }
+        .task(id: countRequest) { [request = countRequest] in
+            guard !Task.isCancelled, isPresented(), request == countRequest else { return }
+            inboxCount = nil
+            guard request.active else { return }
+            let count = try? await store.client.inboxCount()
+            guard !Task.isCancelled, isPresented(), request == countRequest else { return }
+            inboxCount = count
+        }
         .onChange(of: phase) { _, phase in
             if phase == .active { Task { await store.refreshLibrary() } }
         }
@@ -63,6 +89,21 @@ struct SeerHome: View {
             case .follow: SeerFollowSheet(store: store)
             }
         }
+    }
+
+    private var inboxLink: some View {
+        Button { open(.inbox) } label: {
+            HStack {
+                Label("Inbox", systemImage: "tray")
+                if let inboxCount, inboxCount > 0 {
+                    Text(inboxCount, format: .number).monospacedDigit()
+                }
+            }
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("Inbox")
+        .accessibilityValue(inboxCount.map { "\($0) waiting" } ?? "")
+        .accessibilityIdentifier("seer-open-inbox")
     }
 
     private func hero(_ library: SeerLibrary) -> some View {
