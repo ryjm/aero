@@ -126,7 +126,14 @@ struct SeerRecoveryAudit {
                 }
                 progress[i].lastGeometry = "step \(step), \(node.identifier), frame \(place.frame), viewport \(place.viewport), readable \(place.readablePart)"
                 guard !place.readablePart.isEmpty, let crop = try pixels.read(place.readablePart) else { continue }
-                progress[i].observe(crop, hittable: target.isHittable && place.readablePart.contains(place.frame))
+                let hittable = target.isHittable && place.readablePart.contains(place.frame)
+                progress[i].observe(crop, hittable: hittable)
+                // Vision's accurate model sometimes joins adjacent words or drops
+                // a period. Require the alternate reader to measure the same pixels.
+                if !progress[i].finished, !crop.readsEntire(progress[i].text.label),
+                   let other = try pixels.read(place.readablePart, recognition: .fast) {
+                    progress[i].observe(other, hittable: hittable)
+                }
             }
             if step == 0 { findings += try SeerAuditEvidence.audit(app, scene: "\(scene)-first", test: test) }
             let frames = labels.map { $0.element.exists ? $0.element.frame : .null }

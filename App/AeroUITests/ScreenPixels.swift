@@ -67,16 +67,17 @@ struct ScreenPixels {
         return crop
     }
 
-    func read(_ frame: CGRect) throws -> Crop? {
+    func read(_ frame: CGRect, recognition: VNRequestTextRecognitionLevel = .accurate) throws -> Crop? {
         guard !frame.isEmpty, bounds.contains(frame) else { return nil }
         let rect = frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
             .applying(CGAffineTransform(scaleX: scale, y: scale))
         // Round inward. A fractional boundary must not import a neighbour's ink.
         let region = CGRect(x: ceil(rect.minX), y: ceil(rect.minY), width: floor(rect.maxX) - ceil(rect.minX),
                             height: floor(rect.maxY) - ceil(rect.minY))
-        guard region.width > 0, region.height > 0, let image = image.cropping(to: region) else { return nil }
+        // Vision cannot recognize a one- or two-pixel sliver at the scroll edge.
+        guard region.width > 2, region.height > 2, let image = image.cropping(to: region) else { return nil }
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
+        request.recognitionLevel = recognition
         request.usesLanguageCorrection = false
         request.recognitionLanguages = ["en-US"]
         try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
