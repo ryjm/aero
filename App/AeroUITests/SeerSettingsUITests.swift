@@ -40,7 +40,7 @@ extension SeerUITests {
             XCTAssertTrue(field.waitForExistence(timeout: 10))
             tapSettingsControl(field, in: app)
             field.typeText("fixture") // Not a credential; no provider is contacted.
-            finishSecretEditing(field, in: app)
+            finishEditing(field, in: app)
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["request-login"], "Done must not exchange the code")
             tapSettingsControl(app.buttons["seer-submit-login-code"], in: app)
             waitFor(ship.seer.formPosts.last?.route == "submit-login-code", "The exchange was not requested")
@@ -134,7 +134,7 @@ extension SeerUITests {
             let field = app.secureTextFields["seer-credentials-codex"]
             tapSettingsControl(field, in: app)
             field.typeText("{}") // Valid JSON; no credential fields.
-            finishSecretEditing(field, in: app)
+            finishEditing(field, in: app)
             XCTAssertTrue(ship.seer.formPosts.isEmpty, "Done must not import credentials")
             ship.seer.mismatchReceipt(true)
             tapSettingsControl(app.buttons["seer-save-credentials-codex"], in: app)
@@ -167,7 +167,7 @@ extension SeerUITests {
             let field = app.secureTextFields["seer-credentials-codex"]
             tapSettingsControl(field, in: app)
             field.typeText("{}")
-            finishSecretEditing(field, in: app)
+            finishEditing(field, in: app)
             let save = app.buttons["seer-save-credentials-codex"]
             XCTAssertTrue(save.exists && save.isEnabled)
             XCTAssertGreaterThan(save.frame.midY, field.frame.midY)
@@ -175,8 +175,9 @@ extension SeerUITests {
             element("chrome-back", in: app).tap()
             tapSettingsControl(element("seer-open-settings", in: app), in: app)
             XCTAssertTrue(disclosure.waitForExistence(timeout: 10))
-            tapSettingsControl(disclosure, in: app)
-            waitFor(field.exists && field.isEnabled, "The import form did not reopen")
+            if !field.exists { tapSettingsControl(disclosure, in: app) }
+            revealSettingsControl(field, in: app)
+            XCTAssertTrue(field.exists && field.isEnabled, "The import form did not reopen")
             XCTAssertTrue(save.exists)
             XCTAssertFalse(save.isEnabled, "Reopening Settings must not restore the credential draft")
             XCTAssertTrue(ship.seer.formPosts.isEmpty)
@@ -237,41 +238,47 @@ extension SeerUITests {
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText(id)
+        finishEditing(field, in: app)
         if let epoch {
             let date = element("seer-lookup-epoch", in: app)
             tapSettingsControl(date, in: app)
             date.typeText(epoch)
+            finishEditing(date, in: app)
         }
         tapSettingsControl(element("seer-lookup-find", in: app), in: app)
     }
 
-    private func finishSecretEditing(_ field: XCUIElement, in app: XCUIApplication) {
+    private func finishEditing(_ field: XCUIElement, in app: XCUIApplication) {
         XCTAssertTrue(app.keyboards.firstMatch.exists, "The software keyboard must be open")
         field.typeText("\n")
         waitFor(!app.keyboards.firstMatch.exists, "Done must dismiss the keyboard")
     }
 
-    private func tapSettingsControl(_ target: XCUIElement, in app: XCUIApplication, beforeTap: () -> Void = {}) {
-        if !target.isHittable {
-            guard let viewport = SeerRecoveryAudit.viewport(app) else { return XCTFail("No scrollable content") }
-            let keyboard = app.keyboards.firstMatch
-            for up in [true, false] {
-                for _ in 0..<8 {
-                    if target.isHittable { break }
-                    let frame = viewport.frame
-                    let visible = frame.intersection(app.frame)
-                    let bottom = keyboard.exists ? min(visible.maxY, keyboard.frame.minY) : visible.maxY
-                    guard bottom > visible.minY else { return XCTFail("No visible scrollable content") }
-                    let height = bottom - visible.minY
-                    let top = viewport.coordinate(withNormalizedOffset: .zero).withOffset(
-                        CGVector(dx: visible.midX - frame.minX, dy: visible.minY - frame.minY + height * 0.25))
-                    let bottomPoint = top.withOffset(CGVector(dx: 0, dy: height * 0.5))
-                    (up ? bottomPoint : top).press(forDuration: 0.1, thenDragTo: up ? top : bottomPoint,
-                                                   withVelocity: .slow, thenHoldForDuration: 0.1)
-                }
+    private func revealSettingsControl(_ target: XCUIElement, in app: XCUIApplication) {
+        let screen = app.frame
+        let bar = app.navigationBars.firstMatch
+        let top = bar.exists ? bar.frame.maxY : screen.minY
+        let keyboard = app.keyboards.firstMatch
+        let bottom = keyboard.exists ? min(screen.maxY, keyboard.frame.minY) : screen.maxY - 24
+        guard bottom > top else { return XCTFail("No visible form content") }
+        func visible() -> Bool {
+            target.exists && target.isHittable && (top...bottom).contains(target.frame.midY)
+        }
+        let height = bottom - top
+        let first = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: screen.midX, dy: top + height * 0.30))
+        let last = first.withOffset(CGVector(dx: 0, dy: height * 0.40))
+        let upward = !target.exists || target.frame.midY > (top + bottom) / 2
+        for up in [upward, !upward] {
+            for _ in 0..<10 {
+                if visible() { return }
+                (up ? last : first).press(forDuration: 0.08, thenDragTo: up ? first : last, withVelocity: .slow, thenHoldForDuration: 0)
             }
         }
-        XCTAssertTrue(target.isHittable)
+        XCTAssertTrue(visible(), "Control is not reachable inside the visible form: \(target.identifier)")
+    }
+
+    private func tapSettingsControl(_ target: XCUIElement, in app: XCUIApplication, beforeTap: () -> Void = {}) {
+        revealSettingsControl(target, in: app)
         if !target.isEnabled { waitFor(target.isEnabled, "Control did not become available") }
         beforeTap()
         target.tap()

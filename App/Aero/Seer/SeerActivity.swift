@@ -67,11 +67,13 @@ struct SeerActivityLookup: View {
     private func field(_ title: String, text: Binding<String>, id: String) -> some View {
         VStack(alignment: .leading) {
             Text(title).font(.subheadline)
-            TextField(title, text: text, prompt: Text(""), axis: .vertical)
+            TextField(title, text: text, prompt: Text(""))
                 .textFieldStyle(.roundedBorder)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .focused($editing, equals: id)
+                .submitLabel(.done)
+                .onSubmit { editing = nil }
                 .accessibilityIdentifier(id)
         }
     }
