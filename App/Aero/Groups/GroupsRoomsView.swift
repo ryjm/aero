@@ -44,28 +44,40 @@ struct GroupPage: View {
 private struct GroupHeader: View {
     let group: GroupSummary
     let now: Date
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            GroupGlyph(seed: group.flag.wire, size: 64)
-            Text(group.meta.title)
-                .font(.title2.weight(.semibold))
-                .lineLimit(3)
-                .truncationMode(.tail)
-                .minimumScaleFactor(0.85)
-                .accessibilityAddTraits(.isHeader)
+        let layout = GroupHeaderLayout.choose(accessibility: typeSize.isAccessibilitySize)
+        let row = layout.axis == .horizontal
+            ? AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+        VStack(alignment: .leading, spacing: 10) {
+            row {
+                GroupGlyph(seed: group.flag.wire, size: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(group.meta.title)
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .minimumScaleFactor(0.85)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    Label(memberText, systemImage: "person.2")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
             if !group.meta.description.isEmpty {
                 Text(group.meta.description)
-                    .font(.body)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .lineLimit(layout.descriptionLines)
+                    .truncationMode(.tail)
             }
-            Label(memberText, systemImage: "person.2")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
         }
-        .padding(18)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(LitPanel(strength: Lantern.warmth(of: group.lastActivity, now: now), radius: 22))
+        .background(LitPanel(strength: Lantern.warmth(of: group.lastActivity, now: now), radius: 18))
     }
 
     private var memberText: String {

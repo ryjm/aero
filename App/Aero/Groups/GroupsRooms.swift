@@ -130,3 +130,19 @@ enum ChannelRooms {
         return parts.joined(separator: ", ")
     }
 }
+
+struct GroupHeaderLayout: Hashable, Sendable {
+    enum Axis: Hashable, Sendable {
+        case horizontal
+        case vertical
+    }
+
+    let axis: Axis
+    let descriptionLines: Int
+
+    static func choose(accessibility: Bool) -> GroupHeaderLayout {
+        accessibility
+            ? GroupHeaderLayout(axis: .vertical, descriptionLines: 3)
+            : GroupHeaderLayout(axis: .horizontal, descriptionLines: 2)
+    }
+}
