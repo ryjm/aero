@@ -3,11 +3,13 @@ import Testing
 @testable import Aero
 @testable import AeroKit
 
-private func ringCharge(_ desk: String, served: Bool = true) throws -> Charge {
-    try #require(Charge(desk: Term(desk), json: .object([
+private func ringCharge(_ desk: String, served: Bool = true, version: String? = nil) throws -> Charge {
+    var fields: [String: JSONValue] = [
         "title": .string(desk), "href": .object(["site": .string("/custom/\(desk)")]),
         "chad": .object([served ? "site" : "install": .null])
-    ])))
+    ]
+    if let version { fields["version"] = .string(version) }
+    return try #require(Charge(desk: Term(desk), json: .object(fields)))
 }
 
 private func ringManifest(_ module: String, version: String = "1.0.0") throws -> NativeManifest {
@@ -163,6 +165,23 @@ func siblingDiscoveryExcludesMissingFailedNewerAndUnknownManifests() async throw
     #expect(result.map(\.charge) == [rows[4]])
     #expect(result.first?.module is GraphVizModule)
     #expect(await ship.requests.count == desks.count)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func siblingDiscoveryResolvesBuiltInGroupsWithoutManifest(failing: Bool) async throws {
+    let current = try ringCharge("groups", version: "12.5.0")
+    let ship = RingShip(rows: [current], manifests: [:], failures: failing ? ["groups"] : [])
+    let result = await resolveNativeSiblings(rows: [current], excluding: try ringCharge("obelisk"), session: ship, registry: try aeroRegistry())
+    #expect(result.map(\.charge) == [current])
+    #expect(result.first?.module is GroupsModule)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func siblingDiscoverySkipsOldGroupsWithoutManifest(failing: Bool) async throws {
+    let old = try ringCharge("groups", version: "11.4.0")
+    let ship = RingShip(rows: [old], manifests: [:], failures: failing ? ["groups"] : [])
+    let result = await resolveNativeSiblings(rows: [old], excluding: try ringCharge("obelisk"), session: ship, registry: try aeroRegistry())
+    #expect(result.isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1)), arguments: [false, true])

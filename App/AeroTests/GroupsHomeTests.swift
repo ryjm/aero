@@ -134,3 +134,17 @@ private func summary(_ flag: String, _ title: String, minutes: Double?, unread: 
     #expect(home.dms.first?.unread.tone == .notify)
 }
 #endif
+
+@Test(arguments: [CGFloat(466 - 32), 402])
+func litNowUsesARowOfSquaresWhenEachSquareFits(width: CGFloat) {
+    #expect(LitNowLayout.choose(width: width, accessibility: false) == .row)
+}
+
+@Test func litNowStacksOnNarrowWidths() {
+    #expect(LitNowLayout.choose(width: 300, accessibility: false) == .column)
+}
+
+@Test(arguments: [CGFloat(466 - 32), 402, 1024])
+func litNowStacksAtAccessibilitySizes(width: CGFloat) {
+    #expect(LitNowLayout.choose(width: width, accessibility: true) == .column)
+}
