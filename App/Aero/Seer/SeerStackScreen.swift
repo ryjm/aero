@@ -8,16 +8,25 @@ struct SeerStackScreen: View {
     let open: (SeerRoute) -> Void
     let close: () -> Void
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
     @State private var adding = false
     @State private var confirmation: Confirmation?
     @State private var removals = 0
     @State private var errors = 0
 
-    private enum Confirmation {
+    private enum Confirmation: Identifiable {
         case deleteStack
         case deleteCard(SeerItem)
         case copy
+
+        var id: String {
+            switch self {
+            case .deleteStack: "delete-stack"
+            case let .deleteCard(item): "delete-card/\(item.name.rawValue)"
+            case .copy: "copy"
+            }
+        }
     }
 
     private var owned: Bool { key.owner == store.our }
@@ -52,47 +61,39 @@ struct SeerStackScreen: View {
         .sheet(isPresented: $adding) { SeerAddCardSheet(store: store, stack: key.name) }
         .sensoryFeedback(.warning, trigger: removals)
         .sensoryFeedback(.error, trigger: errors)
-        .alert(dialogTitle, isPresented: Binding(
-            get: { confirmation != nil },
-            set: { if !$0 { confirmation = nil } }
-        ), presenting: confirmation) { choice in
-            switch choice {
-            case .copy:
-                Button("Copy to \(local.address)", role: .destructive) {
-                    guard let library = store.library.value, canCopy(library) else { return }
-                    run(.copyStack(allowReplacing: key))
-                }
-                .disabled(store.libraryActionsDisabled || !(store.library.value.map(canCopy) ?? false))
-                .accessibilityIdentifier("seer-confirm-copy-stack")
-            case .deleteStack:
-                Button("Delete stack", role: .destructive) { run(.deleteStack(key.name), then: close) }
-                    .disabled(store.libraryActionsDisabled)
-                    .accessibilityIdentifier("seer-confirm-delete-stack")
-            case let .deleteCard(item):
-                Button("Delete card", role: .destructive) {
-                    run(.deleteItem(stack: key.name, item: item.name)) { removals += 1 }
-                }
-                .disabled(store.libraryActionsDisabled)
-                .accessibilityIdentifier("seer-confirm-delete-card")
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { choice in
-            switch choice {
-            case .copy:
-                Text("This will replace any stack at \(local.address) when the copy reaches your ship, even if none exists now. Cards only in that local stack can be erased.")
-            case .deleteStack: Text("Every card in this stack will be deleted.")
-            case let .deleteCard(item): Text("\(key.address)/\(item.name.rawValue)")
-            }
+        .sheet(item: $confirmation) { choice in
+            NavigationStack { decision(choice) }
+                .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         }
         .accessibilityIdentifier("seer-stack-page")
     }
 
-    private var dialogTitle: String {
-        switch confirmation {
-        case .copy: "Copy \(key.address) to \(local.address)?"
-        case .deleteStack: "Delete \(key.address)?"
-        case let .deleteCard(item): "Delete \(item.content.title)?"
-        case nil: ""
+    @ViewBuilder private func decision(_ choice: Confirmation) -> some View {
+        let cancel = { confirmation = nil }
+        switch choice {
+        case .copy:
+            SeerConfirmation(title: "Copy stack",
+                             message: "Copying \(key.address) will replace any stack at \(local.address) when it arrives, even if none exists now. Cards only in that local stack will be erased.",
+                             action: "Copy to \(local.address)", identifier: "seer-confirm-copy-stack",
+                             enabled: !store.libraryActionsDisabled && (store.library.value.map(canCopy) ?? false),
+                             cancel: cancel) {
+                cancel()
+                run(.copyStack(allowReplacing: key))
+            }
+        case .deleteStack:
+            SeerConfirmation(title: "Delete stack", message: "Delete \(key.address) and every card in it?",
+                             action: "Delete stack", identifier: "seer-confirm-delete-stack",
+                             enabled: !store.libraryActionsDisabled, cancel: cancel) {
+                cancel()
+                run(.deleteStack(key.name), then: close)
+            }
+        case let .deleteCard(item):
+            SeerConfirmation(title: "Delete card", message: "Delete \(item.content.title) at \(key.address)/\(item.name.rawValue)?",
+                             action: "Delete card", identifier: "seer-confirm-delete-card",
+                             enabled: !store.libraryActionsDisabled, cancel: cancel) {
+                cancel()
+                run(.deleteItem(stack: key.name, item: item.name)) { removals += 1 }
+            }
         }
     }
 

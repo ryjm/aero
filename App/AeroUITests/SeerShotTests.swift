@@ -30,7 +30,7 @@ final class SeerShotTests: XCTestCase {
                 }
                 @MainActor func discardDraft() {
                     app.buttons["Cancel"].tap()
-                    let discard = app.buttons["Discard"]
+                    let discard = element("seer-discard-draft", app)
                     XCTAssertTrue(discard.waitForExistence(timeout: 5))
                     discard.tap()
                 }
@@ -87,8 +87,9 @@ final class SeerShotTests: XCTestCase {
                 let copy = show("seer-copy-stack")
                 shot("library-copy-\(suffix)")
                 copy.tap()
-                XCTAssertTrue(app.alerts.buttons["Copy to ~zod/night-sky"].waitForExistence(timeout: 5))
+                XCTAssertTrue(element("seer-confirm-consequence", app).waitForExistence(timeout: 5))
                 shot("library-copy-warning-\(suffix)")
+                XCTAssertTrue(show("seer-confirm-copy-stack").label.contains("~zod/night-sky"))
                 XCTAssertTrue(ship.seer.formPosts.isEmpty, "Opening the confirmation must not write")
             }
         }

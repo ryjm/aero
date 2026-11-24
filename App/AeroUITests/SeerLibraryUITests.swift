@@ -33,7 +33,7 @@ extension SeerUITests {
             handle.press(forDuration: 0.15, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
             XCTAssertEqual(element("seer-card-back-field", in: app).value as? String, "ser")
             app.buttons["Cancel"].tap()
-            let keep = app.alerts.buttons["Keep editing"]
+            let keep = app.buttons["Keep editing"].firstMatch
             XCTAssertTrue(keep.waitForExistence(timeout: 5))
             keep.tap()
             XCTAssertEqual(element("seer-card-front-field", in: app).value as? String, "To be, for lasting traits")
@@ -48,7 +48,7 @@ extension SeerUITests {
             XCTAssertTrue(pile.label.contains("~zod/verbs"))
             XCTAssertTrue(element("seer-stack-practice", in: app).label.contains("~zod/practice"))
             pile.tap()
-            let removeCard = app.alerts.buttons["Delete card"]
+            let removeCard = element("seer-confirm-delete-card", in: app)
             @MainActor func selectDelete() {
                 reveal(row, in: app)
                 row.swipeLeft()
@@ -76,12 +76,12 @@ extension SeerUITests {
             let removeStack = element("seer-delete-stack", in: app)
             reveal(removeStack, in: app)
             removeStack.tap()
-            XCTAssertTrue(app.staticTexts["Delete ~zod/verbs?"].exists)
+            XCTAssertTrue(element("seer-confirm-consequence", in: app).label.contains("~zod/verbs"))
             app.buttons["Cancel"].tap()
             XCTAssertTrue(header.exists)
             XCTAssertFalse(ship.seer.formPosts.contains { $0.route == "delete-stack" })
             removeStack.tap()
-            app.alerts.buttons["Delete stack"].tap()
+            element("seer-confirm-delete-stack", in: app).tap()
             XCTAssertTrue(element("seer-due", in: app).waitForExistence(timeout: 10))
             XCTAssertFalse(pile.exists)
             XCTAssertTrue(element("seer-stack-practice", in: app).exists)
@@ -123,7 +123,7 @@ extension SeerUITests {
             openPile("seer-followed-nec-shared", app: app)
             let copy = element("seer-copy-stack", in: app)
             copy.tap()
-            let confirm = app.alerts.buttons["Copy to ~zod/shared"]
+            let confirm = element("seer-confirm-copy-stack", in: app)
             XCTAssertTrue(confirm.waitForExistence(timeout: 5))
             XCTAssertTrue(confirm.label.contains("~zod/shared"))
             let warning = labelContaining("will replace", app: app)
@@ -258,7 +258,7 @@ extension SeerUITests {
             search.typeText("\n")
             let copy = element("seer-copy-stack", in: app)
             copy.tap()
-            let approve = app.alerts.buttons["Copy to ~zod/spanish"]
+            let approve = element("seer-confirm-copy-stack", in: app)
             XCTAssertTrue(approve.waitForExistence(timeout: 5))
             XCTAssertTrue(approve.label.contains("~zod/spanish"))
             approve.tap()

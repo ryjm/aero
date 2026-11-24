@@ -21,49 +21,55 @@ struct SeerFormSheet<Fields: View>: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                fields.disabled(observing || store.libraryActionsDisabled)
-                if let message = problem ?? (store.mutationUnknown ? store.mutationMessage : nil) {
-                    Section {
-                        Text(message)
-                            .foregroundStyle(SeerTone.danger)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityFocused($problemFocused)
-                            .accessibilityIdentifier("seer-form-problem")
-                    }
-                }
-                if store.mutationUnknown {
-                    Button("Check result") { observe(store.checkMutation()) }
-                        .disabled(observing)
-                        .accessibilityIdentifier("seer-check-mutation")
-                } else if observing || store.mutationPending {
-                    ProgressView("Waiting for your ship")
-                } else if typeSize.isAccessibilitySize {
-                    submitButton
-                }
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(store.mutationPending ? "Close" : "Cancel") {
-                        if dirty && !store.mutationPending { discard = true } else { leave() }
-                    }
-                    .keyboardShortcut(.cancelAction)
-                }
-                if !typeSize.isAccessibilitySize {
-                    ToolbarItem(placement: .confirmationAction) { submitButton }
-                }
-            }
-            .alert("Discard this draft?", isPresented: $discard) {
-                Button("Discard", role: .destructive) { leave() }
-                Button("Keep editing", role: .cancel) {}
+            if discard {
+                SeerConfirmation(title: "Discard draft?", message: "Your unsent changes will be lost.",
+                                 action: "Discard", identifier: "seer-discard-draft", cancelTitle: "Keep editing",
+                                 cancel: { discard = false }, confirm: leave)
+            } else {
+                editor
             }
         }
-        .interactiveDismissDisabled(dirty)
+        .interactiveDismissDisabled(dirty && !store.mutationPending)
         .onDisappear { instance = UUID() }
         .sensoryFeedback(.error, trigger: errors)
+    }
+
+    private var editor: some View {
+        Form {
+            fields.disabled(observing || store.libraryActionsDisabled)
+            if let message = problem ?? (store.mutationUnknown ? store.mutationMessage : nil) {
+                Section {
+                    Text(message)
+                        .foregroundStyle(SeerTone.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityFocused($problemFocused)
+                        .accessibilityIdentifier("seer-form-problem")
+                }
+            }
+            if store.mutationUnknown {
+                Button("Check result") { observe(store.checkMutation()) }
+                    .disabled(observing)
+                    .accessibilityIdentifier("seer-check-mutation")
+            } else if observing || store.mutationPending {
+                ProgressView("Waiting for your ship")
+            } else if typeSize.isAccessibilitySize {
+                submitButton
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button(store.mutationPending ? "Close" : "Cancel") {
+                    if dirty && !store.mutationPending { discard = true } else { leave() }
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+            if !typeSize.isAccessibilitySize {
+                ToolbarItem(placement: .confirmationAction) { submitButton }
+            }
+        }
     }
 
     private var submitButton: some View {
