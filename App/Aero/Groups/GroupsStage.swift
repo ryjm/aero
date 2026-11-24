@@ -5,6 +5,8 @@ import SwiftUI
 enum GroupsScene: String, CaseIterable, Sendable {
     case home
     case group
+    case channel
+    case quiet
     case empty
     case failed
     case slow
@@ -59,8 +61,19 @@ enum GroupsFixture {
         let unread: Int
         let notify: Bool
         let minutes: Double
-        let sections: [(id: String, title: String, channels: [(nest: String, title: String)])]
-        let preview: String
+        let sections: [(id: String, title: String, doors: [Door])]
+    }
+
+    struct Door {
+        let nest: String
+        let title: String
+        var description: String = ""
+        var readers: [String] = []
+        var author: String = "~sampel-palnet"
+        var preview: String = ""
+        var minutes: Double?
+        var unread: Int = 0
+        var notify: Bool = false
     }
 
     struct Chat {
@@ -71,23 +84,96 @@ enum GroupsFixture {
         let minutes: Double
     }
 
+    static let tidepool = "~dister-littel-wolfur/tidepool"
+    static let workshop = "chat/~dister-littel-wolfur/workshop"
+    static let lighthouse = "~nocsyx-lassul/lighthouse"
+
     static let rooms: [Room] = [
         Room(
-            flag: "~dister-littel-wolfur/tidepool", title: "Tidepool",
+            flag: tidepool, title: "Tidepool",
             description: "A small harbour for people building calm software on Urbit.",
             members: 38, unread: 12, notify: true, minutes: 3,
             sections: [
-                ("entrance", "Entrance", [("diary/~dister-littel-wolfur/notices", "Notices"), ("chat/~dister-littel-wolfur/porch", "Front Porch")]),
-                ("commons", "Commons", [("chat/~dister-littel-wolfur/workshop", "Workshop"), ("heap/~dister-littel-wolfur/screens", "Screens")]),
-                ("quiet", "Quiet Rooms", [("chat/~dister-littel-wolfur/garden", "Garden"), ("diary/~dister-littel-wolfur/reading", "Reading Room")]),
-            ],
-            preview: "selection lives above the split view, so folding only changes how many columns show"
+                ("welcome", "Welcome", [
+                    Door(
+                        nest: "diary/~dister-littel-wolfur/notices", title: "Notices",
+                        description: "Announcements from the stewards",
+                        author: "~dister-littel-wolfur", preview: "Channels now sit in rooms: an entrance, the commons, and quiet rooms further in.",
+                        minutes: 2_880, unread: 1
+                    ),
+                    Door(
+                        nest: "chat/~dister-littel-wolfur/porch", title: "Front Porch",
+                        description: "Say hello on your way in",
+                        author: "~nocsyx-lassul", preview: "hi all, first time here, found you through the pattern circle",
+                        minutes: 95
+                    ),
+                ]),
+                ("making", "Making", [
+                    Door(
+                        nest: workshop, title: "Workshop",
+                        description: "What we are building this week",
+                        author: "~sampel-palnet", preview: "selection lives above the split view, so folding only changes how many columns show",
+                        minutes: 3, unread: 9, notify: true
+                    ),
+                    Door(
+                        nest: "heap/~dister-littel-wolfur/screens", title: "Screens",
+                        description: "Screenshots, folded and open",
+                        author: "~ritpub-sipsyl", preview: "duo folded, accessibility sizes, dark mode",
+                        minutes: 240, unread: 2
+                    ),
+                ]),
+                ("back", "Back Rooms", [
+                    Door(
+                        nest: "chat/~dister-littel-wolfur/tea", title: "Tea Room",
+                        author: "~hastuc-dibtux", preview: "anyone tried the new kettle at the co-op?",
+                        minutes: 1_500
+                    ),
+                    Door(
+                        nest: "chat/~dister-littel-wolfur/garden", title: "Garden",
+                        description: "Stewards only",
+                        readers: ["admin"],
+                        author: "~dister-littel-wolfur", preview: "pruning schedule for march",
+                        minutes: 600
+                    ),
+                    Door(
+                        nest: "diary/~dister-littel-wolfur/reading", title: "Reading Room",
+                        description: "Long notes, read slowly",
+                        author: "~palfun-foslup", preview: "notes on A Pattern Language, the intimacy gradient",
+                        minutes: 60_480
+                    ),
+                ]),
+            ]
         ),
         simple("~master-littel-wolfur/patterns", "Pattern Language Circle", "One pattern a week, read slowly", members: 14, unread: 3, notify: false, minutes: 42, preview: "pattern 179, alcoves"),
         simple("~sampel-palnet/hoon-school", "Hoon School", "Cohort 12, Tuesdays and Fridays", members: 211, unread: 0, notify: false, minutes: 180, preview: "homework is up"),
         simple("~hastuc-dibtux/night-market", "Night Market", "Trades, rumours and good bread", members: 96, unread: 27, notify: false, minutes: 9, preview: "two loaves left"),
         simple("~ritpub-sipsyl/lanterns", "Lanterns", "Photography from long walks", members: 22, unread: 0, notify: false, minutes: 1440, preview: "fog over the bay"),
         simple("~palfun-foslup/sailing", "Sailing Club", "Boats, weather windows, knots", members: 57, unread: 1, notify: true, minutes: 600, preview: "window opens saturday"),
+        Room(
+            flag: lighthouse, title: "Old Lighthouse",
+            description: "Logs kept by the keepers, mostly quiet now.",
+            members: 9, unread: 0, notify: false, minutes: 50_000,
+            sections: [
+                ("default", "Sectionless", [
+                    Door(
+                        nest: "chat/~nocsyx-lassul/keepers", title: "Keepers",
+                        readers: ["keeper"],
+                        author: "~nocsyx-lassul", preview: "lamp oil ordered",
+                        minutes: 50_000
+                    ),
+                    Door(
+                        nest: "diary/~nocsyx-lassul/logbook", title: "Logbook",
+                        author: "~nocsyx-lassul", preview: "fog, then clear by noon",
+                        minutes: 70_000
+                    ),
+                    Door(
+                        nest: "heap/~nocsyx-lassul/charts", title: "Charts",
+                        author: "~palfun-foslup", preview: "the north reef, redrawn",
+                        minutes: 90_000
+                    ),
+                ]),
+            ]
+        ),
     ]
 
     static let dms: [Chat] = [
@@ -101,8 +187,9 @@ enum GroupsFixture {
         return Room(
             flag: flag, title: title, description: description, members: members,
             unread: unread, notify: notify, minutes: minutes,
-            sections: [("default", "Sectionless", [("chat/\(host)/general", "General")])],
-            preview: preview
+            sections: [("default", "Sectionless", [
+                Door(nest: "chat/\(host)/general", title: "General", preview: preview, minutes: minutes, unread: unread, notify: notify),
+            ])]
         )
     }
 
@@ -134,18 +221,18 @@ enum GroupsFixture {
             var channels: [String: JSONValue] = [:]
             var sections: [String: JSONValue] = [:]
             for section in room.sections {
-                for channel in section.channels {
-                    channels[channel.nest] = .object([
-                        "meta": meta(channel.title),
+                for door in section.doors {
+                    channels[door.nest] = .object([
+                        "meta": meta(door.title, door.description),
                         "section": .string(section.id),
-                        "readers": .array([]),
+                        "readers": .array(door.readers.map { JSONValue.string($0) }),
                         "join": .bool(true),
                         "added": millis(100_000),
                     ])
                 }
                 sections[section.id] = .object([
                     "meta": meta(section.title),
-                    "order": .array(section.channels.map { JSONValue.string($0.nest) }),
+                    "order": .array(section.doors.map { JSONValue.string($0.nest) }),
                 ])
             }
             var seats: [String: JSONValue] = [:]
@@ -167,6 +254,10 @@ enum GroupsFixture {
         var entries: [String: JSONValue] = ["base": summary(unread: 0, notify: false, minutes: 3)]
         for room in rooms {
             entries["group/\(room.flag)"] = summary(unread: room.unread, notify: room.notify, minutes: room.minutes)
+            for door in doors(room) {
+                guard let minutes = door.minutes else { continue }
+                entries["channel/\(door.nest)"] = summary(unread: door.unread, notify: door.notify, minutes: minutes)
+            }
         }
         for chat in dms {
             entries["ship/\(chat.ship)"] = summary(unread: chat.unread, notify: chat.notify, minutes: chat.minutes)
@@ -174,22 +265,26 @@ enum GroupsFixture {
         return .object(entries)
     }
 
+    static func doors(_ room: Room) -> [Door] {
+        room.sections.flatMap(\.doors)
+    }
+
     static var heads: JSONValue {
-        let channels: [JSONValue] = rooms.compactMap { room in
-            guard let first = room.sections.first?.channels.first else { return nil }
-            return head(key: "nest", value: first.nest, text: room.preview, minutes: room.minutes)
+        let channels: [JSONValue] = rooms.flatMap(doors).compactMap { door in
+            guard let minutes = door.minutes, !door.preview.isEmpty else { return nil }
+            return head(key: "nest", value: door.nest, author: door.author, text: door.preview, minutes: minutes)
         }
-        let chats: [JSONValue] = dms.map { head(key: "whom", value: $0.ship, text: $0.preview, minutes: $0.minutes) }
+        let chats: [JSONValue] = dms.map { head(key: "whom", value: $0.ship, author: $0.ship, text: $0.preview, minutes: $0.minutes) }
         return .object(["channels": .array(channels), "dms": .array(chats)])
     }
 
-    static func head(key: String, value: String, text: String, minutes: Double) -> JSONValue {
+    static func head(key: String, value: String, author: String, text: String, minutes: Double) -> JSONValue {
         .object([
             key: .string(value),
             "recency": millis(minutes),
             "latest": .object([
                 "essay": .object([
-                    "author": .string("~sampel-palnet"),
+                    "author": .string(author),
                     "sent": millis(minutes),
                     "content": story(text),
                 ]),
@@ -219,8 +314,16 @@ struct GroupsStage: View {
 
     static func selection(_ scene: GroupsScene) -> GroupsSelection {
         var selection = GroupsSelection()
-        if scene == .group {
-            selection.open(GroupFlag("~dister-littel-wolfur/tidepool"))
+        switch scene {
+        case .group:
+            selection.open(GroupFlag(GroupsFixture.tidepool))
+        case .channel:
+            selection.open(GroupFlag(GroupsFixture.tidepool))
+            selection.select(ChannelNest(GroupsFixture.workshop))
+        case .quiet:
+            selection.open(GroupFlag(GroupsFixture.lighthouse))
+        case .home, .empty, .failed, .slow:
+            break
         }
         return selection
     }

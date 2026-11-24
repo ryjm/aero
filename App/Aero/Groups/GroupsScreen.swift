@@ -5,22 +5,55 @@ enum GroupsLayout: Equatable {
     case stack
     case split
 
-    static let splitWidth: CGFloat = 600
     static let railWidth: CGFloat = 72
+    static let groupMin: CGFloat = 300
+    static let groupMax: CGFloat = 380
+    static let detailMin: CGFloat = 260
+    static let dividers: CGFloat = 2
+    static let splitWidth: CGFloat = railWidth + groupMin + detailMin + dividers
 
     static func choose(sizeClass: UserInterfaceSizeClass?, width: CGFloat) -> GroupsLayout {
         if sizeClass == .compact || width < splitWidth { return .stack }
         return .split
     }
 
-    static func listWidth(total: CGFloat) -> CGFloat {
-        min(380, max(300, (total - railWidth) * 0.5))
+    static func groupWidth(total: CGFloat) -> CGFloat {
+        let room = total - railWidth - dividers
+        return min(groupMax, max(groupMin, min(room * 0.5, room - detailMin)))
+    }
+
+    static func detailWidth(total: CGFloat) -> CGFloat {
+        total - railWidth - dividers - groupWidth(total: total)
+    }
+}
+
+enum GroupsPage: Hashable {
+    case rail
+    case home
+    case group(GroupFlag)
+    case channel(GroupFlag, ChannelNest)
+    case pickChannel
+}
+
+enum GroupsPages {
+    static func visible(selection: GroupsSelection, layout: GroupsLayout) -> [GroupsPage] {
+        let middle: GroupsPage = selection.group.map { .group($0) } ?? .home
+        let detail: GroupsPage? = selection.group.flatMap { flag in
+            selection.channel.map { .channel(flag, $0) }
+        }
+        switch layout {
+        case .stack:
+            return [detail ?? middle]
+        case .split:
+            return [.rail, middle, detail ?? .pickChannel]
+        }
     }
 }
 
 enum GroupsPlace: Equatable, CaseIterable {
     case home
     case group
+    case channel
 }
 
 enum GroupsToolbarItem: Equatable {
@@ -35,7 +68,7 @@ enum GroupsToolbar {
         if hosted { return [.back, .appSwitcher, .shellMenu] }
         switch place {
         case .home: return [.openWeb]
-        case .group: return [.back, .openWeb]
+        case .group, .channel: return [.back, .openWeb]
         }
     }
 }
@@ -83,13 +116,31 @@ struct GroupsScreen: View {
         GroupsLayout.choose(sizeClass: sizeClass, width: width)
     }
 
-    private var openGroup: GroupSummary? {
-        guard let flag = selection.group else { return nil }
-        return state.phase.home?.group(flag)
+    private var current: GroupsSelection {
+        guard let home = state.phase.home else { return GroupsSelection() }
+        return Self.resolved(selection, in: home)
     }
 
     private var place: GroupsPlace {
-        openGroup == nil ? .home : .group
+        let resolved = current
+        if resolved.channel != nil { return .channel }
+        return resolved.group == nil ? .home : .group
+    }
+
+    private var openGroup: GroupSummary? {
+        guard let flag = current.group else { return nil }
+        return state.phase.home?.group(flag)
+    }
+
+    private var title: String {
+        if layout == .stack, let group = openGroup, let nest = current.channel, let channel = group.channels[nest] {
+            return channel.meta.title
+        }
+        return openGroup?.meta.title ?? "Groups"
+    }
+
+    private var backTitle: String {
+        place == .channel ? openGroup?.meta.title ?? "Groups" : "Groups"
     }
 
     private var standaloneItems: [GroupsToolbarItem] {
@@ -106,13 +157,13 @@ struct GroupsScreen: View {
             }
             .background(Color(.systemGroupedBackground))
             .tint(Lantern.color)
-            .navigationTitle(openGroup?.meta.title ?? "Groups")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(place == .home ? .large : .inline)
-            .navigationBarBackButtonHidden(chrome != nil || place == .group)
+            .navigationBarBackButtonHidden(chrome != nil || place != .home)
             .toolbar {
                 if chrome == nil && standaloneItems.contains(.back) {
                     ToolbarItem(placement: .navigation) {
-                        Button("Back to Groups", systemImage: "chevron.backward") { close() }
+                        Button("Back to \(backTitle)", systemImage: "chevron.backward") { back() }
                             .labelStyle(.iconOnly)
                             .accessibilityIdentifier("groups-toolbar-back")
                     }
@@ -127,8 +178,9 @@ struct GroupsScreen: View {
                     }
                 }
             }
-            .onChange(of: GroupsChromeKey(layout: layout, inGroup: place == .group), initial: true) { _, key in
-                chrome?.inner = key.layout == .stack && key.inGroup ? InnerBack(title: "Groups", action: { close() }) : nil
+            .onChange(of: GroupsChromeKey(layout: layout, place: place, backTitle: backTitle), initial: true) { _, key in
+                let folded = key.layout == .stack && key.place != .home
+                chrome?.inner = folded ? InnerBack(title: key.backTitle, action: { back() }) : nil
             }
             .onDisappear { chrome?.inner = nil }
             .task { await state.load() }
@@ -159,61 +211,97 @@ struct GroupsScreen: View {
             }
             .accessibilityIdentifier("groups-failed")
         case let .loaded(home):
+            let pages = GroupsPages.visible(selection: Self.resolved(selection, in: home), layout: layout)
             switch layout {
             case .stack:
-                stack(home)
+                ForEach(pages, id: \.self) { item in
+                    page(item, home: home)
+                }
             case .split:
-                split(home)
-            }
-        }
-    }
-
-    @ViewBuilder private func stack(_ home: GroupsHome) -> some View {
-        if let group = openGroup {
-            GroupPage(group: group, now: now(), openWeb: openWeb)
-        } else {
-            homeList(home)
-        }
-    }
-
-    private func split(_ home: GroupsHome) -> some View {
-        HStack(spacing: 0) {
-            GroupRail(home: home, selected: selection.group, now: now()) { flag in
-                selection.open(flag)
-            }
-            .frame(width: GroupsLayout.railWidth)
-            Divider()
-            Group {
-                if let group = openGroup {
-                    GroupPage(group: group, now: now(), openWeb: openWeb)
-                } else {
-                    homeList(home)
+                HStack(spacing: 0) {
+                    ForEach(Array(pages.enumerated()), id: \.offset) { index, item in
+                        if index > 0 { Divider() }
+                        let column = Self.column(item, total: width)
+                        page(item, home: home)
+                            .frame(minWidth: column.min, maxWidth: column.max, maxHeight: .infinity)
+                    }
                 }
             }
-            .frame(width: GroupsLayout.listWidth(total: width))
-            Divider()
+        }
+    }
+
+    @ViewBuilder private func page(_ item: GroupsPage, home: GroupsHome) -> some View {
+        switch item {
+        case .rail:
+            GroupRail(home: home, selected: current.group, now: now()) { flag in
+                selection.open(flag)
+            }
+        case .home:
+            GroupsHomeView(home: home, now: now(), refresh: { await state.load() }) { flag in
+                selection.open(flag)
+            }
+        case let .group(flag):
+            if let group = home.group(flag) {
+                GroupPage(
+                    group: group,
+                    bands: ChannelRooms.arrange(group: group, activity: home.activity, heads: home.heads, now: now()),
+                    selected: layout == .split ? current.channel : nil,
+                    now: now(),
+                    refresh: { await state.load() },
+                    openWeb: openWeb
+                ) { nest in
+                    selection.select(nest)
+                }
+            }
+        case let .channel(flag, nest):
+            if let group = home.group(flag), let room = Self.room(nest, in: group, home: home, now: now()) {
+                ChannelPage(group: group, room: room, now: now(), openWeb: openWeb)
+                    .id(nest)
+            }
+        case .pickChannel:
             ContentUnavailableView {
                 Label("Pick a channel", systemImage: "bubble.left.and.bubble.right")
             } description: {
-                Text("Choose a group, then a channel to read.")
+                Text(current.group == nil ? "Choose a group, then a channel to read." : "Choose a channel to read.")
             }
-            .frame(minWidth: 180, maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityIdentifier("groups-detail")
         }
     }
 
-    private func homeList(_ home: GroupsHome) -> some View {
-        GroupsHomeView(home: home, now: now(), refresh: { await state.load() }) { flag in
-            selection.open(flag)
-        }
+    private func back() {
+        selection.back()
     }
 
-    private func close() {
-        selection.open(nil)
+    static func resolved(_ selection: GroupsSelection, in home: GroupsHome) -> GroupsSelection {
+        guard let flag = selection.group, let group = home.group(flag) else { return GroupsSelection() }
+        var current = selection
+        if let nest = current.channel, group.channels[nest] == nil {
+            current.select(nil)
+        }
+        return current
+    }
+
+    static func room(_ nest: ChannelNest, in group: GroupSummary, home: GroupsHome, now: Date) -> RoomChannel? {
+        ChannelRooms.arrange(group: group, activity: home.activity, heads: home.heads, now: now)
+            .flatMap(\.channels)
+            .first { $0.id == nest }
+    }
+
+    static func column(_ item: GroupsPage, total: CGFloat) -> (min: CGFloat, max: CGFloat) {
+        switch item {
+        case .rail:
+            return (GroupsLayout.railWidth, GroupsLayout.railWidth)
+        case .home, .group:
+            let width = GroupsLayout.groupWidth(total: total)
+            return (width, width)
+        case .channel, .pickChannel:
+            return (GroupsLayout.detailMin, .infinity)
+        }
     }
 }
 
 private struct GroupsChromeKey: Equatable {
     let layout: GroupsLayout
-    let inGroup: Bool
+    let place: GroupsPlace
+    let backTitle: String
 }

@@ -1,0 +1,148 @@
+import Foundation
+
+enum RoomDepth: Hashable, Sendable, CaseIterable {
+    case entrance
+    case commons
+    case quiet
+
+    var title: String {
+        switch self {
+        case .entrance: "Entrance"
+        case .commons: "Commons"
+        case .quiet: "Quiet Rooms"
+        }
+    }
+
+    var identifier: String {
+        switch self {
+        case .entrance: "groups-band-entrance"
+        case .commons: "groups-band-commons"
+        case .quiet: "groups-band-quiet"
+        }
+    }
+}
+
+extension ChannelKind {
+    var name: String {
+        switch self {
+        case .chat: "Chat"
+        case .diary: "Notebook"
+        case .heap: "Gallery"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .chat: "bubble.left.and.bubble.right"
+        case .diary: "book.closed"
+        case .heap: "photo.on.rectangle"
+        }
+    }
+}
+
+struct RoomChannel: Hashable, Sendable, Identifiable {
+    let channel: GroupChannel
+    let section: String
+    let unread: Unread
+    let head: ChannelHead?
+    let activity: Date?
+
+    var id: ChannelNest { channel.nest }
+    var restricted: Bool { !channel.readers.isEmpty }
+    var recency: Date? { head?.recency ?? activity }
+}
+
+struct RoomSection: Hashable, Sendable, Identifiable {
+    let id: String
+    let title: String
+    let channels: [RoomChannel]
+}
+
+struct RoomBand: Hashable, Sendable, Identifiable {
+    let depth: RoomDepth
+    let title: String?
+    let sections: [RoomSection]
+    let showsSectionTitles: Bool
+
+    var id: RoomDepth { depth }
+    var channels: [RoomChannel] { sections.flatMap(\.channels) }
+}
+
+enum ChannelRooms {
+    static let quietAge: TimeInterval = 30 * 86_400
+
+    static func arrange(group: GroupSummary, activity: GroupsActivity, heads: GroupsHeads, now: Date) -> [RoomBand] {
+        let filled = group.sections.filter { section in
+            section.channels.contains { group.channels[$0] != nil }
+        }
+        let anyHead = group.channels.keys.contains { heads.channels[$0] != nil }
+        let hasOtherKinds = group.channels.keys.contains { $0.kind != .diary }
+        var placed: [RoomDepth: [RoomSection]] = [:]
+        for (index, section) in filled.enumerated() {
+            var rooms: [RoomDepth: [RoomChannel]] = [:]
+            for nest in section.channels {
+                guard let channel = group.channels[nest] else { continue }
+                let entry = activity.channels[nest]
+                let room = RoomChannel(
+                    channel: channel,
+                    section: section.meta.title,
+                    unread: entry?.unread ?? .zero,
+                    head: heads.channels[nest],
+                    activity: entry?.recency
+                )
+                let placement = Self.depth(of: room, sectionIndex: index, sectionCount: filled.count, anyHead: anyHead, hasOtherKinds: hasOtherKinds, now: now)
+                rooms[placement, default: []].append(room)
+            }
+            for (depth, channels) in rooms {
+                placed[depth, default: []].append(RoomSection(id: section.id, title: section.meta.title, channels: channels))
+            }
+        }
+        let kept = RoomDepth.allCases.filter { !(placed[$0]?.isEmpty ?? true) }
+        return kept.map { depth in
+            RoomBand(
+                depth: depth,
+                title: kept.count > 1 ? depth.title : nil,
+                sections: placed[depth] ?? [],
+                showsSectionTitles: depth == .commons && filled.count > 1
+            )
+        }
+    }
+
+    private static func depth(of room: RoomChannel, sectionIndex: Int, sectionCount: Int, anyHead: Bool, hasOtherKinds: Bool, now: Date) -> RoomDepth {
+        if room.restricted { return .quiet }
+        if let head = room.head {
+            if let recency = head.recency, now.timeIntervalSince(recency) > quietAge { return .quiet }
+        } else if anyHead {
+            return .quiet
+        }
+        if sectionCount >= 2 {
+            return sectionIndex == 0 ? .entrance : .commons
+        }
+        return room.channel.nest.kind == .diary && hasOtherKinds ? .entrance : .commons
+    }
+
+    static func spoken(_ room: RoomChannel, now: Date) -> String {
+        var parts = [room.channel.meta.title, room.channel.nest.kind.name]
+        let unread = room.unread.spoken
+        if !unread.isEmpty { parts.append(unread) }
+        if let time = GroupsTime.spoken(room.recency, now: now) { parts.append(time) }
+        if room.restricted { parts.append("restricted") }
+        return parts.joined(separator: ", ")
+    }
+}
+
+struct GroupHeaderLayout: Hashable, Sendable {
+    enum Axis: Hashable, Sendable {
+        case horizontal
+        case vertical
+    }
+
+    let axis: Axis
+    let descriptionLines: Int
+
+    static func choose(accessibility: Bool) -> GroupHeaderLayout {
+        accessibility
+            ? GroupHeaderLayout(axis: .vertical, descriptionLines: 3)
+            : GroupHeaderLayout(axis: .horizontal, descriptionLines: 2)
+    }
+}

@@ -99,6 +99,14 @@ struct Unread: Hashable, Sendable {
         guard count > 0 else { return .unlit }
         return notify ? .notify : .quiet
     }
+
+    var spoken: String {
+        switch tone {
+        case .unlit: ""
+        case .quiet: "\(count) unread"
+        case .notify: "\(count) unread, notifying"
+        }
+    }
 }
 
 struct GroupSummary: Hashable, Sendable, Identifiable {
@@ -153,6 +161,7 @@ struct GroupsHome: Sendable {
     let groups: [GroupSummary]
     let dms: [DMSummary]
     let heads: GroupsHeads
+    let activity: GroupsActivity
     let skippedGroups: Int
 
     init(list: GroupList, activity: GroupsActivity?, heads: GroupsHeads?, dms: [Ship]) {
@@ -180,6 +189,7 @@ struct GroupsHome: Sendable {
             )
         })
         self.heads = heads
+        self.activity = activity
         skippedGroups = list.skipped
     }
 
@@ -236,5 +246,19 @@ struct GroupsSelection: Hashable, Sendable {
         group = flag
         channel = nil
         thread = nil
+    }
+
+    mutating func select(_ nest: ChannelNest?) {
+        guard channel != nest else { return }
+        channel = nest
+        thread = nil
+    }
+
+    mutating func back() {
+        if channel != nil {
+            select(nil)
+        } else {
+            open(nil)
+        }
     }
 }

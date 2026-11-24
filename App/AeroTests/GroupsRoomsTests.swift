@@ -1,0 +1,267 @@
+import AeroKit
+import Foundation
+import SwiftUI
+import Testing
+@testable import Aero
+
+private let roomsNow = Date(timeIntervalSince1970: 1_795_545_600)
+private let day: TimeInterval = 86_400
+
+private struct Door {
+    let nest: String
+    var readers: [String] = []
+    var daysOld: Double? = 0.01
+}
+
+private func roomsGroup(_ sections: [(title: String, doors: [Door])]) throws -> (GroupSummary, GroupsHeads) {
+    var channels: [ChannelNest: GroupChannel] = [:]
+    var groupSections: [GroupSection] = []
+    var heads = GroupsHeads()
+    for (index, section) in sections.enumerated() {
+        var nests: [ChannelNest] = []
+        for door in section.doors {
+            let nest = try #require(ChannelNest(door.nest))
+            nests.append(nest)
+            channels[nest] = GroupChannel(
+                nest: nest,
+                meta: GroupMeta(title: nest.name.value, description: "", image: nil, cover: nil),
+                readers: door.readers
+            )
+            if let days = door.daysOld {
+                heads.channels[nest] = ChannelHead(preview: "hello", author: Ship("~zod"), recency: roomsNow.addingTimeInterval(-days * day))
+            }
+        }
+        groupSections.append(GroupSection(
+            id: "s\(index)",
+            meta: GroupMeta(title: section.title, description: "", image: nil, cover: nil),
+            channels: nests
+        ))
+    }
+    let group = GroupSummary(
+        flag: try #require(GroupFlag("~zod/rooms")),
+        meta: GroupMeta(title: "Rooms", description: "", image: nil, cover: nil),
+        memberCount: 3,
+        sections: groupSections,
+        channels: channels,
+        droppedChannels: 0
+    )
+    return (group, heads)
+}
+
+private func arrange(_ sections: [(title: String, doors: [Door])], activity: GroupsActivity = GroupsActivity()) throws -> [RoomBand] {
+    let (group, heads) = try roomsGroup(sections)
+    return ChannelRooms.arrange(group: group, activity: activity, heads: heads, now: roomsNow)
+}
+
+private func names(_ band: RoomBand?) -> [String] {
+    band?.channels.map(\.channel.nest.name.value) ?? []
+}
+
+private func band(_ bands: [RoomBand], _ depth: RoomDepth) -> RoomBand? {
+    bands.first { $0.depth == depth }
+}
+
+@Test func restrictedChannelsAreQuietRooms() throws {
+    let bands = try arrange([("Main", [Door(nest: "chat/~zod/open"), Door(nest: "chat/~zod/council", readers: ["admin"])])])
+    #expect(names(band(bands, .quiet)) == ["council"])
+    #expect(names(band(bands, .commons)) == ["open"])
+    #expect(band(bands, .quiet)?.channels.first?.restricted == true)
+}
+
+@Test func channelsSilentForMoreThirtyDaysAreQuietRooms() throws {
+    let bands = try arrange([("Main", [
+        Door(nest: "chat/~zod/fresh", daysOld: 29),
+        Door(nest: "chat/~zod/stale", daysOld: 31),
+    ])])
+    #expect(names(band(bands, .commons)) == ["fresh"])
+    #expect(names(band(bands, .quiet)) == ["stale"])
+}
+
+@Test func headlessChannelsAreQuietOnlyWhenOthersHaveHeads() throws {
+    let mixed = try arrange([("Main", [Door(nest: "chat/~zod/lively"), Door(nest: "chat/~zod/empty", daysOld: nil)])])
+    #expect(names(band(mixed, .quiet)) == ["empty"])
+    let silent = try arrange([("Main", [Door(nest: "chat/~zod/a", daysOld: nil), Door(nest: "chat/~zod/b", daysOld: nil)])])
+    #expect(silent.map(\.depth) == [.commons])
+    #expect(names(silent.first) == ["a", "b"])
+}
+
+@Test func theFirstSectionWithChannelsIsTheEntrance() throws {
+    let bands = try arrange([
+        ("Empty", []),
+        ("Welcome", [Door(nest: "diary/~zod/notices"), Door(nest: "chat/~zod/porch")]),
+        ("Making", [Door(nest: "chat/~zod/workshop"), Door(nest: "heap/~zod/screens")]),
+        ("Back", [Door(nest: "chat/~zod/tea"), Door(nest: "chat/~zod/garden", readers: ["admin"])]),
+    ])
+    #expect(bands.map(\.depth) == [.entrance, .commons, .quiet])
+    #expect(names(band(bands, .entrance)) == ["notices", "porch"])
+    #expect(names(band(bands, .commons)) == ["workshop", "screens", "tea"])
+    #expect(band(bands, .commons)?.channels.map(\.section) == ["Making", "Making", "Back"])
+    #expect(band(bands, .commons)?.sections.map(\.title) == ["Making", "Back"])
+    #expect(band(bands, .commons)?.showsSectionTitles == true)
+    #expect(names(band(bands, .quiet)) == ["garden"])
+    #expect(bands.map(\.title) == ["Entrance", "Commons", "Quiet Rooms"])
+}
+
+@Test func oneSectionPutsItsNotebooksAtTheEntranceBesideOtherKinds() throws {
+    let bands = try arrange([("Sectionless", [
+        Door(nest: "chat/~zod/general"),
+        Door(nest: "diary/~zod/notices"),
+        Door(nest: "heap/~zod/pictures"),
+    ])])
+    #expect(bands.map(\.depth) == [.entrance, .commons])
+    #expect(names(band(bands, .entrance)) == ["notices"])
+    #expect(names(band(bands, .commons)) == ["general", "pictures"])
+    #expect(band(bands, .commons)?.showsSectionTitles == false)
+}
+
+@Test func oneSectionOfOnlyNotebooksIsTheCommons() throws {
+    let bands = try arrange([("Sectionless", [Door(nest: "diary/~zod/one"), Door(nest: "diary/~zod/two")])])
+    #expect(bands.map(\.depth) == [.commons])
+    #expect(bands.first?.title == nil)
+}
+
+@Test func aSingleBandIsUntitledAndEmptyBandsAreOmitted() throws {
+    let quiet = try arrange([("Old", [
+        Door(nest: "chat/~zod/locked", readers: ["admin"]),
+        Door(nest: "diary/~zod/archive", daysOld: 60),
+    ])])
+    #expect(quiet.map(\.depth) == [.quiet])
+    #expect(quiet.first?.title == nil)
+    #expect(names(quiet.first) == ["locked", "archive"])
+}
+
+@Test func roomsCarryUnreadsAndHeads() throws {
+    let nest = try #require(ChannelNest("chat/~zod/busy"))
+    var activity = GroupsActivity()
+    activity.channels[nest] = ActivityEntry(unread: Unread(count: 4, notify: true), recency: roomsNow)
+    let bands = try arrange([("Main", [Door(nest: "chat/~zod/busy"), Door(nest: "chat/~zod/calm")])], activity: activity)
+    let busy = try #require(bands.first?.channels.first)
+    #expect(busy.unread == Unread(count: 4, notify: true))
+    #expect(busy.head?.preview == "hello")
+    #expect(bands.first?.channels.last?.unread == .zero)
+}
+
+@Test func roomsReadTitleKindUnreadAndTime() throws {
+    let nest = try #require(ChannelNest("diary/~zod/notices"))
+    var activity = GroupsActivity()
+    activity.channels[nest] = ActivityEntry(unread: Unread(count: 2, notify: false), recency: nil)
+    let bands = try arrange([("Main", [Door(nest: "diary/~zod/notices", readers: ["admin"], daysOld: 2)])], activity: activity)
+    let room = try #require(bands.first?.channels.first)
+    let spoken = ChannelRooms.spoken(room, now: roomsNow)
+    #expect(spoken.hasPrefix("notices, Notebook, 2 unread"))
+    #expect(spoken.contains("restricted"))
+    #expect(spoken.contains(try #require(GroupsTime.spoken(room.recency, now: roomsNow))))
+}
+
+private func capturedGroups() throws -> JSONValue {
+    let data = try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/Groups/groups-master.json"))
+    return try JSONValue.parse(data)
+}
+
+@Test func theCapturedShipIsOneCommons() throws {
+    let group = try #require(try GroupsWire.groups(try capturedGroups()).groups.first)
+    let bands = ChannelRooms.arrange(group: group, activity: GroupsActivity(), heads: GroupsHeads(), now: roomsNow)
+    #expect(bands.map(\.depth) == [.commons])
+    #expect(bands.first?.title == nil)
+    #expect(bands.first?.channels.map(\.channel.meta.title) == ["General"])
+    #expect(bands.first?.showsSectionTitles == false)
+}
+
+#if DEBUG
+@MainActor
+@Test func tidepoolHasAllThreeBands() async throws {
+    let home = try await GroupsClient(GroupsStageAccess(scene: .group)).home()
+    let tidepool = try #require(home.groups.first { $0.meta.title == "Tidepool" })
+    let bands = ChannelRooms.arrange(group: tidepool, activity: home.activity, heads: home.heads, now: GroupsFixture.now)
+    #expect(bands.map(\.depth) == [.entrance, .commons, .quiet])
+    #expect(bands.flatMap(\.channels).contains { $0.restricted })
+    #expect(bands.flatMap(\.channels).contains { $0.unread.tone == .notify })
+}
+
+@MainActor
+@Test func theQuietSceneShowsOnlyQuietRooms() async throws {
+    let home = try await GroupsClient(GroupsStageAccess(scene: .quiet)).home()
+    let flag = try #require(GroupsStage.selection(.quiet).group)
+    let group = try #require(home.group(flag))
+    let bands = ChannelRooms.arrange(group: group, activity: home.activity, heads: home.heads, now: GroupsFixture.now)
+    #expect(bands.map(\.depth) == [.quiet])
+}
+
+@MainActor
+@Test func theChannelSceneSelectsTidepoolsBusiestCommonsChannel() async throws {
+    let home = try await GroupsClient(GroupsStageAccess(scene: .channel)).home()
+    let selection = GroupsStage.selection(.channel)
+    let flag = try #require(selection.group)
+    let group = try #require(home.group(flag))
+    let commons = ChannelRooms.arrange(group: group, activity: home.activity, heads: home.heads, now: GroupsFixture.now)
+        .first { $0.depth == .commons }
+    let busiest = commons?.channels.max { $0.unread.count < $1.unread.count }
+    #expect(selection.channel == busiest?.channel.nest)
+    #expect(selection.channel != nil)
+}
+#endif
+
+@Test func layoutFitsRailGroupAndDetailOrStacks() {
+    #expect(GroupsLayout.choose(sizeClass: .regular, width: 669) == .split)
+    #expect(GroupsLayout.choose(sizeClass: .regular, width: 744) == .split)
+    #expect(GroupsLayout.choose(sizeClass: .regular, width: 600) == .stack)
+    #expect(GroupsLayout.choose(sizeClass: .compact, width: 466) == .stack)
+    #expect(GroupsLayout.choose(sizeClass: .regular, width: 466) == .stack)
+    for total in [669.0, 744.0, 1024.0, 1366.0] {
+        let group = GroupsLayout.groupWidth(total: total)
+        #expect(group >= GroupsLayout.groupMin)
+        #expect(group <= GroupsLayout.groupMax)
+        #expect(GroupsLayout.detailWidth(total: total) >= GroupsLayout.detailMin)
+    }
+    #expect(GroupsLayout.groupWidth(total: 669) == 300)
+    #expect(GroupsLayout.railWidth == 72)
+}
+
+@Test func selectionMapsToVisiblePagesInBothLayouts() throws {
+    let flag = try #require(GroupFlag("~zod/rooms"))
+    let nest = try #require(ChannelNest("chat/~zod/porch"))
+    var selection = GroupsSelection()
+    #expect(GroupsPages.visible(selection: selection, layout: .stack) == [.home])
+    #expect(GroupsPages.visible(selection: selection, layout: .split) == [.rail, .home, .pickChannel])
+    selection.open(flag)
+    #expect(GroupsPages.visible(selection: selection, layout: .stack) == [.group(flag)])
+    #expect(GroupsPages.visible(selection: selection, layout: .split) == [.rail, .group(flag), .pickChannel])
+    selection.select(nest)
+    #expect(GroupsPages.visible(selection: selection, layout: .stack) == [.channel(flag, nest)])
+    #expect(GroupsPages.visible(selection: selection, layout: .split) == [.rail, .group(flag), .channel(flag, nest)])
+    #expect(GroupsPages.visible(selection: GroupsSelection(group: nil, channel: nest, thread: nil), layout: .stack) == [.home])
+}
+
+@Test func backLeavesTheChannelThenTheGroup() throws {
+    let flag = try #require(GroupFlag("~zod/rooms"))
+    let nest = try #require(ChannelNest("chat/~zod/porch"))
+    var selection = GroupsSelection()
+    selection.open(flag)
+    selection.select(nest)
+    selection.back()
+    #expect(selection == GroupsSelection(group: flag, channel: nil, thread: nil))
+    selection.back()
+    #expect(selection == GroupsSelection())
+}
+
+@Test func channelPagesFoldWithBackAndWeb() {
+    #expect(GroupsToolbar.folded(.channel, hosted: false) == [.back, .openWeb])
+    #expect(GroupsToolbar.folded(.channel, hosted: true).count <= 3)
+}
+
+@Test func groupHeaderIsOneRowAtDefaultSizes() {
+    let layout = GroupHeaderLayout.choose(accessibility: false)
+    #expect(layout.axis == .horizontal)
+    #expect(layout.descriptionLines == 2)
+}
+
+@Test func groupHeaderStacksAtEveryAccessibilitySize() {
+    let sizes = DynamicTypeSize.allCases.filter(\.isAccessibilitySize)
+    #expect(sizes.count == 5)
+    for size in sizes {
+        let layout = GroupHeaderLayout.choose(accessibility: size.isAccessibilitySize)
+        #expect(layout.axis == .vertical)
+        #expect(layout.descriptionLines == 3)
+    }
+}
