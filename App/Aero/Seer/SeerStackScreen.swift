@@ -6,6 +6,22 @@ struct SeerStackScreen: View {
     let store: SeerStore
     let key: StackKey
     let open: (SeerRoute) -> Void
+    let close: () -> Void
+    @Environment(\.scenePhase) private var phase
+    @State private var query = ""
+    @State private var adding = false
+    @State private var confirmation: Confirmation?
+    @State private var removals = 0
+    @State private var errors = 0
+
+    private enum Confirmation {
+        case deleteStack
+        case deleteCard(SeerItem)
+        case copy
+    }
+
+    private var owned: Bool { key.owner == store.our }
+    private var local: StackKey { StackKey(owner: store.our, name: key.name) }
     @State private var expanded: Set<ItemName> = []
 
     var body: some View {
@@ -15,141 +31,243 @@ struct SeerStackScreen: View {
                     content(stack, library: library)
                 } else {
                     SeerStateScroll {
-                        SeerStateHeading(title: "Stack unavailable", id: "seer-stack-missing")
-                        SeerStateDescription(text: "This stack is missing or the link is invalid.", id: "seer-stack-missing-description")
+                        if let problem = store.readProblem {
+                            SeerStateHeading(title: "Stack not refreshed", id: "seer-stack-stale")
+                            SeerLibraryReload(store: store, problem: problem)
+                        } else {
+                            SeerStateHeading(title: "Stack unavailable", id: "seer-stack-missing")
+                            SeerStateDescription(text: "This stack is missing or the link is invalid.", id: "seer-stack-missing-description")
+                            SeerLibraryReload(store: store)
+                        }
+                        SeerStateButton(title: "Back", action: close)
                     }
                 }
             } else {
                 SeerStateScroll { ProgressView() }
             }
         }
+        .task(id: phase) {
+            if !owned, phase == .active { await store.refreshLibrary() }
+        }
+        .sheet(isPresented: $adding) { SeerAddCardSheet(store: store, stack: key.name) }
+        .sensoryFeedback(.warning, trigger: removals)
+        .sensoryFeedback(.error, trigger: errors)
+        .confirmationDialog(dialogTitle, isPresented: Binding(
+            get: { confirmation != nil },
+            set: { if !$0 { confirmation = nil } }
+        ), titleVisibility: .visible, presenting: confirmation) { choice in
+            switch choice {
+            case .copy:
+                Button("Copy to \(local.address)", role: .destructive) {
+                    guard let library = store.library.value, canCopy(library) else { return }
+                    run(.copyStack(allowReplacing: key))
+                }
+                .disabled(store.libraryActionsDisabled || !(store.library.value.map(canCopy) ?? false))
+                .accessibilityIdentifier("seer-confirm-copy-stack")
+            case .deleteStack:
+                Button("Delete stack", role: .destructive) { run(.deleteStack(key.name), then: close) }
+                    .disabled(store.libraryActionsDisabled)
+                    .accessibilityIdentifier("seer-confirm-delete-stack")
+            case let .deleteCard(item):
+                Button("Delete card", role: .destructive) {
+                    run(.deleteItem(stack: key.name, item: item.name)) { removals += 1 }
+                }
+                .disabled(store.libraryActionsDisabled)
+                .accessibilityIdentifier("seer-confirm-delete-card")
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { choice in
+            switch choice {
+            case .copy:
+                Text("This will replace any stack at \(local.address) when the copy reaches your ship, even if none exists now. Cards only in that local stack can be erased.")
+            case .deleteStack: Text("Every card in this stack will be deleted.")
+            case let .deleteCard(item): Text("\(key.address)/\(item.name.rawValue)")
+            }
+        }
         .accessibilityIdentifier("seer-stack-page")
     }
 
-    /// One scrolling column laid out like the review's card page: the header, the Cards heading, then the cards on one
-    /// sheet of paper. It stops short of the navigation bar and the home indicator. Neither resting screen cuts a row
-    /// (`SeerCardPageLayout`), and a row scrolled wholly out of the page moves just past the window's edge instead of
-    /// keeping a frame under the bar or over the home indicator (`SeerOffTheWindowWhenHidden`).
-    private func content(_ stack: SeerStack, library: SeerLibrary) -> some View {
-        GeometryReader { viewport in
-            ScrollView {
-                SeerCardPageLayout(viewport: viewport.size.height) {
-                    Group { page(stack, library: library) }.modifier(SeerOffTheWindowWhenHidden())
-                }
-                .padding(.horizontal, 20)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollIndicatorsFlash(onAppear: true)
-            .refreshable { await store.reload() }
+    private var dialogTitle: String {
+        switch confirmation {
+        case .copy: "Copy \(key.address) to \(local.address)?"
+        case .deleteStack: "Delete \(key.address)?"
+        case let .deleteCard(item): "Delete \(item.content.title)?"
+        case nil: ""
         }
-        .padding(.vertical, 8)
     }
 
-    @ViewBuilder private func page(_ stack: SeerStack, library: SeerLibrary) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // An en space before the owner: text recognition read `by ~zod` as one word at the largest size with a
-            // plain space. The spoken label keeps the plain space.
-            Text("\(SeerHome.cards(stack.items.count)) · owned by\u{2002}\(stack.key.owner.name)")
-                .font(.subheadline)
-                .monospacedDigit()
-                .accessibilityLabel("\(SeerHome.cards(stack.items.count)) · owned by \(stack.key.owner.name)")
-            if case let .failed(lines) = stack.header {
-                Text(lines.joined(separator: "\n"))
-                    .font(.footnote.monospaced())
+    private func canCopy(_ library: SeerLibrary) -> Bool {
+        guard !owned, store.readProblem == nil, library.stack(local) == nil,
+              let source = library.stack(key), source.queued.isEmpty,
+              case let .built(info) = source.header else { return false }
+        return info.owner == key.owner
+    }
+
+    private func content(_ stack: SeerStack, library: SeerLibrary) -> some View {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cards = stack.matchingCards(needle)
+        return List {
+            if let problem = store.readProblem { SeerLibraryReload(store: store, problem: problem) }
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("\(SeerHome.cards(stack.cards.count)) · owned by \(stack.key.owner.name)")
+                        .font(.subheadline)
+                        .monospacedDigit()
+                    Text(key.address)
+                        .font(.subheadline.monospaced())
+                        .textSelection(.enabled)
+                    if case let .failed(lines) = stack.header {
+                        Text(lines.joined(separator: "\n"))
+                            .font(.footnote.monospaced())
+                            .foregroundStyle(SeerTone.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 4)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("seer-stack-header")
+            }
+            actions(stack, library: library)
+            Section {
+                if stack.cards.isEmpty {
+                    Text(owned ? "Add a card to start reviewing." : "This stack has no cards.")
+                        .accessibilityIdentifier("seer-stack-empty")
+                } else if cards.isEmpty {
+                    Text("No cards match “\(needle)”.")
+                } else {
+                    ForEach(cards, id: \.name) { item in
+                        row(item, library: library)
+                    }
+                }
+            } header: {
+                Text(needle.isEmpty ? "Cards" : "\(cards.count) of \(stack.cards.count) cards")
+                    .foregroundStyle(Color(uiColor: .label))
+                    .textCase(nil)
+                    .accessibilityIdentifier("seer-cards-heading")
+            }
+            if owned {
+                Button("Delete stack", role: .destructive) { confirmation = .deleteStack }
                     .foregroundStyle(SeerTone.danger)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .disabled(store.libraryActionsDisabled)
+                    .accessibilityIdentifier("seer-delete-stack")
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("seer-stack-header")
-        Text("Cards")
-            .font(.headline)
-            .foregroundStyle(Color(uiColor: .label))
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("seer-cards-heading")
-        RoundedRectangle(cornerRadius: 14)
-            .fill(Color(uiColor: .secondarySystemGroupedBackground))
-            .accessibilityHidden(true)
-            .layoutValue(key: SeerCardPageRole.self, value: .paper)
-        if stack.items.isEmpty {
-            Text("This stack has no cards.")
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("seer-stack-empty")
-                .layoutValue(key: SeerCardPageRole.self, value: .section)
+        .listStyle(.insetGrouped)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search cards")
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable { await store.refreshLibrary() }
+    }
+
+    @ViewBuilder private func actions(_ stack: SeerStack, library: SeerLibrary) -> some View {
+        Section {
+            if owned {
+                if !stack.cards.isEmpty {
+                    Button("Start review", systemImage: "rectangle.stack") {
+                        run(.reviewStack(key.name)) { open(.review) }
+                    }
+                    .accessibilityHint("Adds every card in this stack to the review queue")
+                    .disabled(store.libraryActionsDisabled)
+                    .accessibilityIdentifier("seer-review-stack")
+                }
+                Button("Add a card", systemImage: "plus.rectangle.on.rectangle") { adding = true }
+                    .disabled(store.libraryActionsDisabled)
+                    .accessibilityIdentifier("seer-add-card")
+            } else if library.stack(local) != nil {
+                Button("Open local stack", systemImage: "rectangle.stack") { open(.stack(local)) }
+                    .accessibilityHint(local.address)
+                    .accessibilityIdentifier("seer-open-local-stack")
+            } else if !stack.queued.isEmpty {
+                Text("Cannot copy a stack with queued cards. The copy could send reviews to the publisher instead of your stack.")
+                    .foregroundStyle(.primary)
+                    .accessibilityIdentifier("seer-copy-queued")
+            } else {
+                Button("Copy to my library", systemImage: "square.on.square") { confirmation = .copy }
+                    .disabled(store.libraryActionsDisabled || !canCopy(library))
+                    .accessibilityIdentifier("seer-copy-stack")
+            }
+        } footer: {
+            if canCopy(library) {
+                Text("Copy destination: \(local.address)")
+                    .foregroundStyle(Color(uiColor: .label))
+                    .accessibilityIdentifier("seer-copy-explanation")
+            }
+        }
+    }
+
+    @ViewBuilder private func row(_ item: SeerItem, library: SeerLibrary) -> some View {
+        let card = CardKey(owner: key.owner, stack: key.name, item: item.name)
+        let disclosure = SeerCardRow(item: item, queued: library.queue.contains(card), expanded: Binding(
+            get: { expanded.contains(item.name) },
+            set: { if $0 { expanded.insert(item.name) } else { expanded.remove(item.name) } }
+        ))
+        if owned, !item.name.isFormAddressable {
+            VStack(alignment: .leading, spacing: 6) {
+                disclosure
+                Text("This imported ID cannot be used to queue or delete this card.")
+                    .font(.footnote)
+            }
+        } else if owned, !store.libraryActionsDisabled {
+            let raise = { run(.raiseItem(stack: key.name, item: item.name)) }
+            let remove = { confirmation = .deleteCard(item) }
+            disclosure
+                .swipeActions(edge: .leading) {
+                    Button("Review next", systemImage: "arrow.uturn.up", action: raise)
+                }
+                .swipeActions(edge: .trailing) {
+                    Button("Delete", systemImage: "trash", role: .destructive, action: remove)
+                }
+                .contextMenu {
+                    Button("Review next", systemImage: "arrow.uturn.up", action: raise)
+                    Button("Delete card", systemImage: "trash", role: .destructive, action: remove)
+                }
+                .accessibilityActions {
+                    Button("Review next", action: raise)
+                    Button("Delete card", action: remove)
+                }
         } else {
-            ForEach(stack.cards, id: \.name) { item in
-                SeerCardRow(item: item, stackName: stack.key.name.rawValue, queued: library.queue.contains(CardKey(owner: stack.key.owner, stack: stack.key.name, item: item.name)), expanded: Binding(
-                    get: { expanded.contains(item.name) },
-                    set: { if $0 { expanded.insert(item.name) } else { expanded.remove(item.name) } }
-                ))
-                .layoutValue(key: SeerCardPageRole.self, value: .section)
+            disclosure
+        }
+    }
+
+    private func run(_ action: SeerAction, then: @escaping () -> Void = {}) {
+        guard let task = store.submit(action) else { return }
+        Task {
+            switch await task.value {
+            case .confirmed(_, refreshed: true): then()
+            case .confirmed: break
+            case .unknown, .refused, .notSent: errors += 1
             }
         }
     }
 }
 
-/// A card on the stack page: its title over its id (with `· due` when queued), a button that shows or hides the card's
-/// front, back and schedule below it. The button carries the row's identifier, speaks the two lines as one label and
-/// spans only them; the chevron beside it is decoration, and a tap anywhere on the row toggles too.
 struct SeerCardRow: View {
     let item: SeerItem
-    let stackName: String
     let queued: Bool
     @Binding var expanded: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// The web prefixes the id with a slash (`/name`, `W:5690`). Here it is the bare name: text recognition read the
-    /// slash before `second` as an `i` in both a monospaced and a proportional face.
-    private var path: String { queued ? "\(item.name.rawValue) · due" : item.name.rawValue }
-
-    private func toggle() {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { expanded.toggle() }
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Button(action: toggle) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.content.title)
-                            .font(.body.weight(.semibold))
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(path)
-                            .font(.footnote.monospaced())
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .multilineTextAlignment(.leading)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(item.content.title), \(path)")
-                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-                .accessibilityIdentifier("seer-card-\(item.name.rawValue)")
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .rotationEffect(.degrees(expanded ? 90 : 0))
-                    .accessibilityHidden(true)
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 14) {
+                face("Front", SeerNote(item.content.front))
+                face("Back", SeerNote(item.content.back))
+                Text(learning)
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: toggle)
-            if expanded {
-                VStack(alignment: .leading, spacing: 14) {
-                    face("Front", SeerNote(item.content.front))
-                    face("Back", SeerNote(item.content.back))
-                    Text(learning)
-                        .font(.footnote)
-                        .monospacedDigit()
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.vertical, 6)
+            .padding(.vertical, 6)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.content.title)
+                    .font(.body.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(queued ? "/\(item.name.rawValue) · due" : "/\(item.name.rawValue)")
+                    .font(.footnote.monospaced())
             }
+            .accessibilityElement(children: .combine)
         }
+        .accessibilityIdentifier("seer-card-\(item.name.rawValue)")
     }
 
     private func face(_ title: String, _ note: SeerNote) -> some View {

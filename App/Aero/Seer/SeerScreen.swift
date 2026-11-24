@@ -90,6 +90,7 @@ struct SeerScreen: View {
     @State private var store: SeerStore
     @State private var path: [SeerRoute] = []
     @State private var settings: SeerSettingsRequest
+    @State private var presentation = UUID()
     @Environment(AppChrome.self) private var chrome: AppChrome?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The window's bottom edge, past which a page moves a child scrolled wholly below it.
@@ -140,6 +141,9 @@ struct SeerScreen: View {
             }
             .ignoresSafeArea()
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            SeerMutationStatus(store: store)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-screen")
         .navigationTitle(title)
@@ -166,6 +170,7 @@ struct SeerScreen: View {
         }
         .onDisappear {
             settings.withdraw()
+            presentation = UUID()
             chrome?.inner = nil
             store.endScope()
         }
@@ -173,25 +178,33 @@ struct SeerScreen: View {
     }
 
     @ViewBuilder private var level: some View {
+        let instance = presentation
+        let open: (SeerRoute) -> Void = { route in
+            if presentation == instance { push(route) }
+        }
         switch path.last {
         case nil:
-            SeerHome(store: store, open: push)
+            SeerHome(store: store, open: open)
                 .transition(.opacity)
         case .review:
             SeerReviewScreen(store: store, openLibrary: { navigate { $0.removeAll() } }, settings: settings)
                 .transition(.opacity)
         case let .stack(key):
-            SeerStackScreen(store: store, key: key, open: push)
-                .id(key)
+            SeerStackScreen(store: store, key: key, open: open, close: {
+                if presentation == instance { pop() }
+            })
+                .id(instance)
                 .transition(.opacity)
         }
     }
 
     /// Every route change goes through here, so a Settings page asked for on the old route is withdrawn
-    /// in the same turn as the change, before any late result can publish it.
+    /// in the same turn as the change, before any late result can publish it, and a library result that
+    /// arrives for the old presentation can no longer open or close a route.
     private func navigate(_ change: (inout [SeerRoute]) -> Void) {
         settings.leaveRoute()
         store.review.leaveRoute()
+        presentation = UUID()
         withAnimation(motion) { change(&path) }
     }
 
