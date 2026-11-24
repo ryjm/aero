@@ -31,6 +31,8 @@ final class SeerReviewSession {
         case card(SeerReviewFace, revealed: Bool)
         case preparing
         case saving(Submission)
+        /// A receipt lookup for an unconfirmed answer; nothing is sent.
+        case checking(Submission)
         case unknown(Submission, SeerReceipt?)
         case receiptLimit(SeerReceipt)
     }
@@ -42,20 +44,37 @@ final class SeerReviewSession {
             guard let key = library.queue.first else { self = .empty; return }
             self = SeerReviewFace(key, in: library).map(Self.face) ?? .missing(key)
         }
+
+        /// A followed card can change on its owner's ship without any local fact (A:5354–5364).
+        var needsLibrary: Bool {
+            switch self {
+            case .empty: false
+            case .missing: true
+            case let .face(face): face.followedOwner != nil
+            }
+        }
     }
+
+    /// A reveal settles before it accepts a grade, so the press that revealed cannot also grade.
+    static let revealInterval = Duration.milliseconds(400)
+    static let stopped = "Live updates stopped, so answers are paused. Refresh to reconnect."
 
     private(set) var page = Page.loading
     private(set) var message: String?
     private(set) var done = 0
     private(set) var remaining = 0
     private(set) var emptyReadFailed = false
+    /// Becomes true when the reveal interval ends, so every grade control updates when a grade is accepted.
+    private var settled = false
     @ObservationIgnored private weak var store: SeerStore?
     @ObservationIgnored private var reader: Task<Void, Never>?
     @ObservationIgnored private var writer: Task<Void, Never>?
+    @ObservationIgnored private var settler: Task<Void, Never>?
     @ObservationIgnored private var visit: UUID?
     @ObservationIgnored private var recovery: Task<SeerWriteResult, Never>?
     @ObservationIgnored private let now: @MainActor () -> ContinuousClock.Instant
     @ObservationIgnored private let pause: @MainActor (Duration) async throws -> Void
+    @ObservationIgnored private let settle: @MainActor (Duration) async throws -> Void
     @ObservationIgnored private var gradeAfter: ContinuousClock.Instant?
     @ObservationIgnored private var ended = false
     private var ordered = false
@@ -66,16 +85,20 @@ final class SeerReviewSession {
     @ObservationIgnored private var snapshotRevision = 0
 
     init(now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
-         pause: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+         pause: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+         settle: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.now = now
         self.pause = pause
+        self.settle = settle
     }
 
     private var visible: Bool { visit != nil }
 
+    /// What every control shows: true exactly when a grade from the presented card is accepted.
     var canGrade: Bool {
-        guard ordered, case let .card(face, true) = page else { return false }
-        return proved == face
+        guard ordered, store?.primaryFeed == .watched, case let .card(face, true) = page, proved == face,
+              let gradeAfter else { return false }
+        return settled || now() >= gradeAfter
     }
 
     var canLeaveUnconfirmed: Bool {
@@ -85,9 +108,15 @@ final class SeerReviewSession {
 
     var hasPendingIntent: Bool {
         switch page {
-        case .preparing, .saving, .unknown: true
+        case .preparing, .saving, .checking, .unknown: true
         default: false
         }
+    }
+
+    /// A card still on screen whose render no longer proves it.
+    private var lostProof: Bool {
+        if case .card = page { return proved == nil }
+        return false
     }
 
     func enter(_ store: SeerStore, visit: UUID) {
@@ -115,12 +144,19 @@ final class SeerReviewSession {
         recovery?.cancel()
         reader?.cancel()
         writer?.cancel()
+        settler?.cancel()
         // Cancellation cannot retract an admitted POST.
     }
 
-    /// Keep the card on screen while an unordered fact is reconciled. A
-    /// successful snapshot can reuse its render only if the entire face agrees.
-    func snapshotInvalidated() {
+    /// A primary fact arrived, or the feed may have missed some. The render proof survives only
+    /// when `staged` shows the proved face unchanged and, for a review set, still under review.
+    /// Otherwise the card needs a new render and reveal, even if a later snapshot compares equal.
+    /// The card stays on screen while the fact is reconciled.
+    func primaryChanged(_ staged: SeerLibrary?, review members: Set<CardKey>? = nil) {
+        if let proved, staged.flatMap({ SeerReviewFace(proved.key, in: $0) }) != proved || members?.contains(proved.key) == false {
+            self.proved = nil
+            faceGeneration += 1
+        }
         snapshotRevision += 1
         ordered = false
         guard visible, !ended, !hasPendingIntent else { return }
@@ -130,6 +166,14 @@ final class SeerReviewSession {
         }
         reader?.cancel()
         page = .reconciling
+    }
+
+    /// The primary watch ended for good. Grading waits for a reconnect and a new render.
+    func primaryStopped() {
+        primaryChanged(nil)
+        guard visible, !ended, !hasPendingIntent, case .card = page else { return }
+        reader?.cancel()
+        page = .unavailable(Self.stopped)
     }
 
     func snapshotFailed(_ reason: String) {
@@ -155,7 +199,7 @@ final class SeerReviewSession {
             head = next
             proved = nil
             faceGeneration += 1
-        } else if page != .reconciling {
+        } else if page != .reconciling, !lostProof {
             return
         }
         guard visible, !hasPendingIntent, page != .loading else { return }
@@ -165,6 +209,7 @@ final class SeerReviewSession {
 
     func refresh() {
         guard !hasPendingIntent else { return }
+        if store?.primaryFeed == .stopped { store?.retry() }
         readHead(refreshQueue: true)
     }
 
@@ -180,7 +225,7 @@ final class SeerReviewSession {
                 return
             }
             guard !Task.isCancelled else { return }
-            if case .missing = head, !(await store.refreshLibrary()) {
+            if head.needsLibrary, !(await store.refreshLibrary()) {
                 if !Task.isCancelled { page = .unavailable(store.readProblem ?? "Could not load this card.") }
                 return
             }
@@ -189,6 +234,10 @@ final class SeerReviewSession {
             case .empty: page = .empty
             case .missing: page = .missing
             case let .face(face):
+                guard store.primaryFeed != .stopped else {
+                    page = .unavailable(Self.stopped)
+                    return
+                }
                 let generation = faceGeneration
                 do {
                     let rendered = try await store.client.renderedHead()
@@ -226,7 +275,18 @@ final class SeerReviewSession {
 
     func flip(from presented: Page, visit: UUID) {
         guard self.visit == visit, page == presented, case let .card(face, revealed) = page else { return }
-        gradeAfter = revealed ? nil : now() + .milliseconds(400)
+        settler?.cancel()
+        settled = false
+        if revealed {
+            gradeAfter = nil
+        } else {
+            let after = now() + Self.revealInterval
+            gradeAfter = after
+            settler = Task {
+                do { try await settle(Self.revealInterval) } catch { return }
+                if gradeAfter == after { settled = true }
+            }
+        }
         page = .card(face, revealed: !revealed)
     }
 
@@ -247,6 +307,17 @@ final class SeerReviewSession {
                     return
                 }
                 guard !Task.isCancelled else { return }
+                // No local fact reports a followed card's edits: read its owner's current copy before sending.
+                if face.followedOwner != nil, !(await store.refreshLibrary()) {
+                    guard !Task.isCancelled else { return }
+                    await finish(store, message: "Answer not sent. \(store.readProblem ?? "The card could not be checked.")")
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                guard store.primaryFeed == .watched else {
+                    await finish(store, message: "Live updates were interrupted. No answer was sent.")
+                    return
+                }
                 guard ordered, generation == faceGeneration, proved == face, head == .face(face) else {
                     await finish(store, message: "The card changed. No answer was sent.")
                     return
@@ -266,10 +337,11 @@ final class SeerReviewSession {
         return writer
     }
 
-    func checkResult() {
-        guard visible, !ended, case let .unknown(submission, _) = page, let store else { return }
+    /// Recovery actions act only on the page and visit that displayed them.
+    func checkResult(from presented: Page, visit: UUID) {
+        guard self.visit == visit, page == presented, !ended, case let .unknown(submission, _) = page, let store else { return }
         message = nil
-        page = .saving(submission)
+        page = .checking(submission)
         writer = Task {
             let result = await store.client.lookup(submission.envelope)
             await receive(result, for: submission, in: store)
@@ -277,8 +349,8 @@ final class SeerReviewSession {
     }
 
     @discardableResult
-    func resendMissingGrade() -> Task<Void, Never>? {
-        guard visible, !ended, case let .unknown(submission, receipt?) = page,
+    func resendMissingGrade(from presented: Page, visit: UUID) -> Task<Void, Never>? {
+        guard self.visit == visit, page == presented, !ended, case let .unknown(submission, receipt?) = page,
               submission.envelope.canReplay(after: receipt), let store else { return nil }
         page = .saving(submission)
         message = nil
@@ -320,8 +392,12 @@ final class SeerReviewSession {
         }
     }
 
+    private func awaiting(_ submission: Submission) -> Bool {
+        page == .saving(submission) || page == .checking(submission)
+    }
+
     private func receive(_ initial: SeerWriteResult, for submission: Submission, in store: SeerStore) async {
-        guard !Task.isCancelled, !ended, page == .saving(submission) else { return }
+        guard !Task.isCancelled, !ended, awaiting(submission) else { return }
         var result = initial
         if result == .lookupUnavailable, let visit {
             let retry = Task<SeerWriteResult, Never> {
@@ -336,7 +412,7 @@ final class SeerReviewSession {
             recovery = retry
             result = await retry.value
             recovery = nil
-            guard !Task.isCancelled, !ended, page == .saving(submission) else { return }
+            guard !Task.isCancelled, !ended, awaiting(submission) else { return }
         }
         switch result {
         case .notSent:
@@ -359,15 +435,15 @@ final class SeerReviewSession {
 
     /// A retired receipt cannot reappear. The learner reviews the ship's current state;
     /// this neither resends the retired operation nor counts it as a completed grade.
-    func reviewAfterExpiry() {
-        guard visible, !ended, case let .unknown(_, receipt) = page, receipt?.isExpired == true,
-              let store else { return }
+    func reviewAfterExpiry(from presented: Page, visit: UUID) {
+        guard self.visit == visit, page == presented, !ended, case let .unknown(_, receipt) = page,
+              receipt?.isExpired == true, let store else { return }
         page = .loading
         writer = Task { await finish(store) }
     }
 
-    func leaveUnconfirmed() {
-        guard visible, !ended, canLeaveUnconfirmed, let store else { return }
+    func leaveUnconfirmed(from presented: Page, visit: UUID) {
+        guard self.visit == visit, page == presented, !ended, canLeaveUnconfirmed, let store else { return }
         page = .loading
         writer = Task { await finish(store, message: "The original answer may still be recorded. It was not counted here.") }
     }

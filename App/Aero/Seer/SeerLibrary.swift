@@ -93,13 +93,17 @@ struct SeerLibrary: Equatable, Sendable {
     }
 
     /// Primary facts carry stack contents, but `update-review` carries a set,
-    /// not the review order. Only the ordered GET replaces `queue`.
-    mutating func apply(_ delta: JSONValue) throws(SeerDecodeError) {
+    /// not the review order. Only the ordered GET replaces `queue`; the set is
+    /// returned so a reader can tell whether a card is still under review.
+    @discardableResult
+    mutating func apply(_ delta: JSONValue) throws(SeerDecodeError) -> Set<CardKey>? {
         let (tag, payload) = try SeerCursor(delta).singleEntry()
         switch tag {
         case "update-review":
             guard case let .array(rows) = payload.value else { throw payload.error("expected review set") }
-            for row in rows { _ = try CardKey(SeerCursor(row)) }
+            var members: Set<CardKey> = []
+            for row in rows { members.insert(try CardKey(SeerCursor(row))) }
+            return members
         case "add-stack", "update-stack", "add-item":
             let (who, stacks) = try payload.singleEntry()
             guard let owner = Ship(who) else { throw stacks.error("expected stack owner") }
@@ -125,6 +129,7 @@ struct SeerLibrary: Equatable, Sendable {
         default:
             throw payload.error("unknown primary fact")
         }
+        return nil
     }
 
     private mutating func setStack(_ stack: SeerStack?, for key: StackKey) {

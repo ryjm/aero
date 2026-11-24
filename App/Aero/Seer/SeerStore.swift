@@ -24,6 +24,10 @@ final class SeerStore {
     private(set) var readProblem: String?
     private(set) var feedProblem: String?
     private(set) var retryID = 0
+    /// Grading needs a live primary watch: without one, a change to the shown card can go unseen.
+    private(set) var primaryFeed = PrimaryFeed.connecting
+
+    enum PrimaryFeed { case connecting, watched, stopped }
 
     private enum Feed: String { case tile = "/seertile", primary = "/seer-primary" }
     private enum Read { case queue, library }
@@ -50,6 +54,7 @@ final class SeerStore {
 
     func retry() {
         retryID += 1
+        primaryFeed = .connecting
         if library.value == nil { library = .loading }
     }
 
@@ -68,11 +73,13 @@ final class SeerStore {
         due = nil
         feedProblem = nil
         primaryGap = nil
+        primaryFeed = .connecting
         // Subscribe before the snapshot and consume primary facts during it:
         // a GET superseded in flight must not establish an ordered head.
         async let tile = subscribe(.tile, id: id)
         async let primary = subscribe(.primary, id: id)
         let subscriptions = await (tile, primary)
+        if subscriptions.1 != nil, current(id) { watchedPrimary() }
         await withTaskGroup(of: Void.self) { group in
             if let primary = subscriptions.1 {
                 group.addTask { await self.follow(.primary, subscription: primary, id: id) }
@@ -112,6 +119,7 @@ final class SeerStore {
         // replace this one, then read across the gap after acknowledgment.
         try? await client.access.unsubscribe(subscription)
         let replacement = await subscribe(feed, id: id)
+        if feed == .primary, replacement != nil, current(id) { watchedPrimary() }
         if feed == .primary, primaryGap == id {
             primaryGap = nil
             enqueue(.library)
@@ -138,7 +146,8 @@ final class SeerStore {
                 switch event {
                 case .kick:
                     if feed == .primary {
-                        review.snapshotInvalidated()
+                        primaryFeed = .connecting
+                        review.primaryChanged(nil)
                         if reconnectOnKick { primaryGap = id }
                         enqueue(.library)
                     } else {
@@ -168,6 +177,10 @@ final class SeerStore {
     private func lost(_ feed: Feed, error: (any Error)? = nil) async {
         if feed == .tile { due = nil }
         feedProblem = "Live updates stopped. " + (error.map(Self.describe) ?? "Try again to reconnect.")
+        if feed == .primary {
+            primaryFeed = .stopped
+            review.primaryStopped()
+        }
         if let error, Self.incompatible(error) {
             await handleReadError(error)
         } else if feed == .tile, library.value != nil {
@@ -175,20 +188,27 @@ final class SeerStore {
         }
     }
 
+    /// Facts sent before a new watch was established can be missing, so no earlier render proves a face.
+    private func watchedPrimary() {
+        primaryFeed = .watched
+        review.primaryChanged(nil)
+    }
+
     private func receivedPrimary(_ delta: JSONValue) {
-        review.snapshotInvalidated()
         // A full GET in flight may have captured the state before this fact.
         // Don't patch an older base and then overwrite it with that response.
-        guard !readingFull, pending != .library, !needsFullRetry else {
+        guard !readingFull, pending != .library, !needsFullRetry, var next = staged ?? library.value else {
+            review.primaryChanged(nil)
             enqueue(.library)
             return
         }
-        if staged == nil { staged = library.value }
-        guard staged != nil else { enqueue(.library); return }
         do {
-            try staged?.apply(delta)
+            let members = try next.apply(delta)
+            staged = next
+            review.primaryChanged(next, review: members)
             enqueue(.queue)
         } catch {
+            review.primaryChanged(nil)
             enqueue(.library)
         }
     }

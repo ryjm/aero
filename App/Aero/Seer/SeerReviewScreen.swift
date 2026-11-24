@@ -34,13 +34,15 @@ struct SeerReviewScreen: View {
 
     private var session: SeerReviewSession { store.review }
 
-    private enum ReadingFocus: Hashable { case card(CardKey, revealed: Bool), problem, empty }
+    /// `notice` is a disposition carried onto a state page, such as an answer left unconfirmed.
+    private enum ReadingFocus: Hashable { case card(CardKey, revealed: Bool), problem, empty, notice }
 
     private var readingFocus: ReadingFocus? {
         switch session.page {
         case let .card(face, revealed): session.message == nil ? .card(face.key, revealed: revealed) : .problem
-        case .unknown, .missing, .unavailable, .receiptLimit: .problem
-        case .empty: .empty
+        case .missing, .unavailable: session.message == nil ? .problem : .notice
+        case .unknown, .receiptLimit: .problem
+        case .empty: session.message == nil ? .empty : .notice
         default: nil
         }
     }
@@ -50,10 +52,12 @@ struct SeerReviewScreen: View {
         return .card(face.key, revealed: revealed)
     }
 
-    private var saving: Bool {
+    /// A check reads the receipt and sends nothing, so it never says it is saving.
+    private var busy: String? {
         switch session.page {
-        case .preparing, .saving: true
-        default: false
+        case .preparing, .saving: "Saving answer"
+        case .checking: "Checking result"
+        default: nil
         }
     }
 
@@ -68,8 +72,13 @@ struct SeerReviewScreen: View {
                     ProgressView("Saving answer")
                         .accessibilityIdentifier("seer-review-saving")
                 }
+            case .checking:
+                SeerStateScroll {
+                    ProgressView("Checking result")
+                        .accessibilityIdentifier("seer-review-checking")
+                }
             case let .unknown(submission, receipt):
-                unknownResult(for: submission, receipt: receipt)
+                unknownResult(for: submission, receipt: receipt, from: presented)
             case let .receiptLimit(receipt):
                 receiptLimit(receipt)
             case .missing:
@@ -131,8 +140,8 @@ struct SeerReviewScreen: View {
         .onAppear { session.enter(store, visit: visit) }
         .onDisappear { session.leave(visit: visit) }
         .onChange(of: readingFocus, initial: true) { _, destination in focus = destination }
-        .onChange(of: saving, initial: true) { _, saving in
-            if saving { AccessibilityNotification.Announcement("Saving answer").post() }
+        .onChange(of: busy, initial: true) { _, busy in
+            if let busy { AccessibilityNotification.Announcement(busy).post() }
         }
         .task(id: session.page == .empty) { await session.pollWhileEmpty() }
     }
@@ -187,7 +196,7 @@ struct SeerReviewScreen: View {
         }
     }
 
-    private func problemBar(_ message: String) -> some View {
+    private func problemBar(_ message: String, focus target: ReadingFocus = .problem) -> some View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
@@ -195,8 +204,9 @@ struct SeerReviewScreen: View {
             Text(message)
                 .font(.subheadline)
                 .foregroundStyle(Color(uiColor: .label))
+                .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityFocused($focus, equals: .problem)
+                .accessibilityFocused($focus, equals: target)
             Button(action: session.dismissMessage) {
                 Text("Dismiss")
                     .font(.subheadline.weight(.semibold))
@@ -218,8 +228,14 @@ struct SeerReviewScreen: View {
                                      flip: { flip(from: presented) }, grade: { grade($0, from: presented) })
     }
 
+    /// A disposition such as an answer left unconfirmed stays on the page that replaces the card, until dismissed.
+    @ViewBuilder private var notice: some View {
+        if let message = session.message { problemBar(message, focus: .notice) }
+    }
+
     private func unavailable(_ title: String, message: String, id: String) -> some View {
         SeerStateScroll {
+            notice
             SeerStateHeading(title: title, id: id)
                 .accessibilityFocused($focus, equals: .problem)
             SeerStateDescription(text: message, id: "seer-read-problem")
@@ -228,7 +244,8 @@ struct SeerReviewScreen: View {
         }
     }
 
-    private func unknownResult(for submission: SeerReviewSession.Submission, receipt: SeerReceipt?) -> some View {
+    private func unknownResult(for submission: SeerReviewSession.Submission, receipt: SeerReceipt?,
+                               from presented: SeerReviewSession.Page) -> some View {
         let message = session.canLeaveUnconfirmed
             ? "The card changed. Your original answer may still be recorded."
             : session.message ?? receipt?.outcome ?? "This answer may already be saved. Check its result before grading again."
@@ -243,16 +260,16 @@ struct SeerReviewScreen: View {
                 .frame(maxWidth: .infinity)
             SeerStateDescription(text: message, id: "seer-review-problem")
             if receipt?.isExpired == true {
-                SeerStateButton(title: "Review current queue", action: session.reviewAfterExpiry)
+                SeerStateButton(title: "Review current queue") { session.reviewAfterExpiry(from: presented, visit: visit) }
                     .accessibilityIdentifier("seer-current-queue")
             } else {
-                SeerStateButton(title: "Check result", action: session.checkResult)
+                SeerStateButton(title: "Check result") { session.checkResult(from: presented, visit: visit) }
                     .accessibilityIdentifier("seer-check-result")
                 if session.canLeaveUnconfirmed {
-                    SeerStateButton(title: "Leave unconfirmed", action: session.leaveUnconfirmed)
+                    SeerStateButton(title: "Leave unconfirmed") { session.leaveUnconfirmed(from: presented, visit: visit) }
                         .accessibilityIdentifier("seer-leave-unconfirmed")
                 } else if submission.envelope.canReplay(after: receipt), case let .answer(_, grade) = submission.envelope.action {
-                    SeerStateButton(title: "Resend \(grade.title)") { session.resendMissingGrade() }
+                    SeerStateButton(title: "Resend \(grade.title)") { session.resendMissingGrade(from: presented, visit: visit) }
                         .accessibilityIdentifier("seer-resend-original")
                 }
             }
@@ -274,6 +291,7 @@ struct SeerReviewScreen: View {
     private var empty: some View {
         let title = session.done > 0 ? "Session complete" : "Nothing to review"
         return SeerStateScroll {
+            notice
             SeerStateHeading(title: title, id: "seer-review-empty")
                 .accessibilityFocused($focus, equals: .empty)
             SeerStateDescription(text: session.emptyReadFailed ? "Could not refresh. Checking again shortly." :
@@ -505,9 +523,11 @@ private struct SeerCardScroll<Content: View>: View {
     /// Where the reader last stopped scrolling, from 0 (top) to 1 (end).
     let progress: Double
     let settle: (Double) -> Void
-    /// A problem the reader has to see. When one appears, the page scrolls to the view with its id.
+    /// A problem the reader has to see. The page scrolls to the view with its id, ahead of the saved
+    /// reading position, also when the page mounts with it: a refusal replaces the busy page.
     let problem: String?
     @ViewBuilder let content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { viewport in
@@ -521,9 +541,15 @@ private struct SeerCardScroll<Content: View>: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollIndicatorsFlash(onAppear: true)
                 .keepingReadingPosition(Binding(get: { progress }, set: settle))
-                .onChange(of: problem) { _, problem in
+                .task(id: problem) {
                     guard let problem else { return }
-                    withAnimation { reader.scrollTo(problem, anchor: .top) }
+                    // After the first layout has applied the initial anchor.
+                    await Task.yield()
+                    if reduceMotion {
+                        reader.scrollTo(problem, anchor: .top)
+                    } else {
+                        withAnimation { reader.scrollTo(problem, anchor: .top) }
+                    }
                 }
             }
         }
