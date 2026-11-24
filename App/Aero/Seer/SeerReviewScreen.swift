@@ -84,14 +84,16 @@ struct SeerReviewScreen: View {
                     VStack(spacing: 14) {
                         header
                             .padding(.horizontal, 20)
-                        SeerCardScroll(progress: cardProgress(.card(face.key, revealed: revealed))) {
+                        let reading = ReadingFocus.card(face.key, revealed: revealed)
+                        SeerCardScroll(progress: cardReading.face == reading ? cardReading.progress : 0,
+                                       settle: { cardReading = (reading, $0) }) {
                             SeerCardSheet(card: face, revealed: revealed, flip: { flip(from: presented) }) {
                                 noteText($0, of: face, revealed: revealed, from: presented)
                             }
                             if let message = session.message { problemBar(message) }
                             controls(revealed: revealed, from: presented)
                         }
-                        .id(ReadingFocus.card(face.key, revealed: revealed))
+                        .id(reading)
                     }
                     .padding(.top, 8)
                     .padding(.bottom, 12)
@@ -155,11 +157,6 @@ struct SeerReviewScreen: View {
                     }
                 }
             }
-    }
-
-    private func cardProgress(_ face: ReadingFocus) -> Binding<Double> {
-        Binding(get: { cardReading.face == face ? cardReading.progress : 0 },
-                set: { cardReading = (face, $0) })
     }
 
     @ViewBuilder private var header: some View {
@@ -505,7 +502,9 @@ private struct SeerCardSheet<Note: View>: View {
 /// scrolling column that stops short of the home indicator. An element scrolled wholly out of view
 /// moves off screen, as on the state pages.
 private struct SeerCardScroll<Content: View>: View {
-    @Binding var progress: Double
+    /// Where the reader last stopped scrolling, from 0 (top) to 1 (end).
+    let progress: Double
+    let settle: (Double) -> Void
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -518,7 +517,7 @@ private struct SeerCardScroll<Content: View>: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollIndicatorsFlash(onAppear: true)
-            .keepingReadingPosition($progress)
+            .keepingReadingPosition(Binding(get: { progress }, set: settle))
         }
     }
 }
