@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 extension StackKey {
     var address: String { "\(owner.name)/\(name.rawValue)" }
@@ -100,9 +101,9 @@ struct SeerMutationStatus: View {
         store.mutationPending && !store.mutationUnknown ? nil : store.mutationMessage
     }
 
-    @ViewBuilder private var outcomeText: some View {
+    @ViewBuilder private func outcomeText(_ style: UIFont.TextStyle) -> some View {
         if let message = outcomeMessage {
-            SeerReadingLabel(text: message, id: "seer-notice", textStyle: .subheadline, alignment: .left)
+            SeerReadingLabel(text: message, id: "seer-notice", textStyle: style, alignment: .left)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -111,11 +112,11 @@ struct SeerMutationStatus: View {
         VStack(alignment: .leading, spacing: 6) {
             if inSheet {
                 actions
-                ScrollView { outcomeText }
+                ScrollView { outcomeText(.body) }
                     .scrollBounceBehavior(.basedOnSize)
                     .accessibilitySortPriority(1)
             } else {
-                outcomeText
+                outcomeText(.subheadline)
                 actions
             }
         }
