@@ -28,6 +28,16 @@ extension SeerUITests {
             type("Ser", into: "seer-card-title", app: app)
             type("To be, for lasting traits", into: "seer-card-front-field", app: app)
             type("ser", into: "seer-card-back-field", app: app)
+            let sheetTitle = app.navigationBars["Add a card"]
+            let handle = sheetTitle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05))
+            handle.press(forDuration: 0.15, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+            XCTAssertEqual(element("seer-card-back-field", in: app).value as? String, "ser")
+            app.buttons["Cancel"].tap()
+            let keep = app.alerts.buttons["Keep editing"]
+            XCTAssertTrue(keep.waitForExistence(timeout: 5))
+            keep.tap()
+            XCTAssertEqual(element("seer-card-front-field", in: app).value as? String, "To be, for lasting traits")
+            XCTAssertFalse(ship.seer.formPosts.contains { $0.route == "new-item" })
             confirm.tap()
             let row = element("seer-card-ser", in: app)
             XCTAssertTrue(row.waitForExistence(timeout: 10))

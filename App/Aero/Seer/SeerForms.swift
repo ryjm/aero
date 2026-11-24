@@ -56,7 +56,7 @@ struct SeerFormSheet<Fields: View>: View {
                     ToolbarItem(placement: .confirmationAction) { submitButton }
                 }
             }
-            .confirmationDialog("Discard this draft?", isPresented: $discard, titleVisibility: .visible) {
+            .alert("Discard this draft?", isPresented: $discard) {
                 Button("Discard", role: .destructive) { leave() }
                 Button("Keep editing", role: .cancel) {}
             }
@@ -145,14 +145,14 @@ struct SeerNewStackSheet: View {
         }) {
             Section {
                 SeerField(label: "Display name") {
-                    TextField("Display name", text: $title, prompt: Text("Urbit basics").foregroundColor(.primary))
+                    TextField("", text: $title)
                         .accessibilityIdentifier("seer-new-stack-title")
                         .onChange(of: title) {
                             if !editedID { id = title.isEmpty ? "" : SeerSlug.make(from: title, fallback: "stack") }
                         }
                 }
                 SeerField(label: "Stack ID") {
-                    TextField("Stack ID", text: Binding(get: { id }, set: { id = $0; editedID = true }))
+                    TextField("", text: Binding(get: { id }, set: { id = $0; editedID = true }))
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .font(.body.monospaced())
                         .accessibilityIdentifier("seer-new-stack-id")
@@ -249,14 +249,14 @@ struct SeerAddCardSheet: View {
                       dirty: !title.isEmpty || !id.isEmpty || !front.isEmpty || !back.isEmpty) {
             Section {
                 SeerField(label: "Title") {
-                    TextField("Title", text: $title)
+                    TextField("", text: $title)
                         .accessibilityIdentifier("seer-card-title")
                         .onChange(of: title) {
                             if !editedID { id = title.isEmpty ? "" : SeerSlug.make(from: title, fallback: "card") }
                         }
                 }
                 SeerField(label: "Card ID") {
-                    TextField("Card ID", text: Binding(get: { id }, set: { id = $0; editedID = true }))
+                    TextField("", text: Binding(get: { id }, set: { id = $0; editedID = true }))
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .font(.body.monospaced())
                         .accessibilityIdentifier("seer-card-id")
@@ -265,13 +265,15 @@ struct SeerAddCardSheet: View {
                 if !id.isEmpty && name == nil { Text(idRule).foregroundStyle(Color(uiColor: .label)) }
             }
             Section {
-                TextField("Question", text: $front, axis: .vertical).lineLimit(3...10)
+                TextField("", text: $front, axis: .vertical).lineLimit(3...10)
+                    .accessibilityLabel("Question")
                     .accessibilityIdentifier("seer-card-front-field")
             } header: {
                 Text("Question").foregroundStyle(Color(uiColor: .label))
             }
             Section {
-                TextField("Answer", text: $back, axis: .vertical).lineLimit(3...12)
+                TextField("", text: $back, axis: .vertical).lineLimit(3...12)
+                    .accessibilityLabel("Answer")
                     .accessibilityIdentifier("seer-card-back-field")
             } header: {
                 Text("Answer").foregroundStyle(Color(uiColor: .label))

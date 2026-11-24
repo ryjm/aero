@@ -51,6 +51,23 @@ final class SeerShotTests: XCTestCase {
                 XCTAssertTrue(element("seer-card-title", app).waitForExistence(timeout: 5))
                 shot("library-add-\(suffix)")
                 app.buttons["Cancel"].tap()
+                show("seer-card-waning").tap()
+                let answer = app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label CONTAINS %@", "western edge")).firstMatch
+                var readToEnd = false
+                for _ in 0..<8 {
+                    if answer.exists {
+                        let screen = try SeerAuditEvidence.pixels(XCUIScreen.main.screenshot(), in: app)
+                        if let crop = try screen.read(answer.frame.intersection(app.frame)),
+                           crop.words.map(\.text).joined(separator: " ").contains("western edge") {
+                            readToEnd = true
+                            break
+                        }
+                    }
+                    app.swipeUp(velocity: .slow)
+                }
+                XCTAssertTrue(readToEnd, "Could not scroll the end of the answer clear of search at \(suffix)")
+                shot("library-answer-\(suffix)")
                 element("chrome-back", app).tap()
 
                 show("seer-follow").tap()
