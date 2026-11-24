@@ -21,8 +21,8 @@ struct SeerRecoveryAudit {
     /// overlap words already read, or begin the crop after a clipped top with
     /// a word that `follows` places directly below the last word read.
     /// Ambiguous placements are no evidence.
-    static func match(_ words: [ScreenPixels.Word], expected: [String], from count: Int, top: Bool, bottom: Bool,
-                      follows: (ScreenPixels.Word) -> Bool) -> Match? {
+    nonisolated static func match(_ words: [ScreenPixels.Word], expected: [String], from count: Int, top: Bool, bottom: Bool,
+                                  follows: (ScreenPixels.Word) -> Bool) -> Match? {
         func sameLine(_ a: ScreenPixels.Word, _ b: ScreenPixels.Word) -> Bool {
             guard !a.box.isNull, !b.box.isNull else { return false }
             return min(a.box.maxY, b.box.maxY) - max(a.box.minY, b.box.minY) > min(a.box.height, b.box.height) / 2
@@ -55,14 +55,14 @@ struct SeerRecoveryAudit {
     }
 
     /// An inventoried action counts only under its expected spoken name, enabled.
-    static func actionProblem(label: String, enabled: Bool, expected: String) -> String? {
+    nonisolated static func actionProblem(label: String, enabled: Bool, expected: String) -> String? {
         if label != expected { return "speaks '\(label)', expected '\(expected)'" }
         return enabled ? nil : "'\(label)' is disabled"
     }
 
     /// Accessibility sizes must grow every line of each text: compare the smallest
     /// line of each, and a text read at only one size did not grow.
-    static func ungrown(regular: [String: CGFloat], large: [String: CGFloat]) -> [String] {
+    nonisolated static func ungrown(regular: [String: CGFloat], large: [String: CGFloat]) -> [String] {
         Set(regular.keys).union(large.keys).sorted().filter { text in
             guard let small = regular[text], let big = large[text] else { return true }
             return big <= small * 1.5
