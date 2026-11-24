@@ -142,6 +142,8 @@ struct SeerCapsuleStyle: ButtonStyle {
 /// Keep short states centered without replacing the accessibility tree when text grows.
 struct SeerStateScroll<Content: View>: View {
     @ViewBuilder let content: () -> Content
+    /// Where the reader last stopped scrolling, from 0 (top) to 1 (end).
+    @State private var progress = 0.0
 
     var body: some View {
         GeometryReader { viewport in
@@ -152,6 +154,26 @@ struct SeerStateScroll<Content: View>: View {
                     .frame(maxWidth: .infinity, minHeight: viewport.size.height)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .keepingReadingPosition($progress)
+        }
+    }
+}
+
+private extension View {
+    /// A text size change otherwise keeps the offset in points, and drops a reader at
+    /// the end back to the top whenever the smaller text fits. Hold the place they chose.
+    @ViewBuilder func keepingReadingPosition(_ progress: Binding<Double>) -> some View {
+        if #available(iOS 18, *) {
+            defaultScrollAnchor(UnitPoint(x: 0.5, y: progress.wrappedValue), for: .sizeChanges)
+                .onScrollPhaseChange { _, phase, context in
+                    // Only the reader's own scrolling settles here; a size change does not.
+                    guard phase == .idle else { return }
+                    let g = context.geometry
+                    let range = g.contentSize.height + g.contentInsets.top + g.contentInsets.bottom - g.containerSize.height
+                    progress.wrappedValue = range > 1 ? min(max((g.contentOffset.y + g.contentInsets.top) / range, 0), 1) : 0
+                }
+        } else {
+            self
         }
     }
 }
