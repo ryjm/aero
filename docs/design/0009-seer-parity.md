@@ -148,6 +148,8 @@ Slice 3 keeps the ship's loader, hash checks, ship time, worker and wasm ABI. Th
 
 `seerUncertainPredictionKeepsLoaderBytesAndChecksOnlyItsOriginalEpoch` asserts one prediction POST across a lost response and a retired epoch. The simulator fixture uses the pinned loader and a wasm engine that returns fixed rows, not trained weights. Real model accuracy, device execution, insecure-origin Web Crypto and the desk's guest authorization tests are separate from this fixture.
 
+At `4dfb44f`, the two prediction journeys passed. The fake received both complete loader bodies. Its accepted head changed Gate to Gall; grading used Gall's render stamp. When head 2's batch was held, the app showed Gate, then Gall again after acceptance. A `409 conflict/stale-predictions/none` left Gate gradable without another queue read or render. The app and focused UI bundle had 557 passed, 0 failed and 1 live test skipped.
+
 ## Historical decision trail
 
 These entries reproduce the original design record for 2026-11-23. Counts refer to that revision only; none is a result of the later slice 1 fix gate.
