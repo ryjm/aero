@@ -1,0 +1,35 @@
+{
+ "revision": "0",
+ "seal": {
+  "id": "170141184508151640521238865797726601216",
+  "replies": {},
+  "mod-at": "170141184508151640521238865797726601216",
+  "reacts": {},
+  "seq": 1,
+  "meta": {
+   "replyCount": 0,
+   "lastReply": null,
+   "lastRepliers": []
+  }
+ },
+ "essay": {
+  "author": "~master-littel-wolfur",
+  "sent": 1788904992206,
+  "kind": "/chat",
+  "blob": null,
+  "content": [
+   {
+    "inline": [
+     "yo "
+    ]
+   }
+  ],
+  "meta": {
+   "image": "",
+   "title": "",
+   "cover": "",
+   "description": ""
+  }
+ },
+ "type": "post"
+}
