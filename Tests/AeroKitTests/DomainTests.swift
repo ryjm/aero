@@ -15,6 +15,16 @@ import Testing
     #expect(Ship("~hassun-hassel-pinrec-dilleg--sitmes-tolrus-lidmeg-marzod")?.clan == .comet)
 }
 
+@Test func shipAtomsUseUnobscuredLittleEndianBytes() {
+    // https://github.com/urbit/urbit-ob/blob/3808c277fba9444a30946fc38c84c4751eae8d5f/test/co.test.js
+    // The moon adds 1 << 32 to the reference planet's atom, preserving its suffix.
+    #expect(Ship("~zod")?.atomBytes == [])
+    #expect(Ship("~binzod")?.atomBytes == [0, 2])
+    #expect(Ship("~poldec-tonteg")?.atomBytes == [0, 3, 151])
+    #expect(Ship("~doznec-poldec-tonteg")?.atomBytes == [0, 3, 151, 0, 1])
+    #expect(Ship("~doznec--dozzod-dozzod-dozzod-dozzod")?.atomBytes == [0, 0, 0, 0, 0, 0, 0, 0, 1])
+}
+
 @Test func shipNames() {
     let planet = Ship("~sampel-palnet")
     #expect(planet?.name == "~sampel-palnet")

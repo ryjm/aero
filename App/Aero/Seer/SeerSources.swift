@@ -17,12 +17,14 @@ struct SeerSource: Equatable, Sendable, Identifiable {
     let locator: String
     /// `pending`, `working`, `ready`, `failed`, or `archived` once inactive.
     let status: String
+    let acquisition: String
     let error: String
     let active: Bool
     let snapshot: String?
     let providers: Set<SeerProvider>
     let generation: Int?
     let createdAt: String?
+    let created: Date?
     let updated: Date?
 
     init(_ row: SeerCursor) throws(SeerDecodeError) {
@@ -42,6 +44,7 @@ struct SeerSource: Equatable, Sendable, Identifiable {
         label = try row.field("label").string()
         locator = try row.text("locator")
         status = try row.field("status").string()
+        acquisition = try row.optional("acquisition_status")?.string() ?? status
         error = try row.text("error")
         active = try row.field("active").bool()
         snapshot = try row.optional("snapshot_ref")?.string()
@@ -52,7 +55,33 @@ struct SeerSource: Equatable, Sendable, Identifiable {
         self.providers = providers
         generation = try row.optional("generation")?.count()
         createdAt = try row.optional("created_at")?.string()
+        created = createdAt.flatMap(SeerAtomOrder.date)
         updated = try row.optional("updated_at")?.date()
+    }
+
+    var cardScoped: Bool {
+        if case .stack(_, _, let card) = scope { return card != nil }
+        return false
+    }
+
+    var loading: Bool { acquisition == "pending" || acquisition == "working" }
+
+    var statusName: String {
+        switch acquisition {
+        case "pending": "Queued"
+        case "working": "Fetching source…"
+        case "ready": "Ready"
+        default: "Needs attention"
+        }
+    }
+
+    var kindName: String { kind == "clay" ? "ship" : kind }
+
+    static func newestFirst(_ sources: [SeerSource]) -> [SeerSource] {
+        sources.sorted { a, b in
+            let x = a.created ?? .distantPast, y = b.created ?? .distantPast
+            return x == y ? SeerAtomOrder.less(b.id, a.id) : x > y
+        }
     }
 
     /// `scope-exists`: whether the card, stack, draft or change request this source belongs to is still there.
@@ -67,5 +96,27 @@ struct SeerSource: Equatable, Sendable, Identifiable {
             guard let item = try? ItemName(stored: card) else { return false }
             return found.item(named: item) != nil
         }
+    }
+}
+
+struct SeerSnapshot: Equatable, Sendable {
+    let text: String
+    let retrieved: Date?
+    let partial: Bool
+
+    init(_ json: JSONValue, reference: String) throws(SeerDecodeError) {
+        let root = SeerCursor(json)
+        let status = try root.field("status").string()
+        guard status == "ok" || status == "budget-exhausted",
+              let text = try root.optional("text")?.string() else {
+            throw root.error("saved copy \(status)")
+        }
+        guard try root.field("snapshot_ref").string() == reference, text.utf8.count <= 32_768 else {
+            throw root.error("invalid saved copy")
+        }
+        self.text = text
+        retrieved = try root.optional("retrieved_at")?.date()
+        let sourceBytes = try root.optional("source_bytes")?.count()
+        partial = status == "budget-exhausted" || (sourceBytes.map { $0 > text.utf8.count } ?? false)
     }
 }

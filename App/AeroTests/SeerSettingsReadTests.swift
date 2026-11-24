@@ -194,3 +194,39 @@ private func modelPath(_ cursor: String?) throws -> ShipPath {
     let call = try WorkbenchCall(request: .get, path: ShipPath("/~/scry/seer/logins.noun"))
     #expect(await access.calls == [call, call])
 }
+
+@Test func assistantDetailReadsFilterOwnerStackCardAndArchiveStatus() async throws {
+    let card = try seerCard("~zod", "practice", "gate")
+    func scope(_ owner: String, _ stack: String, _ item: String?) -> JSONValue {
+        .object(["kind": .string("stack"), "owner": .string(owner), "stack_id": .string(stack), "card_id": item.map(JSONValue.string) ?? .null])
+    }
+    func source(_ id: String, _ scope: JSONValue, active: Bool = true) -> JSONValue {
+        .object(["context_id": .string(id), "scope": scope, "kind": .string("note"), "label": .string(id),
+                 "status": .string("ready"), "active": .bool(active)])
+    }
+    func question(_ id: String, _ owner: String, _ stack: String, _ item: String) -> JSONValue {
+        .object(["question_id": .string(id), "owner": .string(owner), "stack_id": .string(stack), "card_id": .string(item),
+                 "mode": .string("ask"), "status": .string("pending")])
+    }
+    let stack = scope("~zod", "practice", nil), item = scope("~zod", "practice", "gate")
+    let contexts = [
+        source("stack", stack), source("card", item), source("archived", item, active: false),
+        source("unrelated", scope("~zod", "practice", "other")), source("subscriber", scope("~nec", "practice", "gate")),
+    ]
+    let questions = [
+        question("a", "~zod", "practice", "gate"), question("b", "~nec", "practice", "gate"),
+        question("c", "~zod", "practice", "other"), question("d", "~zod", "elsewhere", "gate"),
+    ]
+    func page(_ query: SeerReadQuery, _ collection: String, _ rows: [JSONValue]) throws -> (ShipPath, JSONValue) {
+        (try ShipPath("/~/scry/seer\(query.path.wire).json"),
+         .object(["status": .string("ok"), "complete": .bool(true), collection: .array(rows)]))
+    }
+    let access = try PageAccess(Dictionary(uniqueKeysWithValues: [
+        page(.init(kind: .context, stack: "practice", detail: true), "contexts", contexts),
+        page(.init(kind: .question, stack: "practice", card: "gate", detail: true), "questions", questions),
+    ]))
+    let client = SeerClient(access: access, our: card.owner)
+    #expect(try await client.questions(about: card).map(\.id) == ["a"])
+    #expect(try await Set(client.sources(for: card).map(\.id)) == Set(["stack", "card"]))
+    #expect(try await client.sources(for: card.stackKey).map(\.id) == ["stack"])
+}

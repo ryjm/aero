@@ -296,3 +296,95 @@ struct SeerClient: Sendable {
         }
     }
 }
+
+extension SeerClient {
+    func questions(about card: CardKey) async throws -> [SeerQuestion] {
+        try Self.checkScopeIDs(card.stack.rawValue, card.item.rawValue)
+        let rows = try await read(SeerReadQuery(kind: .question, stack: card.stack.rawValue, card: card.item.rawValue, detail: true))
+        return try rows.map(SeerQuestion.init).filter {
+            $0.owner == card.owner.name && $0.stack == card.stack.rawValue && $0.card == card.item.rawValue
+        }.sorted {
+            let a = $0.created ?? .distantPast, b = $1.created ?? .distantPast
+            return a == b ? SeerAtomOrder.less($0.id, $1.id) : a < b
+        }
+    }
+
+    func sources(for card: CardKey) async throws -> [SeerSource] {
+        try await stackSources(card.stackKey, card: card.item)
+    }
+
+    func sources(for stack: StackKey) async throws -> [SeerSource] {
+        try await stackSources(stack, card: nil)
+    }
+
+    private func stackSources(_ stack: StackKey, card: ItemName?) async throws -> [SeerSource] {
+        try Self.checkScopeIDs(stack.name.rawValue)
+        let rows = try await read(SeerReadQuery(kind: .context, stack: stack.name.rawValue, detail: true))
+        return SeerSource.newestFirst(try rows.map(SeerSource.init).filter { source in
+            guard case let .stack(owner, name, item) = source.scope else { return false }
+            return source.active && owner == stack.owner.name && name == stack.name.rawValue && (item == nil || item == card?.rawValue)
+        })
+    }
+
+    func sources(in scope: SeerReadQuery.Scope) async throws -> [SeerSource] {
+        let expected: SeerSource.Scope
+        switch scope {
+        case let .capture(id):
+            try Self.checkScopeIDs(id)
+            expected = .capture(id)
+        case let .change(id):
+            try Self.checkScopeIDs(id)
+            expected = .change(id)
+        }
+        let rows = try await read(SeerReadQuery(kind: .context, detail: true, scope: scope))
+        return SeerSource.newestFirst(try rows.map(SeerSource.init).filter { $0.active && $0.scope == expected })
+    }
+
+    private static func checkScopeIDs(_ ids: String...) throws {
+        for id in ids {
+            guard id.utf8.count <= 1024 else { throw SeerDecodeError(path: "scope", reason: "scope identifier too long") }
+            _ = try StackName(stored: id)
+        }
+    }
+
+    static func evidenceReference(_ raw: String) throws -> String {
+        // `scot %ux` groups a maximum 256-bit evidence ID in fours from the right.
+        guard raw.utf8.count <= 81,
+              raw.wholeMatch(of: #/0x(?:0|[1-9a-f][0-9a-f]{0,3}(?:\.[0-9a-f]{4}){0,15})/#) != nil else {
+            throw SeerDecodeError(path: "evidence", reason: "invalid evidence reference")
+        }
+        return raw
+    }
+
+    func snapshot(_ ref: String) async throws -> SeerSnapshot {
+        let path = try ShipPath("/~/scry/seer/evidence-snapshot/\(Self.evidenceReference(ref))/0/32.768/65.536.json")
+        return try SeerSnapshot(try await projection(path, maxBytes: 65_536), reference: ref)
+    }
+
+    func packet(_ ref: String) async throws -> SeerPacket {
+        let path = try ShipPath("/~/scry/seer/context-packet/\(Self.evidenceReference(ref))/262.144.json")
+        return try SeerPacket(try await projection(path, maxBytes: 262_144), reference: ref)
+    }
+
+    static func learningQuery(card: CardKey, provider: SeerProvider) throws -> SeerNoun {
+        try checkScopeIDs(card.stack.rawValue, card.item.rawValue)
+        let scope = SeerNoun.tuple([.cord("stack"), .atom(card.owner.atomBytes), .cord(card.stack.rawValue), .unit(.cord(card.item.rawValue))])
+        return .tuple([scope, .null, .cord(provider.rawValue), .number(16), .number(32_768), .tuple([.null, .null, .null]), .null])
+    }
+
+    func learning(for card: CardKey, provider: SeerProvider) async throws -> SeerLearning {
+        let segment = try SeerAura.uv(Self.learningQuery(card: card, provider: provider).jam())
+        guard segment.utf8.count <= 4096 else { throw SeerDecodeError(path: "learning", reason: "query too long") }
+        let path = try ShipPath("/~/scry/seer/learning/\(segment).json")
+        return try SeerLearning(try await projection(path, maxBytes: 32_768))
+    }
+
+    private func projection(_ path: ShipPath, maxBytes: Int) async throws -> JSONValue {
+        try Task.checkCancellation()
+        let response = try await access.request(.get, path: path)
+        try Task.checkCancellation()
+        guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
+        guard response.body.count <= maxBytes else { throw SeerDecodeError(path: "projection", reason: "projection exceeded its byte limit") }
+        return try JSONValue.parse(response.body)
+    }
+}
