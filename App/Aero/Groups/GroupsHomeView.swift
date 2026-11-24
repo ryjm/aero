@@ -400,64 +400,22 @@ private struct RailTile<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         content
             .padding(4)
             .background {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(selected ? Lantern.color : .clear, lineWidth: 2)
+                if selected {
+                    shape.fill(RadialGradient(
+                        colors: [Lantern.wash.opacity(0.45), Lantern.wash.opacity(0.08)],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: 40
+                    ))
+                }
+            }
+            .overlay {
+                shape.strokeBorder(selected ? Lantern.color : .clear, lineWidth: 2)
             }
             .contentShape(Rectangle())
-    }
-}
-
-struct GroupPage: View {
-    let group: GroupSummary
-    let now: Date
-    let openWeb: @MainActor () async -> Void
-    @State private var opening = false
-
-    var body: some View {
-        List {
-            Section {
-                VStack(alignment: .leading, spacing: 12) {
-                    GroupGlyph(seed: group.flag.wire, size: 64)
-                    Text(group.meta.title)
-                        .font(.title2.weight(.semibold))
-                        .lineLimit(3)
-                        .truncationMode(.tail)
-                        .accessibilityAddTraits(.isHeader)
-                    if !group.meta.description.isEmpty {
-                        Text(group.meta.description)
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                    }
-                    Label(memberText, systemImage: "person.2")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 8)
-                .listRowBackground(LanternPool(strength: Lantern.warmth(of: group.lastActivity, now: now)))
-            }
-            Section {
-                Button {
-                    opening = true
-                } label: {
-                    Label("Open in Groups web", systemImage: "safari")
-                }
-                .disabled(opening)
-                .accessibilityIdentifier("groups-open-web")
-            }
-        }
-        .listStyle(.insetGrouped)
-        .task(id: opening) {
-            guard opening else { return }
-            await openWeb()
-            opening = false
-        }
-        .accessibilityIdentifier("groups-group-page")
-    }
-
-    private var memberText: String {
-        group.memberCount == 1 ? "1 member" : "\(group.memberCount.formatted()) members"
     }
 }
