@@ -89,7 +89,7 @@ Read-only first. Posting is PR 4 and pokes only test moons and a test channel.
 
 ## 6. Proposed PR stack (after Jake picks a direction)
 
-Each PR: tests committed before the feature, a granite gate (build, unit, UI, shots on the Duo folded and open plus iPhone 17 Pro, light, dark, ax5), shots in the PR body, no merge without Jake's yes.
+Each PR: tests committed before the feature, a gate on a Mac (build, unit, UI, shots on the Duo folded and open plus iPhone 17 Pro, light, dark, ax5), shots in the PR body, no merge without Jake's yes.
 
 1. Shell and groups list, read-only. Types, parsers tested on captured fixtures, `GroupsClient`, the built-in %groups binding in `NativeRegistry` with the 12.2.0 floor, `GroupsSelection`, the stack/split container, and the home screen (groups by recency plus DMs, unreads from `%activity /v6/activity`), with a fixture stage for shots.
 2. Channels. Group screen in the picked direction: sections in `section-order`, channel kinds, reader-restricted marker, member count, `%groups-ui /v4/heads` previews, `%groups /v3/groups` subscription for live changes.
