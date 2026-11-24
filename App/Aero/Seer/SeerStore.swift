@@ -158,11 +158,18 @@ final class SeerStore {
                 case .watchAck(_, .err):
                     await lost(feed)
                     return false
+                case .interrupted:
+                    // The session retired the channel carrying this watch: facts can be lost from now until
+                    // the replacement is acknowledged, so answers pause and no earlier render proves a face.
+                    if feed == .primary {
+                        primaryFeed = .connecting
+                        review.primaryChanged(nil)
+                    }
                 case .watchAck(_, .ok):
                     // The session rebound this watch on a new channel: facts sent before this
-                    // acknowledgement can be lost, so no earlier render proves a face.
+                    // acknowledgement can be lost. Read the whole library before any card grades again.
                     if feed == .primary {
-                        review.primaryChanged(nil)
+                        watchedPrimary()
                         enqueue(.library)
                     }
                 case let .fact(_, json, _):

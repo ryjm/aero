@@ -154,9 +154,9 @@ public actor AeroSession {
             contentType = "application/json"
         }
         let target = route.target
-        let resends: Bool
-        if case .postOnce = request { resends = false } else { resends = true }
-        return try await withReauth(preservingCancellation: true, resendingAfterReauth: resends) { auth, attempt in
+        let once: Bool
+        if case .postOnce = request { once = true } else { once = false }
+        return try await withReauth(preservingCancellation: true, sendingOnce: once) { auth, attempt in
             let response: HTTPResult
             do {
                 response = try await self.sendAuthed(
@@ -166,9 +166,12 @@ public actor AeroSession {
                     contentType: contentType,
                     redirects: false,
                     preserveNetworkError: true,
+                    sendingOnce: once,
                     auth: auth
                 )
             } catch let error as AeroError {
+                throw error
+            } catch let error as ShipRequestNotSent {
                 throw error
             } catch {
                 if Task.isCancelled || (error as? URLError)?.code == .cancelled {
@@ -531,18 +534,25 @@ public actor AeroSession {
         contentType: String?,
         redirects: Bool = true,
         preserveNetworkError: Bool = false,
+        sendingOnce: Bool = false,
         auth: Auth
     ) async throws -> HTTPResult {
-        try admit()
-        return try await transport.send(
-            path: path,
-            method: method,
-            cookie: auth.cookie,
-            body: body,
-            contentType: contentType,
-            redirects: redirects,
-            preserveNetworkError: preserveNetworkError
-        )
+        let request: URLRequest
+        do {
+            try admit()
+            if sendingOnce { try Task.checkCancellation() }
+            request = try transport.makeRequest(path: path, method: method, cookie: auth.cookie, body: body, contentType: contentType)
+        } catch {
+            throw sendingOnce ? Self.notSent(error) : error
+        }
+        return try await transport.send(request, redirects: redirects, preserveNetworkError: preserveNetworkError)
+    }
+
+    /// Marks a refusal raised before any URL request exists, so a once-only form is known to be unsent.
+    private static func notSent(_ error: Error) -> Error {
+        if let error = error as? AeroError { return ShipRequestNotSent(reason: .refused(error)) }
+        if error is CancellationError { return ShipRequestNotSent(reason: .cancelled) }
+        return error
     }
 
     private func withReauth<T: Sendable>(_ body: @Sendable (Auth) async throws -> T) async throws -> T {
@@ -553,13 +563,20 @@ public actor AeroSession {
         case initial, retry
     }
 
+    /// With `sendingOnce`, an expired sign-in is reported instead of resending, and a refusal before
+    /// dispatch is `ShipRequestNotSent`.
     private func withReauth<T: Sendable>(
         preservingCancellation: Bool = false,
-        resendingAfterReauth: Bool = true,
+        sendingOnce: Bool = false,
         _ body: @Sendable (Auth, RequestAttempt) async throws -> T
     ) async throws -> T {
-        let auth = try admit()
-        if preservingCancellation { try Task.checkCancellation() }
+        let auth: Auth
+        do {
+            auth = try admit()
+            if preservingCancellation { try Task.checkCancellation() }
+        } catch {
+            throw sendingOnce ? Self.notSent(error) : error
+        }
         do {
             let value = try await body(auth, .initial)
             auth.allowance = .available
@@ -567,7 +584,7 @@ public actor AeroSession {
             return value
         } catch let error as AeroError where error == .unauthorized || error == .forbidden {
             // A later request signs in again; this one is reported, not resent.
-            guard resendingAfterReauth else { throw error }
+            guard !sendingOnce else { throw error }
             if preservingCancellation { try Task.checkCancellation() }
             try await refreshSession(failedAuth: auth, failure: error)
             if preservingCancellation { try Task.checkCancellation() }
@@ -857,6 +874,15 @@ public actor AeroSession {
             wait.resume(throwing: CancellationError())
         }
         watch.events.finish()
+    }
+
+    /// Reports channel loss once per outage to an established watch its owner still keeps.
+    private func interrupt(_ watch: Watch) {
+        guard watch.acknowledged, !watch.interrupted, !watch.finished, !watch.dropping,
+              let (_, id) = watch.bound
+        else { return }
+        watch.interrupted = true
+        watch.events.yield(.interrupted(id: id))
     }
 
     private func failEveryone(_ error: Error, ambiguousPokes: Bool = false) {
@@ -1184,10 +1210,11 @@ public actor AeroSession {
             watch.awaiting = false
             switch result {
             case .ok:
-                // A second ack means runRecover rebound this watch on a new channel: facts sent
-                // between the old channel's reap and this ack are lost, so the consumer must reconcile.
+                // A second ack means runRecover rebound this watch on a new channel. It ends the
+                // `.interrupted` reported when the old channel was retired.
                 if watch.acknowledged && !watch.dropping { watch.events.yield(.watchAck(id: id, result: .ok)) }
                 watch.acknowledged = true
+                watch.interrupted = false
                 watch.wait?.resume()
                 watch.wait = nil
             case let .err(message):
@@ -1219,6 +1246,9 @@ public actor AeroSession {
             }
             watch.events.yield(.kick(id: id))
             watch.events.finish()
+        case .interrupted:
+            // The session reports an interruption itself; the wire never carries one.
+            break
         }
     }
 
@@ -1326,6 +1356,10 @@ public actor AeroSession {
             old.streamTask?.cancel()
             old.streamTask = nil
             live = nil
+            // Facts sent from now until the replacement ack are lost: established watches hear it now.
+            for watch in watches.values where watch.bound?.0 === old {
+                interrupt(watch)
+            }
             if auth != nil {
                 for poke in Array(pokes.values) where !poke.finished && poke.attempt == .accepted && poke.bound?.0 === old {
                     failPokeOnChannelReset(poke)
@@ -1598,6 +1632,7 @@ private final class Watch: @unchecked Sendable {
     var dropping = false
     var finished = false
     var acknowledged = false
+    var interrupted = false
     var subscribeSettled = false
     var bound: (Incarnation, Int)?
     var unsubscribeSent: (Incarnation, Int)?

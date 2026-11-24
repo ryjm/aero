@@ -3,6 +3,8 @@ public enum ChannelEvent: Hashable, Sendable {
     case watchAck(id: Int, result: Ack)
     case fact(id: Int, json: JSONValue, mark: String?)
     case kick(id: Int)
+    /// The session lost this established watch's channel, so facts may be missing until a later `.watchAck(id:result: .ok)`.
+    case interrupted(id: Int)
 
     public enum Ack: Hashable, Sendable {
         case ok

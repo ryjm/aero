@@ -55,7 +55,7 @@ The phase is an enum.
 - `closing` is the single cleanup shared by every `close` caller.
 - `closed` refuses new work.
 
-`Ship` is a parsed `@p`. `ShipPath` is a parsed path. `JSONValue` is JSON decoded at the edge. `ChannelEvent` is a poke ack, a watch ack, a fact, or a kick. `AeroError` is the failure. Initializers reject bad names and bad JSON. After that the actor trusts the values.
+`Ship` is a parsed `@p`. `ShipPath` is a parsed path. `JSONValue` is JSON decoded at the edge. `ChannelEvent` is a poke ack, a watch ack, a fact, a kick, or an interruption: when recovery retires the channel carrying an acknowledged watch, the session yields `interrupted` to it before signing in again or resubscribing, and the watch's next `.ok` ack means it is live again. `AeroError` is the failure. Initializers reject bad names and bad JSON. After that the actor trusts the values.
 
 The session and channel methods are `login`, `scry`, `fetchJSON`, `thread`, `poke`, `subscribe`, `unsubscribe`, and `close`. The caller does not open the event stream, pick a channel uid, or send acks. The type owns the cookie, reconnect, dedupe, and the ack cadence.
 

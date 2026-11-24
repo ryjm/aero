@@ -176,8 +176,12 @@ func sendOnceRequestReportsAnExpiredSignInWithoutResending(_ status: Int) async 
     try await session.close()
 }
 
-@Test(arguments: [false, true], [false, true])
-func requestLoginRedirectRefreshesOnce(_ absolute: Bool, _ repeated: Bool) async throws {
+enum LoginRedirectCase: CaseIterable, Sendable {
+    case refreshed, repeated, sentOnce
+}
+
+@Test(arguments: [false, true], LoginRedirectCase.allCases)
+func requestLoginRedirectRefreshesOnce(_ absolute: Bool, _ redirectCase: LoginRedirectCase) async throws {
     let fake = FakeEyre()
     defer { fake.stop() }
     let session = AeroSession(shipURL: fake.url)
@@ -185,14 +189,25 @@ func requestLoginRedirectRefreshesOnce(_ absolute: Bool, _ repeated: Bool) async
     let redirect = ShipResponse(status: 307, contentType: nil, body: Data("login".utf8))
     let response = ShipResponse(status: 200, contentType: nil, body: Data("done".utf8))
     let location = (absolute ? fake.url.absoluteString : "") + "/~/login?redirect=/render"
+    let repeated = redirectCase == .repeated
     fake.scriptRoute("/render", method: "POST", responses: [redirect], location: location)
     fake.scriptRoute("/render", method: "POST", responses: [repeated ? redirect : response], location: repeated ? location : nil, append: true)
-    if repeated {
+    switch redirectCase {
+    case .refreshed:
+        #expect(try await session.request(.postJSON(.null), path: try ShipPath("/render")) == response)
+    case .repeated:
         await #expect(throws: AeroError.unauthorized) {
             try await session.request(.postJSON(.null), path: try ShipPath("/render"))
         }
-    } else {
-        #expect(try await session.request(.postJSON(.null), path: try ShipPath("/render")) == response)
+    case .sentOnce:
+        // The form was dispatched: it is reported as an expired sign-in, neither resent nor called unsent.
+        await #expect(throws: AeroError.unauthorized) {
+            try await session.request(.postOnce(Data("answer=good".utf8), contentType: "application/x-www-form-urlencoded"), path: try ShipPath("/render"))
+        }
+        #expect(fake.requests().map(\.path) == ["/~/login", "/render"])
+        #expect(fake.requests().map(\.method) == ["POST", "POST"])
+        try await session.close()
+        return
     }
     #expect(fake.requests().map(\.path) == ["/~/login", "/render", "/~/login", "/render"])
     #expect(fake.requests().map(\.method) == ["POST", "POST", "POST", "POST"])
@@ -227,6 +242,39 @@ func requestReturnsOtherRedirectsWithoutFollowing(_ location: String) async thro
         try await session.request(.get, path: try ShipPath("/render"))
     }
     #expect(fake.requests() == before)
+}
+
+/// A `.postOnce` refused before any URL request exists is reported as unsent, through a scope too.
+@Test func sendOnceRefusedBeforeDispatchIsReportedUnsent() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(shipURL: fake.url)
+    let scope = ModuleScope(session)
+    let form = ShipRequest.postOnce(Data("answer=good&operation-id=aero-1".utf8), contentType: "application/x-www-form-urlencoded")
+    let path = try ShipPath("/apps/seer/actions/answer")
+    await #expect(throws: ShipRequestNotSent(reason: .refused(.notAuthenticated))) {
+        try await session.request(form, path: path)
+    }
+    await #expect(throws: ShipRequestNotSent(reason: .refused(.notAuthenticated))) {
+        try await scope.request(form, path: path)
+    }
+    #expect(fake.requests().isEmpty)
+    try await fake.login(session)
+    let signedIn = fake.requests()
+    let cancelled = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        return try await session.request(form, path: path)
+    }
+    await #expect(throws: ShipRequestNotSent(reason: .cancelled)) { try await cancelled.value }
+    await scope.end()
+    await #expect(throws: ShipRequestNotSent(reason: .refused(.closed))) {
+        try await scope.request(form, path: path)
+    }
+    try await session.close()
+    await #expect(throws: ShipRequestNotSent(reason: .refused(.closed))) {
+        try await session.request(form, path: path)
+    }
+    #expect(fake.requests() == signedIn)
 }
 
 @Test(arguments: replayRequests)
@@ -427,14 +475,16 @@ func requestUnauthorizedStatusOnRouteIsUnauthorized(_ request: ShipRequest) asyn
     try await session.close()
 }
 
-@Test func requestTransportFailureDoesNotReplay() async throws {
+/// A form lost on the network may have arrived, so a `.postOnce` is not called unsent either.
+@Test(arguments: [ShipRequest.postJSON(.null), .postOnce(Data("answer=good".utf8), contentType: "application/x-www-form-urlencoded")])
+func requestTransportFailureDoesNotReplay(_ request: ShipRequest) async throws {
     let fake = FakeEyre()
     defer { fake.stop() }
     let session = AeroSession(shipURL: fake.url)
     try await fake.login(session)
     fake.dropRoute("/render", method: "POST")
     await #expect(throws: AeroError.http(status: 0, body: "")) {
-        try await session.request(.postJSON(.null), path: try ShipPath("/render"))
+        try await session.request(request, path: try ShipPath("/render"))
     }
     #expect(fake.requests().map(\.path) == ["/~/login", "/render"])
     try await session.close()

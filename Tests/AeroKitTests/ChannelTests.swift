@@ -47,6 +47,7 @@ import Testing
     fake.setSubscribeErrors(1)
     fake.failNextChannelGets([404])
     fake.dropStreams()
+    #expect(try await firstEvent(subscription) == .interrupted(id: 1))
     await #expect(throws: AeroError.subscribeRejected("no")) {
         try await firstEvent(subscription)
     }
@@ -134,6 +135,7 @@ import Testing
     fake.failNextChannelGets([404])
     fake.dropStreams()
     try await waitFor { fake.heldPutCount() == 1 }
+    #expect(try await firstEvent(second) == .interrupted(id: 2))
     try await session.unsubscribe(second)
     fake.releaseHeldPuts()
     try await waitFor { await session.isSettled }
@@ -416,11 +418,59 @@ import Testing
     fake.failNextChannelGets([404])
     fake.dropStreams()
     try await waitFor { subscribeCount(fake) >= 2 }
+    #expect(try await firstEvent(subscription) == .interrupted(id: 1))
     let ack = try await firstEvent(subscription)
     guard case .watchAck(_, .ok)? = ack else {
         Issue.record("expected the rebind ack, got \(String(describing: ack))")
         return
     }
+    fake.pushFact(.string("after"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("after"), mark: nil))
+    try await session.close()
+}
+
+/// An established watch hears that its channel is gone before the session signs in again or
+/// resubscribes; only the replacement ack says it is live again.
+@Test(arguments: [404, 403])
+func lostWatchReportsTheInterruptionBeforeItsReplacement(_ status: Int) async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer {
+        fake.releaseLogin()
+        fake.releaseHeldPuts()
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.pushFact(.string("before"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("before"), mark: nil))
+    let oldUID = try #require(channelUID(fake.requests()))
+    fake.setHoldWatchAck(true)
+    if status == 403 {
+        fake.setHoldLogin(true)
+    } else {
+        fake.holdNextPuts(1)
+    }
+    fake.failNextChannelGets([status])
+    fake.dropStreams()
+    #expect(try await firstEvent(subscription) == .interrupted(id: 1))
+    if status == 403 {
+        // The sign-in is held, so no replacement subscribe can have been sent yet.
+        #expect(subscribeCount(fake) == 1)
+        try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
+        #expect(subscribeCount(fake) == 1)
+        fake.releaseLogin()
+    } else {
+        // The replacement subscribe is held, so the loss was not inferred from its success.
+        try await waitFor { fake.heldPutCount() == 1 }
+        #expect(subscribeCount(fake) == 2)
+        fake.releaseHeldPuts()
+    }
+    try await waitFor { subscribeCount(fake) == 2 }
+    let replacement = try #require(fake.requests().last { $0.body.contains("\"subscribe\"") })
+    let uid = String(replacement.path.dropFirst("/~/channel/".count))
+    #expect(uid != oldUID)
+    try await waitFor { fake.hasStream(uid) && fake.subscriptionIDs() == [1] }
+    fake.releaseWatchAcks()
+    #expect(try await firstEvent(subscription) == .watchAck(id: 1, result: .ok))
     fake.pushFact(.string("after"))
     #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("after"), mark: nil))
     try await session.close()
@@ -448,6 +498,7 @@ import Testing
     let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     fake.failNextChannelGets([403, 403])
     fake.dropStreams()
+    #expect(try await firstEvent(subscription) == .interrupted(id: 1))
     await #expect(throws: AeroError.forbidden) {
         try await firstEvent(subscription)
     }
@@ -583,6 +634,7 @@ import Testing
     let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     fake.failNextChannelGets([401, 401])
     fake.dropStreams()
+    #expect(try await firstEvent(subscription) == .interrupted(id: 1))
     await #expect(throws: AeroError.unauthorized) {
         try await firstEvent(subscription)
     }
@@ -692,6 +744,7 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     fake.failNextChannelGets([404])
     fake.dropStreams()
     try await waitFor { fake.heldPutCount() == 1 }
+    #expect(try await firstEvent(second) == .interrupted(id: 2))
     let replacement = try #require(fake.requests().last { $0.body.contains("\"action\":\"subscribe\"") })
     let finished = CloseFlag()
     let cleanup = Task {
@@ -753,6 +806,7 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     fake.failNextChannelGets([404])
     fake.dropStreams()
     try await waitFor { fake.heldPutCount() == 1 }
+    #expect(try await firstEvent(second) == .interrupted(id: 2))
     let finished = CloseFlag()
     let cleanup = Task {
         defer { finished.done = true }
@@ -1448,6 +1502,7 @@ func closeReleasesRefreshCallersBeforeLoginReturns(_ joinedBeforeClose: Bool) as
     fake.failNextLogin(503)
     fake.failNextChannelGets([401])
     fake.dropStreams()
+    #expect(try await firstEvent(subscription) == .interrupted(id: 1))
     await #expect(throws: AeroError.http(status: 503, body: "no")) {
         try await firstEvent(subscription)
     }
@@ -1487,6 +1542,7 @@ func oldCookieSuccessDoesNotForgiveReplacementFailure(_ status: Int) async throw
     fake.failNextChannelGets([status])
     fake.dropStreams()
     try await waitFor { subscribeCount(fake) == 2 }
+    #expect(try await firstEvent(subscription) == .interrupted(id: 1))
     let replacement = try #require(channelUID(fake.requests()))
     try await waitFor { fake.hasStream(replacement) }
     fake.releaseHeldScrys(status: 200, body: "{}")
@@ -1832,6 +1888,10 @@ private actor MalformedRecoveryStartRecorder {
         #expect(replacement != previous)
         previous = replacement
         fake.pushFact(.int(Int64(recovery)))
+        if recovery == 1 {
+            // Acks are held, so later losses fall inside the outage this watch already heard about.
+            #expect(try await firstEvent(subscription, timeout: .milliseconds(500)) == .interrupted(id: 1))
+        }
         #expect(try await firstEvent(subscription, timeout: .milliseconds(500)) == .fact(id: 1, json: .int(Int64(recovery)), mark: nil))
     }
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
@@ -1936,21 +1996,27 @@ func firstEvent(_ subscription: Subscription, timeout: Duration = .seconds(2)) a
     }
 }
 
-/// Skips the `.watchAck(_, .ok)` a rebound watch reports and returns the next event, expecting at least one such ack.
+/// Skips the `.interrupted` and `.watchAck(_, .ok)` a rebound watch reports and returns the next event,
+/// expecting at least one such ack, each after a reported interruption.
 func eventAfterRebind(
     _ subscription: Subscription,
     timeout: Duration = .seconds(2),
     sourceLocation: SourceLocation = #_sourceLocation
 ) async throws -> ChannelEvent? {
+    var interruptions = 0
     var acks = 0
     while true {
         let event = try await firstEvent(subscription, timeout: timeout)
-        if case .watchAck(_, .ok)? = event {
+        switch event {
+        case .interrupted?:
+            interruptions += 1
+        case .watchAck(_, .ok)?:
+            #expect(interruptions > 0, "rebind ack arrived without an interruption", sourceLocation: sourceLocation)
             acks += 1
-            continue
+        default:
+            #expect(acks > 0, "rebound watch reported no rebind ack", sourceLocation: sourceLocation)
+            return event
         }
-        #expect(acks > 0, "rebound watch reported no rebind ack", sourceLocation: sourceLocation)
-        return event
     }
 }
 

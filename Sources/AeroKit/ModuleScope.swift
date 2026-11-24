@@ -14,6 +14,10 @@ public actor ModuleScope: ShipAccess {
     }
 
     public func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
+        if ended, case .postOnce = request {
+            // Never forwarded, so the caller may treat the form as unsent.
+            throw ShipRequestNotSent(reason: .refused(.closed))
+        }
         try admit()
         return try await access.request(request, route: route)
     }
