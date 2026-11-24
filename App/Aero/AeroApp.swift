@@ -2,7 +2,10 @@ import AeroKit
 import SwiftUI
 
 func aeroRegistry() throws -> NativeRegistry {
-    try NativeRegistry([try SeerModule(), try ObeliskModule(), try GraphVizModule(), try HeathcliffModule(), try ForgeModule()])
+    try NativeRegistry(
+        [try SeerModule(), try ObeliskModule(), try GraphVizModule(), try HeathcliffModule(), try ForgeModule(), try GroupsModule()],
+        builtIns: [try GroupsModule.binding()]
+    )
 }
 
 @main
@@ -23,6 +26,9 @@ struct AeroApp: App {
                 } else if let value = UserDefaults.standard.string(forKey: "ryjm.aero.forge-stage"),
                           let scene = ForgeScene(rawValue: value) {
                     ForgeStage(scene: scene)
+                } else if let value = UserDefaults.standard.string(forKey: "ryjm.aero.groups-stage"),
+                          let scene = GroupsScene(rawValue: value) {
+                    GroupsStage(scene: scene)
                 } else {
                     ShellView(shell: shell)
                         .task { await shell.restore() }

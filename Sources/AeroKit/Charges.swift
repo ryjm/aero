@@ -155,6 +155,15 @@ public struct DocketVersion: Equatable, Sendable {
         text = raw
     }
 
+    var triple: VersionTriple? {
+        VersionTriple.parse(text)
+    }
+
+    func isAtLeast(_ minimum: DocketVersion) -> Bool {
+        guard let mine = triple, let floor = minimum.triple else { return false }
+        return mine.isAtLeast(floor)
+    }
+
     private static func isComponent(_ part: Substring) -> Bool {
         guard let first = part.first else { return false }
         if part.count > 1, first == "0" { return false }

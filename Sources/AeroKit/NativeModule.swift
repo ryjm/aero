@@ -67,10 +67,26 @@ extension NativeModule {
     public var title: String? { nil }
 }
 
+public struct BuiltInBinding: Sendable {
+    public let desk: Term
+    public let module: ModuleID
+    public let minDocket: DocketVersion
+
+    public init(desk: String, module: String, minDocket: String) throws {
+        self.desk = try Term(desk)
+        self.module = try ModuleID(module)
+        guard let version = DocketVersion(minDocket), version.triple != nil else {
+            throw NativeModuleError.invalidVersion(minDocket)
+        }
+        self.minDocket = version
+    }
+}
+
 public struct NativeRegistry: Sendable {
     private let modules: [ModuleID: any NativeModule]
+    private let builtIns: [Term: BuiltInBinding]
 
-    public init(_ modules: [any NativeModule]) throws {
+    public init(_ modules: [any NativeModule], builtIns: [BuiltInBinding] = []) throws {
         var indexed: [ModuleID: any NativeModule] = [:]
         for module in modules {
             if indexed[module.id] != nil {
@@ -79,13 +95,26 @@ public struct NativeRegistry: Sendable {
             indexed[module.id] = module
         }
         self.modules = indexed
+        var bound: [Term: BuiltInBinding] = [:]
+        for binding in builtIns {
+            if bound[binding.desk] != nil {
+                throw NativeModuleError.duplicateBinding(binding.desk.value)
+            }
+            bound[binding.desk] = binding
+        }
+        self.builtIns = bound
     }
 
     public func resolve(charge: Charge, manifest: NativeManifest?) -> (any NativeModule)? {
-        guard charge.manifestPath != nil, let manifest, let module = modules[manifest.module] else {
-            return nil
+        guard charge.manifestPath != nil else { return nil }
+        if let manifest, let module = modules[manifest.module], module.version.isAtLeast(manifest.minVersion) {
+            return module
         }
-        guard module.version.isAtLeast(manifest.minVersion) else { return nil }
+        guard let binding = builtIns[charge.desk],
+              let module = modules[binding.module],
+              let version = charge.version,
+              version.isAtLeast(binding.minDocket)
+        else { return nil }
         return module
     }
 
@@ -101,4 +130,5 @@ public enum NativeModuleError: Error, Equatable, Sendable {
     case invalidID(String)
     case invalidVersion(String)
     case duplicate(ModuleID)
+    case duplicateBinding(String)
 }

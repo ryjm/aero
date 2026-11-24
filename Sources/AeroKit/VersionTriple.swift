@@ -13,6 +13,12 @@ struct VersionTriple: Equatable, Sendable {
         return VersionTriple(major: major, minor: minor, patch: patch)
     }
 
+    func isAtLeast(_ minimum: VersionTriple) -> Bool {
+        if major != minimum.major { return major > minimum.major }
+        if minor != minimum.minor { return minor > minimum.minor }
+        return patch >= minimum.patch
+    }
+
     private static func component(_ part: Substring) -> Int? {
         guard let first = part.first else { return nil }
         if part.count > 1, first == "0" { return nil }

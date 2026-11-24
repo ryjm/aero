@@ -1,0 +1,249 @@
+import AeroKit
+import Foundation
+
+enum GroupsWireError: Error, Equatable, Sendable {
+    case unexpectedShape(String)
+}
+
+enum GroupsWire {
+    static func groups(_ json: JSONValue) throws -> GroupList {
+        guard case let .object(entries) = json else { throw GroupsWireError.unexpectedShape("groups") }
+        var groups: [GroupSummary] = []
+        var skipped = 0
+        for (key, value) in entries {
+            guard let flag = GroupFlag(key), let group = Self.group(flag: flag, json: value) else {
+                skipped += 1
+                continue
+            }
+            groups.append(group)
+        }
+        return GroupList(groups: GroupsHome.ordered(groups), skipped: skipped)
+    }
+
+    static func group(flag: GroupFlag, json: JSONValue) -> GroupSummary? {
+        guard case let .object(fields) = json, let meta = Self.meta(fields["meta"]) else { return nil }
+        var channels: [ChannelNest: GroupChannel] = [:]
+        var dropped = 0
+        if case let .object(rawChannels) = fields["channels"] {
+            for (key, value) in rawChannels {
+                guard let nest = ChannelNest(key), case let .object(channel) = value else {
+                    dropped += 1
+                    continue
+                }
+                let channelMeta = Self.meta(channel["meta"]) ?? GroupMeta(title: nest.name.value, description: "", image: nil, cover: nil)
+                channels[nest] = GroupChannel(nest: nest, meta: channelMeta, readers: strings(channel["readers"]))
+            }
+        }
+        let memberCount: Int
+        if case let .object(seats) = fields["seats"] {
+            memberCount = seats.count
+        } else {
+            memberCount = 0
+        }
+        return GroupSummary(
+            flag: flag,
+            meta: meta,
+            memberCount: memberCount,
+            sections: sections(fields, channels: channels),
+            channels: channels,
+            droppedChannels: dropped
+        )
+    }
+
+    private static func sections(_ fields: [String: JSONValue], channels: [ChannelNest: GroupChannel]) -> [GroupSection] {
+        var placed: Set<ChannelNest> = []
+        var result: [GroupSection] = []
+        let rawSections: [String: JSONValue]
+        if case let .object(value) = fields["sections"] {
+            rawSections = value
+        } else {
+            rawSections = [:]
+        }
+        for id in strings(fields["section-order"]) {
+            guard case let .object(section) = rawSections[id] else { continue }
+            let nests = strings(section["order"]).compactMap(ChannelNest.init).filter { channels[$0] != nil && !placed.contains($0) }
+            placed.formUnion(nests)
+            let sectionMeta = meta(section["meta"]) ?? GroupMeta(title: "", description: "", image: nil, cover: nil)
+            result.append(GroupSection(id: id, meta: sectionMeta, channels: nests))
+        }
+        let rest = channels.keys.filter { !placed.contains($0) }.sorted { lhs, rhs in
+            let left = channels[lhs]?.meta.title ?? ""
+            let right = channels[rhs]?.meta.title ?? ""
+            return left == right ? lhs.wire < rhs.wire : left.localizedStandardCompare(right) == .orderedAscending
+        }
+        if !rest.isEmpty {
+            result.append(GroupSection(id: "", meta: GroupMeta(title: "", description: "", image: nil, cover: nil), channels: rest))
+        }
+        return result
+    }
+
+    static func activity(_ json: JSONValue) throws -> GroupsActivity {
+        guard case let .object(entries) = json else { throw GroupsWireError.unexpectedShape("activity") }
+        var activity = GroupsActivity()
+        for (key, value) in entries {
+            guard let entry = activityEntry(value) else { continue }
+            if let rest = key.dropping(prefix: "group/"), let flag = GroupFlag(rest) {
+                activity.groups[flag] = entry
+            } else if let rest = key.dropping(prefix: "channel/"), let nest = ChannelNest(rest) {
+                activity.channels[nest] = entry
+            } else if let rest = key.dropping(prefix: "ship/"), let ship = Ship(rest) {
+                activity.dms[ship] = entry
+            }
+        }
+        return activity
+    }
+
+    private static func activityEntry(_ json: JSONValue) -> ActivityEntry? {
+        guard case let .object(fields) = json else { return nil }
+        let count = max(0, integer(fields["count"]) ?? 0)
+        let notifyCount = integer(fields["notify-count"]) ?? 0
+        let notify: Bool
+        if case let .bool(flag) = fields["notify"] {
+            notify = flag || notifyCount > 0
+        } else {
+            notify = notifyCount > 0
+        }
+        return ActivityEntry(unread: Unread(count: count, notify: notify), recency: date(fields["recency"]))
+    }
+
+    static func heads(_ json: JSONValue) throws -> GroupsHeads {
+        guard case let .object(fields) = json else { throw GroupsWireError.unexpectedShape("heads") }
+        var heads = GroupsHeads()
+        if case let .array(channels) = fields["channels"] {
+            for item in channels {
+                guard case let .object(entry) = item, case let .string(raw) = entry["nest"], let nest = ChannelNest(raw) else { continue }
+                heads.channels[nest] = head(entry)
+            }
+        }
+        if case let .array(dms) = fields["dms"] {
+            for item in dms {
+                guard case let .object(entry) = item, case let .string(raw) = entry["whom"], let ship = Ship(raw) else { continue }
+                heads.dms[ship] = head(entry)
+            }
+        }
+        return heads
+    }
+
+    private static func head(_ entry: [String: JSONValue]) -> ChannelHead {
+        var preview = ""
+        var author: Ship?
+        if case let .object(latest) = entry["latest"], case let .object(essay) = latest["essay"] {
+            preview = storyPreview(essay["content"] ?? .null)
+            if case let .string(raw) = essay["author"] { author = Ship(raw) }
+        }
+        return ChannelHead(preview: preview, author: author, recency: date(entry["recency"]))
+    }
+
+    static func dms(_ json: JSONValue) throws -> [Ship] {
+        guard case let .array(items) = json else { throw GroupsWireError.unexpectedShape("dms") }
+        var seen: Set<Ship> = []
+        return items.compactMap { item in
+            guard case let .string(raw) = item, let ship = Ship(raw), seen.insert(ship).inserted else { return nil }
+            return ship
+        }
+    }
+
+    static func storyPreview(_ story: JSONValue) -> String {
+        guard case let .array(verses) = story else { return "" }
+        var parts: [String] = []
+        for verse in verses {
+            guard case let .object(fields) = verse, case let .array(inlines) = fields["inline"] else { continue }
+            parts.append(inlines.map(inlineText).joined())
+        }
+        return parts.joined(separator: " ")
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+    }
+
+    private static func inlineText(_ inline: JSONValue) -> String {
+        switch inline {
+        case let .string(text):
+            return text
+        case let .array(items):
+            return items.map(inlineText).joined()
+        case let .object(fields):
+            guard fields.count == 1, let (tag, payload) = fields.first else { return "" }
+            switch tag {
+            case "ship":
+                if case let .string(ship) = payload { return ship }
+                return ""
+            case "link":
+                guard case let .object(link) = payload else { return "" }
+                if case let .string(content) = link["content"], !content.isEmpty { return content }
+                if case let .string(href) = link["href"] { return href }
+                return ""
+            case "break":
+                return " "
+            case "tag":
+                if case let .string(tag) = payload { return "#" + tag }
+                return ""
+            default:
+                return inlineText(payload)
+            }
+        default:
+            return ""
+        }
+    }
+
+    static func meta(_ json: JSONValue?) -> GroupMeta? {
+        guard case let .object(fields) = json, case let .string(rawTitle) = fields["title"] else { return nil }
+        let description: String
+        if case let .string(text) = fields["description"] {
+            description = clean(text)
+        } else {
+            description = ""
+        }
+        return GroupMeta(title: clean(rawTitle), description: description, image: url(fields["image"]), cover: url(fields["cover"]))
+    }
+
+    static func clean(_ text: String) -> String {
+        text.trimmingCharacters(in: invisible)
+    }
+
+    private static let invisible = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{2060}\u{200B}\u{FEFF}"))
+
+    private static func url(_ json: JSONValue?) -> URL? {
+        guard case let .string(raw) = json, raw.hasPrefix("https://") || raw.hasPrefix("http://") else { return nil }
+        return URL(string: raw)
+    }
+
+    private static func strings(_ json: JSONValue?) -> [String] {
+        guard case let .array(items) = json else { return [] }
+        return items.compactMap { item in
+            if case let .string(text) = item { return text }
+            return nil
+        }
+    }
+
+    private static func integer(_ json: JSONValue?) -> Int? {
+        switch json {
+        case let .int(value)?:
+            return Int(exactly: value)
+        case let .double(value)?:
+            return Int(exactly: value.rounded(.towardZero))
+        default:
+            return nil
+        }
+    }
+
+    private static func date(_ json: JSONValue?) -> Date? {
+        let millis: Double
+        switch json {
+        case let .int(value)?:
+            millis = Double(value)
+        case let .double(value)?:
+            millis = value
+        default:
+            return nil
+        }
+        guard millis > 0 else { return nil }
+        return Date(timeIntervalSince1970: millis / 1000)
+    }
+}
+
+private extension String {
+    func dropping(prefix: String) -> String? {
+        guard hasPrefix(prefix) else { return nil }
+        return String(dropFirst(prefix.count))
+    }
+}
