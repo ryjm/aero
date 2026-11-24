@@ -74,15 +74,15 @@ Branded ids, parsed once at the JSON boundary, trusted inside:
 
 They live in `App/Aero/Groups/` with `GroupsClient` (async, `ShipAccess`-backed) and the JSON parsers, tested against captured ship responses. They move to a package target only if a second app needs them.
 
-State: one `GroupsSelection { group: GroupFlag?; channel: ChannelNest?; thread: PostID? }` owned above the navigation container. Folded (compact) it drives a `NavigationStack` path; open (regular) it drives `NavigationSplitView` column selections. Folding or unfolding only changes how many columns show, so the open thread survives either way.
+State: one `GroupsSelection { group: GroupFlag?; channel: ChannelNest?; thread: PostID? }` owned by `GroupsScreen` above both layouts. Native screens already render inside the shell's `NavigationStack`, and SwiftUI does not support a second stack or a split view nested in it, so Groups lays out its own columns: folded (compact, or narrower than 600pt) it shows one column and swaps pages in place, with the shell's back button returning to the list; open it shows the rail and the columns side by side in an `HStack`. Folding or unfolding only changes how many columns show, so the selection survives either way. A real `NavigationSplitView` would need the shell to host native screens outside its stack, which is a separate change.
 
 Read-only first. Posting is PR 4 and pokes only test moons and a test channel.
 
 ## 5. Duo layout rules (from #64 and the HIG note)
 
-- System `NavigationStack` / `NavigationSplitView` and `.toolbar` only. Folded, iOS moves the toolbar into the vertical column under the status on the right edge, so icon-only items, at most three per screen, and no custom top bars.
+- The shell's system `NavigationStack` and `.toolbar` only. Folded, iOS moves the toolbar into the vertical column under the status on the right edge, so icon-only items, at most three per screen, and no custom top bars.
 - Folded outer display 466x678pt: one column, push navigation.
-- Open inner display 669x951pt: two columns plus a group rail. Measured in the stage-1 prototypes: at 669pt a three-column `NavigationSplitView` hides its first column behind the sidebar button, so the open Duo shows a narrow rail of group glyphs inside the sidebar column, the channels beside it, and the thread as the detail.
+- Open inner display 669x951pt: two columns plus a group rail. Measured in the stage-1 prototypes: at 669pt a three-column `NavigationSplitView` hides its first column behind the sidebar button. So the open Duo shows a 72pt rail of group glyphs, then the group's column (300 to 380pt; channels from PR 2), then the detail column (the thread from PR 3, at least 180pt). The rail's Home item brings back the full list in the middle column.
 - No word breaks mid-word in narrow columns: titles wrap at word boundaries or truncate; columns keep a minimum width.
 - At most three toolbar items per screen when folded.
 - Composer in `safeAreaInset(edge: .bottom)` so the keyboard never covers it.
