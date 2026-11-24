@@ -181,7 +181,7 @@ private struct SeerField<Control: View>: View {
     }
 }
 
-private struct SeerTitleField: View {
+private struct SeerSingleLineField: View {
     @Binding var text: String
     @FocusState private var focused: Bool
 
@@ -190,6 +190,12 @@ private struct SeerTitleField: View {
             .focused($focused)
             .submitLabel(.done)
             .onSubmit { focused = false }
+            .onChange(of: focused) {
+                if !focused {
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if text != trimmed { text = trimmed }
+                }
+            }
             .onChange(of: text) { _, value in
                 if value.contains(where: \.isNewline) {
                     text = value.split(whereSeparator: \.isNewline).joined(separator: " ")
@@ -206,7 +212,7 @@ struct SeerNewStackSheet: View {
     @State private var id = ""
     @State private var editedID = false
 
-    private var name: StackName? { try? StackName(id) }
+    private var name: StackName? { try? StackName(id.trimmingCharacters(in: .whitespacesAndNewlines)) }
     private var action: SeerAction? {
         let display = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let name, !display.isEmpty else { return nil }
@@ -220,14 +226,14 @@ struct SeerNewStackSheet: View {
         }) {
             Section {
                 SeerField(label: "Display name") {
-                    SeerTitleField(text: $title)
+                    SeerSingleLineField(text: $title)
                         .accessibilityIdentifier("seer-new-stack-title")
                         .onChange(of: title) {
                             if !editedID { id = title.isEmpty ? "" : SeerSlug.make(from: title, fallback: "stack") }
                         }
                 }
                 SeerField(label: "Stack ID") {
-                    TextField("", text: Binding(get: { id }, set: { id = $0; editedID = true }), axis: .vertical)
+                    SeerSingleLineField(text: Binding(get: { id }, set: { id = $0; editedID = true }))
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .font(.body.monospaced())
                         .accessibilityIdentifier("seer-new-stack-id")
@@ -315,7 +321,7 @@ struct SeerAddCardSheet: View {
     @State private var front = ""
     @State private var back = ""
 
-    private var name: ItemName? { try? ItemName(id) }
+    private var name: ItemName? { try? ItemName(id.trimmingCharacters(in: .whitespacesAndNewlines)) }
     private var action: SeerAction? {
         let display = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let name, !display.isEmpty, !front.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -328,14 +334,14 @@ struct SeerAddCardSheet: View {
                       dirty: !title.isEmpty || !id.isEmpty || !front.isEmpty || !back.isEmpty) {
             Section {
                 SeerField(label: "Title") {
-                    SeerTitleField(text: $title)
+                    SeerSingleLineField(text: $title)
                         .accessibilityIdentifier("seer-card-title")
                         .onChange(of: title) {
                             if !editedID { id = title.isEmpty ? "" : SeerSlug.make(from: title, fallback: "card") }
                         }
                 }
                 SeerField(label: "Card ID") {
-                    TextField("", text: Binding(get: { id }, set: { id = $0; editedID = true }), axis: .vertical)
+                    SeerSingleLineField(text: Binding(get: { id }, set: { id = $0; editedID = true }))
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .font(.body.monospaced())
                         .accessibilityIdentifier("seer-card-id")
