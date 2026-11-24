@@ -1,0 +1,206 @@
+import SwiftUI
+import UIKit
+
+/// Each stack keeps one hue, hashed from its name, across the home piles, the stack page and the review card.
+struct SeerPalette {
+    let hue: Double
+
+    init(name: String) {
+        let hash = name.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
+        hue = Double(hash % 360) / 360
+    }
+
+    func paper(_ scheme: ColorScheme) -> Color {
+        Color(hue: hue, saturation: scheme == .dark ? 0.48 : 0.25, brightness: scheme == .dark ? 0.32 : 0.94)
+    }
+
+    func backing(_ scheme: ColorScheme) -> Color {
+        Color(hue: hue, saturation: scheme == .dark ? 0.48 : 0.25, brightness: scheme == .dark ? 0.22 : 0.76)
+    }
+
+    func ink(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? .white : .black
+    }
+}
+
+/// The web's grade colours, `--danger`, `--warn` and `--ok`. The light values are darker than the web's so the labels keep 4.5:1 on a bordered button's grey fill as well as on white.
+enum SeerTone {
+    static let danger = adaptive(light: (0xA1, 0x1B, 0x12), dark: (0xFF, 0x8A, 0x80))
+    static let warn = adaptive(light: (0x7A, 0x4E, 0x00), dark: (0xD9, 0xA9, 0x4E))
+    static let ok = adaptive(light: (0x0F, 0x5E, 0x27), dark: (0x7E, 0xC4, 0x88))
+
+    private static func adaptive(light: (Int, Int, Int), dark: (Int, Int, Int)) -> Color {
+        Color(UIColor { traits in
+            let rgb = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: CGFloat(rgb.0) / 255, green: CGFloat(rgb.1) / 255, blue: CGFloat(rgb.2) / 255, alpha: 1)
+        })
+    }
+}
+
+struct SeerPileEdges: View {
+    let count: Int
+    let paper: Color
+    let ink: Color
+
+    var body: some View {
+        ZStack {
+            ForEach((0..<min(3, max(0, count))).reversed(), id: \.self) { layer in
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(paper)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 20).strokeBorder(ink.opacity(0.18), lineWidth: 1)
+                    }
+                    .padding(.horizontal, CGFloat(layer + 1) * 4)
+                    .offset(y: CGFloat(layer + 1) * 6)
+            }
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+}
+
+/// A stack drawn as a pile of cards: its title, and facts such as card and due counts.
+struct SeerStackPile: View {
+    let name: String
+    let title: String
+    let facts: [String]
+    let depth: Int
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let palette = SeerPalette(name: name)
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title)
+                .font(.title3.weight(.semibold))
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(facts.joined(separator: " · "))
+                .font(.subheadline.weight(.medium))
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(palette.ink(scheme))
+        .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
+        .padding(24)
+        .background(palette.paper(scheme), in: RoundedRectangle(cornerRadius: 20))
+        .background {
+            SeerPileEdges(count: depth, paper: palette.backing(scheme), ink: palette.ink(scheme))
+        }
+        .padding(.bottom, 18)
+        .contentShape(Rectangle())
+    }
+}
+
+struct SeerChip: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.caption.weight(.medium))
+            .monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .overlay {
+                RoundedRectangle(cornerRadius: 10).strokeBorder(lineWidth: 1)
+            }
+    }
+}
+
+/// A card's text with Hoon terms set as code, as the review and stack pages show it.
+struct SeerNoteText: View {
+    let note: SeerNote
+    var font: Font = .title3
+
+    var body: some View {
+        Text(note.markdown)
+            .font(font)
+            .lineSpacing(6)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+    }
+}
+
+/// Fades the bottom of a scrolling card face while more text remains below.
+struct SeerScrollRemaining: ViewModifier {
+    @Binding var hasMore: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentOffset.y + geometry.containerSize.height < geometry.contentSize.height - 1
+            } action: { _, more in
+                hasMore = more
+            }
+        } else {
+            content.onAppear { hasMore = true }
+        }
+    }
+}
+
+struct SeerScrollingFace<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var hasMore = false
+
+    var body: some View {
+        ScrollView {
+            content
+                .padding(.bottom, 48)
+        }
+        .defaultScrollAnchor(.top)
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.visible)
+        .scrollIndicatorsFlash(onAppear: true)
+        .modifier(SeerScrollRemaining(hasMore: $hasMore))
+        .mask {
+            VStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, hasMore ? .clear : .black], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 44)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if hasMore {
+                Image(systemName: "chevron.compact.down")
+                    .font(.title2.weight(.semibold))
+                    .padding(.bottom, 2)
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: hasMore)
+    }
+}
+
+/// A transient line at the top of the screen with the ship's words after an action.
+struct SeerNoticeBanner: View {
+    let notice: SeerNotice
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: notice.isProblem ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .foregroundStyle(notice.isProblem ? SeerTone.danger : SeerTone.ok)
+                .accessibilityHidden(true)
+            Text(notice.text)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Dismiss", systemImage: "xmark", action: dismiss)
+                .labelStyle(.iconOnly)
+                .font(.subheadline.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityIdentifier("seer-notice-dismiss")
+        }
+        .padding(.leading, 16)
+        .padding(.vertical, 4)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
+        .padding(.horizontal, 16)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("seer-notice")
+    }
+}

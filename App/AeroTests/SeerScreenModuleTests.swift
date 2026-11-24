@@ -7,7 +7,7 @@ import Testing
 func seerModuleResolvesCompatibleSiteManifest() throws {
     let module = try SeerModule()
     #expect(module.id == (try ModuleID("seer")))
-    #expect(module.version == (try ModuleVersion("1.0.0")))
+    #expect(module.version == (try ModuleVersion("2.0.0")))
     let registry = try NativeRegistry([module])
     let charge = try #require(Charge(desk: Term("seer"), json: .object([
         "title": .string("Seer"),
@@ -38,7 +38,7 @@ func seerModuleRejectsNewerSiteManifest() throws {
     ])))
     let manifest = try #require(NativeManifest.interpret(
         contentType: "application/json",
-        body: Data(#"{"module":"seer","minVersion":"2.0.0"}"#.utf8)
+        body: Data(#"{"module":"seer","minVersion":"3.0.0"}"#.utf8)
     ))
     let resolved = registry.resolve(charge: charge, manifest: manifest)
     #expect(resolved == nil)
