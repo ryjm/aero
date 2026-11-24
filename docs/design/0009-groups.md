@@ -88,6 +88,8 @@ Read-only first. Posting is PR 4 and pokes only test moons and a test channel.
 - No word breaks mid-word in narrow columns: titles wrap at word boundaries or truncate; columns keep a minimum width.
 - At most three toolbar items per screen when folded.
 - Composer in `safeAreaInset(edge: .bottom)` so the keyboard never covers it.
+- Thread (PR 3, read-only: scries only, no pokes or subscriptions). `GroupsThreads`, owned by `GroupsScreen` next to the selection, caches each channel's posts and each reply thread; pages ask it for what they show on appear, and a cached page never scries again, so folding and unfolding keep the same posts. Chat opens at the newest post (50 per page, older pages by the dotted `@ud` cursor as the top comes into view, scroll position kept). Consecutive posts by one author within 5 minutes share one author line on a lit surface; a day divider starts each day (Today, Yesterday, weekday within a week, else the date). Notebooks are cards, newest first; galleries are a two-column grid open and one column folded or at accessibility sizes. Unknown inline or block kinds render a quiet "Can't show this yet" chip and never fail the page.
+- Replies: `GroupsSelection.thread` is the open reply thread. Folded, the reply view replaces the thread and the shell's back returns to it; open, it replaces the detail column with a back button inside the column, so there is never a fourth column. A read-only bar ("Read-only for now", "Open in Groups web") sits where the composer will go.
 
 ## 6. Proposed PR stack (after Jake picks a direction)
 

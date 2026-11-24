@@ -254,8 +254,15 @@ struct GroupsSelection: Hashable, Sendable {
         thread = nil
     }
 
+    mutating func openThread(_ id: PostID?) {
+        guard channel != nil || id == nil else { return }
+        thread = id
+    }
+
     mutating func back() {
-        if channel != nil {
+        if thread != nil {
+            thread = nil
+        } else if channel != nil {
             select(nil)
         } else {
             open(nil)
