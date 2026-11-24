@@ -74,6 +74,7 @@ actor SeerTestShip: ShipAccess {
     private var failures: [Endpoint: AeroError] = [:]
     private var receiptFault: ReceiptFault?
     private var renderReply: ShipResponse?
+    private var postReply: ShipResponse?
     private var queueResponse: JSONValue?
     private var receipts: [String: JSONValue] = [:]
     private var occupiedReceiptSlots = 0
@@ -230,6 +231,7 @@ actor SeerTestShip: ShipAccess {
     func release(_ endpoint: Endpoint) { held.removeValue(forKey: endpoint)?.resume() }
     func failNext(_ endpoint: Endpoint, with error: AeroError = .http(status: 0, body: "")) { failures[endpoint] = error }
     func nextReceipt(_ fault: ReceiptFault) { receiptFault = fault }
+    func nextPost(_ response: ShipResponse) { postReply = response }
     func nextRender(status: Int, html: String) {
         renderReply = ShipResponse(status: status, contentType: "text/html", body: Data(html.utf8))
     }
@@ -299,6 +301,7 @@ actor SeerTestShip: ShipAccess {
             }
             let post = Post(route: action, body: body)
             posts.append(post)
+            if let reply = postReply { postReply = nil; return reply }
             let drop = drops.isEmpty ? nil : drops.removeFirst()
             if drop == .beforeShip { throw AeroError.http(status: 0, body: "") }
             if drop == .delayed { delayed = post; throw AeroError.http(status: 0, body: "") }

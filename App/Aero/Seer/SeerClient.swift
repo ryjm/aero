@@ -122,8 +122,59 @@ struct SeerClient: Sendable {
         }
     }
 
-    /// A library form's receipt. Transport and decode failures are thrown, distinct from the desk's synthetic lookup
-    /// results; a library form is never sent again, whatever this returns.
+    /// Sends the loader's batch once, then learns what the ship did with it; the batch is never sent again. The route
+    /// answers with the batch's receipt, 200 when the ship took it and 409 when not, or 400 with a code when it refused the
+    /// form before `apply-command` (desk `31c3f8f`, `app/seer.hoon:1213–1228`). Any other reply, or none, is unclear,
+    /// and the original receipt is read at most twice: a miss settles the batch only after the route itself answered,
+    /// since the desk records the receipt in the event that would apply it.
+    func deliver(predictions envelope: SeerEnvelope) async -> SeerPredictionDelivery {
+        var answered = false
+        do {
+            guard let response = try await send(envelope) else { return .settled }
+            answered = [200, 400, 409].contains(response.status)
+            if let delivery = Self.delivery(of: response, for: envelope) { return delivery }
+        } catch {
+            // Lost on the way back, or an expired sign-in reported in place of a resend: only the receipt decides.
+        }
+        for attempt in 0..<2 {
+            if attempt != 0 {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return .unknown }
+            }
+            guard !Task.isCancelled else { return .unknown }
+            guard let result = try? await readReceipt(envelope) else { continue }
+            if let delivery = Self.delivery(after: result, answered: answered) { return delivery }
+        }
+        return .unknown
+    }
+
+    /// The route's own answer: the batch's receipt where the status agrees with it, or a validation code.
+    private static func delivery(of response: ShipResponse, for envelope: SeerEnvelope) -> SeerPredictionDelivery? {
+        guard let json = try? JSONValue.parse(response.body) else { return nil }
+        if response.status == 400, case let .object(fields) = json,
+           fields["code"] == .string("invalid-operation") || fields["code"] == .string("invalid-predictions") {
+            return .settled
+        }
+        guard let receipt = try? SeerReceipt(json) else { return nil }
+        switch (response.status, receipt.result(for: envelope)) {
+        case (200, .confirmed): return .accepted
+        case (409, .refused), (409, .receiptLimit): return .settled
+        case let (409, .unknown(receipt?)) where receipt.isExpired: return .settled
+        default: return nil
+        }
+    }
+
+    /// What a receipt read says of a batch, or nil when it settles nothing. A retired epoch can no longer apply it.
+    static func delivery(after result: SeerWriteResult, answered: Bool) -> SeerPredictionDelivery? {
+        switch result {
+        case .confirmed: .accepted
+        case .refused, .receiptLimit: .settled
+        case let .unknown(receipt?) where receipt.isExpired || (answered && receipt.isLookupMiss): .settled
+        case .unknown, .notSent, .cardChanged, .cardNotGradable, .lookupUnavailable, .checkLost: nil
+        }
+    }
+
+    /// A library form's or prediction batch's receipt. Transport and decode failures are thrown, distinct from the
+    /// desk's synthetic lookup results; neither is ever sent again, whatever this returns.
     func readReceipt(_ envelope: SeerEnvelope) async throws -> SeerWriteResult {
         try Task.checkCancellation()
         let response = try await access.request(.get, route: envelope.lookupRoute)

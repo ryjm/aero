@@ -94,9 +94,10 @@ final class SeerLibraryMutations {
 
     private static func canMoveCheckedHead(_ action: SeerAction, of card: CardKey) -> Bool {
         switch action {
-        case .answer, .newStack, .follow: false
-        // These forms can enqueue a new head, even from another stack, and an accepted prediction batch can put any card first.
-        case .newItem, .raiseItem, .reviewStack, .rwkvPredictions: true
+        // A prediction batch is the store's, never a learner's change being sent: it holds no checked grade.
+        case .answer, .rwkvPredictions, .newStack, .follow: false
+        // These forms can enqueue a new head, even from another stack.
+        case .newItem, .raiseItem, .reviewStack: true
         case let .deleteItem(stack, item): card.stack == stack && card.item == item
         case let .deleteStack(stack): card.stack == stack
         case let .copyStack(source): card.stack == source.name

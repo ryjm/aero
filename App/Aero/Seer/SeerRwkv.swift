@@ -1,57 +1,24 @@
 import AeroKit
 import Foundation
-@preconcurrency import WebKit
-
-/// Config and queue ordering from the desk's `rwkv-json` scry.
-struct SeerRwkvStatus: Equatable, Sendable {
-    let enabled: Bool
-    let target: Double
-    let maxDaily: Int
-    let minDaily: Int
-    let artifactURL: String?
-    let artifactHash: String?
-    let head: Int64?
-    let fresh: Bool
-    let answers: Int
-
-    init(_ json: JSONValue) throws(SeerDecodeError) {
-        let root = SeerCursor(json)
-        enabled = try root.field("enabled").bool()
-        target = Double(try root.field("target_ppm").integer()) / 1_000_000
-        maxDaily = try root.field("max_daily").count()
-        minDaily = try root.field("min_daily").count()
-        artifactURL = try root.optional("artifact_url")?.string()
-        artifactHash = try root.optional("artifact_hash")?.string()
-        head = try root.optional("head")?.integer()
-        fresh = try root.field("fresh").bool()
-        let revlog = try root.field("revlog")
-        guard case let .array(events) = revlog.value else { throw revlog.error("expected array") }
-        answers = events.count
-    }
-
-    var runsLoader: Bool { enabled && artifactURL != nil && artifactHash != nil }
-
-    var ordering: String {
-        guard enabled else { return "Ordered by SM-2" }
-        return fresh ? "Ordered by RWKV" : "Ordered by SM-2 until RWKV predictions arrive"
-    }
-}
+import os
 
 extension SeerClient {
-    func rwkv() async throws -> SeerRwkvStatus {
-        try SeerRwkvStatus(try await access.fetchJSON(path: ShipPath("/~/scry/seer/rwkv.json")))
+    func rwkvHead() async throws -> Int64? {
+        struct Snapshot: Decodable { let head: Int64? }
+        let response = try await access.request(.get, path: ShipPath("/~/scry/seer/rwkv.json"))
+        guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
+        return try JSONDecoder().decode(Snapshot.self, from: response.body).head
     }
 }
 
 /// One hidden page per review visit. A render during a pass requests one more pass against the latest config.
 @MainActor
-final class SeerRwkvRunner: NSObject, WKNavigationDelegate {
+final class SeerRwkvRunner {
     private let webPage: NativeWebPage
     private let isPresented: @MainActor () -> Bool
     private var worker: Task<Void, Never>?
     private var requested = false
-    private var view: WKWebView?
-    private var loading: CheckedContinuation<Bool, Never>?
+    private var page: (any NativePageSession)?
 
     private static let shell = """
     <!doctype html><html><head><meta charset="utf-8">
@@ -62,7 +29,8 @@ final class SeerRwkvRunner: NSObject, WKNavigationDelegate {
     // The page and worker both load the original script. Only its injected fetch has a native handoff;
     // a captured form is not a successful HTTP response. ShipAccess owns delivery and confirmation.
     private static let capture = """
-    const {run, workerEngine} = window.module.exports;
+    const {run, workerEngine} = window.module?.exports ?? {};
+    if (typeof run !== 'function' || typeof workerEngine !== 'function') return false;
     let form = null;
     await run({
         base: document.baseURI,
@@ -75,9 +43,10 @@ final class SeerRwkvRunner: NSObject, WKNavigationDelegate {
                 options.credentials === 'same-origin' &&
                 options.headers?.['content-type'] === 'application/x-www-form-urlencoded' &&
                 typeof options.body === 'string') {
-                form = options.body;
+                form = form === null ? options.body : true;
                 throw new Error('Prediction form handed to Aero for delivery');
             }
+            form = true;
             throw new Error('Unexpected RWKV request');
         }
     });
@@ -104,11 +73,8 @@ final class SeerRwkvRunner: NSObject, WKNavigationDelegate {
     func stop() {
         requested = false
         worker?.cancel()
-        if let view {
-            discard(view)
-            // stopLoading alone does not tear down a running worker or its document's fetches.
-            view.loadHTMLString("", baseURL: nil)
-        }
+        page?.close()
+        page = nil
     }
 
     private func current(in store: SeerStore) -> Bool {
@@ -116,62 +82,45 @@ final class SeerRwkvRunner: NSObject, WKNavigationDelegate {
     }
 
     private func predict(in store: SeerStore) async {
-        guard let status = try? await store.client.rwkv(), current(in: store),
-              status.runsLoader, !status.fresh, status.head != nil else { return }
-        guard let view = await prepared(in: store), current(in: store) else { return }
+        // The loader decides whether this render needs inference.
+        guard let active = await prepared(in: store), current(in: store) else { return }
         let result: Any?
         do {
-            result = try await view.callAsyncJavaScript(Self.capture, contentWorld: .page)
+            result = try await active.evaluate(Self.capture)
         } catch {
-            discard(view)
+            active.close()
+            if page === active { page = nil }
             return
         }
-        guard current(in: store), self.view === view, let form = result as? String,
-              let batch = try? SeerPredictionBatch(rwkvForm: form) else { return }
-        // The store retains an admitted intent even if this visit ends while it is in flight.
-        if let delivery = store.submit(.rwkvPredictions(batch)) { _ = await delivery.value }
-    }
-
-    private func prepared(in store: SeerStore) async -> WKWebView? {
-        if let view { return view }
-        guard let seed = await webPage.seed(), current(in: store) else { return nil }
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = seed.store
-        let view = WKWebView(frame: .zero, configuration: configuration)
-        view.navigationDelegate = self
-        self.view = view
-        let ready = await withCheckedContinuation { continuation in
-            loading = continuation
-            if view.loadHTMLString(Self.shell, baseURL: seed.url.appending(path: "apps/seer/review")) == nil {
-                discard(view)
+        guard current(in: store), page === active else { return }
+        if let invalidRequest = result as? Bool {
+            if invalidRequest {
+                Logger().error("RWKV loader returned an invalid prediction request")
+            } else {
+                Logger().error("RWKV loader exports unavailable")
             }
+            return
         }
-        guard ready, current(in: store), self.view === view else { return nil }
-        return view
+        guard let form = result as? String else { return }
+        guard let batch = try? SeerPredictionBatch(rwkvForm: form) else {
+            Logger().error("RWKV loader returned an invalid prediction form")
+            return
+        }
+        guard let head = try? await store.client.rwkvHead(), head == batch.head,
+              current(in: store), page === active else { return }
+        if let delivery = store.submitPredictions(batch) { await delivery.value }
     }
 
-    private func discard(_ old: WKWebView) {
-        guard view === old else { return }
-        view = nil
-        old.navigationDelegate = nil
-        old.stopLoading()
-        loading?.resume(returning: false)
-        loading = nil
+    private func prepared(in store: SeerStore) async -> (any NativePageSession)? {
+        if let page { return page }
+        guard let section = try? Term("review"), let active = await webPage.makePage() else { return nil }
+        guard current(in: store) else { active.close(); return nil }
+        page = active
+        guard await active.load(Self.shell, section: section), current(in: store), page === active else {
+            active.close()
+            if page === active { page = nil }
+            return nil
+        }
+        return active
     }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard view === webView else { return }
-        loading?.resume(returning: true)
-        loading = nil
-    }
-
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
-        discard(webView)
-    }
-
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
-        discard(webView)
-    }
-
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { discard(webView) }
 }

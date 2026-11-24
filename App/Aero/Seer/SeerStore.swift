@@ -68,7 +68,7 @@ final class SeerStore {
     var mutationFormPresented = false
 
     private enum Feed: String { case tile = "/seertile", primary = "/seer-primary" }
-    private enum Read { case queue, library }
+    private enum Read { case predictions, queue, library }
     private enum Handoff { case native, deferred, opened }
 
     @ObservationIgnored private let openWeb: @MainActor () async -> Void
@@ -76,9 +76,10 @@ final class SeerStore {
     @ObservationIgnored private var handoff: Handoff = .native
     @ObservationIgnored private var ended = false
     @ObservationIgnored private var reader: Task<Void, Never>?
+    @ObservationIgnored private var predictionDelivery: Task<Void, Never>?
     @ObservationIgnored private var pending: Read?
     @ObservationIgnored private var needsFullRetry = false
-    @ObservationIgnored private var readingFull = false
+    @ObservationIgnored private var activeRead: Read?
     @ObservationIgnored private var staged: SeerLibrary?
     @ObservationIgnored private var tileRevision = 0
     @ObservationIgnored private var primaryGap: Int?
@@ -117,6 +118,21 @@ final class SeerStore {
         return mutations.submit(action, chosen: chosen ?? action.chosenStack(our: our).map { choice(of: $0) }, in: self)
     }
 
+    /// A review visit supplies inference; the module owns its single delivery.
+    /// Neither the POST nor a missing receipt creates a learner intent.
+    func submitPredictions(_ batch: SeerPredictionBatch) -> Task<Void, Never>? {
+        guard libraryWritesInScope, predictionDelivery == nil else { return nil }
+        let delivery = Task {
+            defer { predictionDelivery = nil }
+            guard let envelope = try? await client.prepare(.rwkvPredictions(batch)),
+                  await client.deliver(predictions: envelope) == .accepted, !Task.isCancelled, libraryWritesInScope,
+                  await awaitCurrentSnapshot(), settledLibrary != nil else { return }
+            _ = await refresh(.predictions)
+        }
+        predictionDelivery = delivery
+        return delivery
+    }
+
     @discardableResult
     func checkMutation() -> Task<SeerMutationOutcome, Never>? {
         guard !ended, handoff != .opened else { return nil }
@@ -129,9 +145,13 @@ final class SeerStore {
         if handoff == .deferred { Task { await finishDeferredHandoff() } }
     }
 
+    private var hasRequiredRead: Bool {
+        activeRead == .library || activeRead == .queue || pending == .library || pending == .queue
+    }
+
     /// A known primary change may still be waiting for its ordered read.
     var settledLibrary: SeerLibrary? {
-        guard !ended, handoff == .native, primaryGap == nil, reader == nil, readProblem == nil else { return nil }
+        guard !ended, handoff == .native, primaryGap == nil, !hasRequiredRead, readProblem == nil else { return nil }
         return library.value
     }
 
@@ -156,6 +176,7 @@ final class SeerStore {
         primaryWatch = nil
         primaryGeneration += 1
         mutations.endScope()
+        predictionDelivery?.cancel()
         review.endScope()
         reader?.cancel()
         pending = nil
@@ -328,7 +349,7 @@ final class SeerStore {
     private func receivedPrimary(_ delta: JSONValue) {
         // A full GET in flight may have captured the state before this fact.
         // Don't patch an older base and then overwrite it with that response.
-        guard !readingFull, pending != .library, !needsFullRetry, var next = staged ?? library.value else {
+        guard activeRead != .library, pending != .library, !needsFullRetry, var next = staged ?? library.value else {
             lineage.hear(delta)
             review.primaryChanged(nil)
             enqueue(.library)
@@ -353,7 +374,7 @@ final class SeerStore {
     /// Wait for a fact's ordered reconciliation without scheduling another GET.
     func awaitCurrentSnapshot() async -> Bool {
         guard !Task.isCancelled, !ended, handoff != .opened else { return false }
-        if primaryGap == nil, reader == nil { return library.value != nil && readProblem == nil }
+        if primaryGap == nil, !hasRequiredRead { return library.value != nil && readProblem == nil }
         return await withCheckedContinuation { waiters.append($0) }
     }
 
@@ -367,6 +388,10 @@ final class SeerStore {
             waiter?.resume(returning: false)
             return
         }
+        if read == .predictions, hasRequiredRead || needsFullRetry || mutations.requiresReload {
+            waiter?.resume(returning: false)
+            return
+        }
         if let waiter { waiters.append(waiter) }
         if pending != .library { pending = mutations.requiresReload ? .library : read }
         if reader == nil, primaryGap == nil { reader = Task { await drainReads() } }
@@ -377,9 +402,9 @@ final class SeerStore {
         while primaryGap == nil, let demand = pending {
             pending = nil
             let full = demand == .library || needsFullRetry || (staged == nil && library.value == nil)
-            readingFull = full
+            activeRead = full ? .library : demand
             let published = await readSnapshot(full: full)
-            readingFull = false
+            activeRead = nil
             needsFullRetry = full && !published
             if pending == nil {
                 for waiter in waiters { waiter.resume(returning: published) }
@@ -424,6 +449,9 @@ final class SeerStore {
             return true
         } catch {
             guard !ended, handoff != .opened, !Task.isCancelled else { return false }
+            // The queue read after an accepted batch is optional ordering, not a failed learner read, and no proof
+            // waited on it: keep the proved face.
+            if activeRead == .predictions { return false }
             // A newer read owns what is published, but this one was the reconciliation a proof waited on.
             if pending == nil { review.snapshotFailed(Self.describe(error)) } else { review.orderedReadFailed() }
             await handleReadError(error)

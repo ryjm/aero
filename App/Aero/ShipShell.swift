@@ -3,6 +3,7 @@ import Observation
 import os
 import Security
 import SwiftUI
+@preconcurrency import WebKit
 
 protocol NativeScreen: NativeModule {
     @MainActor func makeView(_ context: NativeContext) -> AnyView
@@ -54,7 +55,66 @@ func resolveNativeSiblings(rows: [Charge], excluding opened: Charge, session: an
 @MainActor
 struct NativeWebPage {
     let isCurrent: @MainActor () -> Bool
-    let seed: @MainActor () async -> WebSeed?
+    let makePage: @MainActor () async -> (any NativePageSession)?
+}
+
+@MainActor
+protocol NativePageSession: AnyObject {
+    func load(_ html: String, section: Term) async -> Bool
+    func evaluate(_ script: String) async throws -> Any?
+    func close()
+}
+
+@MainActor
+private final class ShellPageSession: NSObject, NativePageSession, WKNavigationDelegate {
+    private var view: WKWebView?
+    private let baseURL: URL
+    private let isCurrent: @MainActor () -> Bool
+    private var loading: CheckedContinuation<Bool, Never>?
+
+    init(view: WKWebView, baseURL: URL, isCurrent: @escaping @MainActor () -> Bool) {
+        self.view = view
+        self.baseURL = baseURL
+        self.isCurrent = isCurrent
+        super.init()
+        view.navigationDelegate = self
+    }
+
+    func load(_ html: String, section: Term) async -> Bool {
+        guard isCurrent(), let view, loading == nil else { return false }
+        return await withCheckedContinuation { continuation in
+            loading = continuation
+            if view.loadHTMLString(html, baseURL: baseURL.appending(path: section.value)) == nil { close() }
+        }
+    }
+
+    func evaluate(_ script: String) async throws -> Any? {
+        guard isCurrent(), let view else { throw CancellationError() }
+        let result = try await view.callAsyncJavaScript(script, contentWorld: .page)
+        guard isCurrent(), self.view === view else { throw CancellationError() }
+        return result
+    }
+
+    func close() {
+        guard let view else { return }
+        self.view = nil
+        view.navigationDelegate = nil
+        view.stopLoading()
+        // Replace the document to terminate its worker and outstanding fetches.
+        view.loadHTMLString("", baseURL: nil)
+        loading?.resume(returning: false)
+        loading = nil
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard view === webView else { return }
+        loading?.resume(returning: isCurrent())
+        loading = nil
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { close() }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { close() }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { close() }
 }
 
 @MainActor
@@ -321,8 +381,11 @@ final class ShipShell {
                 guard let self, current(), let auth = await session.urbauth(), current() else { return nil }
                 let harbor = self.harbor ?? self.web.harbor(for: ShipKey(address))
                 self.harbor = harbor
-                guard let seed = await harbor.seed(url: address.url, auth: auth), current() else { return nil }
-                return seed
+                guard let baseURL = charge.pageURL(on: address.url),
+                      let seed = await harbor.seed(url: baseURL, auth: auth), current() else { return nil }
+                let configuration = WKWebViewConfiguration()
+                configuration.websiteDataStore = seed.store
+                return ShellPageSession(view: WKWebView(frame: .zero, configuration: configuration), baseURL: baseURL, isCurrent: current)
             }
             let context = NativeContext(charge: charge, ship: ship, access: scope, siblings: siblings, selectCharge: { [weak self] selected in
                 guard let self, self.displayedToken == token, self.session === session,
