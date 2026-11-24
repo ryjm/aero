@@ -265,12 +265,7 @@ struct SeerReviewScreen: View {
         return SeerStateScroll {
             SeerStateHeading(title: "Answer not confirmed", id: "seer-review-unknown")
                 .accessibilityFocused($focus, equals: .problem)
-            Text(submission.face.item.content.title)
-                .font(.headline)
-                .foregroundStyle(Color(uiColor: .label))
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity)
+            SeerStateLabel(text: submission.face.item.content.title, id: "seer-unconfirmed-card", textStyle: .headline)
             SeerStateDescription(text: message, id: "seer-review-problem")
             if receipt?.isExpired == true {
                 SeerStateButton(title: "Review current queue") { session.reviewAfterExpiry(from: presented, visit: visit) }
