@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The provider-side callback is separate from the operator's form receipt. Tests advance it
@@ -12,19 +13,294 @@ struct FakeSeerAI {
         var id: String { "login-\(provider)" }
     }
 
-    struct Note {
-        let id: String
-        let label: String
-        let capture: String
-        let snapshot: String
-        var active = true
+    struct Source {
+        enum Scope: Equatable {
+            case capture(String)
+            case stack(owner: String, stack: String, card: String?)
 
-        func metadata(at date: String) -> [String: Any] {
-            ["context_id": id, "kind": "note", "label": label, "scope": ["kind": "capture", "id": capture],
-             "owner": NSNull(), "stack_id": NSNull(), "card_id": NSNull(), "snapshot_ref": snapshot,
-             "generation": active ? 1 : 2, "policy_revision": 1, "status": active ? "ready" : "archived",
-             "acquisition_status": "ready", "active": active, "created_at": date, "updated_at": date]
+            func applies(owner: String, stack: String, card: String) -> Bool {
+                self == .stack(owner: owner, stack: stack, card: nil) || self == .stack(owner: owner, stack: stack, card: card)
+            }
         }
+        let id: String
+        var label: String
+        let scope: Scope
+        var snapshot: String? = nil
+        var kind = "note"
+        var locator = ""
+        var text = ""
+        var acquisition = "ready"
+        var active = true
+        var generation = 1
+        var policy = 1
+        var allowed: [String] = []
+
+        func row(at date: String, detail: Bool) -> [String: Any] {
+            let owner: String?, stack: String?, card: String?, scopeJSON: [String: Any]
+            switch scope {
+            case let .capture(id):
+                (owner, stack, card) = (nil, nil, nil)
+                scopeJSON = ["kind": "capture", "id": id]
+            case let .stack(who, name, item):
+                (owner, stack, card) = (who, name, item)
+                scopeJSON = ["kind": "stack", "owner": who, "stack_id": name, "card_id": item as Any? ?? NSNull()]
+            }
+            var row: [String: Any] = [
+                "context_id": id, "kind": kind, "label": label, "scope": scopeJSON, "owner": owner as Any? ?? NSNull(),
+                "stack_id": stack as Any? ?? NSNull(), "card_id": card as Any? ?? NSNull(),
+                "snapshot_ref": snapshot as Any? ?? NSNull(), "generation": generation, "policy_revision": policy,
+                "status": active ? acquisition : "archived", "acquisition_status": acquisition, "attempt": 0,
+                "active": active, "created_at": date, "updated_at": date
+            ]
+            if detail { row.merge(["allowed_providers": allowed, "error": "", "locator": locator]) { _, new in new } }
+            return row
+        }
+    }
+
+    enum AssistantForm: String {
+        case ask = "ask-card", retry = "retry-card-question", delete = "delete-card-question", cancel = "cancel-work"
+        case add = "add-context-source", remove = "remove-context-source", rename = "rename-context-source"
+        case share = "set-context-egress", retrySource = "retry-context-source", refresh = "refresh-context-source"
+
+        func work(_ fields: [String: String], key: String) -> (kind: String, id: String) {
+            switch self {
+            case .ask: ("question", "q-" + key)
+            case .retry, .delete: ("question", fields["question-id"] ?? "")
+            case .cancel: (fields["work-kind"] ?? "", fields["work-id"] ?? "")
+            case .add: ("context", "ctx-" + key)
+            default: ("context", fields["context-id"] ?? "")
+            }
+        }
+    }
+
+    struct CardText: Equatable {
+        let title: String, front: String, back: String
+        static let edited = Self(title: "Gate sample", front: "What input does a gate receive?", back: "Its sample.")
+    }
+
+    struct Question {
+        let id: String, owner: String, stack: String, card: String, mode: String, prompt: String
+        let model: [String: String]
+        let before: CardText
+        var sources: [Source]
+        let excluded: [String]
+        var packet: String
+        var status = "working"
+        var attempt = 1
+        var response = ""
+        var after: CardText?
+
+        var citations: [[String: Any]] {
+            guard status == "answered" else { return [] }
+            return sources.compactMap { source in
+                guard let ref = source.snapshot, !source.text.isEmpty else { return nil }
+                return ["snapshot_ref": ref, "start": 0, "end": source.text.utf8.count, "quote": source.text]
+            }
+        }
+
+        func row(at date: String, detail: Bool) -> [String: Any] {
+            let execution = status == "answered" ? "succeeded" : status == "working" ? "running" : response == "cancelled" ? "cancelled" : "failed"
+            var row: [String: Any] = [
+                "question_id": id, "owner": owner, "stack_id": stack, "card_id": card, "title": before.title,
+                "mode": mode, "provider": model["provider"]!, "model_id": model["model_id"]!, "status": status,
+                "attempt": attempt, "created_at": date, "updated_at": date, "packet_ref": packet,
+                "work": ["attempt": attempt, "execution": execution, "effect": after == nil ? "none" : "committed",
+                         "stop_reason": status == "failed" ? response as Any : NSNull()] as [String: Any]
+            ]
+            if detail {
+                row.merge(["front": before.front, "back": before.back, "question": prompt, "answer": response,
+                           "result_title": after?.title ?? "", "result_front": after?.front ?? "", "result_back": after?.back ?? "",
+                           "model_label": model["label"]!, "model_role": model["role"]!, "citations": citations]) { _, new in new }
+            }
+            return row
+        }
+    }
+
+    static let answer = "A gate receives its input as a sample."
+    static func model(_ id: String, role: String = "default", label: String, provider: String = "codex") -> [String: String] {
+        ["model_id": id, "provider": provider, "role": role, "selector": id, "model": id, "label": label,
+         "description": "", "origin": "catalog", "registered_at": "~2026.11.23..20.00.00"]
+    }
+
+    /// An opaque identity for a fake `form-id`, keyed by the same epoch and operation as the desk.
+    static func formKey(_ fields: [String: String]) -> String {
+        let pair = FakeNoun.cell(.cord(fields["idempotency-epoch"]!), .cord(fields["operation-id"]!))
+        return SHA256.hash(data: pair.jam()).prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func reference(_ key: String) -> String {
+        let hex = key.drop(while: { $0 == "0" })
+        var digits = ""
+        for (i, digit) in hex.enumerated() {
+            if i > 0, (hex.count - i).isMultiple(of: 4) { digits.append(".") }
+            digits.append(digit)
+        }
+        return "0x" + (digits.isEmpty ? "0" : digits)
+    }
+
+    mutating func assist(_ form: AssistantForm, fields: [String: String], id: String, key: String,
+                         our: String, cardText: CardText?, stackExists: Bool) -> (String, String) {
+        let blocked = ("blocked", "action-not-applicable")
+        switch form {
+        case .ask:
+            guard let owner = fields["owner"], let stack = fields["stack"], let card = fields["item"],
+                  let text = cardText, let model = models.first(where: { $0["model_id"] == fields["model"] }),
+                  let mode = fields["mode"], mode == "ask" || (mode == "edit" && owner == our),
+                  let prompt = fields["question"], !prompt.isEmpty else { return blocked }
+            let applicable = notes.filter { $0.active && $0.scope.applies(owner: owner, stack: stack, card: card) }
+            let sources = applicable.filter { fields["context-" + $0.id] == "1" }
+            let excluded = applicable.filter { fields["context-" + $0.id] != "1" }.map(\.id)
+            var question = Question(id: id, owner: owner, stack: stack, card: card, mode: mode, prompt: prompt,
+                                    model: model, before: text, sources: sources, excluded: excluded, packet: Self.reference(key))
+            if let problem = evidenceProblem(question, provider: model["provider"]!) {
+                question.status = "failed"
+                question.attempt = 0
+                question.response = problem
+                questions.append(question)
+                return ("blocked", problem)
+            }
+            questions.append(question)
+        case .retry:
+            guard let index = questions.firstIndex(where: { $0.id == id }), questions[index].status == "failed" else { return blocked }
+            var question = questions[index]
+            question.sources = question.sources.map { old in notes.first(where: { $0.id == old.id }) ?? old }
+            question.packet = Self.reference(key)
+            questions[index] = question
+            if let problem = evidenceProblem(question, provider: question.model["provider"]!) {
+                questions[index].response = problem
+                return ("blocked", problem)
+            }
+            questions[index].attempt += 1
+            questions[index].status = "working"
+            questions[index].response = ""
+        case .delete:
+            guard let index = questions.firstIndex(where: { $0.id == id }) else { return blocked }
+            questions.remove(at: index)
+        case .cancel:
+            guard fields["work-owner"] == our else { return ("unauthorized", "wrong-owner") }
+            guard fields["work-kind"] == "question", fields["work-scope"] == "root",
+                  let index = questions.firstIndex(where: { $0.id == id }) else { return ("blocked", "work-not-found") }
+            guard questions[index].status == "working" else { return ("blocked", "work-already-settled") }
+            questions[index].status = "failed"
+            questions[index].response = "cancelled"
+        case .add:
+            guard stackExists, let owner = fields["owner"], let stack = fields["stack"], let kind = fields["kind"] else { return blocked }
+            let card = fields["card"].flatMap { $0.isEmpty ? nil : $0 }
+            guard card == nil || cardText != nil else { return blocked }
+            let locator = fields[kind == "web" ? "web-locator" : "locator"] ?? ""
+            let label = fields["label", default: ""]
+            let text = fields["content", default: ""]
+            let inline = kind == "note" || kind == "file"
+            guard inline ? !text.isEmpty : (["web", "clay"].contains(kind) && !locator.isEmpty) else { return blocked }
+            notes.append(Source(id: id, label: label.isEmpty ? (kind == "note" ? "Context note" : locator) : label,
+                                scope: .stack(owner: owner, stack: stack, card: card), snapshot: inline ? Self.reference(key) : nil,
+                                kind: kind, locator: locator, text: text, acquisition: inline ? "ready" : "pending"))
+        case .remove, .rename, .share, .refresh, .retrySource:
+            guard let index = notes.firstIndex(where: { $0.id == id && $0.active }) else { return blocked }
+            switch form {
+            case .remove:
+                notes[index].active = false
+                notes[index].generation += 1
+            case .rename:
+                guard let label = fields["label"], !label.isEmpty else { return blocked }
+                notes[index].label = label
+            case .share:
+                let providers = ["codex", "claude"].filter { fields[$0] == "1" }
+                guard providers != notes[index].allowed else { return ("ok", "no-change") }
+                notes[index].allowed = providers
+                notes[index].policy += 1
+            case .refresh, .retrySource:
+                guard form == .refresh ? notes[index].kind == "clay" : (notes[index].kind == "web" && notes[index].acquisition == "failed") else { return blocked }
+                notes[index].acquisition = "pending"
+            default: preconditionFailure("Not a source mutation")
+            }
+        }
+        return ("ok", "ok")
+    }
+
+    private func evidenceProblem(_ question: Question, provider: String) -> String? {
+        guard question.model["provider"] == provider else { return "provider-mismatch" }
+        for saved in question.sources {
+            guard let current = notes.first(where: { $0.id == saved.id }) else { return "missing-source" }
+            guard current.active else { return "archived" }
+            guard current.allowed.contains(provider) else { return "egress-denied" }
+            guard current.policy == saved.policy else { return "policy-changed" }
+            guard current.acquisition == "ready", current.snapshot != nil else { return "source-not-ready" }
+            guard current.snapshot == saved.snapshot else { return "stale-snapshot" }
+        }
+        return nil
+    }
+
+    /// Provider completion is a separate event; reads and form receipt lookup never advance a job.
+    mutating func finishQuestion(_ id: String, currentCard: CardText?, attempt: Int) -> Question? {
+        guard let i = questions.firstIndex(where: { $0.id == id && $0.status == "working" && $0.attempt == attempt }) else { return nil }
+        let q = questions[i]
+        let conflict = q.mode == "edit" && currentCard != q.before
+        if let problem = evidenceProblem(q, provider: q.model["provider"]!) ?? (conflict ? "content-conflict" : nil) {
+            questions[i].status = "failed"
+            questions[i].response = problem
+        } else {
+            questions[i].status = "answered"
+            questions[i].response = q.mode == "edit" ? "Clarified the sample on both sides." : Self.answer
+            if q.mode == "edit" { questions[i].after = .edited }
+            learningRecords.append(questions[i])
+        }
+        return questions[i]
+    }
+
+    mutating func finishSource(_ id: String, text: String) -> Bool {
+        guard let i = notes.firstIndex(where: { $0.id == id && $0.active && $0.acquisition == "pending" }) else { return false }
+        notes[i].acquisition = text.isEmpty ? "failed" : "ready"
+        notes[i].text = text
+        notes[i].snapshot = text.isEmpty ? nil : Self.reference(SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined())
+        return true
+    }
+
+    func snapshot(_ ref: String, at date: String) -> [String: Any] {
+        guard let source = notes.first(where: { $0.snapshot == ref }) else {
+            return ["schema_version": 3, "snapshot_ref": ref, "status": "missing", "complete": false, "text": NSNull()]
+        }
+        let bytes = source.text.utf8
+        guard let slice = String(bytes: bytes.prefix(32_768), encoding: .utf8) else {
+            return ["schema_version": 3, "snapshot_ref": ref, "status": "invalid", "complete": false, "text": NSNull()]
+        }
+        return ["schema_version": 3, "snapshot_ref": ref, "status": "ok", "complete": true, "available": true,
+                "label": source.label, "retrieved_at": date, "source_bytes": bytes.count, "included_bytes": slice.utf8.count, "text": slice]
+    }
+
+    func packet(_ ref: String) -> [String: Any]? {
+        guard let q = (questions.first { $0.packet == ref } ?? learningRecords.first { $0.packet == ref }) else { return nil }
+        var entries: [[String: Any]] = q.sources.map {
+            ["source_id": $0.id, "label": $0.label, "snapshot_ref": $0.snapshot as Any? ?? NSNull(),
+             "inclusion": "mandatory: selected as required evidence for this request", "included_bytes": $0.text.utf8.count,
+             "reason": NSNull()]
+        }
+        entries += q.excluded.map { ["source_id": $0, "snapshot_ref": NSNull(), "inclusion": NSNull(), "included_bytes": 0, "reason": "excluded"] }
+        let reason = evidenceProblem(q, provider: q.model["provider"]!)
+        return ["schema_version": 3, "packet_ref": ref, "complete": reason == nil && q.excluded.isEmpty,
+                "blocked_reason": reason as Any? ?? NSNull(), "entries": entries]
+    }
+
+    func learning(_ encoded: String, currentCard: (String, String, String) -> CardText?) -> [String: Any]? {
+        guard let data = FakeNoun.uv(encoded), let query = FakeNoun.cue(data)?.fields(7),
+              let scope = query[0].fields(4), scope[0].text == "stack", let stack = scope[2].text, let card = scope[3].unitText,
+              let provider = query[2].text, ["codex", "claude"].contains(provider),
+              let limit = query[3].integer, let budget = query[4].integer, (1...32).contains(limit) else { return nil }
+        // The two test owners are galaxies: zod is atom 0 and nec is atom 1.
+        let owner = [0: "~zod", 1: "~nec"][scope[1].integer ?? -1]
+        let matches = learningRecords.filter { $0.owner == owner && $0.stack == stack && $0.card == card }
+        let rows: [[String: Any]] = matches.prefix(limit).map { q in
+            let stale = currentCard(q.owner, q.stack, q.card) != q.before
+            let error = evidenceProblem(q, provider: provider) ?? (stale ? "stale-subject" : nil)
+            let body: [String: Any] = ["objective": q.prompt, "text": q.response, "citations": q.citations]
+            let artifact = Self.reference(String(q.packet.dropFirst(2)).replacingOccurrences(of: ".", with: "") + "a")
+            return ["artifact_ref": artifact, "kind": q.mode == "edit" ? "correction" : "explanation", "decision": "proposed",
+                    "packet_ref": q.packet, "eligible": error == nil, "unavailable_reason": error as Any? ?? NSNull(),
+                    "body_omitted": false, "body": error == nil ? body as Any : NSNull()]
+        }
+        return ["schema_version": 3, "artifacts": rows, "returned": rows.count, "matched": matches.count,
+                "omitted": matches.count - rows.count, "body_omissions": 0, "complete": rows.count == matches.count,
+                "blocked_reason": NSNull(), "max_bytes": budget]
     }
 
     enum Form: String {
@@ -54,7 +330,10 @@ struct FakeSeerAI {
     private var loginStarts = 0
     private var catalogPending: Set<String> = []
     var captures: Set<String> = []
-    var notes: [Note] = []
+    var notes: [Source] = []
+    var models: [[String: String]] = []
+    private(set) var questions: [Question] = []
+    private var learningRecords: [Question] = []
     /// Unreferenced snapshots below the fixture's 30-day cutoff are eligible for collection.
     var oldSnapshots: Set<String> = []
     private static let observed = Date(timeIntervalSince1970: 1_795_467_600)
@@ -62,7 +341,7 @@ struct FakeSeerAI {
 
     var providers: [[String: Any]] {
         ["codex", "claude"].map { provider in
-            var row: [String: Any] = ["provider": provider, "catalog_models": 0, "catalog_observed_at": NSNull(),
+            var row: [String: Any] = ["provider": provider, "catalog_models": models.filter { $0["provider"] == provider }.count, "catalog_observed_at": NSNull(),
                                       "signed_in": false, "method": NSNull(), "account": NSNull(), "expires_at": NSNull(),
                                       "renewing": NSNull(), "renewal_error": NSNull(), "renewal_terminal": NSNull()]
             if let method = accounts[provider] {
@@ -119,14 +398,31 @@ struct FakeSeerAI {
               let kind = fields[0].text, let limit = fields[7].integer, (1...100).contains(limit) else { return nil }
         let rows: [[String: Any]]
         let collection: String
+        let stack = fields[2].unitText, card = fields[3].unitText, id = fields[4].unitText
+        let detail = fields[6].text == "detail"
         switch kind {
         case "context":
-            rows = notes.map { $0.metadata(at: epoch) }
+            rows = notes.filter { source in
+                guard id == nil || source.id == id else { return false }
+                if case let .cell(.atom([]), .cell(kind, key)) = fields[11] {
+                    return kind.text == "capture" && key.text.map { source.scope == .capture($0) } == true
+                }
+                guard stack != nil || card != nil else { return true }
+                guard case let .stack(_, name, item) = source.scope else { return false }
+                return (stack == nil || stack == name) && (card == nil || card == item)
+            }.map { $0.row(at: epoch, detail: detail) }
             collection = "contexts"
         case "capture":
             rows = captures.sorted().map { ["capture_id": $0] }
             collection = "captures"
-        case "change", "model":
+        case "question":
+            rows = questions.filter { (stack == nil || $0.stack == stack) && (card == nil || $0.card == card) && (id == nil || $0.id == id) }
+                .map { $0.row(at: epoch, detail: detail) }
+            collection = "questions"
+        case "model":
+            rows = models.filter { id == nil || $0["model_id"] == id }
+            collection = "models"
+        case "change":
             rows = []
             collection = kind + "s"
         case "login":
@@ -172,7 +468,8 @@ struct FakeSeerAI {
         return "oauth"
     }
 
-    mutating func apply(_ form: Form, _ fields: [String: String], importMethod: String?) -> (status: String, reason: String) {
+    mutating func apply(_ form: Form, _ fields: [String: String], importMethod: String?,
+                        linkedStack: (String, String, String?) -> Bool) -> (status: String, reason: String) {
         let provider = fields["provider"] == "claude" ? "claude" : "codex"
         let id = fields["login-id"] ?? "login-\(provider)"
         let blocked = ("blocked", "action-not-applicable")
@@ -204,17 +501,31 @@ struct FakeSeerAI {
             install(importMethod, for: provider)
         case .archive:
             var archived = false
-            for i in notes.indices where notes[i].active && !captures.contains(notes[i].capture) {
+            for i in notes.indices where notes[i].active {
+                switch notes[i].scope {
+                case let .capture(id): if captures.contains(id) { continue }
+                case let .stack(owner, stack, card): if linkedStack(owner, stack, card) { continue }
+                }
                 notes[i].active = false
+                notes[i].generation += 1
                 archived = true
             }
             if !archived { return ("ok", "no-change") }
         case .collect:
             let previous = oldSnapshots.count
-            oldSnapshots.formIntersection(notes.lazy.filter(\.active).map(\.snapshot))
+            var retained = Set(notes.lazy.filter(\.active).compactMap(\.snapshot))
+            for request in questions { retained.formUnion(request.sources.lazy.compactMap(\.snapshot)) }
+            for artifact in learningRecords { retained.formUnion(artifact.sources.lazy.compactMap(\.snapshot)) }
+            oldSnapshots.formIntersection(retained)
             if previous == oldSnapshots.count { return ("ok", "no-change") }
         case .retire: break // FakeSeerAgent owns the epoch and retained receipts.
         }
         return ("ok", "ok")
+    }
+}
+
+extension FakeSeerAI.Source {
+    init(id: String, label: String, capture: String, snapshot: String) {
+        self.init(id: id, label: label, scope: .capture(capture), snapshot: snapshot)
     }
 }

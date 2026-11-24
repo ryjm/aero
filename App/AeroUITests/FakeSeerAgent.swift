@@ -321,6 +321,8 @@ final class FakeSeerAgent: @unchecked Sendable {
     var revlog: [Grade] { locked { grades } }
     func shownAt(_ key: String) -> UInt64? { locked { shown[key] } }
     var lookupOperations: [String] { locked { lookupIDs } }
+    func receipt(for post: Post) -> [String: Any] { locked { lookup(post.fields) } }
+
     /// The next ordered read fails; by the one after, this owned card is due again, with no fact pushed.
     func returnAfterFailedPoll(owner: String, stack: String, item: String) {
         locked {
@@ -333,6 +335,35 @@ final class FakeSeerAgent: @unchecked Sendable {
     /// Deliberately impossible on the desk, which writes the receipt before it renders the reply: the receipt names
     /// another operation. Exercises the client's operation match only.
     func mismatchReceipt(_ enabled: Bool) { locked { mismatchedReceipt = enabled } }
+
+    /// A later provider callback, not the receipt for `ask-card`. Deliver the returned
+    /// stack fact through FakeSeerShip's existing primary subscription.
+    func finishQuestion(_ id: String, attempt: Int = 1) -> (published: Bool, stackFact: String?) {
+        locked {
+            guard let q = ai.questions.first(where: { $0.id == id }) else { return (false, nil) }
+            let current = cardText(owner: q.owner, stack: q.stack, name: q.card)
+            guard let finished = ai.finishQuestion(id, currentCard: current, attempt: attempt) else { return (false, nil) }
+            guard let edit = finished.after else { return (finished.status == "answered", nil) }
+            guard q.owner == our, var pubs = root["pubs"] as? [String: [String: Any]], var deck = pubs[q.stack],
+                  var items = deck["items"] as? [String: [String: Any]], var item = items[q.card],
+                  var content = item["content"] as? [String: Any] else { preconditionFailure("Edit lost its owned card") }
+            content["title"] = edit.title
+            content["front"] = edit.front
+            content["back"] = edit.back
+            content["snippet"] = edit.front
+            content["last-edit"] = Int64(Date().timeIntervalSince1970 * 1_000)
+            item["content"] = content
+            items[q.card] = item
+            deck["items"] = items
+            if var due = deck["review-items"] as? [String: [String: Any]], due[q.card] != nil {
+                due[q.card] = item
+                deck["review-items"] = due
+            }
+            pubs[q.stack] = deck
+            root["pubs"] = pubs
+            return (true, stackFact(owner: our, name: q.stack, stack: deck))
+        }
+    }
 
     /// Deliberately impossible injection: the next form gets a 200 page with no receipt and no effect, standing in for
     /// a reply whose command never reached the agent.
@@ -579,6 +610,24 @@ final class FakeSeerAgent: @unchecked Sendable {
             case ("GET", _) where path.hasPrefix("/~/scry/seer/agent-read/"):
                 guard let page = ai.read(path, epoch: currentEpoch) else { return json(["status": "invalid-query"]) }
                 return json(page)
+            case ("GET", _) where path.hasPrefix("/~/scry/seer/evidence-snapshot/"):
+                let parts = path.split(separator: "/").map(String.init)
+                guard parts.count == 8, Array(parts.suffix(3)) == ["0", "32.768", "65.536.json"] else {
+                    return json(["status": "invalid"], status: 400)
+                }
+                return json(ai.snapshot(parts[4], at: currentEpoch))
+            case ("GET", _) where path.hasPrefix("/~/scry/seer/context-packet/"):
+                let parts = path.split(separator: "/")
+                guard parts.count == 6, parts.last == "262.144.json", let packet = ai.packet(String(parts[4])) else {
+                    return json(["status": "missing"], status: 404)
+                }
+                return json(packet)
+            case ("GET", _) where path.hasPrefix("/~/scry/seer/learning/"):
+                let raw = path.dropFirst("/~/scry/seer/learning/".count)
+                guard raw.hasSuffix(".json"), let page = ai.learning(String(raw.dropLast(5)), currentCard: cardText(owner:stack:name:)) else {
+                    return json(["status": "invalid-query"], status: 400)
+                }
+                return json(page)
             case ("GET", "/~/scry/seer/rwkv.json"):
                 let reply = json(rwkv?.config(epoch: currentEpoch) ?? [
                     "enabled": false, "target_ppm": 900_000, "max_daily": 200, "min_daily": 20,
@@ -634,6 +683,12 @@ final class FakeSeerAgent: @unchecked Sendable {
         (deck(owner: owner, name: stack)?["items"] as? [String: [String: Any]])?[name]
     }
 
+    private func cardText(owner: String, stack: String, name: String) -> FakeSeerAI.CardText? {
+        guard let content = item(owner: owner, stack: stack, name: name)?["content"] as? [String: Any],
+              let title = content["title"] as? String, let front = content["front"] as? String, let back = content["back"] as? String else { return nil }
+        return .init(title: title, front: front, back: back)
+    }
+
     private var ordered: [[String: String]] {
         guard let rwkv, rwkv.fresh, let pubs = root["pubs"] as? [String: [String: Any]] else { return queue }
         var cards: [[String: String]] = []
@@ -675,13 +730,14 @@ final class FakeSeerAgent: @unchecked Sendable {
 
     private func apply(_ route: String, fields: [String: String]) -> Reply {
         let settings = FakeSeerAI.Form(rawValue: route)
-        let recorded = settings == nil ? fields : fields.filter { $0.key != "credentials" && $0.key != "code" }
+        let assistant = FakeSeerAI.AssistantForm(rawValue: route)
+        let recorded = fields.filter { $0.key != "credentials" && $0.key != "code" }
         posts.append(Post(route: route, fields: recorded))
         pageReadsAfterPost = 0
         if route == "answer", fields["head-revision"] != nil {
             XCTFail("A form citing head-revision went to the plain answer route, which grades it whatever its card is now")
         }
-        guard settings != nil || ["answer", "conditional-answer", "new-stack", "new-item", "delete-stack", "delete-item",
+        guard settings != nil || assistant != nil || ["answer", "conditional-answer", "new-stack", "new-item", "delete-stack", "delete-item",
                                   "raise-item", "review-stack", "import", "copy-stack", "rwkv-predictions"].contains(route) else {
             return Reply(status: 404, contentType: "text/plain", body: "Unknown action")
         }
@@ -691,6 +747,9 @@ final class FakeSeerAgent: @unchecked Sendable {
             guard importMethod != nil else {
                 return Reply(contentType: "text/html", body: "<p>Seer could not read those credentials.</p>")
             }
+        }
+        if assistant == .ask, !ai.models.contains(where: { $0["model_id"] == fields["model"] }) {
+            return Reply(contentType: "text/html", body: "<p>That assistant model is unavailable.</p>")
         }
         let prediction = route == "rwkv-predictions" ? FakeRwkv.Batch(fields) : nil
         if route == "rwkv-predictions", prediction == nil {
@@ -732,6 +791,8 @@ final class FakeSeerAgent: @unchecked Sendable {
         var effect = "committed"
         var primary: [String] = []
         var sendsTile = false
+        let assistantKey = assistant.map { _ in FakeSeerAI.formKey(fields) }
+        let work = assistant.flatMap { form in assistantKey.map { form.work(fields, key: $0) } }
         if let refusal = refusals[route] {
             // The refusal is global and precedes any key check, so a form naming another card would be refused all the
             // same. Hold the refused form to the head the page renders (`render`), like the accepted path's lookup.
@@ -747,7 +808,18 @@ final class FakeSeerAgent: @unchecked Sendable {
             reason = refusal.reason
             effect = "none"
         } else if let settings {
-            (status, reason) = ai.apply(settings, fields, importMethod: importMethod)
+            (status, reason) = ai.apply(settings, fields, importMethod: importMethod) { owner, stack, card in
+                if let card { return self.item(owner: owner, stack: stack, name: card) != nil }
+                return self.deck(owner: owner, name: stack) != nil
+            }
+            effect = "none"
+        } else if let assistant, let work, let assistantKey {
+            let owner = fields["owner"] ?? "", stack = fields["stack"] ?? ""
+            let text = cardText(owner: owner, stack: stack, name: fields["item"] ?? fields["card"] ?? "")
+            let exists = deck(owner: owner, name: stack) != nil
+            (status, reason) = ai.assist(assistant, fields: fields, id: work.id, key: assistantKey,
+                                         our: our, cardText: text, stackExists: exists)
+            // Queueing an edit has not touched any card/stack key.
             effect = "none"
         } else if let prediction {
             (status, reason) = rwkv?.apply(prediction) ?? ("conflict", "stale-predictions")
@@ -817,6 +889,17 @@ final class FakeSeerAgent: @unchecked Sendable {
                 "work_ref": NSNull(), "attempt": NSNull(), "plan_digest": NSNull(), "retry_authorized": false,
                 "legal_next_actions": ["seer/get-operation-result", "seer/agent-context"],
             ]) { _, value in value }
+        }
+        if let work {
+            receipts[key]?["work_ref"] = ["kind": work.kind, "owner": assistant == .cancel ? fields["work-owner"] ?? our : our,
+                                          "scope": "root", "id": work.id]
+            let attempt: Int?
+            if work.kind == "question", let q = ai.questions.first(where: { $0.id == work.id }) {
+                // The operator receipt precedes dispatch of the new provider attempt.
+                attempt = status == "ok" && (assistant == .ask || assistant == .retry) ? max(0, q.attempt - 1) : q.attempt
+            } else { attempt = ai.notes.first { $0.id == work.id && $0.active }.map { _ in 0 } }
+            receipts[key]?["attempt"] = attempt as Any? ?? NSNull()
+            receipts[key]?["plan_digest"] = NSNull()
         }
         if let settings {
             let loginID: String? = switch settings {
