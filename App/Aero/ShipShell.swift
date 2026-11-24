@@ -58,15 +58,17 @@ struct NativeContext {
     let access: any ShipAccess
     let siblings: NativeSiblings
     let selectCharge: @MainActor (Charge) -> Void
-    let openWeb: @MainActor () async -> Void
+    let openWebPage: @MainActor (Term?) async -> Void
 
-    fileprivate init(charge: Charge, ship: Ship, access: any ShipAccess, siblings: NativeSiblings, selectCharge: @escaping @MainActor (Charge) -> Void, openWeb: @escaping @MainActor () async -> Void) {
+    func openWeb() async { await openWebPage(nil) }
+
+    fileprivate init(charge: Charge, ship: Ship, access: any ShipAccess, siblings: NativeSiblings, selectCharge: @escaping @MainActor (Charge) -> Void, openWebPage: @escaping @MainActor (Term?) async -> Void) {
         self.charge = charge
         self.ship = ship
         self.access = access
         self.siblings = siblings
         self.selectCharge = selectCharge
-        self.openWeb = openWeb
+        self.openWebPage = openWebPage
     }
 }
 
@@ -295,7 +297,7 @@ final class ShipShell {
                 guard selected == charge || workbench.map({ workbenchEntries(opened: charge, module: $0, siblings: siblings.entries)
                     .contains { $0.charge == selected } }) == true else { return }
                 self.openedCharge = selected
-            }) { [weak self] in
+            }) { [weak self] section in
                 guard let self else { return }
                 guard self.openToken == token, self.scope === scope, self.session === session,
                       case .ready = self.connection, let selected = self.openedCharge else { return }
@@ -306,7 +308,8 @@ final class ShipShell {
                 }
                 guard self.openToken == token, self.session === session, case .ready = self.connection else { return }
                 guard case let .web(page) = Destination.choose(charge: selected, module: nil, ship: address.url) else { return }
-                await self.openWeb(page: page, charge: selected, session: session, token: token)
+                let destination = section.map { page.appendingPathComponent($0.value, isDirectory: false) } ?? page
+                await self.openWeb(page: destination, charge: selected, session: session, token: token)
             }
             opened = .native(screen, context)
             openedCharge = charge
