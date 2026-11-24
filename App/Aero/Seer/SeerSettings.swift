@@ -278,14 +278,6 @@ struct SeerSettingsScreen: View {
         Section {
             if let status {
                 Text(status.ordering).accessibilityIdentifier("seer-rwkv-ordering")
-                DisclosureGroup("RWKV configuration") {
-                    Text(status.enabled ? "Enabled" : "Disabled")
-                    Text("Target recall: \(status.target.formatted(.percent))")
-                    Text("Daily limits: \(status.minDaily)–\(status.maxDaily)")
-                    if let head = status.head { Text("Head: \(head)") }
-                    if let url = status.artifactURL { Text("Artifact: \(url)") }
-                    if let hash = status.artifactHash { Text("Artifact hash: \(hash)").font(.footnote.monospaced()) }
-                }
             } else {
                 Text("Scheduling status unavailable. Pull to refresh.")
             }

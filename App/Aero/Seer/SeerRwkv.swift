@@ -2,6 +2,16 @@ import AeroKit
 import Foundation
 import os
 
+struct SeerRwkvStatus: Decodable, Sendable {
+    let enabled: Bool
+    let fresh: Bool
+
+    var ordering: String {
+        guard enabled else { return "Ordered by SM-2" }
+        return fresh ? "Ordered by RWKV" : "Ordered by SM-2 until RWKV predictions arrive"
+    }
+}
+
 extension SeerClient {
     func predictionsMatch(_ batch: SeerPredictionBatch) async throws -> Bool {
         struct Snapshot: Decodable {
@@ -15,6 +25,12 @@ extension SeerClient {
         let live = try JSONDecoder().decode(Snapshot.self, from: response.body)
         return live.head == batch.head && live.idempotency_epoch == batch.epoch.rawValue
             && live.artifact_hash == batch.artifact && Set(live.revlog) == batch.cards
+    }
+
+    func rwkv() async throws -> SeerRwkvStatus {
+        let response = try await access.request(.get, path: ShipPath("/~/scry/seer/rwkv.json"))
+        guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
+        return try JSONDecoder().decode(SeerRwkvStatus.self, from: response.body)
     }
 }
 
