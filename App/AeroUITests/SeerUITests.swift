@@ -729,6 +729,7 @@ final class SeerUITests: XCTestCase {
 
     private func audit(_ app: XCUIApplication, emptyText: [String: Reading] = [:], scrolledText: [String: Reading] = [:]) throws -> [String] {
         let bounds = app.frame
+        let tree = try app.snapshot()
         let tally = element("seer-tally", in: app)
         let refusal = element("seer-review-problem", in: app).staticTexts.firstMatch
         let candidates = [tally, refusal]
@@ -738,10 +739,9 @@ final class SeerUITests: XCTestCase {
         }
         let screenshot = XCUIScreen.main.screenshot()
         let pixels = try XCTUnwrap(ScreenPixels(screenshot: screenshot, pointWidth: bounds.width, pointHeight: bounds.height))
-        let measured = try labels.map { label, frame in
+        for (label, frame) in labels {
             let ratio = try XCTUnwrap(pixels.contrast(in: frame))
             XCTAssertGreaterThanOrEqual(ratio, 4.5, "Visible text fails WCAG AA: \(label)")
-            return (label: label, frame: frame, ratio: ratio)
         }
         var findings: [String] = []
         let report: (XCUIAccessibilityAuditIssue) throws -> Bool = { [self] issue in
@@ -750,11 +750,12 @@ final class SeerUITests: XCTestCase {
             shot.name = "audit-issue"
             shot.lifetime = .keepAlways
             add(shot)
-            // The system flags both plain tally and refusal text above 18:1.
-            // Only a measured pass on the same visible text can resolve that conflict.
             if issue.auditType == .contrast, let target = issue.element {
-                let ratio = measured.first(where: { $0.label == target.label && $0.frame == target.frame })?.ratio
-                    ?? scrolledText[target.label]?.contrast ?? emptyText[target.label]?.contrast
+                // A scrolled-out frame can include unrelated controls. Prefer
+                // recognized glyphs; otherwise require the same fully visible static text.
+                let ratio = scrolledText[target.label]?.contrast ?? emptyText[target.label]?.contrast
+                    ?? (target.elementType == .staticText && containsText(target.label, frame: target.frame, in: tree, viewport: bounds)
+                        ? pixels.contrast(in: target.frame) : nil)
                 if let ratio, ratio >= 4.5 {
                     print("Measured contrast of readable text:", target.label, ratio)
                     return true
@@ -782,6 +783,13 @@ final class SeerUITests: XCTestCase {
             try app.performAccessibilityAudit(for: .all, report)
         }
         return findings
+    }
+
+    private func containsText(_ label: String, frame: CGRect, in node: XCUIElementSnapshot, viewport: CGRect) -> Bool {
+        let visible = node.elementType == .scrollView ? viewport.intersection(node.frame) : viewport
+        guard !frame.isEmpty, visible.contains(frame) else { return false }
+        if node.elementType == .staticText, node.label == label, node.frame == frame { return true }
+        return node.children.contains { containsText(label, frame: frame, in: $0, viewport: visible) }
     }
 
     private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {

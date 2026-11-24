@@ -87,10 +87,9 @@ struct SeerReviewScreen: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(session.tally)
-                .font(.headline)
+                .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
-                .foregroundStyle(Color(uiColor: .label))
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentTransition(.numericText())
                 .accessibilityIdentifier("seer-tally")
             if session.done > 0, let progress = session.progress {
                 ProgressView(value: progress)
@@ -99,8 +98,6 @@ struct SeerReviewScreen: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 4)
-        .background(Color(uiColor: .systemGroupedBackground))
     }
 
     @ViewBuilder private func controls(revealed: Bool) -> some View {
@@ -144,11 +141,19 @@ struct SeerReviewScreen: View {
         .accessibilityIdentifier("seer-review-problem")
     }
 
+    private func stateDescription(_ message: String) -> some View {
+        Text(message)
+            .font(.body)
+            .foregroundStyle(Color(uiColor: .label))
+            .fixedSize(horizontal: false, vertical: true)
+            .multilineTextAlignment(.center)
+    }
+
     private func unavailable(_ title: String, message: String, id: String) -> some View {
         ContentUnavailableView {
             Text(title).accessibilityIdentifier(id)
         } description: {
-            Text(message)
+            stateDescription(message)
                 .accessibilityFocused($focus, equals: .problem)
                 .accessibilityIdentifier("seer-read-problem")
         } actions: {
@@ -164,8 +169,10 @@ struct SeerReviewScreen: View {
             Text("Answer not confirmed")
         } description: {
             VStack(spacing: 8) {
-                Text(submission.face.item.content.title).font(.headline)
-                Text(session.message ?? receipt?.outcome ?? "This answer may already be saved. Check its result before grading again.")
+                Text(submission.face.item.content.title)
+                    .font(.headline)
+                    .foregroundStyle(Color(uiColor: .label))
+                stateDescription(session.message ?? receipt?.outcome ?? "This answer may already be saved. Check its result before grading again.")
                     .accessibilityFocused($focus, equals: .problem)
                     .accessibilityIdentifier("seer-review-problem")
             }
@@ -192,12 +199,8 @@ struct SeerReviewScreen: View {
                 .accessibilityIdentifier("seer-review-empty")
                 .accessibilityFocused($focus, equals: .empty)
         } description: {
-            Text(session.emptyReadFailed ? "Could not refresh. Checking again shortly." :
-                    (session.done > 0 ? session.completion : "Cards you miss return here on their own."))
-                .font(.body)
-                .foregroundStyle(Color(uiColor: .label))
-                .fixedSize(horizontal: false, vertical: true)
-                .multilineTextAlignment(.center)
+            stateDescription(session.emptyReadFailed ? "Could not refresh. Checking again shortly." :
+                (session.done > 0 ? session.completion : "Cards you miss return here on their own."))
         } actions: {
             Button(action: openLibrary) {
                 Text("Open library")
