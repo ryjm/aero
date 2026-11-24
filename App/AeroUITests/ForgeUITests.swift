@@ -1812,16 +1812,17 @@ final class ForgeUITests: XCTestCase {
         }
     }
 
-    private static let minimumContrast = 4.5
-
-    private static func measuredContrastReason(frames: [CGRect], pixels: ScreenPixels) -> String? {
-        guard !frames.isEmpty else { return nil }
-        let ratios = frames.compactMap { pixels.contrast(in: $0) }
-        guard ratios.count == frames.count, let lowest = ratios.min(), lowest >= minimumContrast else { return nil }
-        return String(
-            format: "The audit measured this element after scrolling the pane; the pre-audit screenshot pixels at its on-screen frame measure %.2f:1 (lowest of %ld frames, every instance shown), above the 4.5:1 AA minimum.",
-            lowest, frames.count
-        )
+    private static func measuredContrastReason(target: XCUIElement, onScreen: OnScreen, visible: CGRect, pixels: ScreenPixels) -> String? {
+        let frame = target.frame
+        guard onScreen.frames(identifier: target.identifier, label: target.label) == [frame],
+              let crop = try? pixels.contrastEvidence(for: target.label, frame: frame, viewport: visible),
+              let lowest = crop.minimumContrast else { return nil }
+        XCTContext.runActivity(named: "Measured contrast: \(target.label)") { activity in
+            let ink = XCTAttachment(image: UIImage(cgImage: crop.image))
+            ink.lifetime = .keepAlways
+            activity.add(ink)
+        }
+        return String(format: "The visible crop reads the entire label; its lowest word contrast is %.2f:1.", lowest)
     }
 
     private static func ignoredReason(
@@ -1834,8 +1835,8 @@ final class ForgeUITests: XCTestCase {
         if label == "·" { return separatorContrastFalsePositive }
         if !label.isEmpty, label.allSatisfy(\.isWhitespace) { return blankLineContrastFalsePositive }
         if let onScreen, onScreen.scrolledOut(identifier: target.identifier, label: label) { return scrolledContrastFalsePositive }
-        if let onScreen, let pixels,
-           let measured = measuredContrastReason(frames: onScreen.frames(identifier: target.identifier, label: label), pixels: pixels) {
+        if let onScreen, let visible, let pixels,
+           let measured = measuredContrastReason(target: target, onScreen: onScreen, visible: visible, pixels: pixels) {
             return measured
         }
         if let visible, let onScreen, !onScreen.seen(identifier: target.identifier, label: label), target.exists, !visible.contains(target.frame) {
@@ -1851,7 +1852,7 @@ final class ForgeUITests: XCTestCase {
         screen.name = "audit-\(scene)"
         screen.lifetime = .keepAlways
         add(screen)
-        let pixels = ScreenPixels(screenshot: screenshot, pointWidth: app.frame.width, pointHeight: app.frame.height)
+        let pixels = screenshot.image.cgImage.flatMap { ScreenPixels(image: $0, bounds: app.frame) }
         var records: [AuditRecord] = []
         let handler: (XCUIAccessibilityAuditIssue) -> Bool = { issue in
             records.append(AuditRecord(
