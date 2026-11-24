@@ -72,18 +72,17 @@ private func summary(_ flag: String, _ title: String, minutes: Double?, unread: 
 @Test func layoutStacksWhenCompactOrNarrowAndSplitsOtherwise() {
     #expect(GroupsLayout.choose(sizeClass: .compact, width: 466) == .stack)
     #expect(GroupsLayout.choose(sizeClass: .compact, width: 951) == .stack)
-    #expect(GroupsLayout.choose(sizeClass: .regular, width: 599) == .stack)
-    #expect(GroupsLayout.choose(sizeClass: .regular, width: 600) == .split)
+    #expect(GroupsLayout.choose(sizeClass: .regular, width: 600) == .stack)
     #expect(GroupsLayout.choose(sizeClass: .regular, width: 669) == .split)
     #expect(GroupsLayout.choose(sizeClass: nil, width: 1024) == .split)
     #expect(GroupsLayout.choose(sizeClass: nil, width: 0) == .stack)
 }
 
 @Test func splitColumnsKeepTheirMinimumWidths() {
-    for total in [600.0, 669.0, 951.0, 1366.0] {
-        let list = GroupsLayout.listWidth(total: total)
+    for total in [GroupsLayout.splitWidth, 669.0, 951.0, 1366.0] {
+        let list = GroupsLayout.groupWidth(total: total)
         #expect(list >= 300)
-        #expect(total - GroupsLayout.railWidth - list >= 180)
+        #expect(total - GroupsLayout.railWidth - GroupsLayout.dividers - list >= 260)
     }
 }
 
@@ -125,11 +124,11 @@ private func summary(_ flag: String, _ title: String, minutes: Double?, unread: 
 @MainActor
 @Test func stageFixtureParsesIntoARichHome() async throws {
     let home = try await GroupsClient(GroupsStageAccess(scene: .home)).home()
-    #expect(home.groups.count == 6)
+    #expect(home.groups.count == 7)
     #expect(home.dms.count == 3)
     #expect(home.litNow.count == 3)
     #expect(home.groups.first?.meta.title == "Tidepool")
-    #expect(home.groups.first?.sections.map(\.meta.title) == ["Entrance", "Commons", "Quiet Rooms"])
+    #expect(home.groups.first?.sections.map(\.meta.title) == ["Welcome", "Making", "Back Rooms"])
     #expect(home.groups.first?.memberCount == 38)
     #expect(home.dms.first?.unread.tone == .notify)
 }
