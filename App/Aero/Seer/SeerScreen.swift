@@ -237,10 +237,12 @@ struct SeerScreen: View {
             SeerHome(store: store, open: open)
                 .transition(.opacity)
         case .review:
-            SeerReviewScreen(store: store, openLibrary: { navigate { $0.removeAll() } }, settings: settings)
+            SeerReviewScreen(store: store, isPresented: { presentation == instance }, openLibrary: {
+                if presentation == instance { navigate { $0.removeAll() } }
+            }, settings: settings, openAssistantSettings: { open(.settings) })
                 .transition(.opacity)
         case let .stack(key):
-            SeerStackScreen(store: store, key: key, open: open, close: {
+            SeerStackScreen(store: store, key: key, isPresented: { presentation == instance }, open: open, close: {
                 if presentation == instance { pop() }
             })
                 .id(instance)

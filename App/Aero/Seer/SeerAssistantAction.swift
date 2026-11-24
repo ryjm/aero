@@ -38,6 +38,7 @@ enum SeerAssistantAction: Equatable, Sendable {
         switch self {
         case let .askCard(card, mode, _, _, _, _, _, _): return mode == "ask" || (mode == "edit" && card.owner == our)
         case let .cancelWork(_, owner, _, _): return owner == our
+        case let .retryQuestion(question, _): return question.mode == "ask" || (question.mode == "edit" && question.owner == our.name)
         default: return true
         }
     }
