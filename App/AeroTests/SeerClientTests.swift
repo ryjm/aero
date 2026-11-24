@@ -164,6 +164,7 @@ func seerRefusedActionReturnsTheShipsReasonInItsWords() async throws {
     .fields(["status": "future-status", "effect": "none"]),
     .fields(["effect": "future-effect"]), .fields(["effect": "staged"]),
     .fields(["status": "blocked", "reason": "wrong-owner", "effect": "committed"]),
+    .fields(["status": "conflict", "reason": "operation-digest-conflict", "effect": "none"]),
     .fields(["status": "replay-expired", "reason": "operation-epoch-expired", "effect": "unknown"]),
     .fields(["action": "unknown", "status": "replay-expired", "reason": "operation-epoch-expired", "effect": "unknown", "operation_id": "other"]),
 ])
@@ -241,7 +242,7 @@ func seerRenderChecksStatusAndUsesTheShipsCurrentHeadAndFirstStamp() async throw
 @Test(.timeLimit(.minutes(1)))
 func seerRenderedIdentityIsAnArticleNotPageTextOrAnAttributeSubstring() throws {
     let decoy = "<article data-review-card data-key-item='review|~nec|remote|decoy'></article>"
-    let actual = "<article aria-label=\"Title > \(decoy)\" data-key-item='review|~zod|practice|new-card' data-review-card=''></article>"
+    let actual = "<article aria-label=\"\u{301}Title > \(decoy)\" data-key-item='review|~zod|practice|new-card' data-review-card=''></article>"
     let html = """
         <!DOCTYPE html><html><head><title>\(decoy)</title><style>/* \(decoy) */</style>
         <script>const template = "\(decoy)";</script></head><body><!-- \(decoy) -->

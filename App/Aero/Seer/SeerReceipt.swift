@@ -73,7 +73,7 @@ struct SeerReceipt: Equatable, Sendable {
         switch status {
         case "invalid", "blocked", "conflict", "unauthorized", "budget-exhausted":
             guard effect == "none", !reason.isEmpty, !isUncertain, !isMissing,
-                  reason != "ok", reason != "no-change" else { return .unknown(nil) }
+                  reason != "operation-digest-conflict", reason != "ok", reason != "no-change" else { return .unknown(nil) }
             return .refused(self)
         default:
             return .unknown(nil)

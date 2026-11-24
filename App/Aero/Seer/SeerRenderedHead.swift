@@ -5,30 +5,32 @@ import AeroKit
 /// This is deliberately not an HTML recovery parser: an ambiguous page supplies no proof of a render.
 enum SeerRenderedHead {
     private static let invalid = SeerDecodeError(path: "/apps/seer/review", reason: "unrecognized review page")
-    private static let whitespace: Set<Character> = [" ", "\n", "\r", "\r\n", "\t", "\u{C}"]
-    private static let voidTags: Set<Substring> = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]
-    private static let textTags: Set<Substring> = ["script", "style", "textarea", "title", "iframe", "xmp", "noembed", "noframes"]
-    private static let containers: Set<Substring> = ["html", "body", "main", "div"]
+    // Markup delimiters are ASCII bytes, not Swift Characters (a quote can precede a combining mark).
+    private typealias Bytes = Substring.UTF8View
+    private static let whitespace: Set<UInt8> = [9, 10, 12, 13, 32]
+    private static let voidTags: Set<String> = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]
+    private static let textTags: Set<String> = ["script", "style", "textarea", "title", "iframe", "xmp", "noembed", "noframes"]
+    private static let containers: Set<String> = ["html", "body", "main", "div"]
 
     static func read(_ data: Data) throws -> CardKey? {
         guard let html = String(data: data, encoding: .utf8) else { throw invalid }
-        var source = html[...]
-        var stack: [Substring] = []
+        var source = html[...].utf8
+        var stack: [String] = []
         var sectionDepth: Int?
         var empty: Bool?
         var head: CardKey?
 
-        while let open = source.firstIndex(of: "<") {
+        while let open = source.firstIndex(of: UInt8(ascii: "<")) {
             source = source[source.index(after: open)...]
             if take("!--", from: &source) {
-                guard !source.hasPrefix(">"), !source.hasPrefix("->"), let end = source.range(of: "--"),
-                      source[end.upperBound...].first == ">" else { throw invalid }
+                guard !source.starts(with: ">".utf8), !source.starts(with: "->".utf8), let end = find("--", in: source),
+                      source[end.upperBound...].first == UInt8(ascii: ">") else { throw invalid }
                 source = source[source.index(after: end.upperBound)...]
                 continue
             }
             if take("!DOCTYPE html>", from: &source) || take("!doctype html>", from: &source) { continue }
             let closing = take("/", from: &source)
-            let tag = name(in: &source)
+            let tag = String(decoding: name(in: &source), as: UTF8.self)
             guard !tag.isEmpty else { throw invalid }
             if closing {
                 spaces(&source)
@@ -40,29 +42,29 @@ enum SeerRenderedHead {
                 continue
             }
             // Do not guess where inert/foreign content or legacy script escapes end.
-            if ["template", "noscript", "plaintext", "svg", "math"].contains(tag) { throw invalid }
-            var attrs: [Substring: Substring] = [:]
-            while !source.isEmpty, source.first != ">", source.first != "/" {
+            if ["template", "noscript", "plaintext", "svg", "math", "frameset", "frame"].contains(tag) { throw invalid }
+            var attrs: [String: String] = [:]
+            while !source.isEmpty, source.first != UInt8(ascii: ">"), source.first != UInt8(ascii: "/") {
                 guard source.first.map(whitespace.contains) == true else { throw invalid }
                 spaces(&source)
-                if source.first == ">" || source.first == "/" { break }
+                if source.first == UInt8(ascii: ">") || source.first == UInt8(ascii: "/") { break }
                 let attr = name(in: &source)
                 guard !attr.isEmpty else { throw invalid }
-                let value: Substring
+                let value: Bytes
                 if take("=", from: &source) {
-                    if let quote = source.first, quote == "\"" || quote == "'" {
-                        source.removeFirst()
+                    if let quote = source.first, quote == UInt8(ascii: "\"") || quote == UInt8(ascii: "'") {
+                        source = source.dropFirst()
                         guard let end = source.firstIndex(of: quote) else { throw invalid }
                         value = source[..<end]
                         source = source[source.index(after: end)...]
                     } else {
-                        value = source.prefix { !whitespace.contains($0) && $0 != ">" }
-                        guard !value.isEmpty, !value.contains(where: { "'\"<=`".contains($0) }) else { throw invalid }
+                        value = source.prefix { !whitespace.contains($0) && $0 != UInt8(ascii: ">") }
+                        guard !value.isEmpty, !value.contains(where: { "'\"<=`".utf8.contains($0) }) else { throw invalid }
                         source = source[value.endIndex...]
                     }
-                } else { value = "" }
-                if tag == "article" || tag == "section" {
-                    guard attrs.updateValue(value, forKey: attr) == nil else { throw invalid }
+                } else { value = source.prefix(0) }
+                if (tag == "article" || tag == "section"), attr.starts(with: "data-".utf8) {
+                    guard attrs.updateValue(String(decoding: value, as: UTF8.self), forKey: String(decoding: attr, as: UTF8.self)) == nil else { throw invalid }
                 }
             }
             let selfClosing = take("/", from: &source)
@@ -70,10 +72,8 @@ enum SeerRenderedHead {
             if voidTags.contains(tag) { continue }
             guard !selfClosing else { throw invalid }
             if textTags.contains(tag) {
-                let endTag = "</\(tag)"
-                guard let close = source.range(of: endTag, options: .caseInsensitive),
-                      source[close].utf8.elementsEqual(endTag.utf8),
-                      tag != "script" || !source[..<close.lowerBound].contains("<!--") else { throw invalid }
+                guard let close = find("</\(tag)", in: source, foldingASCII: true),
+                      tag != "script" || find("<!--", in: source[..<close.lowerBound]) == nil else { throw invalid }
                 source = source[close.upperBound...]
                 spaces(&source)
                 guard take(">", from: &source) else { throw invalid }
@@ -99,17 +99,34 @@ enum SeerRenderedHead {
         return head
     }
 
-    private static func name(in source: inout Substring) -> Substring {
-        let name = source.prefix { $0.isASCII && (($0 >= "a" && $0 <= "z") || $0.isNumber || "-_:.".contains($0)) }
+    private static func name(in source: inout Bytes) -> Bytes {
+        let name = source.prefix { (97...122).contains($0) || (48...57).contains($0) || "-_:.".utf8.contains($0) }
         source = source[name.endIndex...]
         return name
     }
 
-    private static func take(_ prefix: String, from source: inout Substring) -> Bool {
-        guard source.hasPrefix(prefix) else { return false }
-        source.removeFirst(prefix.count)
+    private static func take(_ prefix: String, from source: inout Bytes) -> Bool {
+        guard source.starts(with: prefix.utf8) else { return false }
+        source = source.dropFirst(prefix.utf8.count)
         return true
     }
 
-    private static func spaces(_ source: inout Substring) { source = source.drop(while: whitespace.contains) }
+    private static func spaces(_ source: inout Bytes) { source = source.drop(while: whitespace.contains) }
+
+    /// Every search starts with '<' or '-'. Only end-tag names permit ASCII case folding.
+    private static func find(_ text: String, in bytes: Bytes, foldingASCII: Bool = false) -> Range<Bytes.Index>? {
+        let needle = text.utf8
+        guard let first = needle.first else { return nil }
+        var remaining = bytes
+        while let start = remaining.firstIndex(of: first) {
+            let tail = remaining[start...]
+            if tail.starts(with: needle, by: { byte, expected in
+                (foldingASCII && (65...90).contains(byte) ? byte + 32 : byte) == expected
+            }) {
+                return start..<tail.index(start, offsetBy: needle.count)
+            }
+            remaining = tail.dropFirst()
+        }
+        return nil
+    }
 }
