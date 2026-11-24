@@ -32,7 +32,7 @@ struct SeerMutationStatus: View {
 
     var body: some View {
         Group {
-            if store.mutationPending || (!hidden && store.mutationMessage != nil) {
+            if !store.mutationFormPresented && (store.mutationPending || (!hidden && store.mutationMessage != nil)) {
                 ViewThatFits(in: .vertical) {
                     notice.fixedSize(horizontal: false, vertical: true)
                     ScrollView { notice }.frame(height: 170)

@@ -14,7 +14,7 @@ struct SeerFormSheet<Fields: View>: View {
     @Environment(\.seerOpenSettings) private var openSettings
     @State private var instance = UUID()
     @State private var observing = false
-    private enum Exit { case close, settings }
+    private enum Exit: Hashable { case close, settings }
     @State private var discard: Exit?
     @State private var stoppedWaiting = false
     @State private var problem: String?
@@ -24,17 +24,19 @@ struct SeerFormSheet<Fields: View>: View {
 
     var body: some View {
         NavigationStack {
-            if let discard {
+            ScrollViewReader { scroll in
+                editor.onChange(of: errors) {
+                    scroll.scrollTo(store.mutationUnknown ? "seer-form-check-mutation" : "seer-form-problem", anchor: .top)
+                }
+            }
+            .navigationDestination(item: $discard) { destination in
                 SeerConfirmation(title: "Discard draft?", message: store.mutationPending || stoppedWaiting
                                  ? "Your edits will be lost. Discarding does not cancel the request."
                                  : "Your edits will be lost.",
-                                 action: discard == .settings ? "Discard and open Settings" : "Discard",
+                                 action: destination == .settings ? "Discard and open Settings" : "Discard",
                                  identifier: "seer-discard-draft", cancelTitle: "Keep editing",
-                                 cancel: { self.discard = nil }, confirm: { exit(discard) })
-            } else {
-                ScrollViewReader { scroll in
-                    editor.onChange(of: errors) { scroll.scrollTo("seer-form-problem", anchor: .top) }
-                }
+                                 cancel: { discard = nil }, confirm: { exit(destination) })
+                    .navigationBarBackButtonHidden()
             }
         }
         .interactiveDismissDisabled(dirty)
@@ -48,6 +50,25 @@ struct SeerFormSheet<Fields: View>: View {
 
     private var inputs: some View {
         Form {
+            if store.mutationUnknown {
+                Section {
+                    Button("Check result") { observe(store.checkMutation()) }
+                        .accessibilityIdentifier("seer-form-check-mutation")
+                        .id("seer-form-check-mutation")
+                    Button("Stop waiting") {
+                        store.stopWaitingForMutation()
+                        stoppedWaiting = true
+                        problem = nil
+                    }
+                    .accessibilityIdentifier("seer-form-stop-waiting")
+                } footer: {
+                    Text("Stopping does not cancel the request.")
+                        .foregroundStyle(Color(uiColor: .label))
+                }
+                .disabled(observing)
+            } else if observing || store.mutationPending {
+                ProgressView("Waiting for your ship")
+            }
             if let message = problem ?? (store.mutationUnknown || stoppedWaiting ? store.mutationMessage : nil) {
                 Section {
                     Text(message)
@@ -66,24 +87,6 @@ struct SeerFormSheet<Fields: View>: View {
                     Button("Open Settings") { requestExit(.settings) }
                         .accessibilityIdentifier("seer-form-open-settings")
                 }
-            }
-            if store.mutationUnknown {
-                Section {
-                    Button("Check result") { observe(store.checkMutation()) }
-                        .accessibilityIdentifier("seer-check-mutation")
-                    Button("Stop waiting") {
-                        store.stopWaitingForMutation()
-                        stoppedWaiting = true
-                        problem = nil
-                    }
-                    .accessibilityIdentifier("seer-stop-waiting")
-                } footer: {
-                    Text("Stopping does not cancel the request.")
-                        .foregroundStyle(Color(uiColor: .label))
-                }
-                .disabled(observing)
-            } else if observing || store.mutationPending {
-                ProgressView("Waiting for your ship")
             }
             if stoppedWaiting, let readProblem = store.readProblem {
                 SeerLibraryReload(store: store, problem: readProblem)
