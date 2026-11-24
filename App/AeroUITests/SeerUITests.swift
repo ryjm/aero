@@ -3,6 +3,42 @@ import XCTest
 
 @MainActor
 final class SeerUITests: XCTestCase {
+    func testHeldSpaceRevealsOnceAndCannotGradeTheNextCard() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            element("seer-start-review", in: app).tap()
+            let front = element("seer-card-front", in: app)
+            assertFace(front, label: "First front")
+            try holdSpace(for: 1.6)
+            assertFace(element("seer-card-back", in: app), label: "First back")
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+            XCTAssertTrue(ship.seer.revlog.isEmpty)
+
+            try holdSpace(for: 1.6)
+            assertFace(front, label: "Second front")
+            XCTAssertEqual(ship.seer.formPosts.map { $0.fields["item"] }, ["first"])
+            XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good"])
+            returnToApps(app)
+        }
+    }
+
+    func testDoubleTapOnShowAnswerDoesNotSelectAGrade() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            element("seer-start-review", in: app).tap()
+            assertFace(element("seer-card-front", in: app), label: "First front")
+            // The center is the gap between Hard and Good. Tap where Good will appear.
+            app.buttons["Show answer"].coordinate(withNormalizedOffset: CGVector(dx: 0.625, dy: 0.5)).doubleTap()
+            assertFace(element("seer-card-back", in: app), label: "First back")
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+            XCTAssertTrue(ship.seer.revlog.isEmpty)
+            element("seer-grade-hard", in: app).tap()
+            assertFace(element("seer-card-front", in: app), label: "Second front")
+            XCTAssertEqual(ship.seer.revlog.map(\.answer), ["hard"])
+            returnToApps(app)
+        }
+    }
+
     func testReviewGradesThroughTheBrowserFormAndFollowsTheShipsQueue() throws {
         try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
             openSeer(app, due: 8)
