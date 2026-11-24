@@ -180,29 +180,15 @@ struct SeerReviewScreen: View {
     }
 
     private var empty: some View {
-        ViewThatFits(in: .vertical) {
-            emptyContent
-            ScrollView { emptyContent }
-        }
-    }
-
-    private var emptyContent: some View {
-        VStack(spacing: 16) {
-            Image(systemName: session.done > 0 ? "checkmark.seal" : "checkmark.circle")
-                .font(.system(size: 48, weight: .regular))
-                .accessibilityHidden(true)
-            Text(session.done > 0 ? "Session complete" : "Nothing to review")
-                .font(.title2.weight(.semibold))
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity)
-                .accessibilityAddTraits(.isHeader)
+        let title = session.done > 0 ? "Session complete" : "Nothing to review"
+        return ContentUnavailableView {
+            Label(title, systemImage: session.done > 0 ? "checkmark.seal" : "checkmark.circle")
                 .accessibilityIdentifier("seer-review-empty")
                 .accessibilityFocused($focus, equals: .empty)
+        } description: {
             Text(session.emptyReadFailed ? "Could not refresh. Checking again shortly." :
                     (session.done > 0 ? session.completion : "Cards you miss return here on their own."))
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+        } actions: {
             Button(action: openLibrary) {
                 Text("Open library")
                     .multilineTextAlignment(.center)
@@ -212,7 +198,6 @@ struct SeerReviewScreen: View {
             .foregroundStyle(.primary)
             .accessibilityIdentifier("seer-open-library")
         }
-        .padding(.horizontal, 12)
     }
 
     private func flip() {
