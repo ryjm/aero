@@ -557,14 +557,19 @@ final class SeerUITests: XCTestCase {
     }
 
     private func audit(_ app: XCUIApplication) throws {
-        let tally = element("seer-tally", in: app)
         let bounds = app.frame
-        let tallyFrame = tally.exists ? tally.frame : .null
+        let tally = element("seer-tally", in: app)
+        let refusal = element("seer-review-problem", in: app).staticTexts.firstMatch
+        let labels = [tally, refusal].compactMap { element -> (String, CGRect)? in
+            guard element.exists, element.isHittable, bounds.contains(element.frame) else { return nil }
+            return (element.label, element.frame)
+        }
         let screenshot = XCUIScreen.main.screenshot()
-        var tallyRatio: Double?
-        if !tallyFrame.isNull, bounds.contains(tallyFrame) {
-            tallyRatio = ScreenPixels(screenshot: screenshot, pointWidth: bounds.width, pointHeight: bounds.height)?.contrast(in: tallyFrame)
-            XCTAssertGreaterThanOrEqual(try XCTUnwrap(tallyRatio), 4.5, "Visible tally fails WCAG AA")
+        let pixels = try XCTUnwrap(ScreenPixels(screenshot: screenshot, pointWidth: bounds.width, pointHeight: bounds.height))
+        let measured = try labels.map { label, frame in
+            let ratio = try XCTUnwrap(pixels.contrast(in: frame))
+            XCTAssertGreaterThanOrEqual(ratio, 4.5, "Visible text fails WCAG AA: \(label)")
+            return (label: label, frame: frame, ratio: ratio)
         }
         let report: (XCUIAccessibilityAuditIssue) throws -> Bool = { [self] issue in
             print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.detailedDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
@@ -572,12 +577,11 @@ final class SeerUITests: XCTestCase {
             shot.name = "audit-issue"
             shot.lifetime = .keepAlways
             add(shot)
-            // XCTest can flag this plain text even at 18:1. Accept the measured
-            // pixels only for that exact visible frame; all other issues fail.
-            if issue.auditType == .contrast, let target = issue.element,
-               target.identifier == "seer-tally", target.frame == tallyFrame,
-               let ratio = tallyRatio, ratio >= 4.5 {
-                print("Tally contrast measured in the audited frame:", ratio)
+            // The system flags both plain tally and refusal text above 18:1.
+            // Only a measured pass on the same visible text can resolve that conflict.
+            if issue.auditType == .contrast, let target = issue.element, target.elementType == .staticText,
+               let match = measured.first(where: { $0.label == target.label && $0.frame == target.frame }), match.ratio >= 4.5 {
+                print("Visible text contrast measured in the audited frame:", match.ratio)
                 return true
             }
             return false
