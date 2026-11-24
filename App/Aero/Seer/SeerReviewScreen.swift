@@ -185,9 +185,8 @@ struct SeerReviewScreen: View {
     private func unavailable(_ title: String, message: String, id: String) -> some View {
         SeerStateScroll {
             SeerStateHeading(title: title, id: id)
-            SeerStateDescription(text: message)
                 .accessibilityFocused($focus, equals: .problem)
-                .accessibilityIdentifier("seer-read-problem")
+            SeerStateDescription(text: message, id: "seer-read-problem")
             SeerStateButton(title: "Refresh", action: session.refresh)
                 .accessibilityIdentifier("seer-review-retry")
         }
@@ -199,15 +198,14 @@ struct SeerReviewScreen: View {
             : session.message ?? receipt?.outcome ?? "This answer may already be saved. Check its result before grading again."
         return SeerStateScroll {
             SeerStateHeading(title: "Answer not confirmed", id: "seer-review-unknown")
-            VStack(spacing: 8) {
-                Text(submission.face.item.content.title)
-                    .font(.headline)
-                    .foregroundStyle(Color(uiColor: .label))
-                    .fixedSize(horizontal: false, vertical: true)
-                SeerStateDescription(text: message)
-                    .accessibilityFocused($focus, equals: .problem)
-                    .accessibilityIdentifier("seer-review-problem")
-            }
+                .accessibilityFocused($focus, equals: .problem)
+            Text(submission.face.item.content.title)
+                .font(.headline)
+                .foregroundStyle(Color(uiColor: .label))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+            SeerStateDescription(text: message, id: "seer-review-problem")
             if receipt?.isExpired == true {
                 SeerStateButton(title: "Review current queue", action: session.reviewAfterExpiry)
                     .accessibilityIdentifier("seer-current-queue")
@@ -228,9 +226,8 @@ struct SeerReviewScreen: View {
     private func receiptLimit(_ receipt: SeerReceipt) -> some View {
         SeerStateScroll {
             SeerStateHeading(title: "Answer not saved", id: "seer-receipt-limit")
-            SeerStateDescription(text: receipt.outcome)
                 .accessibilityFocused($focus, equals: .problem)
-                .accessibilityIdentifier("seer-review-problem")
+            SeerStateDescription(text: receipt.outcome, id: "seer-review-problem")
             SeerStateButton(title: "Open Settings", action: openSettings)
                 .accessibilityIdentifier("seer-open-settings")
             SeerStateButton(title: "Review current queue", action: session.refresh)
@@ -244,7 +241,7 @@ struct SeerReviewScreen: View {
             SeerStateHeading(title: title, symbol: session.done > 0 ? "checkmark.seal" : "checkmark.circle", id: "seer-review-empty")
                 .accessibilityFocused($focus, equals: .empty)
             SeerStateDescription(text: session.emptyReadFailed ? "Could not refresh. Checking again shortly." :
-                (session.done > 0 ? session.completion : "Cards you miss return here on their own."))
+                (session.done > 0 ? session.completion : "Cards you miss return here on their own."), id: "seer-review-empty-description")
             SeerStateButton(title: "Open library", action: openLibrary)
                 .accessibilityIdentifier("seer-open-library")
         }

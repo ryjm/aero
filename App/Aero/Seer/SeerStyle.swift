@@ -139,20 +139,25 @@ struct SeerCapsuleStyle: ButtonStyle {
     }
 }
 
-/// The scroll content is centered when short and keeps its full height when it overflows.
+/// Keep compact states centered; when they no longer fit, each heading, sentence and action is a native list row.
 struct SeerStateScroll<Content: View>: View {
-    @ViewBuilder var content: Content
+    @ViewBuilder let content: () -> Content
 
     var body: some View {
-        GeometryReader { viewport in
-            ScrollView {
-                VStack(spacing: 16) { content }
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity, minHeight: viewport.size.height)
+        ViewThatFits(in: .vertical) {
+            VStack(spacing: 16, content: content)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+            List {
+                content()
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
         }
     }
 }
@@ -163,31 +168,49 @@ struct SeerStateHeading: View {
     let id: String
 
     var body: some View {
-        if let symbol {
-            Image(systemName: symbol)
-                .font(.largeTitle)
-                .accessibilityHidden(true)
+        VStack(spacing: 8) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.largeTitle)
+                    .accessibilityHidden(true)
+            }
+            Text(title)
+                .font(.title2.bold())
+                .foregroundStyle(Color(uiColor: .label))
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier(id)
         }
-        Text(title)
-            .font(.title2.bold())
-            .foregroundStyle(Color(uiColor: .label))
-            .lineLimit(nil)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier(id)
+        .frame(maxWidth: .infinity)
+        .multilineTextAlignment(.center)
     }
 }
 
 struct SeerStateDescription: View {
-    let text: String
+    private let sentences: [String]
+    let id: String
+
+    init(text: String, id: String) {
+        var parts: [String] = []
+        text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: .bySentences) { sentence, _, _, _ in
+            if let sentence { parts.append(sentence.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        }
+        sentences = parts.isEmpty ? [text] : parts
+        self.id = id
+    }
 
     var body: some View {
-        Text(text)
-            .font(.body)
-            .foregroundStyle(Color(uiColor: .label))
-            .lineLimit(nil)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
+        ForEach(sentences.indices, id: \.self) { index in
+            Text(sentences[index])
+                .font(.body)
+                .foregroundStyle(Color(uiColor: .label))
+                .lineLimit(nil)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier(index == 0 ? id : "\(id)-\(index + 1)")
+        }
     }
 }
 
@@ -201,11 +224,13 @@ struct SeerStateButton: View {
                 .lineLimit(nil)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 4)
-                .frame(minHeight: 36)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.bordered)
-        .tint(.primary)
+        .buttonStyle(.plain)
         .foregroundStyle(Color(uiColor: .label))
     }
 }

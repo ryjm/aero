@@ -10,36 +10,36 @@ struct SeerHome: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                switch store.library {
-                case .loading:
-                    placeholder
-                case let .failed(message):
-                    VStack(spacing: 16) {
-                        SeerStateHeading(title: "Seer unavailable", symbol: "wifi.exclamationmark", id: "seer-home-failure")
-                        SeerStateDescription(text: message)
-                            .accessibilityIdentifier("seer-home-failure-description")
-                        SeerStateButton(title: "Try again", action: store.retry)
-                            .accessibilityIdentifier("seer-retry")
-                    }
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                case let .loaded(library):
-                    hero(library)
-                    if let problem = store.feedProblem ?? store.readProblem {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(problem).font(.subheadline)
-                            Button("Try again", action: store.retry)
-                                .buttonStyle(.bordered)
-                                .accessibilityIdentifier("seer-retry")
+        Group {
+            switch store.library {
+            case .loading:
+                ScrollView { placeholder.padding(20) }
+            case let .failed(message):
+                SeerStateScroll {
+                    SeerStateHeading(title: "Seer unavailable", symbol: "wifi.exclamationmark", id: "seer-home-failure")
+                    SeerStateDescription(text: message, id: "seer-home-failure-description")
+                    SeerStateButton(title: "Try again", action: store.retry)
+                        .accessibilityIdentifier("seer-retry")
+                }
+                .padding(.horizontal, 20)
+            case let .loaded(library):
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 28) {
+                        hero(library)
+                        if let problem = store.feedProblem ?? store.readProblem {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(problem).font(.subheadline)
+                                Button("Try again", action: store.retry)
+                                    .buttonStyle(.bordered)
+                                    .accessibilityIdentifier("seer-retry")
+                            }
                         }
+                        stacks(library)
                     }
-                    stacks(library)
+                    .padding(20)
+                    .padding(.bottom, 16)
                 }
             }
-            .padding(20)
-            .padding(.bottom, 16)
         }
         .refreshable { await store.refreshLibrary() }
     }
