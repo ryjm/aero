@@ -188,6 +188,10 @@ struct SeerReviewScreen: View {
         } description: {
             Text(session.emptyReadFailed ? "Could not refresh. Checking again shortly." :
                     (session.done > 0 ? session.completion : "Cards you miss return here on their own."))
+                .font(.body)
+                .foregroundStyle(Color(uiColor: .label))
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.center)
         } actions: {
             Button(action: openLibrary) {
                 Text("Open library")
