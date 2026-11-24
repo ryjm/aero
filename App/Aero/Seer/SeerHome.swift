@@ -21,12 +21,20 @@ struct SeerHome: View {
                     } description: {
                         Text(message)
                     } actions: {
-                        Button("Try again") { Task { await store.retryLibrary() } }
+                        Button("Try again", action: store.retry)
                             .buttonStyle(.borderedProminent)
                             .accessibilityIdentifier("seer-retry")
                     }
                 case let .loaded(library):
                     hero(library)
+                    if let problem = store.feedProblem ?? store.readProblem {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(problem).font(.subheadline)
+                            Button("Try again", action: store.retry)
+                                .buttonStyle(.bordered)
+                                .accessibilityIdentifier("seer-retry")
+                        }
+                    }
                     stacks(library)
                 }
             }

@@ -1,150 +1,263 @@
 import Foundation
 import AeroKit
+import Observation
 
-/// One review session, as the web's review page runs it: the ship's queue decides which card is shown, only its head can be graded, and the ship must have rendered that head first so the answer logs when it was shown.
-struct SeerReviewSession: Equatable, Sendable {
-    struct Attempt: Equatable, Sendable {
-        let card: CardKey
-        let grade: SeerGrade
-        let operation: SeerOperationID
+struct SeerReviewFace: Equatable {
+    let key: CardKey
+    let item: SeerItem
+    let origin: String
+
+    fileprivate init?(_ key: CardKey, in library: SeerLibrary) {
+        guard let stack = library.stack(key.stackKey), let item = stack.items[key.item] else { return nil }
+        self.key = key
+        self.item = item
+        origin = key.owner == library.our ? stack.title : "\(stack.title) · \(key.owner.name)"
+    }
+}
+
+/// Owned by the module, not the pushed page. Only a matched render can create a gradable face.
+@MainActor @Observable
+final class SeerReviewSession {
+    struct Submission: Equatable {
+        let face: SeerReviewFace
+        let envelope: SeerEnvelope
     }
 
-    enum Problem: Equatable, Sendable {
-        /// The ship answered with a receipt that is not `ok`.
-        case refused(Attempt, String)
-        /// The ship could not be reached; the attempt may have run. Resending it is safe.
-        case unconfirmed(Attempt)
+    enum Page: Equatable {
+        case loading, reconciling, empty, missing
+        case unavailable(String)
+        case card(SeerReviewFace, revealed: Bool)
+        case preparing
+        case saving(Submission)
+        case unknown(Submission, SeerReceipt?)
     }
 
-    private(set) var queue: [CardKey]?
-    private(set) var head: CardKey?
-    private(set) var stamped: CardKey?
-    private(set) var revealed = false
-    private(set) var sending: Attempt?
-    private(set) var problem: Problem?
-    private(set) var done = 0
+    private enum Head: Equatable {
+        case empty, missing(CardKey), face(SeerReviewFace)
 
-    var isLoading: Bool { queue == nil }
-    var remaining: Int { queue?.count ?? 0 }
-    var isEmpty: Bool { queue?.isEmpty == true }
-
-    /// The head may be graded once the ship has rendered it, the answer is showing, and no other grade is in flight or unresolved.
-    var canGrade: Bool {
-        guard let head, head == stamped, revealed, sending == nil else { return false }
-        if case .unconfirmed? = problem { return false }
-        return true
-    }
-
-    /// The shown card has not been rendered by the ship. A grade in flight renders the next head itself.
-    var needsStamp: Bool { head != nil && head != stamped && sending == nil }
-
-    /// The ship's queue, read at the start of the session or after it changed under us.
-    mutating func load(_ queue: [CardKey]) {
-        guard sending == nil else { return }
-        self.queue = queue
-        if head != queue.first {
-            head = queue.first
-            revealed = false
+        init(_ library: SeerLibrary) {
+            guard let key = library.queue.first else { self = .empty; return }
+            self = SeerReviewFace(key, in: library).map(Self.face) ?? .missing(key)
         }
     }
 
-    /// The ship rendered the review page while this card was its head.
-    mutating func stamp(_ card: CardKey) {
-        guard card == head else { return }
-        stamped = card
+    private(set) var page = Page.loading
+    private(set) var message: String?
+    private(set) var done = 0
+    private(set) var remaining = 0
+    private(set) var emptyReadFailed = false
+    @ObservationIgnored private weak var store: SeerStore?
+    @ObservationIgnored private var reader: Task<Void, Never>?
+    @ObservationIgnored private var writer: Task<Void, Never>?
+    @ObservationIgnored private var visible = false
+    @ObservationIgnored private var ended = false
+    @ObservationIgnored private var head = Head.empty
+    @ObservationIgnored private var headRevision = 0
+
+    var hasPendingIntent: Bool {
+        switch page {
+        case .preparing, .saving, .unknown: true
+        default: false
+        }
     }
 
-    mutating func toggle() {
-        guard head != nil else { return }
-        revealed.toggle()
+    func enter(_ store: SeerStore) {
+        guard !ended else { return }
+        self.store = store
+        visible = true
+        if !hasPendingIntent { refresh() }
     }
 
-    mutating func reveal() {
-        guard head != nil else { return }
-        revealed = true
+    func leave() {
+        visible = false
+        reader?.cancel()
+        if !hasPendingIntent {
+            page = .loading
+            message = nil
+            done = 0
+        }
     }
 
-    /// Starts a grade of the head. The card leaves at once and the card the queue predicts next is shown, but cannot be graded until the ship confirms it is the head.
-    mutating func grade(_ grade: SeerGrade, operation: SeerOperationID) -> Attempt? {
-        guard canGrade, let head, var queue else { return nil }
-        let attempt = Attempt(card: head, grade: grade, operation: operation)
-        sending = attempt
-        problem = nil
-        queue.removeAll { $0 == head }
-        self.queue = queue
-        self.head = queue.first
-        revealed = false
-        return attempt
+    func endScope() {
+        ended = true
+        visible = false
+        reader?.cancel()
+        writer?.cancel()
+        // Cancellation cannot retract an admitted POST.
     }
 
-    /// Resends an attempt the ship never confirmed, with the same operation id.
-    mutating func retry() -> Attempt? {
-        guard case let .unconfirmed(attempt)? = problem, sending == nil else { return nil }
-        problem = nil
-        sending = attempt
-        queue?.removeAll { $0 == attempt.card }
-        head = queue?.first
-        revealed = false
-        return attempt
+    /// A primary fact has no ordered head. Invalidate the old proof before
+    /// waiting for the snapshot, including an intent still reading its epoch.
+    func snapshotInvalidated() {
+        headRevision += 1
+        guard visible, !ended, !hasPendingIntent, page != .empty else { return }
+        reader?.cancel()
+        page = .reconciling
     }
 
-    /// The ship accepted the grade and answered with the next page, which rendered and stamped its new head. Without a fresh queue the predicted head stays, unstamped, until the ship renders it.
-    mutating func answered(_ attempt: Attempt, queue: [CardKey]?) {
-        guard sending == attempt else { return }
-        sending = nil
-        done += 1
-        guard let queue else {
-            stamped = nil
+    func snapshotFailed(_ reason: String) {
+        if page == .reconciling { page = .unavailable(reason) }
+        if page == .empty { emptyReadFailed = true }
+    }
+
+    func libraryChanged(_ library: SeerLibrary) {
+        guard !ended else { return }
+        remaining = library.queue.count
+        let next = Head(library)
+        if head != next {
+            head = next
+            headRevision += 1
+        } else if page != .reconciling {
             return
         }
-        self.queue = queue
-        if head != queue.first {
-            head = queue.first
-            revealed = false
+        guard visible, !hasPendingIntent, page != .loading else { return }
+        readHead(refreshQueue: false)
+    }
+
+    func refresh() {
+        guard !hasPendingIntent else { return }
+        readHead(refreshQueue: true)
+    }
+
+    private func readHead(refreshQueue: Bool, revealing previous: SeerReviewFace? = nil) {
+        guard visible, !ended, let store else { return }
+        reader?.cancel()
+        page = .loading
+        emptyReadFailed = false
+        reader = Task {
+            if refreshQueue, !(await store.refreshQueue()) {
+                if !Task.isCancelled { page = .unavailable(store.readProblem ?? "Could not load the review queue.") }
+                return
+            }
+            guard !Task.isCancelled else { return }
+            if case .missing = head, !(await store.refreshLibrary()) {
+                if !Task.isCancelled { page = .unavailable(store.readProblem ?? "Could not load this card.") }
+                return
+            }
+            guard !Task.isCancelled else { return }
+            switch head {
+            case .empty: page = .empty
+            case .missing: page = .missing
+            case let .face(face):
+                let revision = headRevision
+                do {
+                    let rendered = try await store.client.renderedHead()
+                    guard !Task.isCancelled else { return }
+                    guard headRevision == revision, rendered == face.key else {
+                        page = .unavailable("The review queue changed. Refresh to see the current card.")
+                        return
+                    }
+                    page = .card(face, revealed: face == previous)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    page = .unavailable(SeerStore.describe(error))
+                    await store.handleReadError(error)
+                }
+            }
         }
-        stamped = head
     }
 
-    mutating func refused(_ attempt: Attempt, message: String) {
-        restore(attempt)
-        problem = .refused(attempt, message)
-    }
-
-    mutating func unconfirmed(_ attempt: Attempt) {
-        restore(attempt)
-        problem = .unconfirmed(attempt)
-    }
-
-    mutating func dismissProblem() {
-        if case .refused? = problem { problem = nil }
-    }
-
-    private mutating func restore(_ attempt: Attempt) {
-        guard sending == attempt else { return }
-        sending = nil
-        if var queue, !queue.contains(attempt.card) {
-            queue.insert(attempt.card, at: 0)
-            self.queue = queue
+    func pollWhileEmpty(every interval: Duration = .seconds(5)) async {
+        guard let store else { return }
+        while visible, page == .empty, !Task.isCancelled {
+            do { try await Task.sleep(for: interval) } catch { return }
+            guard visible, page == .empty, !Task.isCancelled else { return }
+            let refreshed = await store.refreshQueue()
+            guard !Task.isCancelled else { return }
+            emptyReadFailed = !refreshed
         }
-        head = attempt.card
-        stamped = attempt.card
-        revealed = true
     }
 
-    /// The tally line the web page shows: "3 down · 12 to go".
-    var tally: String {
-        let left = "\(remaining) to go"
-        return done > 0 ? "\(done) down · \(left)" : left
+    func flip() {
+        guard case let .card(face, revealed) = page else { return }
+        page = .card(face, revealed: !revealed)
     }
 
-    /// Progress across this session, as the web computes it: done over done plus left.
+    @discardableResult
+    func grade(_ grade: SeerGrade) -> Task<Void, Never>? {
+        guard visible, !ended, case let .card(face, true) = page, let store else { return nil }
+        let revision = headRevision
+        page = .preparing
+        message = nil
+        writer = Task {
+            do {
+                let envelope = try await store.client.prepare(.answer(face.key, grade))
+                guard !Task.isCancelled else { return }
+                guard revision == headRevision else {
+                    await finish(store, message: "The card changed. No answer was sent.")
+                    return
+                }
+                let submission = Submission(face: face, envelope: envelope)
+                page = .saving(submission)
+                let result = await store.client.perform(envelope)
+                await receive(result, for: submission, in: store)
+            } catch {
+                guard !Task.isCancelled else { return }
+                page = .loading
+                await store.handleReadError(error)
+                guard !Task.isCancelled else { return }
+                await finish(store, message: "Answer not sent. \(SeerStore.describe(error))", revealing: face)
+            }
+        }
+        return writer
+    }
+
+    func checkResult() {
+        guard visible, !ended, case let .unknown(submission, _) = page, let store else { return }
+        page = .saving(submission)
+        writer = Task {
+            let result = await store.client.lookup(submission.envelope)
+            await receive(result, for: submission, in: store)
+        }
+    }
+
+    private func receive(_ result: SeerWriteResult, for submission: Submission, in store: SeerStore) async {
+        guard !Task.isCancelled, !ended, page == .saving(submission) else { return }
+        switch result {
+        case .notSent:
+            await finish(store, message: "Answer not sent.", revealing: submission.face)
+        case .confirmed:
+            done += 1
+            await finish(store)
+        case let .refused(receipt):
+            await finish(store, message: receipt.outcome, revealing: submission.face)
+        case let .unknown(receipt):
+            page = .unknown(submission, receipt)
+            if receipt?.isExpired == true { _ = await store.refreshLibrary() }
+        }
+    }
+
+    /// A retired receipt cannot reappear. The learner reviews the ship's current state;
+    /// this neither resends the retired operation nor counts it as a completed grade.
+    func reviewAfterExpiry() {
+        guard visible, !ended, case let .unknown(_, receipt) = page, receipt?.isExpired == true,
+              let store else { return }
+        page = .loading
+        writer = Task { await finish(store) }
+    }
+
+    private func finish(_ store: SeerStore, message: String? = nil, revealing face: SeerReviewFace? = nil) async {
+        guard !ended, !Task.isCancelled else { return }
+        self.message = message
+        page = .loading
+        await store.finishDeferredHandoff()
+        guard !ended, !Task.isCancelled else { return }
+        if visible {
+            readHead(refreshQueue: true, revealing: face)
+        } else {
+            _ = await store.refreshQueue()
+        }
+    }
+
+    func dismissMessage() { message = nil }
+
+    var tally: String { done == 0 ? "\(remaining) to go" : "\(done) down · \(remaining) to go" }
+
     var progress: Double? {
         let total = done + remaining
-        guard total > 0 else { return nil }
-        return Double(done) / Double(total)
+        return total > 0 ? Double(done) / Double(total) : nil
     }
 
-    /// The web's session-complete line.
     var completion: String {
         "\(done) \(done == 1 ? "card" : "cards") reviewed. Missed cards return here in moments."
     }

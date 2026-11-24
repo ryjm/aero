@@ -1,123 +1,111 @@
 import AeroKit
 import SwiftUI
 
-/// The review page: the ship's head card, flip, and the four grades. Grades go through the browser's `answer` form, so they carry the same authority, revlog entry and shown-at time.
 struct SeerReviewScreen: View {
     let store: SeerStore
     let openLibrary: () -> Void
-    @State private var session = SeerReviewSession()
-    @State private var loadProblem: String?
-    @State private var graded: SeerGrade?
-    @State private var gradeCount = 0
-    @State private var refusedCount = 0
-    @State private var flipCount = 0
+    @State private var selections = 0
+    @State private var flips = 0
+    @AccessibilityFocusState(for: .voiceOver) private var focus: ReadingFocus?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var motion: Animation {
-        reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.38, dampingFraction: 0.86)
+    private var session: SeerReviewSession { store.review }
+
+    private enum ReadingFocus: Hashable { case card(CardKey), problem, empty }
+
+    private var readingFocus: ReadingFocus? {
+        switch session.page {
+        case let .card(face, _): session.message == nil ? .card(face.key) : .problem
+        case .unknown, .missing, .unavailable: .problem
+        case .empty: .empty
+        default: nil
+        }
     }
 
     var body: some View {
         VStack(spacing: 14) {
-            if let loadProblem {
-                ContentUnavailableView {
-                    Label("Review unavailable", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text(loadProblem)
-                } actions: {
-                    Button("Try again") { Task { await start() } }
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("seer-review-retry")
-                }
-            } else if session.isLoading {
+            switch session.page {
+            case .loading, .reconciling:
                 ProgressView("Loading review")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let head = session.head {
+            case .preparing, .saving:
+                ProgressView("Saving answer")
+                    .accessibilityIdentifier("seer-review-saving")
+            case let .unknown(submission, receipt):
+                unknownResult(for: submission.face, receipt: receipt)
+            case .missing:
+                unavailable("Card unavailable", message: "This card is not in the library.", id: "seer-card-missing")
+            case let .unavailable(reason):
+                unavailable("Review unavailable", message: reason, id: "seer-review-unavailable")
+            case .empty:
+                empty
+            case let .card(face, revealed):
                 if typeSize.isAccessibilitySize {
                     ScrollView {
                         VStack(spacing: 14) {
+                            if let message = session.message { problemBar(message) }
                             header
-                            card(head, scrolls: false)
-                            if let problem = session.problem { problemBar(problem) }
+                            card(face, revealed: revealed, scrolls: false)
                         }
                     }
+                    .id(revealed)
                     .scrollBounceBehavior(.basedOnSize)
-                    controls
                 } else {
                     header
-                    card(head, scrolls: true)
-                    if let problem = session.problem { problemBar(problem) }
-                    controls
+                    card(face, revealed: revealed, scrolls: true)
+                    if let message = session.message { problemBar(message) }
                 }
-            } else {
-                empty
+                controls(revealed: revealed)
             }
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(motion, value: session.head)
-        .animation(motion, value: session.revealed)
-        .animation(motion, value: session.problem)
+        .animation(reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.38, dampingFraction: 0.86), value: flips)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-review")
-        .sensoryFeedback(trigger: gradeCount) { _, _ in feedback(for: graded) }
-        .sensoryFeedback(.error, trigger: refusedCount)
-        .sensoryFeedback(.impact(weight: .light), trigger: flipCount)
-        .task { await start() }
-        .task(id: session.needsStamp ? session.head : nil) { await stamp() }
-        .task(id: session.isEmpty) { await pollWhileEmpty() }
-        .onChange(of: store.library.value?.queue) { _, queue in
-            guard let queue, session.sending == nil, session.isEmpty, !queue.isEmpty else { return }
-            session.load(queue)
-        }
+        .sensoryFeedback(.selection, trigger: selections)
+        .sensoryFeedback(.success, trigger: session.done) { old, new in new > old }
+        .sensoryFeedback(.error, trigger: session.message) { _, new in new != nil }
+        .sensoryFeedback(.impact(weight: .light), trigger: flips)
+        .onAppear { session.enter(store) }
+        .onDisappear { session.leave() }
+        .onChange(of: readingFocus) { _, destination in focus = destination }
+        .task(id: session.page == .empty) { await session.pollWhileEmpty() }
     }
 
-    private var cardTransition: AnyTransition {
-        reduceMotion ? .opacity : .asymmetric(
-            insertion: .offset(y: 24).combined(with: .opacity),
-            removal: .offset(x: -420).combined(with: .opacity)
-        )
-    }
-
-    private func card(_ head: CardKey, scrolls: Bool) -> some View {
+    private func card(_ face: SeerReviewFace, revealed: Bool, scrolls: Bool) -> some View {
         SeerReviewCard(
-            key: head, library: store.library.value, revealed: session.revealed, scrolls: scrolls, position: session.done + 1,
-            total: session.done + session.remaining, canGrade: session.canGrade, flip: flip, grade: grade
+            card: face, revealed: revealed, scrolls: scrolls, position: session.done + 1,
+            total: session.done + session.remaining, flip: flip, grade: grade
         )
-        .id(head)
-        .transition(cardTransition)
-        .zIndex(1)
+        .accessibilityFocused($focus, equals: .card(face.key))
+        .id(face.key)
     }
 
     private var header: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Text(session.tally)
-                    .font(.subheadline.weight(.semibold))
-                    .monospacedDigit()
-                    .contentTransition(.numericText())
-                    .accessibilityIdentifier("seer-tally")
-                Spacer(minLength: 0)
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            Text(session.tally)
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .accessibilityIdentifier("seer-tally")
             if session.done > 0, let progress = session.progress {
                 ProgressView(value: progress)
                     .tint(.primary)
                     .accessibilityHidden(true)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder private var controls: some View {
-        if session.revealed {
-            SeerGradeRow(enabled: session.canGrade, grade: grade)
+    @ViewBuilder private func controls(revealed: Bool) -> some View {
+        if revealed {
+            SeerGradeRow(grade: grade)
                 .overlay(alignment: .topLeading) {
-                    // Space grades Good once the answer shows, as on the web; 3 stays on the visible button.
                     Button("Good") { grade(.good) }
                         .keyboardShortcut(.space, modifiers: [])
-                        .disabled(!session.canGrade)
                         .frame(width: 0, height: 0)
                         .clipped()
                         .opacity(0)
@@ -131,26 +119,20 @@ struct SeerReviewScreen: View {
         }
     }
 
-    private func problemBar(_ problem: SeerReviewSession.Problem) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(SeerTone.danger)
-                .accessibilityHidden(true)
-            switch problem {
-            case let .refused(_, message):
-                Text(message)
-                    .font(.subheadline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Dismiss") { session.dismissProblem() }
-                    .font(.subheadline.weight(.semibold))
-            case .unconfirmed:
-                Text("Seer could not confirm this answer. It may already be saved; sending it again cannot record it twice.")
-                    .font(.subheadline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Send again") { retry() }
-                    .font(.subheadline.weight(.semibold))
-                    .accessibilityIdentifier("seer-review-resend")
-            }
+    private func problemBar(_ message: String) -> some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        return layout {
+            Text(message)
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityFocused($focus, equals: .problem)
+            Button("Dismiss", action: session.dismissMessage)
+                .buttonStyle(.plain)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .frame(minHeight: 44)
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(14)
@@ -159,9 +141,43 @@ struct SeerReviewScreen: View {
         .accessibilityIdentifier("seer-review-problem")
     }
 
+    private func unavailable(_ title: String, message: String, id: String) -> some View {
+        ContentUnavailableView {
+            Text(title).accessibilityIdentifier(id)
+        } description: {
+            Text(message).accessibilityFocused($focus, equals: .problem)
+        } actions: {
+            Button("Refresh", action: session.refresh)
+                .foregroundStyle(.primary)
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("seer-review-retry")
+        }
+    }
+
+    private func unknownResult(for face: SeerReviewFace, receipt: SeerReceipt?) -> some View {
+        ContentUnavailableView {
+            Text("Answer not confirmed")
+        } description: {
+            VStack(spacing: 8) {
+                Text(face.item.content.title).font(.headline)
+                Text(receipt?.outcome ?? "This answer may already be saved. Check its result before grading again.")
+                    .accessibilityFocused($focus, equals: .problem)
+                    .accessibilityIdentifier("seer-review-problem")
+            }
+        } actions: {
+            if receipt?.isExpired == true {
+                Button("Review current queue", action: session.reviewAfterExpiry)
+            } else {
+                Button("Check result", action: session.checkResult)
+                    .accessibilityIdentifier("seer-check-result")
+            }
+        }
+        .foregroundStyle(.primary)
+        .tint(.primary)
+    }
+
     private var empty: some View {
         VStack(spacing: 16) {
-            Spacer(minLength: 0)
             Image(systemName: session.done > 0 ? "checkmark.seal" : "checkmark.circle")
                 .font(.system(size: 48, weight: .regular))
                 .accessibilityHidden(true)
@@ -169,117 +185,31 @@ struct SeerReviewScreen: View {
                 .font(.title2.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("seer-review-empty")
-            Text(session.done > 0 ? session.completion : "Every card is scheduled. Cards you miss return here on their own.")
-                .font(.body)
+                .accessibilityFocused($focus, equals: .empty)
+            Text(session.emptyReadFailed ? "Could not refresh. Checking again shortly." :
+                    (session.done > 0 ? session.completion : "Cards you miss return here on their own."))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Open library", action: openLibrary)
                 .buttonStyle(.bordered)
+                .foregroundStyle(.primary)
                 .accessibilityIdentifier("seer-open-library")
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func start() async {
-        loadProblem = nil
-        do {
-            let queue = try await store.client.queue()
-            guard !Task.isCancelled else { return }
-            session.load(queue)
-            store.adoptQueue(queue)
-        } catch is CancellationError {
-        } catch {
-            guard !Task.isCancelled else { return }
-            if session.isLoading { loadProblem = SeerStore.describe(error) }
-        }
-    }
-
-    /// Renders the ship's review page for a head card the ship has not rendered yet, as opening the page in a browser does.
-    private func stamp() async {
-        guard session.needsStamp, let head = session.head else { return }
-        try? await store.client.stampReview()
-        guard !Task.isCancelled else { return }
-        session.stamp(head)
-    }
-
-    /// The empty review page asks the ship for new cards every five seconds (`review-empty`).
-    private func pollWhileEmpty() async {
-        while session.isEmpty, !Task.isCancelled {
-            do {
-                try await Task.sleep(for: .seconds(5))
-                let queue = try await store.client.queue()
-                guard !Task.isCancelled else { return }
-                if !queue.isEmpty {
-                    session.load(queue)
-                    store.adoptQueue(queue)
-                }
-            } catch {
-                return
-            }
-        }
     }
 
     private func flip() {
-        session.toggle()
-        flipCount += 1
+        session.flip()
+        flips += 1
     }
 
     private func grade(_ grade: SeerGrade) {
-        if !session.revealed {
-            flip()
-            return
-        }
-        guard let attempt = session.grade(grade, operation: .fresh()) else { return }
-        graded = grade
-        gradeCount += 1
-        Task { await send(attempt) }
-    }
-
-    private func retry() {
-        guard let attempt = session.retry() else { return }
-        Task { await send(attempt) }
-    }
-
-    private func send(_ attempt: SeerReviewSession.Attempt) async {
-        do {
-            let receipt = try await store.client.perform(.answer(attempt.card, attempt.grade), operation: attempt.operation)
-            if receipt.isOK {
-                let queue = try? await store.client.queue()
-                session.answered(attempt, queue: queue)
-                if let queue { store.adoptQueue(queue) }
-            } else if receipt.isUncertain {
-                session.unconfirmed(attempt)
-                refusedCount += 1
-            } else {
-                session.refused(attempt, message: receipt.outcome)
-                refusedCount += 1
-            }
-        } catch is CancellationError {
-        } catch SeerWriteError.unconfirmed {
-            session.unconfirmed(attempt)
-            refusedCount += 1
-        } catch {
-            session.refused(attempt, message: SeerStore.describe(error))
-            refusedCount += 1
-        }
-    }
-
-    private func feedback(for grade: SeerGrade?) -> SensoryFeedback? {
-        switch grade {
-        case .again?: .impact(weight: .heavy, intensity: 0.9)
-        case .hard?: .impact(weight: .medium, intensity: 0.8)
-        case .good?: .impact(weight: .light, intensity: 0.8)
-        case .easy?: .success
-        case nil: nil
-        }
+        if session.grade(grade) != nil { selections += 1 }
     }
 }
 
 /// Four grade buttons in the web's order. Good is the default and carries the space key once the answer shows.
 struct SeerGradeRow: View {
-    let enabled: Bool
     let grade: (SeerGrade) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -303,7 +233,6 @@ struct SeerGradeRow: View {
         Button(value.title) { grade(value) }
             .buttonStyle(SeerCapsuleStyle(prominent: value == .good, tone: tone(value)))
             .keyboardShortcut(KeyEquivalent(value.key), modifiers: [])
-            .disabled(!enabled)
             .accessibilityHint("Grades this card \(value.title) and shows the next one.")
             .accessibilityIdentifier("seer-grade-\(value.rawValue)")
     }
@@ -318,62 +247,43 @@ struct SeerGradeRow: View {
     }
 }
 
-/// The head card: question on the front, answer and question on the back, flipped in place.
+/// A resolved, rendered card. Missing or unconfirmed heads never install these actions.
 struct SeerReviewCard: View {
-    let key: CardKey
-    let library: SeerLibrary?
+    let card: SeerReviewFace
     let revealed: Bool
     let scrolls: Bool
     let position: Int
     let total: Int
-    let canGrade: Bool
     let flip: () -> Void
     let grade: (SeerGrade) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let face = SeerCardFace(item: card.item, origin: card.origin, revealed: revealed, scrolls: scrolls, stackName: card.key.stack.rawValue)
         Group {
-            if let item = library?.item(key) {
-                let face = SeerCardFace(item: item, origin: origin, revealed: revealed, scrolls: scrolls, stackName: key.stack.rawValue)
-                Group {
-                    if reduceMotion {
-                        face.id(revealed).transition(.opacity)
-                    } else {
-                        SeerCardFlip(face: face, angle: revealed ? 180 : 0)
-                    }
-                }
-                .contentShape(RoundedRectangle(cornerRadius: 20))
-                .onTapGesture(perform: flip)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(revealed ? face.answer.accessibilityLabel : face.question.accessibilityLabel)
-                .accessibilityValue("\(revealed ? "Answer" : "Question"), \(item.content.title), card \(position) of \(total)")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityHint(revealed ? "Double tap to show the question." : "Double tap to show the answer.")
-                .accessibilityIdentifier(revealed ? "seer-card-back" : "seer-card-front")
-                .accessibilityAction { flip() }
-                .accessibilityActions {
-                    if revealed && canGrade {
-                        ForEach(SeerGrade.allCases, id: \.self) { value in
-                            Button(value.title) { grade(value) }
-                        }
-                    }
-                }
+            if reduceMotion {
+                face.id(revealed).transition(.opacity)
             } else {
-                ContentUnavailableView(
-                    "Card unavailable",
-                    systemImage: "rectangle.on.rectangle.slash",
-                    description: Text("This review points to a card that is no longer available.")
-                )
-                .accessibilityIdentifier("seer-card-missing")
+                SeerCardFlip(face: face, angle: revealed ? 180 : 0)
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 20))
+        .onTapGesture(perform: flip)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(revealed ? face.answer.accessibilityLabel : face.question.accessibilityLabel)
+        .accessibilityValue("\(revealed ? "Answer" : "Question"), \(face.title), \(card.origin), Box \(face.box), card \(position) of \(total)")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint(revealed ? "Double tap to show the question." : "Double tap to show the answer.")
+        .accessibilityIdentifier(revealed ? "seer-card-back" : "seer-card-front")
+        .accessibilityAction { flip() }
+        .accessibilityActions {
+            if revealed {
+                ForEach(SeerGrade.allCases, id: \.self) { value in
+                    Button(value.title) { grade(value) }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: scrolls ? .infinity : nil)
-    }
-
-    private var origin: String {
-        let title = library?.stack(key.stackKey)?.title ?? key.stack.rawValue
-        guard let library, key.owner != library.our else { return title }
-        return "\(title) · \(key.owner.name)"
     }
 }
 
@@ -436,7 +346,10 @@ struct SeerCardFace: View {
         let palette = SeerPalette(name: stackName)
         Group {
             if scrolls {
-                SeerScrollingFace { content(palette) }
+                ScrollView { content(palette) }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicators(.visible)
+                    .scrollIndicatorsFlash(onAppear: true)
             } else {
                 content(palette)
             }
@@ -453,20 +366,19 @@ struct SeerCardFace: View {
 
     private func content(_ palette: SeerPalette) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            heading
+            if !typeSize.isAccessibilitySize { heading }
+            SeerNoteText(note: back ? answer : question)
+            if typeSize.isAccessibilitySize { heading }
             if back {
+                Rectangle()
+                    .fill(palette.ink(scheme).opacity(0.18))
+                    .frame(height: 1)
+                    .accessibilityHidden(true)
                 Text(question.markdown)
                     .font(.subheadline)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 4)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Rectangle()
-                    .fill(palette.ink(scheme).opacity(0.18))
-                    .frame(height: 1)
-                    .accessibilityHidden(true)
-                SeerNoteText(note: answer)
-            } else {
-                SeerNoteText(note: question)
             }
         }
     }

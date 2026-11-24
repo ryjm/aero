@@ -60,18 +60,6 @@ struct SeerScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .tint(.primary)
         .background(Color(uiColor: .systemGroupedBackground))
-        .overlay(alignment: .top) {
-            if let notice = store.notice {
-                SeerNoticeBanner(notice: notice) { store.notice = nil }
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .task(id: notice.id) {
-                        AccessibilityNotification.Announcement(notice.text).post()
-                        try? await Task.sleep(for: .seconds(notice.isProblem ? 8 : 4))
-                        if store.notice == notice { store.notice = nil }
-                    }
-            }
-        }
-        .animation(motion, value: store.notice)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-screen")
         .navigationTitle(title)
@@ -96,8 +84,11 @@ struct SeerScreen: View {
         .onChange(of: path, initial: true) {
             chrome?.inner = path.isEmpty ? nil : InnerBack(title: backTitle) { pop() }
         }
-        .onDisappear { chrome?.inner = nil }
-        .task { await store.run() }
+        .onDisappear {
+            chrome?.inner = nil
+            store.endScope()
+        }
+        .task(id: store.retryID) { await store.run() }
     }
 
     @ViewBuilder private var level: some View {

@@ -23,10 +23,10 @@ struct SeerPalette {
     }
 }
 
-/// The web's grade colours, `--danger`, `--warn` and `--ok`. The light values are darker than the web's so the labels keep 4.5:1 on a bordered button's grey fill as well as on white.
+/// Grade inks on the adaptive capsule fill.
 enum SeerTone {
     static let danger = adaptive(light: (0xA1, 0x1B, 0x12), dark: (0xFF, 0x8A, 0x80))
-    static let warn = adaptive(light: (0x7A, 0x4E, 0x00), dark: (0xD9, 0xA9, 0x4E))
+    static let warn = adaptive(light: (0x66, 0x40, 0x00), dark: (0xD9, 0xA9, 0x4E))
     static let ok = adaptive(light: (0x0F, 0x5E, 0x27), dark: (0x7E, 0xC4, 0x88))
 
     private static func adaptive(light: (Int, Int, Int), dark: (Int, Int, Int)) -> Color {
@@ -151,87 +151,5 @@ struct SeerNoteText: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
-    }
-}
-
-/// Fades the bottom of a scrolling card face while more text remains below.
-struct SeerScrollRemaining: ViewModifier {
-    @Binding var hasMore: Bool
-
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentOffset.y + geometry.containerSize.height < geometry.contentSize.height - 1
-            } action: { _, more in
-                hasMore = more
-            }
-        } else {
-            content.onAppear { hasMore = true }
-        }
-    }
-}
-
-struct SeerScrollingFace<Content: View>: View {
-    @ViewBuilder let content: Content
-    @State private var hasMore = false
-
-    var body: some View {
-        ScrollView {
-            content
-                .padding(.bottom, 48)
-        }
-        .defaultScrollAnchor(.top)
-        .scrollBounceBehavior(.basedOnSize)
-        .scrollIndicators(.visible)
-        .scrollIndicatorsFlash(onAppear: true)
-        .modifier(SeerScrollRemaining(hasMore: $hasMore))
-        .mask {
-            VStack(spacing: 0) {
-                Rectangle()
-                LinearGradient(colors: [.black, hasMore ? .clear : .black], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 44)
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if hasMore {
-                Image(systemName: "chevron.compact.down")
-                    .font(.title2.weight(.semibold))
-                    .padding(.bottom, 2)
-                    .accessibilityHidden(true)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: hasMore)
-    }
-}
-
-/// A transient line at the top of the screen with the ship's words after an action.
-struct SeerNoticeBanner: View {
-    let notice: SeerNotice
-    let dismiss: () -> Void
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: notice.isProblem ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(notice.isProblem ? SeerTone.danger : SeerTone.ok)
-                .accessibilityHidden(true)
-            Text(notice.text)
-                .font(.subheadline)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Dismiss", systemImage: "xmark", action: dismiss)
-                .labelStyle(.iconOnly)
-                .font(.subheadline.weight(.semibold))
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityIdentifier("seer-notice-dismiss")
-        }
-        .padding(.leading, 16)
-        .padding(.vertical, 4)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
-        .padding(.horizontal, 16)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("seer-notice")
     }
 }
