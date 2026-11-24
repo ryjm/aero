@@ -6,6 +6,7 @@ private struct CaptureDetail: SeerInboxDetailSnapshot {
         let proposal: SeerProposal
         let preview: SeerInboxPreview
         var id: String { proposal.id }
+        var title: String { proposal.title.isEmpty ? proposal.id : proposal.title }
     }
 
     static let missing = "This draft is no longer available."
@@ -14,6 +15,7 @@ private struct CaptureDetail: SeerInboxDetailSnapshot {
     let sources: [SeerSource]
     let models: [SeerModel]
     let generation = UUID()
+    var title: String { capture.title.isEmpty ? capture.id : capture.title }
     var waiting: Bool { sources.contains(where: \.loading) }
 
     static func read(_ client: SeerClient, id: String) async throws -> Self? {
@@ -43,9 +45,9 @@ struct SeerCaptureScreen: View {
     let store: SeerStore
     let id: String
     let isPresented: () -> Bool
+    let openSettings: () -> Void
     let close: () -> Void
     @Environment(\.scenePhase) private var phase
-    @Environment(\.seerOpenSettings) private var openSettings
     @Environment(\.seerOpenWeb) private var openWeb
     @State private var read = SeerInboxDetailRead<CaptureDetail>()
     @State private var chosenModel: String?
@@ -65,7 +67,7 @@ struct SeerCaptureScreen: View {
         SeerInboxDetailForm(store: store, id: id, isPresented: isPresented, read: read) { data in
             let capture = data.capture
             Section {
-                Text(verbatim: capture.title).font(.headline)
+                Text(verbatim: data.title).font(.headline)
                 if !capture.goal.isEmpty { Text(verbatim: capture.goal) }
                 if capture.open { Text(capture.proposals == 1 ? "1 card to review" : "\(capture.proposals) cards to review") }
                 if capture.approved > 0 || capture.rejected > 0 || !capture.open {
@@ -87,7 +89,7 @@ struct SeerCaptureScreen: View {
                 Section {
                     SeerPacketSection(client: store.client, reference: reference, citations: nil, openWeb: web)
                     if capture.open, data.suggestions.isEmpty {
-                        Text("Check the prepared sources, then ask your connected assistant to suggest cards for draft \(id).")
+                        Text("Check the prepared sources, then ask your assistant to suggest cards for this draft.")
                             .textSelection(.enabled)
                     }
                 }
@@ -113,9 +115,8 @@ struct SeerCaptureScreen: View {
     @ViewBuilder private func prepare(_ data: CaptureDetail) -> some View {
         if data.models.isEmpty {
             Section {
-                if let openSettings {
-                    Button("Connect an assistant in Settings") { if isPresented() { openSettings() } }
-                } else { Text("Connect an assistant in Settings to prepare sources.") }
+                Button("Connect an assistant in Settings", action: openSettings)
+                    .accessibilityIdentifier("seer-capture-open-settings")
             }
         } else {
             let model = selectedModel(in: data.models)
@@ -186,7 +187,7 @@ struct SeerCaptureScreen: View {
         let proposal = row.proposal
         return Section {
             if !proposal.createdBy.isEmpty { Text("Suggested by \(proposal.createdBy)") }
-            SeerInboxEffects(id: proposal.id, preview: row.preview, mismatch: row.preview.plan?.matches(proposal) == false,
+            SeerInboxEffects(id: proposal.id, preview: row.preview, mismatch: row.preview.plan?.matches(proposal) == false ? .proposal : nil,
                              reload: read.refresh, openWeb: web)
             DisclosureGroup("Why this card?") {
                 if !proposal.objective.isEmpty { Text("Objective: \(proposal.objective)") }
@@ -205,14 +206,14 @@ struct SeerCaptureScreen: View {
             Button("Reject suggestion", role: .destructive) {
                 guard current(data), consent == nil, !store.libraryActionsDisabled else { return }
                 consent = SeerInboxDecision(title: "Reject suggestion?", confirm: "Reject suggestion",
-                    message: "“\(proposal.title)” will not be added to your library.", allowsReason: true,
+                    message: "“\(row.title)” will not be added to your library.", allowsReason: true,
                     action: { .inbox(.rejectProposal(capture: id, proposal: proposal.id, reason: $0)) },
                     current: { fresh && read.value?.suggestions.contains { $0.proposal == proposal } == true })
             }
             .disabled(!current(data) || store.libraryActionsDisabled)
             .accessibilityIdentifier("seer-reject-\(proposal.id)")
         } header: {
-            Text(verbatim: proposal.title).textCase(nil).foregroundStyle(Color(uiColor: .label))
+            Text(verbatim: row.title).textCase(nil).foregroundStyle(Color(uiColor: .label))
         }
     }
 
@@ -221,8 +222,8 @@ struct SeerCaptureScreen: View {
         let capture = data.capture
         consent = SeerInboxDecision(title: capture.open ? "Discard draft?" : "Remove draft?",
             confirm: capture.open ? "Discard draft" : "Remove from history",
-            message: capture.open ? "Discard “\(capture.title)” and all remaining suggestions? Approved cards stay in your library."
-                                  : "Remove “\(capture.title)” from history? Approved cards stay in your library.",
+            message: capture.open ? "Discard “\(data.title)” and all remaining suggestions? Approved cards stay in your library."
+                                  : "Remove “\(data.title)” from history? Approved cards stay in your library.",
             action: { _ in .inbox(capture.open ? .discardCapture(id) : .deleteCapture(id)) },
             current: {
                 fresh && read.value?.capture == capture &&
@@ -242,6 +243,7 @@ private struct ChangeDetail: SeerInboxDetailSnapshot {
     let sources: [SeerSource]
     let preview: SeerInboxPreview?
     let generation = UUID()
+    var title: String { change.prompt.isEmpty ? change.id : change.prompt }
     var waiting: Bool { change.thinking || change.work?.cancellable == true || sources.contains(where: \.loading) }
 
     static func read(_ client: SeerClient, id: String) async throws -> Self? {
@@ -275,9 +277,12 @@ struct SeerChangeScreen: View {
         SeerInboxDetailForm(store: store, id: id, isPresented: isPresented, read: read) { data in
             let change = data.change
             Section {
-                Text(verbatim: change.prompt).font(.headline)
+                Text(verbatim: data.title).font(.headline)
                 Text(change.pill)
                 if let model = change.modelLabel { Text("Assistant: \(model)") }
+                DisclosureGroup("Change details") {
+                    Text("Change ID: \(change.id)").textSelection(.enabled)
+                }
                 if change.operations > 0 { Text(change.operations == 1 ? "1 proposed change" : "\(change.operations) proposed changes") }
             }
             if let work = change.work, work.shown { workSection(work, data: data) }
@@ -308,7 +313,7 @@ struct SeerChangeScreen: View {
                     if !change.summary.isEmpty { Text(verbatim: change.summary) }
                     Button("Remove from history", role: .destructive) {
                         decide(data, title: "Remove change?", confirm: "Remove from history",
-                               message: "Remove “\(change.prompt)” from history? This does not undo library changes.",
+                               message: "Remove “\(data.title)” from history? This does not undo library changes.",
                                action: .inbox(.deleteChange(id)), closeAfter: true)
                     }
                     .disabled(!current(data) || store.libraryActionsDisabled)
@@ -338,7 +343,7 @@ struct SeerChangeScreen: View {
             if work.cancellable {
                 Button("Cancel request", role: .destructive) {
                     decide(data, title: "Cancel request?", confirm: "Cancel request",
-                           message: "Stop preparing “\(data.change.prompt)”? A request already sent to your provider may still incur a charge.",
+                           message: "Stop preparing “\(data.title)”? A request already sent to your provider may still incur a charge.",
                            action: .assistant(.cancelWork(kind: "change", owner: store.our, id: id, origin: "inbox")))
                 }
                 .disabled(!current(data) || store.libraryActionsDisabled)
@@ -360,20 +365,21 @@ struct SeerChangeScreen: View {
                 }
             } else if let preview = data.preview {
                 let matches = preview.plan?.matches(change) == true
-                SeerInboxEffects(id: id, preview: preview, mismatch: !matches, reload: read.refresh, openWeb: web)
+                SeerInboxEffects(id: id, preview: preview, mismatch: matches ? nil : .change, reload: read.refresh, openWeb: web)
                 if let plan = preview.plan, matches {
                     Button("Apply these changes") {
                         let action = SeerInboxAction.applyChange(id, digest: plan.digest)
                         let removals = plan.diffs.compactMap { diff -> String? in
-                            switch diff.operation {
-                            case "delete-card": "Card: \(diff.stack)/\(diff.card)"
-                            case "delete-stack": "Stack: \(diff.stack)"
+                            let title = diff.before?.title ?? ""
+                            return switch diff.operation {
+                            case "delete-card": "Card: \(title.isEmpty ? "\(diff.stack)/\(diff.card)" : title)"
+                            case "delete-stack": "Stack: \(title.isEmpty ? diff.stack : title)"
                             default: nil
                             }
                         }
                         if !removals.isEmpty {
                             decide(data, title: "Apply deletions?", confirm: "Apply and delete",
-                                   message: "Applying this plan permanently removes these items and their review progress:\n\n" + removals.joined(separator: "\n"),
+                                   message: "Applying “\(data.title)” permanently removes these items and their review progress:\n\n" + removals.joined(separator: "\n"),
                                    action: .inbox(action))
                         } else { send(action, data) }
                     }
@@ -389,7 +395,7 @@ struct SeerChangeScreen: View {
         let draft = data.change.status == "draft"
         return Button(draft ? "Discard draft" : "Reject change", role: .destructive) {
             decide(data, title: draft ? "Discard draft?" : "Reject change?", confirm: draft ? "Discard draft" : "Reject change",
-                   message: "Close “\(data.change.prompt)” without applying any changes?", action: .inbox(.rejectChange(id)))
+                   message: "Close “\(data.title)” without applying any changes?", action: .inbox(.rejectChange(id)))
         }
         .disabled(!current(data) || store.libraryActionsDisabled)
         .accessibilityIdentifier("seer-reject-change")

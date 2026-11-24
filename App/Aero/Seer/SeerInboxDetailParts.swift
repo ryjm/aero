@@ -94,9 +94,10 @@ enum SeerInboxPreview: Sendable {
 }
 
 struct SeerInboxEffects: View {
+    enum Mismatch { case proposal, change }
     let id: String
     let preview: SeerInboxPreview
-    let mismatch: Bool
+    let mismatch: Mismatch?
     let reload: () -> Void
     let openWeb: (() -> Void)?
 
@@ -106,13 +107,16 @@ struct SeerInboxEffects: View {
             problem("Preview unavailable. " + message)
         case let .loaded(plan):
             if let message = plan.problem { problem(message) }
-            else if mismatch { problem("This preview no longer matches the proposal. Reload before approving.") }
+            else if let mismatch {
+                switch mismatch {
+                case .proposal: problem("This preview no longer matches the suggestion. Reload before approving.")
+                case .change: problem("This preview no longer matches the change request. Reject it and request an updated plan.", recoverable: false)
+                }
+            }
             ForEach(plan.diffs) { diff in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(diff.label).font(.headline).accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("seer-preview-\(id)-\(diff.id)")
-                    Text(diff.card.isEmpty ? "Stack: \(diff.stack)" : "Stack: \(diff.stack) · Card: \(diff.card)")
-                        .font(.footnote)
                     if let before = diff.before { face("Current", before, card: !diff.card.isEmpty) }
                     if let after = diff.after { face("After approval", after, card: !diff.card.isEmpty) }
                     switch diff.reviewEffect {
@@ -126,8 +130,14 @@ struct SeerInboxEffects: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
             }
-            if !plan.digest.isEmpty {
-                Text("Plan: \(plan.digest)").font(.footnote.monospaced()).textSelection(.enabled)
+            DisclosureGroup {
+                Text("Plan: \(plan.digest)").textSelection(.enabled)
+                ForEach(plan.diffs) { diff in
+                    Text(diff.card.isEmpty ? "Stack: \(diff.stack)" : "Stack: \(diff.stack) · Card: \(diff.card)")
+                        .textSelection(.enabled)
+                }
+            } label: {
+                Text("Technical details").accessibilityIdentifier("seer-plan-details-\(id)")
             }
         }
     }
@@ -141,10 +151,12 @@ struct SeerInboxEffects: View {
         }
     }
 
-    @ViewBuilder private func problem(_ message: String) -> some View {
+    @ViewBuilder private func problem(_ message: String, recoverable: Bool = true) -> some View {
         Text(message).foregroundStyle(SeerTone.danger).accessibilityIdentifier("seer-preview-problem-\(id)")
-        Button("Reload preview", action: reload)
-        if let openWeb { Button("Open Inbox on the web", action: openWeb) }
+        if recoverable {
+            Button("Reload preview", action: reload)
+            if let openWeb { Button("Open Inbox on the web", action: openWeb) }
+        }
     }
 }
 
@@ -168,7 +180,7 @@ struct SeerInboxDecisionSheet: View {
     var body: some View {
         SeerFormSheet(store: store, title: decision.title, confirm: decision.confirm,
                       action: reason.utf16.count <= 1024 ? decision.action(reason) : nil, dirty: !reason.isEmpty,
-                      canSubmit: { isPresented() && decision.current() }, done: { _, _ in decision.done() }) {
+                      destructive: true, canSubmit: { isPresented() && decision.current() }, done: { _, _ in decision.done() }) {
             SeerReadingLabel(text: decision.message, id: "seer-confirm-consequence", alignment: .left)
             if decision.allowsReason {
                 TextField("Reason (optional)", text: $reason, axis: .vertical)

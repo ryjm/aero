@@ -28,6 +28,7 @@ struct SeerFormSheet<Fields: View>: View {
     /// The stack the draft was started on: the form goes only to that stack, as the learner chose it.
     var chosen: SeerChoice? = nil
     var sourceForm: SeerSourceForm? = nil
+    var destructive = false
     var canSubmit: () -> Bool = { true }
     var done: (SeerReceipt, Bool) -> Void = { _, _ in }
     @ViewBuilder let fields: Fields
@@ -124,6 +125,10 @@ struct SeerFormSheet<Fields: View>: View {
                 SeerLibraryReload(store: store, problem: readProblem)
             }
             fields.disabled(observing || store.libraryActionsDisabled)
+            if destructive && !observing && !store.mutationPending {
+                submitButton
+                    .buttonStyle(SeerDestructiveButtonStyle())
+            }
         }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(title)
@@ -132,14 +137,14 @@ struct SeerFormSheet<Fields: View>: View {
             ToolbarItem(placement: .cancellationAction) {
                 SeerSheetClose(title: store.mutationPending ? "Close" : "Cancel") { requestExit(.close) }
             }
-            if !observing && !store.mutationPending {
+            if !destructive && !observing && !store.mutationPending {
                 ToolbarItem(placement: .confirmationAction) { submitButton }
             }
         }
     }
 
     private var submitButton: some View {
-        Button {
+        Button(role: destructive ? .destructive : nil) {
             guard !observing, canSubmit(), let action else { return }
             if let sourceForm {
                 guard case let .assistant(assistant) = action else { return }
@@ -149,8 +154,11 @@ struct SeerFormSheet<Fields: View>: View {
                 observe(store.submit(action, chosen: chosen))
             }
         } label: {
-            Label(confirm, systemImage: "checkmark")
-                .labelStyle(.iconOnly)
+            if destructive {
+                Text(confirm)
+            } else {
+                Label(confirm, systemImage: "checkmark").labelStyle(.iconOnly)
+            }
         }
         .accessibilityShowsLargeContentViewer { Text(confirm) }
         .keyboardShortcut(.return, modifiers: .command)

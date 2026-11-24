@@ -276,7 +276,7 @@ struct SeerScreen: View {
                 .id(instance)
                 .transition(.opacity)
         case let .capture(id):
-            SeerCaptureScreen(store: store, id: id, isPresented: isPresented, close: close)
+            SeerCaptureScreen(store: store, id: id, isPresented: isPresented, openSettings: { open(.settings) }, close: close)
                 .id(instance)
                 .transition(.opacity)
         case let .change(id):
