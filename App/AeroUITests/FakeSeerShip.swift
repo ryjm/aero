@@ -130,7 +130,7 @@ final class FakeSeerShip: @unchecked Sendable {
         return channels.values.filter { !$0.deleted }.reduce(0) { $0 + $1.seertileSubscriptions.count }
     }
 
-    var stacksRequestCount: Int { seer.stacksRequests }
+    var stacksRequestCount: Int { requestCount("/seer/stacks.json") }
 
     func requestCount(_ path: String) -> Int {
         condition.lock()
@@ -156,19 +156,28 @@ final class FakeSeerShip: @unchecked Sendable {
     }
 
     func deliverRemoteCopy() -> Bool {
-        guard let delta = seer.deliverCopy() else { return false }
-        emitPrimary(delta)
+        guard let facts = seer.deliverCopy() else { return false }
+        emitPrimary(facts)
         emitReview(seer.queueCount)
         return true
     }
 
-    private func emitPrimary(_ delta: String) {
+    func deleteStack(named name: String) {
+        emitPrimary(seer.deleteStack(named: name))
+        emitReview(seer.queueCount)
+    }
+
+    func emitPrimary(_ delta: String) { emitPrimary([delta]) }
+
+    private func emitPrimary(_ facts: [String]) {
         condition.lock()
         defer { condition.unlock() }
         for uid in Array(channels.keys) {
             guard var channel = channels[uid], !channel.deleted else { continue }
             for id in channel.primarySubscriptions {
-                enqueue(&channel, body: "{\"id\":\(id),\"response\":\"diff\",\"mark\":\"seer-primary-delta\",\"json\":\(delta)}")
+                for delta in facts {
+                    enqueue(&channel, body: "{\"id\":\(id),\"response\":\"diff\",\"mark\":\"seer-primary-delta\",\"json\":\(delta)}")
+                }
             }
             channels[uid] = channel
         }
@@ -310,9 +319,9 @@ final class FakeSeerShip: @unchecked Sendable {
             }
         }
         if let reply = seer.handle(method: request.method, target: request.path, body: request.body) {
-            respond(fd, status: reply.status, contentType: reply.contentType, body: reply.body)
+            if !reply.primary.isEmpty { emitPrimary(reply.primary) }
             if let tile = reply.tile { emitReview(tile) }
-            if reply.changed { emitPrimary(seer.queueDelta) }
+            respond(fd, status: reply.status, contentType: reply.contentType, body: reply.body)
             return
         }
         if workbenchRoutes {
@@ -371,6 +380,8 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, contentType: "text/javascript", headers: "Cache-Control: public, max-age=31536000, immutable\r\n", body: Self.bundleScript)
         case "/apps/seer", "/apps/seer/":
             respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Fake Seer web</h1></body></html>")
+        case "/apps/seer/settings":
+            respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><body><h1>Seer settings</h1></body></html>")
         case "/apps/cover", "/apps/cover/":
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.page("cover"))
         case "/apps/plain", "/apps/plain/":

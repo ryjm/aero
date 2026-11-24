@@ -19,7 +19,7 @@ final class FakeSeerAgent: @unchecked Sendable {
         let contentType: String
         let body: String
         var tile: Int?
-        var changed = false
+        var primary: [String] = []
     }
 
     private let lock = NSLock()
@@ -33,11 +33,16 @@ final class FakeSeerAgent: @unchecked Sendable {
     private var lookupIDs: [String] = []
     private var mismatchedReceipt = false
     private var skipNextCommand = false
+    private var changeHeadOnMiss = false
+    private var retireAfterCommand = false
+    private var fillBudgetOnCommand = false
+    private var occupiedReceiptSlots = 0
+    private var retirements = 0
     private let our: String
     private var posts: [Post] = []
-    private var stacksReads = 0
     private var refusals: [String: (status: String, reason: String)] = [:]
-    let epoch = "~2026.11.23..21.00.00"
+    private var currentEpoch = "~2026.11.23..21.00.00"
+    var epoch: String { locked { currentEpoch } }
 
     init(stacksJSON: String, our: String) {
         self.our = our
@@ -47,7 +52,6 @@ final class FakeSeerAgent: @unchecked Sendable {
     }
 
     var formPosts: [Post] { locked { posts } }
-    var stacksRequests: Int { locked { stacksReads } }
     var queueCount: Int { locked { queue.count } }
     var revlog: [Grade] { locked { grades } }
     func shownAt(_ key: String) -> UInt64? { locked { shown[key] } }
@@ -59,8 +63,22 @@ final class FakeSeerAgent: @unchecked Sendable {
 
     func returnFormWithoutReceipt() { locked { skipNextCommand = true } }
 
-    /// Deliver the separate %new-item message to the local stack, then publish its full-change fact.
-    func deliverCopy() -> String? {
+    func missNextCommandChangingHead() { locked { changeHeadOnMiss = true } }
+    func expireNextCommand() { locked { retireAfterCommand = true } }
+    func exhaustNextCommand() { locked { fillBudgetOnCommand = true } }
+
+    func deleteStack(named name: String) -> String {
+        locked {
+            var pubs = root["pubs"] as! [String: Any]
+            pubs.removeValue(forKey: name)
+            root["pubs"] = pubs
+            queue.removeAll { $0["who"] == our && $0["stack"] == name }
+            return json(["delete-stack": ["who": our, "stack": name]]).body
+        }
+    }
+
+    /// The later %new-item poke is separate from the answer receipt.
+    func deliverCopy() -> [String]? {
         locked {
             guard let copy = copies.first, var pubs = root["pubs"] as? [String: [String: Any]],
                   var stack = pubs[copy.stack], var items = stack["items"] as? [String: Any],
@@ -72,17 +90,25 @@ final class FakeSeerAgent: @unchecked Sendable {
                                        "learn": ["ease": ".2.5", "interval": "~s0", "box": "0"]]
             items[copy.item] = item
             stack["items"] = items
+            let added = stackFact(owner: our, name: copy.stack, stack: stack)
             var due = stack["review-items"] as? [String: Any] ?? [:]
             due[copy.item] = item
             stack["review-items"] = due
             pubs[copy.stack] = stack
             root["pubs"] = pubs
             queue.append(["who": our, "stack": copy.stack, "item": copy.item])
-            return json(["add-item": [our: [copy.stack: item]]]).body
+            return [
+                json(["add-item": [our: [copy.stack: item]]]).body, added,
+                stackFact(owner: our, name: copy.stack, stack: stack), reviewFact()
+            ]
         }
     }
 
-    var queueDelta: String { locked { json(["update-review": queue]).body } }
+    private func reviewFact() -> String { json(["update-review": Array(queue.reversed())]).body }
+
+    private func stackFact(owner: String, name: String, stack: [String: Any]) -> String {
+        json(["update-stack": [owner: [name: stack]]]).body
+    }
 
     func refuse(_ route: String, status: String, reason: String) {
         locked { refusals[route] = (status, reason) }
@@ -100,7 +126,6 @@ final class FakeSeerAgent: @unchecked Sendable {
         return locked {
             switch (method, path) {
             case ("GET", "/seer/stacks.json"):
-                stacksReads += 1
                 var library = root
                 library["review"] = queue
                 if library["subs"] == nil { library["subs"] = [String: Any]() }
@@ -115,7 +140,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             case ("GET", "/apps/seer/review"):
                 return render()
             case ("GET", "/~/scry/seer/agent-context.json"):
-                return json(["schema_version": 3, "status": "ok", "idempotency_epoch": epoch, "work": [Any]()])
+                return json(["schema_version": 3, "status": "ok", "idempotency_epoch": currentEpoch, "work": [Any]()])
             case ("GET", "/apps/seer/operation-result"):
                 lookupIDs.append(query["operation-id"] ?? "")
                 var receipt = lookup(query)
@@ -161,7 +186,7 @@ final class FakeSeerAgent: @unchecked Sendable {
         let stacks = (root["pubs"] as? [String: Any])?.count ?? 0
         let followed = (root["subs"] as? [String: [String: Any]])?.values.reduce(0) { $0 + $1.count } ?? 0
         return Reply(status: 200, contentType: "text/html", body: SeerReviewDocument.render(
-            remaining: queue.count, card: card, our: our, epoch: epoch, stacks: stacks, followed: followed
+            remaining: queue.count, card: card, our: our, epoch: currentEpoch, stacks: stacks, followed: followed
         ))
     }
 
@@ -171,13 +196,26 @@ final class FakeSeerAgent: @unchecked Sendable {
             skipNextCommand = false
             return Reply(status: 200, contentType: "text/html", body: "<p>No operation was applied.</p>")
         }
-        guard let operation = fields["operation-id"], !operation.isEmpty, fields["idempotency-epoch"] == epoch else { return render() }
-        let key = epoch + "|" + operation
+        guard let operation = fields["operation-id"], !operation.isEmpty, fields["idempotency-epoch"] == currentEpoch else { return render() }
+        let key = currentEpoch + "|" + operation
         guard receipts[key] == nil else { return render() }
+        if fillBudgetOnCommand {
+            fillBudgetOnCommand = false
+            occupiedReceiptSlots = 4_096 - receipts.count
+        }
+        guard receipts.count + occupiedReceiptSlots < 4_096 else { return render() }
+        if changeHeadOnMiss {
+            changeHeadOnMiss = false
+            if !queue.isEmpty { queue.removeFirst() }
+            var reply = render()
+            reply.primary = [reviewFact()]
+            reply.tile = queue.count
+            return reply
+        }
         var status = "ok"
         var reason = "ok"
         var effect = "committed"
-        var changed = false
+        var primary: [String] = []
         if let refusal = refusals[route] {
             status = refusal.status
             reason = refusal.reason
@@ -189,32 +227,66 @@ final class FakeSeerAgent: @unchecked Sendable {
             let now = DispatchTime.now().uptimeNanoseconds
             grades.append(Grade(key: card, answer: answer, shownAt: shown.removeValue(forKey: card) ?? now, answeredAt: now))
             queue.removeAll { $0 == ["who": owner, "stack": stack, "item": name] }
-            if owner != our { copies.append((stack, name, source)) }
-            changed = true
+            if owner == our {
+                var pubs = root["pubs"] as! [String: [String: Any]]
+                var deck = pubs[stack]!
+                var due = deck["review-items"] as! [String: Any]
+                due.removeValue(forKey: name)
+                deck["review-items"] = due
+                primary = [stackFact(owner: owner, name: stack, stack: deck), reviewFact()]
+                var updated = source
+                let learn = source["learn"] as! [String: String]
+                updated["learn"] = SeerGradeFixture.learn(after: answer, box: learn["box"]!, ease: learn["ease"]!, interval: learn["interval"]!)
+                updated["last-review"] = Int64(Date().timeIntervalSince1970 * 1_000)
+                var items = deck["items"] as! [String: Any]
+                items[name] = updated
+                deck["items"] = items
+                pubs[stack] = deck
+                root["pubs"] = pubs
+                primary.append(stackFact(owner: owner, name: stack, stack: deck))
+            } else {
+                copies.append((stack, name, source))
+                effect = "none"
+                primary = [reviewFact()]
+            }
         } else {
             status = "rejected"
             reason = "invalid-request"
             effect = "none"
         }
         receipts[key] = [
-            "schema_version": 3, "idempotency_epoch": epoch, "operation_id": operation, "payload_digest": "0x1",
+            "schema_version": 3, "idempotency_epoch": currentEpoch, "operation_id": operation, "payload_digest": "0x1",
             "submission": "0x2", "action": route == "answer" ? "answered-item" : route, "status": status, "reason": reason,
-            "effect": effect, "authority": "operator", "revision": receipts.count + 1, "observed_at": epoch,
+            "effect": effect, "authority": "operator", "revision": receipts.count + 1, "observed_at": currentEpoch,
         ]
+        if retireAfterCommand {
+            retireAfterCommand = false
+            retirements += 1
+            currentEpoch = "~\(2026 + retirements).11.23..21.00.00"
+            receipts.removeAll()
+            occupiedReceiptSlots = 0
+        }
         var reply = render()
-        reply.changed = changed
-        if changed { reply.tile = queue.count }
+        reply.primary = primary
+        if !primary.isEmpty { reply.tile = queue.count }
         return reply
     }
 
     private func lookup(_ query: [String: String]) -> [String: Any] {
         let asked = query["idempotency-epoch"] ?? ""
         let operation = query["operation-id"] ?? ""
-        if asked == epoch, let receipt = receipts[asked + "|" + operation] { return receipt }
-        let (status, reason) = asked == epoch ? ("outcome-unknown", "receipt-not-found") : ("replay-expired", "operation-epoch-expired")
+        if asked == currentEpoch, let receipt = receipts[asked + "|" + operation] { return receipt }
+        let (status, reason, effect): (String, String, String)
+        if asked != currentEpoch {
+            (status, reason, effect) = ("replay-expired", "operation-epoch-expired", "unknown")
+        } else if receipts.count + occupiedReceiptSlots >= 4_096 {
+            (status, reason, effect) = ("budget-exhausted", "receipt-limit", "none")
+        } else {
+            (status, reason, effect) = ("outcome-unknown", "receipt-not-found", "unknown")
+        }
         return [
             "idempotency_epoch": asked, "operation_id": operation, "action": "unknown", "status": status,
-            "reason": reason, "effect": "unknown", "authority": "operator", "revision": 0,
+            "reason": reason, "effect": effect, "authority": "operator", "revision": 0,
         ]
     }
 

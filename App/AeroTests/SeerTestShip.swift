@@ -23,7 +23,7 @@ actor SeerTestShip: ShipAccess {
         case htmlWithoutReceipt
     }
 
-    enum Endpoint: Hashable, Sendable { case epoch, library, queue, render, postResponse, receipt }
+    enum Endpoint: Hashable, Sendable { case epoch, library, queue, render, postResponse, receipt, primaryWatch, tileWatch }
 
     enum ReceiptFault: Sendable {
         case malformed, missingField, wrongOperation, wrongEpoch, wrongAction
@@ -44,6 +44,10 @@ actor SeerTestShip: ShipAccess {
     private var delayed: Post?
     private(set) var stamps = 0
     private(set) var reads: [String] = []
+    var stacksRequestCount: Int { reads.filter { $0 == "/seer/stacks.json" }.count }
+    private(set) var primaryFacts: [JSONValue] = []
+    private(set) var subscriptions: [String] = []
+    private(set) var activeWatches: [UUID: String] = [:]
     private(set) var revlog: [ReviewEntry] = []
     private(set) var shownAt: [CardKey: Int] = [:]
     private var clock = 0
@@ -55,6 +59,8 @@ actor SeerTestShip: ShipAccess {
     private var renderReply: ShipResponse?
     private var queueResponse: JSONValue?
     private var receipts: [String: JSONValue] = [:]
+    private var occupiedReceiptSlots = 0
+    var receiptCount: Int { receipts.count + occupiedReceiptSlots }
     private var drops: [Drop] = []
     private var refusals: [String: (status: String, reason: String)] = [:]
     private var missingRoutes: Set<String> = []
@@ -77,10 +83,15 @@ actor SeerTestShip: ShipAccess {
     }
     func refuse(_ route: String, status: String, reason: String) { refusals[route] = (status, reason) }
     func remove(route: String) { missingRoutes.insert(route) }
-    func retire(to epoch: String) { self.epoch = epoch; receipts.removeAll() }
+    func retire(to epoch: String) { self.epoch = epoch; receipts.removeAll(); occupiedReceiptSlots = 0 }
+    func fillReceiptBudget(leaving slots: Int = 0) { occupiedReceiptSlots = 4_096 - receipts.count - slots }
     func setQueue(_ queue: [CardKey]) { self.queue = queue }
     func emitTile(_ count: Int) { tile?.yield(.fact(id: 1, json: .object(["review": .int(Int64(count))]), mark: "json")) }
-    func emitPrimary(_ delta: JSONValue = .object(["update-review": .array([])])) { primary?.yield(.fact(id: 2, json: delta, mark: "seer-primary-delta")) }
+    func emitPrimary(_ delta: JSONValue? = nil) {
+        let fact = delta ?? .object(["update-review": Self.encode(Array(queue.reversed()))])
+        primaryFacts.append(fact)
+        primary?.yield(.fact(id: 2, json: fact, mark: "seer-primary-delta"))
+    }
     func replaceStacks(_ stacks: JSONValue) { self.stacks = stacks }
     func setQueueResponse(_ value: JSONValue?) { queueResponse = value }
     func emitTile(_ json: JSONValue) { tile?.yield(.fact(id: 1, json: json, mark: "json")) }
@@ -189,30 +200,38 @@ actor SeerTestShip: ShipAccess {
             try await arrive(.library)
             return snapshot
         case "/seer/update-review.json":
+            let snapshot = queueResponse ?? Self.encode(queue)
             try await arrive(.queue)
-            return queueResponse ?? Self.encode(queue)
+            return snapshot
         default:
             throw AeroError.http(status: 404, body: "")
         }
     }
 
     func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription {
+        subscriptions.append(path.wire)
         let (events, continuation) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
         switch path.wire {
         case "/seertile":
+            try await arrive(.tileWatch)
             tile = continuation
             continuation.yield(.watchAck(id: 1, result: .ok))
             continuation.yield(.fact(id: 1, json: .object(["review": .int(Int64(queue.count))]), mark: "json"))
         case "/seer-primary":
+            try await arrive(.primaryWatch)
             primary = continuation
             continuation.yield(.watchAck(id: 2, result: .ok))
         default:
             throw AeroError.subscribeRejected(path.wire)
         }
-        return Subscription(events: events, token: UUID())
+        let token = UUID()
+        activeWatches[token] = path.wire
+        return Subscription(events: events, token: token)
     }
 
-    func unsubscribe(_ subscription: Subscription) async throws {}
+    func unsubscribe(_ subscription: Subscription) async throws {
+        activeWatches.removeValue(forKey: subscription.token)
+    }
 
     private func stackData(_ card: CardKey) -> SeerCursor? {
         let root = SeerCursor(stacks)
@@ -232,6 +251,8 @@ actor SeerTestShip: ShipAccess {
             if shownAt[head] == nil { shownAt[head] = clock }
             if itemData(head) != nil {
                 article = "<article data-review-card=\"\" data-key-item=\"review|\(head.owner.name)|\(head.stack.rawValue)|\(head.item.rawValue)\"></article>"
+            } else {
+                article = "<div class=\"empty\">This review points to a card that is no longer available.</div>"
             }
         }
         let page = "<section data-review=\"\" data-remaining=\"\(queue.count)\">\(article)</section>"
@@ -248,6 +269,7 @@ actor SeerTestShip: ShipAccess {
                 base = try seerReplacing(base, ["items"], with: .object([:]))
                 base = try seerReplacing(base, ["review-items"], with: .object([:]))
                 stacks = try seerReplacing(stacks, local, with: base)
+                emitPrimary(.object(["add-stack": .object(["~zod": .object([card.stack.rawValue: base])])]))
             }
             let localKey = CardKey(owner: try #require(Ship("~zod")), stack: card.stack, item: card.item)
             guard itemData(localKey) == nil else { continue }
@@ -255,16 +277,42 @@ actor SeerTestShip: ShipAccess {
             copy = try seerReplacing(copy, ["learn"], with: .object(["ease": .string(".2.5"), "box": .string("0"), "interval": .string("~s0")]))
             copy = try seerReplacing(copy, ["last-review"], with: .null)
             stacks = try seerReplacing(stacks, local + ["items", card.item.rawValue], with: copy)
+            emitPrimary(.object(["add-item": .object(["~zod": .object([card.stack.rawValue: copy])])]))
+            emitStack(localKey)
+            stacks = try seerReplacing(stacks, local + ["review-items", card.item.rawValue], with: copy)
+            emitStack(localKey)
+            if !queue.contains(localKey) { queue.append(localKey) }
+            emitPrimary()
+            emitTile(queue.count)
         }
         copies.removeAll()
-        emitPrimary(.object(["update-stack": .object([:])]))
+    }
+
+    private func emitStack(_ card: CardKey) {
+        let stack = stackData(card)!.value
+        emitPrimary(.object(["update-stack": .object([card.owner.name: .object([card.stack.rawValue: stack])])]))
+    }
+
+    private func localGrade(_ card: CardKey, _ grade: SeerGrade, source: JSONValue) throws {
+        let path = ["pubs", card.stack.rawValue]
+        stacks = try seerReplacing(stacks, path + ["review-items", card.item.rawValue], with: nil)
+        emitStack(card)
+        emitPrimary()
+        emitTile(queue.count)
+        let learn = try SeerCursor(source).field("learn")
+        let next = SeerGradeFixture.learn(after: grade.rawValue, box: try learn.field("box").string(),
+                                          ease: try learn.field("ease").string(), interval: try learn.field("interval").string())
+        var updated = try seerReplacing(source, ["learn"], with: .object(next.mapValues(JSONValue.string)))
+        updated = try seerReplacing(updated, ["last-review"], with: .int(Int64(clock)))
+        stacks = try seerReplacing(stacks, path + ["items", card.item.rawValue], with: updated)
+        emitStack(card)
     }
 
     private func apply(_ action: String, form: [String: String]) {
         guard let operation = form["operation-id"], !operation.isEmpty, operation.utf8.count <= 128,
               let sent = form["idempotency-epoch"], sent == epoch else { return }
         let key = sent + "|" + operation
-        guard receipts[key] == nil else { return }
+        guard receipts[key] == nil, receiptCount < 4_096 else { return }
         var status = "ok"
         var reason = "ok"
         var effect = "committed"
@@ -279,7 +327,15 @@ actor SeerTestShip: ShipAccess {
                 clock += 1
                 revlog.append(ReviewEntry(card: card, grade: grade, shownAt: shownAt.removeValue(forKey: card) ?? clock, answeredAt: clock))
                 queue.removeAll { $0 == card }
-                if owner.name != "~zod" { copies.append((card, source)); effect = "none" }
+                if owner.name == "~zod" {
+                    do { try localGrade(card, grade, source: source) }
+                    catch { Issue.record("Invalid grade fixture: \(error)"); return }
+                } else {
+                    copies.append((card, source))
+                    effect = "none"
+                    emitPrimary()
+                    emitTile(queue.count)
+                }
             } else {
                 status = "invalid"
                 reason = "action-trapped"
@@ -308,7 +364,9 @@ actor SeerTestShip: ShipAccess {
             ])
         }
         guard asked == epoch else { return miss("replay-expired", "operation-epoch-expired", "unknown") }
-        return receipts[asked + "|" + operation] ?? miss("outcome-unknown", "receipt-not-found", "unknown")
+        if let receipt = receipts[asked + "|" + operation] { return receipt }
+        if receiptCount >= 4_096 { return miss("budget-exhausted", "receipt-limit", "none") }
+        return miss("outcome-unknown", "receipt-not-found", "unknown")
     }
 
     private static func semantic(_ route: String) -> String {
