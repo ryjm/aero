@@ -239,6 +239,8 @@ Sign-in, cancel, retry, paste-back, account import, sign-out, model refresh, sou
 
 Pre-rebase at `8fe45cc`, the Settings bundle had 580 passed, 0 failed and 1 live test skipped. The displayed account changed only after the corrected `clear-account` receipt. After retirement, searching the old epoch found the retirement acknowledgement but not the earlier logout. The invalid import test received a mismatch followed by the exact miss: one POST, no account. All four appearance captures read the entire sign-in label at 4.5:1 or better. The pre-rebase capture at `95dcb34` compared a form row's bounds, not its visible caption. No spoken VoiceOver or live provider flow was observed.
 
+At `a48520b`, the Settings simulator log recorded two failures before the test process ended: the AX5 sign-in frame did not settle, and Claude's submit button was not hittable after text entry. The completed light capture does not verify either failed case. `fe771cf` makes Done dismiss the secure keyboard without submitting; the named form button remains the only submit action.
+
 ### Settings on the merged main
 
 The eleven Settings commits were replayed from `59ff197` onto `9ece0f8`. The merged answer, library and prediction rules take precedence. Four commits conflicted:
@@ -280,6 +282,8 @@ Question, work and source commands use `SeerAssistantAction` and the store's ori
 Pre-rebase at `8991119`, `testAssistantCardNotePermissionSelectionAndAnswerFromStackAndReview` added a private note, granted one provider access, and sent only that note with the requested byte limits. The packet named the note and its 22 included bytes. The answer appeared after a separate provider completion. Reopening from Review showed both the current answer and the distinct previous-answer lookup. Pre-rebase at `4de21cb`, the held edit receipt could be checked after leaving for another card without clearing that card's draft. The later provider event updated the owned card, with no Inbox approval. A followed card exposed no edit control.
 
 Pre-rebase at `4cc35a6`, the assistant answer and saved text passed exact-word OCR in light and dark at regular and AX5 size. The lowest word ratio was 13.94:1 for the answer and 12.67:1 for the saved text. Those measurements cover those words, not every control. No real provider usage, hardware VoiceOver or haptic output was tested.
+
+At `4d4d4d5`, the four focused Assistant cases passed with 594 app unit passes and one opt-in skip. Eight appearance PNGs cover the answer and saved text at standard and AX5 sizes in light and dark. The separate package run had the same SDK channel timeout as the RWKV gate.
 
 ### Assistant on the merged main
 
@@ -328,6 +332,8 @@ An approval binds the displayed preview digest to the proposal or change ID. A `
 `seerInboxBindsEveryBrowserFormAndNeverReplaysAnApproval` asserts the fields of all twelve forms, including an empty or supplied rejection reason. The approval cases distinguish a matched refusal, the wrong or missing receipt digest and a staged receipt from a confirmed commit. The desk and its real provider are not run by these tests.
 
 The pre-rebase Inbox invocation at `e392e00` executed zero simulator cases because its destination was unavailable. At pre-rebase `e1036c6`, `testInboxAppearanceShots` passed and produced 12 Inbox captures. The log stopped before any Inbox interaction case finished. The result bundle did not finalize. Neither run verifies the revised composers, named destructive buttons or native Settings navigation.
+
+At `271933d`, 602 app unit cases passed and one opt-in case was skipped. Ten of eleven Inbox UI cases passed, including native Settings and Back, stale-plan rejection at AX5, recovery after closing the composer, and twelve appearance captures. The creation journey failed on the detail container identifier. The captured accessibility hierarchy showed the “Card draft” navigation bar, “Back to Inbox,” the matching title and the unique selected lesson source. The destination was correct; the container did not expose its identifier. The detail heading now carries that identifier. None of these checks records spoken VoiceOver.
 
 ## Historical decision trail
 

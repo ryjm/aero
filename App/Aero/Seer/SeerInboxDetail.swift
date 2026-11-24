@@ -68,6 +68,8 @@ struct SeerCaptureScreen: View {
             let capture = data.capture
             Section {
                 Text(verbatim: data.title).font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("seer-capture-detail")
                 if !capture.goal.isEmpty { Text(verbatim: capture.goal) }
                 if capture.open { Text(capture.proposals == 1 ? "1 card to review" : "\(capture.proposals) cards to review") }
                 if capture.approved > 0 || capture.rejected > 0 || !capture.open {
@@ -105,7 +107,6 @@ struct SeerCaptureScreen: View {
         .navigationTitle("Card draft")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("seer-capture-detail")
         .sheet(item: $consent) { decision in
             SeerInboxDecisionSheet(store: store, decision: decision, isPresented: { consent?.id == decision.id && isPresented() })
                 .id(decision.id).tint(Color(uiColor: .label))
@@ -278,6 +279,8 @@ struct SeerChangeScreen: View {
             let change = data.change
             Section {
                 Text(verbatim: data.title).font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("seer-change-detail")
                 Text(change.pill)
                 if let model = change.modelLabel { Text("Assistant: \(model)") }
                 DisclosureGroup("Change details") {
@@ -328,7 +331,6 @@ struct SeerChangeScreen: View {
         .navigationTitle("Change request")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("seer-change-detail")
         .sheet(item: $consent) { decision in
             SeerInboxDecisionSheet(store: store, decision: decision, isPresented: { consent?.id == decision.id && isPresented() })
                 .id(decision.id).tint(Color(uiColor: .label))
