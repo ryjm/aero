@@ -351,19 +351,14 @@ private struct SeerCardRow: View {
             VStack(alignment: .leading, spacing: 14) {
                 face("Front", SeerNote(item.content.front))
                 face("Back", SeerNote(item.content.back))
-                Text(learning)
-                    .font(.footnote)
-                    .monospacedDigit()
-                    .fixedSize(horizontal: false, vertical: true)
+                SeerReadingLabel(text: learning, textStyle: .footnote, alignment: .left)
             }
             .padding(.vertical, 6)
         } label: {
             VStack(alignment: .leading, spacing: 4) {
-                Text(item.content.title)
-                    .font(.body.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(queued ? "/\(item.name.rawValue) · due" : "/\(item.name.rawValue)")
-                    .font(.footnote.monospaced())
+                SeerReadingLabel(text: item.content.title, textStyle: .headline, alignment: .left)
+                SeerReadingLabel(text: queued ? "/\(item.name.rawValue) · due" : "/\(item.name.rawValue)",
+                                 textStyle: .footnote, alignment: .left, monospaced: true)
             }
             .accessibilityElement(children: .combine)
         }
@@ -372,9 +367,7 @@ private struct SeerCardRow: View {
 
     private func face(_ title: String, _ note: SeerNote) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .textCase(.uppercase)
+            SeerReadingLabel(text: title, textStyle: .caption1, alignment: .left)
             SeerNoteText(note: note, font: .body)
         }
         .accessibilityElement(children: .combine)

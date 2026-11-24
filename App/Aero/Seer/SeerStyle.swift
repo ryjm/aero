@@ -294,6 +294,7 @@ struct SeerReadingLabel: UIViewRepresentable {
     var textStyle: UIFont.TextStyle = .body
     var alignment: NSTextAlignment = .center
     var ink: UIColor = .label
+    var monospaced = false
 
     func makeUIView(context: Context) -> UILabel {
         let label = UILabel()
@@ -309,6 +310,8 @@ struct SeerReadingLabel: UIViewRepresentable {
         let font = UIFont.preferredFont(forTextStyle: heading ? .title2 : textStyle, compatibleWith: label.traitCollection)
         if heading, let bold = font.fontDescriptor.withSymbolicTraits(.traitBold) {
             label.font = UIFont(descriptor: bold, size: 0)
+        } else if monospaced, let mono = font.fontDescriptor.withDesign(.monospaced) {
+            label.font = UIFont(descriptor: mono, size: 0)
         } else {
             label.font = font
         }

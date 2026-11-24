@@ -21,70 +21,6 @@ enum SeerRoute: Hashable {
     case stack(StackKey)
 }
 
-/// The Settings page a receipt-limit page asked for. It belongs to that page in that visit: a later
-/// action on the page, the page changing, the route changing or Seer disappearing withdraws it, and a
-/// withdrawn request never replaces the screen the learner stayed on.
-@MainActor
-final class SeerSettingsRequest {
-    /// The page the review shows now, and the visit of the review screen showing it (nil when none is).
-    typealias Shown = (page: SeerReviewSession.Page, visit: UUID?)
-
-    private static let section = try! Term("settings")
-    private let context: NativeContext
-    private let shown: @MainActor () -> Shown
-    private var owner: (page: SeerReviewSession.Page, visit: UUID, token: UUID, task: Task<Void, Never>)?
-    /// Visits shown when the route changed. Their screen is on its way out but can still deliver a press with its
-    /// page and visit before it disappears; such a press has no authority. A new review screen has a new visit.
-    private var retired: Set<UUID> = []
-
-    init(context: NativeContext, shown: @escaping @MainActor () -> Shown) {
-        self.context = context
-        self.shown = shown
-    }
-
-    /// Asks for Settings on behalf of `presented` in `visit`, replacing any earlier request. A press from a page or
-    /// visit no longer on screen has no authority: it opens nothing and leaves the shown page's request alone. The
-    /// turn that would publish Settings checks again that the page and visit are shown and that this request is
-    /// still the one asked for.
-    @discardableResult func open(from presented: SeerReviewSession.Page, visit: UUID) -> Task<Void, Never>? {
-        guard !retired.contains(visit), Self.shows(shown(), presented, visit) else { return nil }
-        withdraw()
-        let context = context
-        let shown = shown
-        let token = UUID()
-        let task = Task { @MainActor [weak self] in
-            await context.openWebPage(Self.section, while: {
-                Self.shows(shown(), presented, visit) && self.map { !$0.retired.contains(visit) && $0.owner?.token == token } == true
-            })
-        }
-        owner = (presented, visit, token, task)
-        return task
-    }
-
-    private static func shows(_ live: Shown, _ presented: SeerReviewSession.Page, _ visit: UUID) -> Bool {
-        live.page == presented && live.visit == visit
-    }
-
-    /// A later action on the page that asked for Settings, such as Review current queue, supersedes it.
-    /// A stale press from another page or visit leaves the current request alone.
-    func withdraw(from presented: SeerReviewSession.Page, visit: UUID) {
-        guard let owner, owner.page == presented, owner.visit == visit else { return }
-        withdraw()
-    }
-
-    /// The route changed: withdraws the request and retires the visit shown now, in the same turn as the change.
-    func leaveRoute() {
-        if let visit = shown().visit { retired.insert(visit) }
-        withdraw()
-    }
-
-    /// Seer is going away.
-    func withdraw() {
-        owner?.task.cancel()
-        owner = nil
-    }
-}
-
 private struct SeerSettingsKey: EnvironmentKey {
     static let defaultValue: (@MainActor () -> Void)? = nil
 }
@@ -97,21 +33,19 @@ extension EnvironmentValues {
 }
 
 struct SeerScreen: View {
+    private static let settings = try! Term("settings")
     let context: NativeContext
     @State private var store: SeerStore
     @State private var path: [SeerRoute] = []
-    @State private var settings: SeerSettingsRequest
+    /// A Settings page being prepared for the page that asked for it; any navigation withdraws it.
+    @State private var settingsRequest: Task<Void, Never>?
     @State private var presentation = UUID()
     @Environment(AppChrome.self) private var chrome: AppChrome?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The window's bottom edge, past which a page moves a child scrolled wholly below it.
-    @State private var windowBottom: CGFloat?
 
     init(context: NativeContext) {
         self.context = context
-        let store = SeerStore(client: SeerClient(access: context.access, our: context.ship), openWeb: context.openWeb)
-        _store = State(initialValue: store)
-        _settings = State(initialValue: SeerSettingsRequest(context: context, shown: { [review = store.review] in (review.page, review.visit) }))
+        _store = State(initialValue: SeerStore(client: SeerClient(access: context.access, our: context.ship), openWeb: context.openWeb))
     }
 
     private var motion: Animation {
@@ -135,30 +69,18 @@ struct SeerScreen: View {
     }
 
     var body: some View {
-        ZStack {
-            level
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .environment(\.seerWindowBottom, windowBottom)
-        .tint(.primary)
-        .background(Color(uiColor: .systemGroupedBackground))
-        .background {
-            // The first value on appear, then each change, such as a rotation.
-            GeometryReader { proxy in
-                let bottom = proxy.frame(in: .global).maxY
-                Color.clear
-                    .onAppear { windowBottom = bottom }
-                    .onChange(of: bottom) { _, bottom in windowBottom = bottom }
-            }
-            .ignoresSafeArea()
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
+        VStack(spacing: 0) {
             let instance = presentation
             SeerMutationStatus(store: store, openReview: path.last == .review ? nil : {
                 guard presentation == instance else { return }
                 push(.review)
             })
+            ZStack { level }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
         }
+        .tint(.primary)
+        .background(Color(uiColor: .systemGroupedBackground))
         .environment(\.seerOpenSettings, openSettings)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-screen")
@@ -183,9 +105,11 @@ struct SeerScreen: View {
         }
         .onChange(of: path, initial: true) {
             chrome?.inner = path.isEmpty ? nil : InnerBack(title: backTitle) { pop() }
+            settingsRequest?.cancel()
+            settingsRequest = nil
         }
         .onDisappear {
-            settings.withdraw()
+            settingsRequest?.cancel()
             presentation = UUID()
             chrome?.inner = nil
             store.endScope()
@@ -203,7 +127,10 @@ struct SeerScreen: View {
             SeerHome(store: store, open: open)
                 .transition(.opacity)
         case .review:
-            SeerReviewScreen(store: store, openLibrary: { navigate { $0.removeAll() } }, settings: settings)
+            SeerReviewScreen(store: store, openLibrary: {
+                presentation = UUID()
+                withAnimation(motion) { path.removeAll() }
+            }, openSettings: openSettings)
                 .transition(.opacity)
         case let .stack(key):
             SeerStackScreen(store: store, key: key, open: open, close: {
@@ -214,22 +141,19 @@ struct SeerScreen: View {
         }
     }
 
-    /// Every route change goes through here, so a Settings page asked for on the old route is withdrawn
-    /// in the same turn as the change, before any late result can publish it, and a library result that
-    /// arrives for the old presentation can no longer open or close a route.
-    private func navigate(_ change: (inout [SeerRoute]) -> Void) {
-        settings.leaveRoute()
-        store.review.leaveRoute()
-        presentation = UUID()
-        withAnimation(motion) { change(&path) }
+    private func openSettings() {
+        settingsRequest?.cancel()
+        settingsRequest = Task { await context.openWebPage(Self.settings) }
     }
 
     private func push(_ route: SeerRoute) {
-        navigate { $0.append(route) }
+        presentation = UUID()
+        withAnimation(motion) { path.append(route) }
     }
 
     private func pop() {
         guard !path.isEmpty else { return }
-        navigate { _ = $0.removeLast() }
+        presentation = UUID()
+        withAnimation(motion) { _ = path.removeLast() }
     }
 }
