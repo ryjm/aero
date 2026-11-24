@@ -295,6 +295,47 @@ final class SeerUITests: XCTestCase {
         }
     }
 
+    /// A grade sent by key from the top of a long answer is refused. The card page that returns
+    /// shows the refusal before any drag, ahead of the reader's saved place.
+    func testRefusalOnALongAnswerIsInViewBeforeAnyDragAtLargestText() throws {
+        let answer = String(repeating: "One row of the long answer.\n\n", count: 9) + "Amber finch"
+        let cards = FakeSeerShip.libraryJSON(
+            own: [FakeSeerDeck(owner: "~zod", name: "practice", title: "Practice", cards: [
+                FakeSeerCard(id: "long", title: "Long card", front: "Long front", back: answer),
+            ])],
+            queue: [("~zod", "practice", "long")]
+        )
+        try withShip(reviewCount: 1, stacksJSON: cards, arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]) { app, ship in
+            ship.seer.refuse("answer", status: "unauthorized", reason: "operator-entrypoint-required")
+            openSeer(app, due: 1)
+            let start = element("seer-start-review", in: app)
+            for _ in 0..<4 where !start.isHittable { app.swipeUp() }
+            start.tap()
+            assertFace(element("seer-card-front", in: app), label: "Long front")
+            app.typeKey(" ", modifierFlags: [])
+            let good = element("seer-grade-good", in: app)
+            waitFor(good.exists && good.isEnabled, "Long answer controls did not appear")
+            XCTAssertFalse(good.isHittable, "The grade must be sent from the top of the answer")
+            app.typeKey("3", modifierFlags: [])
+            let message = app.staticTexts["This request does not have the required permission. Use Seer for manual actions."]
+            XCTAssertTrue(message.waitForExistence(timeout: 10))
+            waitFor(message.isHittable, "The refusal was out of view when the card returned")
+            XCTAssertTrue(app.buttons["Dismiss"].isHittable, "Dismiss was out of view when the card returned")
+            XCTAssertEqual(ship.seer.formPosts.count, 1)
+            XCTAssertTrue(ship.seer.revlog.isEmpty, "A refused grade reached the revlog")
+            ship.seer.allow("answer")
+            app.buttons["Dismiss"].tap()
+            waitFor(!message.exists, "The refusal was not dismissed")
+            waitFor(good.exists && good.isEnabled, "The refused card is no longer gradable")
+            scroll(app, toReach: good)
+            good.tap()
+            XCTAssertTrue(app.staticTexts["Session complete"].waitForExistence(timeout: 10))
+            XCTAssertEqual(ship.seer.formPosts.count, 2)
+            XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good"])
+            returnToApps(app)
+        }
+    }
+
     func testLastCardReceiptSurvivesPopAndReentryBeforeCompletion() throws {
         try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.single) { app, ship in
             openSeer(app, due: 1)
