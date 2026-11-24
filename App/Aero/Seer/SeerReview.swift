@@ -9,7 +9,7 @@ struct SeerReviewFace: Equatable {
     let followedOwner: Ship?
 
     fileprivate init?(_ key: CardKey, in library: SeerLibrary) {
-        guard let stack = library.stack(key.stackKey), let item = stack.items[key.item] else { return nil }
+        guard let stack = library.stack(key.stackKey), let item = stack.item(named: key.item) else { return nil }
         self.key = key
         self.item = item
         stackTitle = stack.title
@@ -143,7 +143,8 @@ final class SeerReviewSession {
     /// answers refuses one for a card that is no longer its head at the cited revision, so only an older ship's
     /// grades also wait for the current order.
     var canGrade: Bool {
-        guard store?.primaryAuthority != nil, case let .card(face, true, _) = page, let proved, proved.face == face,
+        guard store?.primaryAuthority != nil, store?.mutationPending == false,
+              case let .card(face, true, _) = page, let proved, proved.face == face, face.key.item.isFormAddressable,
               proved != notGradable, ordered || proved.revision != nil, let gradeAfter else { return false }
         return settled || now() >= gradeAfter
     }
