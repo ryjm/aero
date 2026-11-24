@@ -565,143 +565,112 @@ final class SeerUITests: XCTestCase {
         }
     }
 
-    func testRecoveryInstructionsHaveReadableContrastInBothAppearances() throws {
-        defer { XCUIDevice.shared.appearance = .light }
-        for appearance in [XCUIDevice.Appearance.light, .dark] {
-            XCUIDevice.shared.appearance = appearance
-            let scheme = appearance == .dark ? "dark" : "light"
-            let arguments = ["-ryjm.aero.appearance", scheme]
-            func check(_ app: XCUIApplication, detailID: String, scene: String) throws {
-                let detail = element(detailID, in: app)
-                XCTAssertTrue(detail.waitForExistence(timeout: 10))
-                XCTAssertFalse(detail.label.isEmpty)
-                let evidence = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-                evidence.name = "seer-review-\(scene)-\(scheme)"
-                evidence.lifetime = .keepAlways
-                add(evidence)
-                let page = element("seer-review", in: app)
-                let controls = page.staticTexts.allElementsBoundByIndex + page.buttons.allElementsBoundByIndex
-                let labels = Set([detail.label] + controls.map(\.label).filter { !$0.isEmpty })
-                let measured = try readText(labels, in: app)
-                XCTAssertEqual(Set(measured.keys), labels, "Missing recovery text: \(scene)")
-            }
+    func testRecoveryInstructionsHaveReadableContrastInBothAppearances() throws { try auditRecovery(.miss) }
+    func testChangedMissRecoveryAcrossAppearancesSizesAndOrientations() throws { try auditRecovery(.changedMiss) }
+    func testExpiredResultAcrossAppearancesSizesAndOrientations() throws { try auditRecovery(.expiry) }
+    func testReceiptLimitAcrossAppearancesSizesAndOrientations() throws { try auditRecovery(.receiptLimit) }
+    func testUnavailableReviewAcrossAppearancesSizesAndOrientations() throws { try auditRecovery(.unavailable) }
+    func testDanglingCardAcrossAppearancesSizesAndOrientations() throws { try auditRecovery(.dangling) }
+    func testFailedHomeAcrossAppearancesSizesAndOrientations() throws { try auditRecovery(.homeFailed) }
+    func testMissingStackAcrossAppearancesSizesAndOrientations() throws { try auditRecovery(.stackMissing) }
+    func testCardsHeaderAcrossAppearancesSizesAndOrientations() throws { try auditRecovery(.stack) }
+    func testEmptyReviewAcrossAppearancesSizesAndOrientations() throws { try auditRecovery(.empty) }
+    func testCompletedReviewAcrossAppearancesSizesAndOrientations() throws { try auditRecovery(.complete) }
 
-            try withShip(arguments: arguments) { app, ship in
-                waitForAppearance(scheme, in: app)
-                openSeer(app, due: 3)
-                ship.setPage("/apps/seer/review", .serverError)
-                element("seer-start-review", in: app).tap()
-                try check(app, detailID: "seer-read-problem", scene: "unavailable")
-                ship.setPage("/apps/seer/review", nil)
-                element("seer-review-retry", in: app).tap()
-                assertFace(element("seer-card-front", in: app), label: "First front")
-                app.buttons["Show answer"].tap()
-                ship.seer.returnFormWithoutReceipt()
-                element("seer-grade-hard", in: app).tap()
-                XCTAssertTrue(element("seer-resend-original", in: app).waitForExistence(timeout: 10))
-                try check(app, detailID: "seer-review-problem", scene: "unconfirmed")
-                returnToApps(app)
-            }
-            let dangling = FakeSeerShip.libraryJSON(own: [], queue: [("~zod", "absent", "gone")])
-            try withShip(reviewCount: 1, stacksJSON: dangling, arguments: arguments) { app, _ in
-                waitForAppearance(scheme, in: app)
-                openSeer(app, due: 1)
-                element("seer-start-review", in: app).tap()
-                XCTAssertTrue(element("seer-card-missing", in: app).waitForExistence(timeout: 10))
-                try check(app, detailID: "seer-read-problem", scene: "missing")
-                returnToApps(app)
+    private func auditRecovery(_ scene: SeerRecoveryScene) throws {
+        var findings: [String] = []
+        defer {
+            XCUIDevice.shared.appearance = .light
+            XCUIDevice.shared.orientation = .portrait
+        }
+        let fixture = scene.fixture
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            let scheme = appearance == .dark ? "dark" : "light"
+            XCUIDevice.shared.appearance = appearance
+            var regular: [String: [String: CGFloat]] = [:]
+            for large in [false, true] {
+                let size = large ? "ax5" : "regular"
+                XCUIDevice.shared.orientation = .portrait
+                var args = ["-ryjm.aero.appearance", scheme]
+                if large { args += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+                try withShip(reviewCount: fixture.due, stacksJSON: fixture.library, arguments: args) { app, ship in
+                    waitForAppearance(scheme, in: app)
+                    if scene == .homeFailed { connectToFakeShip(app, to: ship) }
+                    else { openSeer(app, due: fixture.due) }
+                    scene.open(in: app, ship: ship)
+                    for landscape in [false, true] {
+                        XCUIDevice.shared.orientation = landscape ? .landscapeLeft : .portrait
+                        waitFor((app.frame.width > app.frame.height) == landscape, "App did not rotate")
+                        let orientation = landscape ? "landscape" : "portrait"
+                        let name = "\(scene.rawValue)-\(scheme)-\(size)-\(orientation)"
+                        let audit = SeerRecoveryAudit(app: app, test: self, scene: name)
+                        let result = try audit.inspect(scene.inventory(in: app))
+                        findings += result.findings
+                        if scene == .stackMissing {
+                            XCTAssertTrue(element("chrome-back", in: app).isHittable, "\(name): missing stack has no reachable Back")
+                        }
+                        if !large { regular[orientation] = result.heights }
+                        else if scene == .empty || scene == .complete {
+                            for (text, height) in regular[orientation] ?? [:] where text != "Review" {
+                                if (result.heights[text] ?? 0) <= height * 1.5 { findings.append("\(name): \(text) did not grow at AX5") }
+                            }
+                        }
+                    }
+                    XCUIDevice.shared.orientation = .portrait
+                    returnToApps(app)
+                }
             }
         }
+        XCTAssertTrue(findings.isEmpty, findings.joined(separator: "\n"))
     }
 
     func testReviewPassesTheAuditInLightDarkAndLargestText() throws {
-        let largest = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
-        let fresh = ["Nothing to review", "Cards you miss return here on their own.", "Open library"]
-        let complete = ["Session complete", "1 card reviewed. Missed cards return here in moments.", "Open library"]
-        var largestSizes: [String: CGFloat] = [:]
-        var regularSizes: [String: CGFloat] = [:]
+        defer { XCUIDevice.shared.appearance = .light }
         var findings: [String] = []
-        for (appearance, arguments) in [(XCUIDevice.Appearance.light, []), (.dark, []), (.light, largest)] {
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
             XCUIDevice.shared.appearance = appearance
-            defer { XCUIDevice.shared.appearance = .light }
             let scheme = appearance == .dark ? "dark" : "light"
-            let launch = ["-ryjm.aero.appearance", scheme] + arguments
-            func auditEmptyState(_ app: XCUIApplication, labels: [String]) throws {
-                let page = element("seer-review", in: app)
-                let controls = page.staticTexts.allElementsBoundByIndex + page.buttons.allElementsBoundByIndex
-                let inventory = Set(labels + ["Review"] + controls.map(\.label).filter { !$0.isEmpty })
-                let readings = try readText(inventory, in: app)
-                XCTAssertEqual(Set(readings.keys), inventory, "An empty-state string is not fully visible")
-                let heights = readings.filter { $0.key != "Review" }.mapValues(\.height)
-                if arguments.isEmpty { regularSizes.merge(heights, uniquingKeysWith: max) }
-                else { largestSizes.merge(heights, uniquingKeysWith: min) }
-                findings += try audit(app, emptyText: readings)
-            }
-            func auditFace(_ app: XCUIApplication) throws -> [String] {
-                guard !arguments.isEmpty else { return try audit(app) }
-                let origin = "Remote stack · ~nec"
-                let viewport = app.scrollViews.firstMatch
-                var readings = try readText([origin], in: app)
-                for _ in 0..<3 where readings.isEmpty {
-                    viewport.swipeUp()
-                    readings = try readText([origin], in: app)
+            for large in [false, true] {
+                let suffix = "\(scheme)-\(large ? "ax5" : "regular")"
+                var launch = ["-ryjm.aero.appearance", scheme]
+                if large { launch += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+                try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.sameNamedStacks, arguments: launch) { app, ship in
+                    waitForAppearance(scheme, in: app)
+                    openSeer(app, due: 1)
+                    findings += try SeerAuditEvidence.audit(app, scene: "home-\(suffix)", test: self)
+                    let review = element("seer-start-review", in: app)
+                    for _ in 0..<4 where !review.isHittable { app.swipeUp() }
+                    review.tap()
+                    func face(_ side: String) throws {
+                        let card = element("seer-card-\(side)", in: app)
+                        XCTAssertTrue(card.waitForExistence(timeout: 10))
+                        let audit = SeerRecoveryAudit(app: app, test: self, scene: "followed-\(side)-\(suffix)")
+                        var labels = [SeerRecoveryAudit.Text(label: "1 to go", element: element("seer-tally", in: app))]
+                        if large {
+                            labels += [.init(label: side == "back" ? "Remote answer" : "Remote prompt", element: card),
+                                       .init(label: "Remote stack · ~nec", element: card)]
+                        }
+                        for label in side == "back" ? ["Again", "Hard", "Good", "Easy"] : ["Show answer"] {
+                            labels.append(.init(label: label, element: app.buttons[label], action: true))
+                        }
+                        findings += try audit.inspect(labels).findings
+                    }
+                    try face("front")
+                    app.buttons["Show answer"].tap()
+                    let good = element("seer-grade-good", in: app)
+                    waitFor(good.exists && good.isEnabled, "Good never enabled")
+                    try face("back")
+                    ship.seer.refuse("answer", status: "unauthorized", reason: "operator-entrypoint-required")
+                    good.tap()
+                    let problem = "This request does not have the required permission. Use Seer for manual actions."
+                    let message = app.staticTexts[problem]
+                    XCTAssertTrue(message.waitForExistence(timeout: 10))
+                    let audit = SeerRecoveryAudit(app: app, test: self, scene: "refused-\(suffix)")
+                    findings += try audit.inspect([.init(label: problem, element: message),
+                                                   .init(label: "Dismiss", element: app.buttons["Dismiss"], action: true)]).findings
+                    returnToApps(app)
                 }
-                let ink = try XCTUnwrap(readings[origin], "The complete followed origin is not reachable")
-                XCTAssertGreaterThanOrEqual(ink.contrast, 4.5)
-                let evidence = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-                evidence.name = element("seer-card-back", in: app).exists ? "seer-followed-back-ax5" : "seer-followed-front-ax5"
-                evidence.lifetime = .keepAlways
-                add(evidence)
-                viewport.swipeDown()
-                return try audit(app, scrolledText: readings)
             }
-            try withShip(reviewCount: 0, stacksJSON: emptyLibrary(), arguments: launch) { app, _ in
-                waitForAppearance(scheme, in: app)
-                openSeer(app, due: 0)
-                let start = element("seer-start-review", in: app)
-                for _ in 0..<4 where !start.isHittable { app.swipeUp() }
-                start.tap()
-                XCTAssertTrue(element("seer-review-empty", in: app).waitForExistence(timeout: 10))
-                try auditEmptyState(app, labels: fresh)
-                returnToApps(app)
-            }
-            try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.sameNamedStacks, arguments: launch) { app, ship in
-                waitForAppearance(scheme, in: app)
-                openSeer(app, due: 1)
-                findings += try audit(app)
-                let review = element("seer-start-review", in: app)
-                for _ in 0..<4 where !review.isHittable { app.swipeUp() }
-                review.tap()
-                let front = element("seer-card-front", in: app)
-                XCTAssertTrue(front.waitForExistence(timeout: 10))
-                findings += try auditFace(app)
-                let show = app.buttons["Show answer"]
-                XCTAssertTrue(show.isHittable, "Show answer is unreachable")
-                show.tap()
-                XCTAssertTrue(element("seer-card-back", in: app).waitForExistence(timeout: 5))
-                let good = element("seer-grade-good", in: app)
-                waitFor(good.isEnabled, "Good never enabled")
-                XCTAssertTrue(good.isHittable, "The grades are unreachable")
-                findings += try auditFace(app)
-                ship.seer.refuse("answer", status: "unauthorized", reason: "operator-entrypoint-required")
-                good.tap()
-                XCTAssertTrue(element("seer-review-problem", in: app).waitForExistence(timeout: 10))
-                findings += try audit(app)
-                ship.seer.allow("answer")
-                let dismiss = app.buttons["Dismiss"]
-                if !dismiss.isHittable { app.scrollViews.firstMatch.swipeUp() }
-                dismiss.tap()
-                waitFor(good.exists && good.isEnabled, "Refused card was not restored")
-                good.tap()
-                XCTAssertTrue(element("seer-review-empty", in: app).waitForExistence(timeout: 10))
-                try auditEmptyState(app, labels: complete)
-                returnToApps(app)
-            }
-        }
-        XCTAssertEqual(Set(regularSizes.keys), Set(fresh + complete))
-        XCTAssertEqual(Set(largestSizes.keys), Set(regularSizes.keys))
-        for (label, regular) in regularSizes {
-            XCTAssertGreaterThan(try XCTUnwrap(largestSizes[label]), regular * 1.5, "AX5 text did not grow: \(label)")
         }
         XCTAssertTrue(findings.isEmpty, findings.joined(separator: "\n"))
     }
@@ -729,42 +698,6 @@ final class SeerUITests: XCTestCase {
         return text.localizedCaseInsensitiveContains(phrase)
     }
 
-    private struct Reading {
-        let height: CGFloat
-        let contrast: Double
-    }
-
-    /// Read the entire label, including wrapped lines. Its accessible value or
-    /// an offscreen element frame alone does not show whether the text is legible.
-    private func readText(_ labels: Set<String>, in app: XCUIApplication) throws -> [String: Reading] {
-        let bounds = app.frame
-        let shot = XCUIScreen.main.screenshot()
-        let image = try XCTUnwrap(shot.image.cgImage)
-        let pixels = try XCTUnwrap(ScreenPixels(screenshot: shot, pointWidth: bounds.width, pointHeight: bounds.height))
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-        let lines = (request.results ?? []).compactMap { row -> (words: [Substring], frame: CGRect)? in
-            guard let text = row.topCandidates(1).first?.string else { return nil }
-            let b = row.boundingBox
-            let frame = CGRect(x: b.minX * bounds.width, y: (1 - b.maxY) * bounds.height,
-                               width: b.width * bounds.width, height: b.height * bounds.height)
-            return (text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }), frame)
-        }
-        let words = lines.enumerated().flatMap { index, line in line.words.map { (text: $0, line: index) } }
-        var result: [String: Reading] = [:]
-        for label in labels {
-            let expected = label.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-            guard !expected.isEmpty,
-                  let start = words.indices.first(where: { i in words[i...].prefix(expected.count).map(\.text) == expected }) else { continue }
-            let frames = lines[words[start].line...words[start + expected.count - 1].line].map(\.frame)
-            let ratios = frames.compactMap { pixels.contrast(in: $0) }
-            guard ratios.count == frames.count, let ink = ratios.min(), let height = frames.map(\.height).min() else { continue }
-            XCTAssertGreaterThanOrEqual(ink, 4.5, "Rendered text fails contrast: \(label)")
-            result[label] = Reading(height: height * pixels.scale, contrast: ink)
-        }
-        return result
-    }
 
     private func openSeer(_ app: XCUIApplication, due: Int) {
         connectToFakeShip(app, to: currentShip!)
@@ -838,71 +771,6 @@ final class SeerUITests: XCTestCase {
         let more = app.navigationBars.buttons["More"].firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 5), "The system overflow button is missing")
         more.tap()
-    }
-
-    private func audit(_ app: XCUIApplication, emptyText: [String: Reading] = [:], scrolledText: [String: Reading] = [:]) throws -> [String] {
-        let bounds = app.frame
-        let tree = try app.snapshot()
-        let tally = element("seer-tally", in: app)
-        let refusal = element("seer-review-problem", in: app).staticTexts.firstMatch
-        let candidates = [tally, refusal]
-        let labels = candidates.compactMap { element -> (String, CGRect)? in
-            guard element.exists, element.isHittable, bounds.contains(element.frame) else { return nil }
-            return (element.label, element.frame)
-        }
-        let screenshot = XCUIScreen.main.screenshot()
-        let pixels = try XCTUnwrap(ScreenPixels(screenshot: screenshot, pointWidth: bounds.width, pointHeight: bounds.height))
-        for (label, frame) in labels {
-            let ratio = try XCTUnwrap(pixels.contrast(in: frame))
-            XCTAssertGreaterThanOrEqual(ratio, 4.5, "Visible text fails WCAG AA: \(label)")
-        }
-        var findings: [String] = []
-        let report: (XCUIAccessibilityAuditIssue) throws -> Bool = { [self] issue in
-            print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.detailedDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
-            let shot = XCTAttachment(screenshot: screenshot)
-            shot.name = "audit-issue"
-            shot.lifetime = .keepAlways
-            add(shot)
-            if issue.auditType == .contrast, let target = issue.element {
-                // A scrolled-out frame can include unrelated controls. Prefer
-                // recognized glyphs; otherwise require the same fully visible static text.
-                let ratio = scrolledText[target.label]?.contrast ?? emptyText[target.label]?.contrast
-                    ?? (target.elementType == .staticText && containsText(target.label, frame: target.frame, in: tree, viewport: bounds)
-                        ? pixels.contrast(in: target.frame) : nil)
-                if let ratio, ratio >= 4.5 {
-                    print("Measured contrast of readable text:", target.label, ratio)
-                    return true
-                }
-            }
-            // The system predicts clipping at larger sizes. Require the entire
-            // label to be readable from pixels at both sizes, with larger AX5 lines.
-            if (issue.auditType == .dynamicType || issue.auditType == .textClipped),
-               let label = issue.element?.label, let reading = emptyText[label] {
-                print("Checking text against its paired OCR measurement:", label, reading.height)
-                return true
-            }
-            if issue.auditType == .textClipped, issue.element == nil, !emptyText.isEmpty {
-                // No target to locate. Every content label, action and the navigation
-                // title on this page was read in full; growth is checked across sizes.
-                print("Checked all empty-state text for clipping:", emptyText.keys.sorted())
-                return true
-            }
-            findings.append("\(issue.detailedDescription): \(issue.element?.label ?? "no element")")
-            return true // Report every unverified issue together across the three appearances.
-        }
-        do {
-            try app.performAccessibilityAudit(for: .all, report)
-        } catch let error as NSError where error.domain == "com.apple.xcode.xctest.accessibilityAudit" && error.code == -56 {
-            try app.performAccessibilityAudit(for: .all, report)
-        }
-        return findings
-    }
-
-    private func containsText(_ label: String, frame: CGRect, in node: XCUIElementSnapshot, viewport: CGRect) -> Bool {
-        let visible = node.elementType == .scrollView ? viewport.intersection(node.frame) : viewport
-        guard !frame.isEmpty, visible.contains(frame) else { return false }
-        if node.elementType == .staticText, node.label == label, node.frame == frame { return true }
-        return node.children.contains { containsText(label, frame: frame, in: $0, viewport: visible) }
     }
 
     private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
