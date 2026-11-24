@@ -13,6 +13,81 @@ final class SeerShotTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testLibraryEditingSurfaces() throws {
+        let deck = FakeSeerShip.libraryJSON(
+            own: [FakeSeerDeck(owner: "~zod", name: "my-notes", title: "Field notes", cards: [
+                FakeSeerCard(id: "waning", title: "Waning moon", front: "Which side is lit?", back: "Look for the western edge.")
+            ])], followed: [FakeSeerDeck(owner: "~nec", name: "night-sky", title: "Field notes", cards: [
+                FakeSeerCard(id: "new-moon", title: "New moon", front: "Where is the Moon?", back: "Between the Earth and Sun.", box: 3)
+            ])], queue: [])
+        try appearances { scheme, large, suffix in
+            try session(scheme, large: large, reviewCount: 0, stacksJSON: deck) { app, ship in
+                func show(_ id: String) -> XCUIElement {
+                    let target = element(id, app)
+                    for _ in 0..<8 where !target.isHittable { app.swipeUp() }
+                    XCTAssertTrue(target.isHittable, "Cannot reach \(id) at \(suffix)")
+                    return target
+                }
+                func discardDraft() {
+                    app.buttons["Cancel"].tap()
+                    let discard = app.buttons["Discard"]
+                    XCTAssertTrue(discard.waitForExistence(timeout: 5))
+                    discard.tap()
+                }
+                show("seer-new-stack").tap()
+                let title = element("seer-new-stack-title", app)
+                XCTAssertTrue(title.waitForExistence(timeout: 5))
+                title.tap()
+                title.typeText("Moon journal")
+                XCTAssertEqual(element("seer-new-stack-id", app).value as? String, "moon-journal")
+                shot("library-create-\(suffix)")
+                discardDraft()
+
+                show("seer-stack-my-notes").tap()
+                let header = element("seer-stack-header", app)
+                XCTAssertTrue(header.waitForExistence(timeout: 10))
+                shot("library-owned-\(suffix)")
+                show("seer-add-card").tap()
+                XCTAssertTrue(element("seer-card-title", app).waitForExistence(timeout: 5))
+                shot("library-add-\(suffix)")
+                app.buttons["Cancel"].tap()
+                element("chrome-back", app).tap()
+
+                show("seer-follow").tap()
+                let owner = element("seer-follow-ship", app)
+                XCTAssertTrue(owner.waitForExistence(timeout: 5))
+                owner.tap()
+                owner.typeText("invalid")
+                let id = element("seer-follow-stack", app)
+                id.tap()
+                id.typeText("night-sky")
+                XCTAssertFalse(element("seer-form-confirm", app).isEnabled)
+                shot("library-follow-\(suffix)")
+                discardDraft()
+
+                show("seer-followed-nec-night-sky").tap()
+                let copy = show("seer-copy-stack")
+                shot("library-copy-\(suffix)")
+                copy.tap()
+                XCTAssertTrue(element("seer-confirm-copy-stack", app).waitForExistence(timeout: 5))
+                shot("library-copy-warning-\(suffix)")
+                XCTAssertTrue(ship.seer.formPosts.isEmpty, "Opening the confirmation must not write")
+            }
+        }
+    }
+
+    private func appearances(_ visit: (String, Bool, String) throws -> Void) rethrows {
+        let device = XCUIDevice.shared
+        let previous = device.appearance
+        defer { device.appearance = previous }
+        for scheme in ["light", "dark"] {
+            device.appearance = scheme == "dark" ? .dark : .light
+            for large in [false, true] {
+                try visit(scheme, large, scheme + (large ? "-ax5" : ""))
+            }
+        }
+    }
+
     func testLibraryAndReviewShots() throws {
         try library("light", large: false)
         try library("dark", large: false)
