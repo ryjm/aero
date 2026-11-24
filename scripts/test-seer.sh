@@ -50,7 +50,7 @@ for failure in summary.get('testFailures', []):
 counts = collections.defaultdict(collections.Counter)
 ids = set()
 def visit(node, suite=''):
-    if node['nodeType'] in ('Unit test bundle', 'Test Suite'):
+    if node['nodeType'] == 'Unit test bundle' or (node['nodeType'] == 'Test Suite' and suite != 'AeroTests'):
         suite = node['name']
     if node['nodeType'] == 'Test Case':
         counts[suite][node['result']] += 1
