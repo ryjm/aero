@@ -91,6 +91,8 @@ final class SeerReviewSession {
     /// A visit whose route was left before its screen disappeared: its actions already lack authority, and its
     /// screen's `leave` still resets the page unless a newer visit entered since.
     @ObservationIgnored private var retiredVisit: UUID?
+    /// The ship's prediction loader for the visit on display. It runs only while that visit has authority.
+    @ObservationIgnored private var rwkv: SeerRwkvRunner?
     @ObservationIgnored private var recovery: Task<SeerWriteResult, Never>?
     @ObservationIgnored private let now: @MainActor () -> ContinuousClock.Instant
     @ObservationIgnored private let pause: @MainActor (Duration) async throws -> Void
@@ -194,15 +196,23 @@ final class SeerReviewSession {
 
     func enter(_ store: SeerStore, visit: UUID) {
         guard !ended, self.visit != visit else { return }
+        rwkv?.stop()
         self.store = store
         self.visit = visit
         retiredVisit = nil
         if !hasPendingIntent { refresh() }
+        // The loader runs for this visit only: a route change or `leave` retires the visit, and the runner with it.
+        rwkv = store.webPage.map { webPage in
+            SeerRwkvRunner(webPage: webPage) { [weak self] in self?.visit == visit }
+        }
+        rwkv?.request(in: store)
     }
 
     func leave(visit: UUID) {
         if self.visit == visit {
             self.visit = nil
+            rwkv?.stop()
+            rwkv = nil
             recovery?.cancel()
             reader?.cancel()
         } else {
@@ -224,6 +234,8 @@ final class SeerReviewSession {
         guard let visit else { return }
         retiredVisit = visit
         self.visit = nil
+        rwkv?.stop()
+        rwkv = nil
         recovery?.cancel()
         reader?.cancel()
     }
@@ -231,6 +243,8 @@ final class SeerReviewSession {
     func endScope() {
         ended = true
         visit = nil
+        rwkv?.stop()
+        rwkv = nil
         recovery?.cancel()
         reader?.cancel()
         writer?.cancel()
@@ -451,11 +465,15 @@ final class SeerReviewSession {
     }
 
     func pollWhileEmpty(every interval: Duration = .seconds(5)) async {
-        guard let store else { return }
-        while visible, page == .empty, !Task.isCancelled {
+        guard let store, let visit else { return }
+        while self.visit == visit, page == .empty, !Task.isCancelled {
             do { try await Task.sleep(for: interval) } catch { return }
-            guard visible, page == .empty, !Task.isCancelled else { return }
+            guard self.visit == visit, page == .empty, !Task.isCancelled else { return }
             let refreshed = await store.refreshQueue()
+            guard self.visit == visit else { return }
+            // A changed head can cancel the empty-view timer as this read completes.
+            // The render still belongs to this visit; the runner checks its own lifetime.
+            if refreshed { rwkv?.request(in: store) }
             guard !Task.isCancelled else { return }
             emptyReadFailed = !refreshed
         }
@@ -651,6 +669,7 @@ final class SeerReviewSession {
             await finish(store, message: "Answer not sent.", revealing: (admittedProof(submission), submission.proof))
         case .confirmed:
             done += 1
+            rwkv?.request(in: store)
             await finish(store)
         case let .refused(receipt):
             await finish(store, message: receipt.outcome, revealing: (admittedProof(submission), submission.proof))

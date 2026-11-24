@@ -127,7 +127,7 @@ struct SeerScreen: View {
 
     init(context: NativeContext) {
         self.context = context
-        let store = SeerStore(client: SeerClient(access: context.access, our: context.ship), openWeb: context.openWeb)
+        let store = SeerStore(client: SeerClient(access: context.access, our: context.ship), webPage: context.webPage, openWeb: context.openWeb)
         _store = State(initialValue: store)
         _settings = State(initialValue: SeerSettingsRequest(context: context, shown: { [review = store.review] in (review.page, review.visit) }))
     }

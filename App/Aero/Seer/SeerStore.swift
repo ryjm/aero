@@ -72,6 +72,7 @@ final class SeerStore {
     private enum Handoff { case native, deferred, opened }
 
     @ObservationIgnored private let openWeb: @MainActor () async -> Void
+    @ObservationIgnored let webPage: NativeWebPage?
     @ObservationIgnored private var handoff: Handoff = .native
     @ObservationIgnored private var ended = false
     @ObservationIgnored private var reader: Task<Void, Never>?
@@ -83,10 +84,11 @@ final class SeerStore {
     @ObservationIgnored private var primaryGap: Int?
     @ObservationIgnored private var waiters: [CheckedContinuation<Bool, Never>] = []
 
-    init(client: SeerClient, review: SeerReviewSession = SeerReviewSession(), openWeb: @escaping @MainActor () async -> Void) {
+    init(client: SeerClient, review: SeerReviewSession = SeerReviewSession(), webPage: NativeWebPage? = nil, openWeb: @escaping @MainActor () async -> Void) {
         self.review = review
         self.client = client
         self.openWeb = openWeb
+        self.webPage = webPage
     }
 
     var our: Ship { client.our }

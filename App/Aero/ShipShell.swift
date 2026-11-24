@@ -50,6 +50,13 @@ func resolveNativeSiblings(rows: [Charge], excluding opened: Charge, session: an
     }
 }
 
+/// A hidden page can use the ship's web session only while the native module that requested it is current.
+@MainActor
+struct NativeWebPage {
+    let isCurrent: @MainActor () -> Bool
+    let seed: @MainActor () async -> WebSeed?
+}
+
 @MainActor
 struct NativeContext {
     let id = UUID()
@@ -58,6 +65,7 @@ struct NativeContext {
     let access: any ShipAccess
     let siblings: NativeSiblings
     let selectCharge: @MainActor (Charge) -> Void
+    let webPage: NativeWebPage
     private let requestWeb: @MainActor (Term?, @escaping @MainActor () -> Bool) async -> Void
 
     func openWeb() async { await requestWeb(nil, { true }) }
@@ -69,12 +77,13 @@ struct NativeContext {
         await requestWeb(section, wanted)
     }
 
-    fileprivate init(charge: Charge, ship: Ship, access: any ShipAccess, siblings: NativeSiblings, selectCharge: @escaping @MainActor (Charge) -> Void, requestWeb: @escaping @MainActor (Term?, @escaping @MainActor () -> Bool) async -> Void) {
+    fileprivate init(charge: Charge, ship: Ship, access: any ShipAccess, siblings: NativeSiblings, selectCharge: @escaping @MainActor (Charge) -> Void, webPage: NativeWebPage, requestWeb: @escaping @MainActor (Term?, @escaping @MainActor () -> Bool) async -> Void) {
         self.charge = charge
         self.ship = ship
         self.access = access
         self.siblings = siblings
         self.selectCharge = selectCharge
+        self.webPage = webPage
         self.requestWeb = requestWeb
     }
 }
@@ -303,13 +312,25 @@ final class ShipShell {
             self.scope = scope
             let siblings = NativeSiblings()
             let workbench = screen as? any WorkbenchModule
+            let current: @MainActor () -> Bool = { [weak self] in
+                guard let self, !Task.isCancelled, self.openToken == token, self.displayedToken == token,
+                      self.scope === scope, self.session === session, case let .ready(active, _, _) = self.connection else { return false }
+                return active == address
+            }
+            let webPage = NativeWebPage(isCurrent: current) { [weak self] in
+                guard let self, current(), let auth = await session.urbauth(), current() else { return nil }
+                let harbor = self.harbor ?? self.web.harbor(for: ShipKey(address))
+                self.harbor = harbor
+                guard let seed = await harbor.seed(url: address.url, auth: auth), current() else { return nil }
+                return seed
+            }
             let context = NativeContext(charge: charge, ship: ship, access: scope, siblings: siblings, selectCharge: { [weak self] selected in
                 guard let self, self.displayedToken == token, self.session === session,
                       self.scope === scope, case .ready = self.connection else { return }
                 guard selected == charge || workbench.map({ workbenchEntries(opened: charge, module: $0, siblings: siblings.entries)
                     .contains { $0.charge == selected } }) == true else { return }
                 self.openedCharge = selected
-            }) { [weak self] section, wanted in
+            }, webPage: webPage) { [weak self] section, wanted in
                 guard let self else { return }
                 guard self.openToken == token, self.scope === scope, self.session === session,
                       case .ready = self.connection, let selected = self.openedCharge else { return }
