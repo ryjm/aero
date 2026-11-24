@@ -23,9 +23,9 @@ struct SeerReviewScreen: View {
     @State private var visit = UUID()
     @State private var selections = 0
     @State private var flips = 0
-    /// Where the reader stopped on the card face at accessibility sizes, from 0 (top) to 1 (end).
-    /// A text size change below those sizes replaces their layout; this brings the reader back.
-    @State private var cardReading: (face: ReadingFocus?, progress: Double) = (nil, 0)
+    /// Where the reader last scrolled to on each side of the current card, in either layout. A text
+    /// size change across the accessibility sizes swaps the layout; the new one starts there.
+    @State private var cardPlaces = SeerReadingPlaces()
     @FocusState private var keyboardFocus: Bool
     @AccessibilityFocusState(for: .voiceOver) private var focus: ReadingFocus?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -94,13 +94,13 @@ struct SeerReviewScreen: View {
                         header
                             .padding(.horizontal, 20)
                         let reading = ReadingFocus.card(face.key, revealed: revealed)
-                        SeerCardScroll(progress: cardReading.face == reading ? cardReading.progress : 0,
-                                       settle: { cardReading = (reading, $0) }, problem: session.message) {
+                        SeerCardScroll(places: cardPlaces, side: SeerCardSide(card: face.key, back: revealed), problem: session.message) {
                             SeerCardSheet(card: face, revealed: revealed, flip: { flip(from: presented) }) {
                                 noteText($0, of: face, revealed: revealed, from: presented)
                             }
                             if let message = session.message { problemBar(message).id(message) }
                             controls(revealed: revealed, from: presented)
+                                .seerReadingSection("controls", order: 3)
                         }
                         .id(reading)
                     }
@@ -109,7 +109,7 @@ struct SeerReviewScreen: View {
                 } else {
                     VStack(spacing: 14) {
                         header
-                        SeerReviewCard(card: face, revealed: revealed, flip: { flip(from: presented) }) {
+                        SeerReviewCard(card: face, revealed: revealed, places: cardPlaces, flip: { flip(from: presented) }) {
                             noteText($0, of: face, revealed: revealed, from: presented)
                         }
                         .id(face.key)
@@ -134,6 +134,10 @@ struct SeerReviewScreen: View {
         .focused($keyboardFocus)
         .onKeyPress(phases: [.down, .repeat, .up]) { reviewKey($0, from: presented) }
         .onChange(of: keyboardCard, initial: true) { _, key in keyboardFocus = key != nil }
+        .onChange(of: keyboardCard) { _, card in
+            guard case let .card(key, _) = card else { return }
+            cardPlaces.keep(only: [SeerCardSide(card: key, back: false), SeerCardSide(card: key, back: true)])
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, keyboardCard != nil { keyboardFocus = true }
         }
@@ -361,12 +365,13 @@ struct SeerGradeRow: View {
 private struct SeerReviewCard<Note: View>: View {
     let card: SeerReviewFace
     let revealed: Bool
+    let places: SeerReadingPlaces
     let flip: () -> Void
     @ViewBuilder let note: (SeerNote) -> Note
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let face = SeerCardFace(card: card, back: revealed, note: note)
+        let face = SeerCardFace(card: card, back: revealed, places: places, note: note)
         Group {
             if reduceMotion {
                 face.id(revealed).transition(.opacity)
@@ -401,6 +406,7 @@ private struct SeerCardFlip<Note: View>: View, Animatable {
 private struct SeerCardFace<Note: View>: View {
     let card: SeerReviewFace
     var back: Bool
+    let places: SeerReadingPlaces
     @ViewBuilder let note: (SeerNote) -> Note
     @Environment(\.colorScheme) private var scheme
 
@@ -412,14 +418,19 @@ private struct SeerCardFace<Note: View>: View {
 
     var body: some View {
         let palette = SeerPalette(name: card.key.stack.rawValue)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                SeerCardSections(card: card, back: back, note: note)
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    SeerCardSections(card: card, back: back, note: note)
+                }
+                .modifier(SeerKeepsReadingPlace(places, page: SeerCardSide(card: card.key, back: back), reader: reader))
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.visible)
+            .scrollIndicatorsFlash(onAppear: true)
+            // Each side scrolls on its own and keeps its own place; the flip swaps them edge-on.
+            .id(back)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .scrollIndicators(.visible)
-        .scrollIndicatorsFlash(onAppear: true)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(20)
         .foregroundStyle(palette.ink(scheme))
@@ -443,6 +454,7 @@ private struct SeerCardSections<Note: View>: View {
         let question = SeerNote(card.item.content.front)
         if !typeSize.isAccessibilitySize { heading; source }
         note(back ? SeerNote(card.item.content.back) : question)
+            .seerReadingSection("note")
         if typeSize.isAccessibilitySize { source; heading }
         if back {
             Rectangle()
@@ -455,6 +467,7 @@ private struct SeerCardSections<Note: View>: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(question.plainText)
+                .seerReadingSection("question", order: 1)
         }
     }
 
@@ -521,41 +534,35 @@ private struct SeerCardSheet<Note: View>: View {
     }
 }
 
+/// One side of a card, the page whose reading place the screen keeps.
+private struct SeerCardSide: Hashable {
+    let card: CardKey
+    let back: Bool
+}
+
 /// The card page at accessibility sizes: the card, then any problem and the controls, in one
-/// scrolling column that stops short of the home indicator. An element scrolled wholly out of view
-/// moves off screen, as on the state pages.
+/// scrolling column that stops short of the home indicator.
 private struct SeerCardScroll<Content: View>: View {
-    /// Where the reader last stopped scrolling, from 0 (top) to 1 (end).
-    let progress: Double
-    let settle: (Double) -> Void
-    /// A problem the reader has to see. The page scrolls to the view with its id, ahead of the saved
-    /// reading position, also when the page mounts with it: a refusal replaces the busy page.
+    let places: SeerReadingPlaces
+    let side: SeerCardSide
+    /// A problem the reader has to see, by its view's id. The page scrolls to it ahead of the saved
+    /// place when it appears and whenever the page is laid out anew, also when the page mounts with
+    /// it: a refusal replaces the busy page.
     let problem: String?
     @ViewBuilder let content: () -> Content
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { viewport in
             ScrollViewReader { reader in
                 ScrollView {
                     SeerCardPageLayout(viewport: viewport.size.height) {
-                        Group(content: content).modifier(SeerOffscreenWhenHidden())
+                        Group(content: content)
                     }
                     .padding(.horizontal, 20)
+                    .modifier(SeerKeepsReadingPlace(places, page: side, lead: problem, reader: reader))
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollIndicatorsFlash(onAppear: true)
-                .keepingReadingPosition(Binding(get: { progress }, set: settle))
-                .task(id: problem) {
-                    guard let problem else { return }
-                    // After the first layout has applied the initial anchor.
-                    await Task.yield()
-                    if reduceMotion {
-                        reader.scrollTo(problem, anchor: .top)
-                    } else {
-                        withAnimation { reader.scrollTo(problem, anchor: .top) }
-                    }
-                }
             }
         }
     }
