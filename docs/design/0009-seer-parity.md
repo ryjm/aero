@@ -57,9 +57,9 @@ Rows marked **round 2 unit** use the simulator app unit bundle: 529 passed, one 
 
 ## Remaining parity matrix
 
-Except where noted, all entries below share these facts: **baseline:** absent; **implemented at 81fddb0:** absent; **behavioral assertion in native slice 1:** none; **observed native result:** none. The right column describes *planned* behavior and the check that would distinguish it from an incomplete implementation.
+Slice 1 did not implement these features. Each row names the later slice that implements it or the web handoff still required. The linked sections separate assertions from revision-specific observations.
 
-| Feature and web source | Slice | Planned behavior or deliberate handoff |
+| Feature and web source | Slice | Native behavior, planned work or web handoff |
 | --- | --- | --- |
 | Library writes and search (`W:5369–5415,5563,5628,5666,6627–6644`; `A:1112–1144,1542–1590`) | 2 | Delivered by slice 2. The eight form routes, destructive-copy policy, action permissions and read-back requirements are in [Library review decisions](#library-review-decisions); the outcome rules and the stack page on the merged main are in [Library slice on the merged main](#library-slice-on-the-merged-main). Card filtering is a native addition. |
 | Shared files, Clay desk/path picker, recent picks and remote manifests (`W:5433,5933,6003`; `A:1325,1922`) | 7 | Open scoped web for HTML-only browser and noun-only sharing/manifest state until equivalent JSON exists |
@@ -73,10 +73,10 @@ Except where noted, all entries below share these facts: **baseline:** absent; *
 | Pending questions, changes, sources, sign-in (`W:4226–4228,6254–6264,5729–5738,4895–4911`) | 4–6 | Refresh while work is pending (web: 2 s; sign-in: 3 s); check terminal state appears without reopening and refresh stops on exit |
 | Prepare drafts, proposals, change requests (`W:4238,4265,4290–4307,4312–4319,4452–4488,4512,4580–4584,4614–4637`; `A:1156–1181,1257–1282`) | 6 | Preview before approval; send matching digest and refuse incomplete/stale preview. Test reject with/without reason, discard draft, delete draft history, retry/delete change. A desk improvement is a written developer proposal; do not apply it to the library |
 | Prepared sources, omissions and quotations (`W:330–352,391–408,6489`; `A:542–555`) | 5–6 | Read bounded `/x/context-packet` projection; show included/omitted reasons and incomplete material. For quotation validation, full prompt or dependent text not reproducible from projection and question detail, hand off to the rendered panel rather than inventing evidence |
-| Provider accounts, sign-in steps, paste credentials, sign out, refresh models (`W:4890,5164,5188`; `A:1440–1464`; `desk/lib/seer-read.hoon:581`) | 4 | Decode orientation/accounts; use scoped web for redacted sign-in link, code and message. Never log credentials. Invalid credentials or unavailable model can return explanatory HTML **without a receipt** (`A:1228–1245,1446–1455`); require a route-specific contract, not inferred success |
-| Recent actions vs background updates; related items and technical details (`W:546–595,617–640`) | 4 | Use web for HTML-only lists; preserve separate categories, links and details. Do not equate lookup with a complete activity list |
-| Find by ID, optional epoch and payload digest (`A:945–978`; `W:558–587`) | 4 | Default omitted epoch to current for a **user search**, validate fingerprint and show digest conflict. JSON lookup requires an explicit epoch. Intent recovery must use its original epoch |
-| Clear history; archive unused sources, remove unused copies; purge saved source text (`W:952–1050`; `A:1108`) | 4 | Explain effects; require explicit acknowledgement for retirement and permanent deletion. Distinguish archive/cleanup from targeted deletion. Choose a **labeled saved copy**; keep destructive picker on web until inventory is available. Test protected copies and dependent AI text |
+| Provider accounts, sign-in steps, paste credentials, sign out, refresh models (`W:4890,5164,5188`; `A:581,631–634,1421–1511`) | 4 | Native Settings uses orientation plus the scoped sign-in noun. Only the public challenge is shown. If the read is unavailable, continue in web Settings. An import validation page is not a saved account. See [Settings](#settings). |
+| Recent actions vs background updates; related items and technical details (`W:546–595,617–640`) | 4 | Open web Activity for the two lists. The native search shows one receipt, not the history. |
+| Find by ID, optional epoch and payload digest (`A:945–978`; `W:558–587`) | 4 | A user search with no epoch reads the current one. Recovery checks the immutable original epoch. A result for a different operation or epoch is not the requested receipt. |
+| Clear history; archive unused sources, remove unused copies; purge saved source text (`W:952–1050`; `A:1104–1112`) | 4 | Confirm history retirement. Archive and garbage collection have separate forms. Permanent deletion uses the ship's labeled picker; there is no native text field for a destructive snapshot reference. |
 | RWKV config, artifacts, worker, predictions and freshness (`A:1203–1220,1793,2904–2919,5503–5513,5569`; `W:4694`) | 3 | [Native prediction runner](#native-prediction-runner). The ship owns queue order and freshness. Configuration writes stay in dojo. |
 | Guest page and non-owner blob (`A:237–246`; `T:698–718`) | Shell / 3 | Baseline shell signs in before native entry. Desk test asserts page 307, blob 403 for guest and stranger, owner gets bytes. An owner-cookie success is not negative authorization coverage |
 
@@ -87,7 +87,7 @@ These handoffs are for missing or redacted *data*, not a general rule against HT
 | Gap | What the pinned desk provides | Ship-side read needed for native parity |
 | --- | --- | --- |
 | Activity list | Separate recent actions and background updates in `activity-page`; JSON lookup needs an ID (`W:546–595`; `A:965–978`) | Page receipts by category with related-item references and technical details |
-| Provider sign-in link, code and message | The login projection redacts them (`desk/lib/seer-read.hoon:584–590`) | An authorized, scoped login detail with `auth_url`, `user_code`, `message` and deadline; do not log or broadly expose it |
+| Provider challenge when the scoped noun is unavailable | The login JSON projection blanks `auth_url`, `user_code` and `message` (`desk/lib/seer-read.hoon:584–590`); the authenticated sign-in noun preserves them (`A:581–582,631–634`) | Use web Settings on an unsupported read. Native does not infer a challenge from the redacted JSON. |
 | Clay desk list, file walk and recent picks | `clay-browse` returns an HTML fragment (`A:1037–1038,1922`; `W:5933–5998`) | Bounded JSON listing with desk, query, picked path and recent paths |
 | Shared paths and permissions | `/shared-context` serves a noun fact (`A:261–262,1789,1826`; `W:5433`) | JSON projection of the owner's shared paths and access |
 | Another ship's shared files | `remote-manifests` is noun state (`A:1790,5282–5293`; `W:6003`) | Authorized manifest projection keyed by remote ship |
@@ -226,6 +226,14 @@ Open after the restack and the fixes above, with what each needs.
 - **A response from an intermediary.** A forwarding intermediary could answer with its own 200, 400 or 409 before the desk saw the POST. A later exact miss would then look conclusive. Require evidence that the prediction route answered. Test an unrelated response while the original POST is still delayed. Neither pinned desk behaves this way.
 - **Checked grade, opposite delivery order.** The held-batch journey lets the checked answer arrive first. Let the batch move the head after Good is pressed but before the conditional answer lands. Require a 409, no new answer event and no tally increment.
 - **UI fake ordering.** The fake feeds its prior queue to the SM-2 fallback and scores filing keys instead of the names in the rows. Use the actual SM-2 order and embedded identities. Test a new partial ranking over an old one and a row filed under an alias.
+
+## Settings
+
+The orientation read supplies account summaries. The scoped `/~/scry/seer/logins.noun` keeps the challenge URL and display code, but the ship removes the pasted code, device ID, verifier and nonce before serialization (`A:631–634`). This corrects the slice 1 assumption that a new read was needed for every sign-in challenge. The client does not send the ship session to the provider.
+
+Sign-in, cancel, retry, paste-back, account import, sign-out, model refresh, source archiving, garbage collection and history retirement each use a typed `SeerSettingsAction` and the module's pending envelope. The route `request-logout` must receive action `clear-account`. For a completed import form, a matching current-epoch lookup miss means the credentials were not applied. A lost response or an expired receipt does not mean that. Retirement removes the old receipts except for the retirement acknowledgement itself (`E:577–591`); switching to the new epoch would lose that evidence.
+
+`seerSettingsFormsMatchWebCommandsNotJustRouteNames` checks each route's fields, receipt action, effect and permitted no-change result. `seerImportValidationPageIsNotAnAccountOrAnUncertainDelivery` checks the explanatory HTML path without storing a credential. The full activity lists and the permanent-deletion inventory remain web reads. No provider credentials, live provider sign-in or user ship are part of the native gate.
 
 ## Historical decision trail
 
