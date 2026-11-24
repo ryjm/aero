@@ -171,22 +171,24 @@ func openThatPublishesNothingKeepsCurrentScope(missingAuth: Bool) async throws {
     }
 }
 
-@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
-func openWebEndsScopeAndSeedsSameCharge(settings: Bool) async throws {
+@Test(.timeLimit(.minutes(1)), arguments: [nil, "settings", "stack/~nec/practice"] as [String?]) @MainActor
+func openWebEndsScopeAndSeedsSameCharge(section: String?) async throws {
     let h = try await NativeHarness.ready()
     let context = try await h.openNative()
     #expect(context.charge == h.charge)
     #expect(context.ship == Ship("~sampel-palnet"))
     let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
-    if settings {
-        await context.openWebPage(try Term("settings"))
+    await context.openWebPage(try ShipPath("/../other"))
+    #expect(h.shell.openedCharge == h.charge)
+    if let section {
+        await context.openWebPage(try ShipPath("/" + section))
     } else {
         await context.openWeb()
     }
     let seed = try h.webSeed()
-    #expect(seed.url.absoluteString == (settings ? "https://ship.example/apps/probe/settings" : "https://ship.example/apps/probe/"))
+    #expect(seed.url.absoluteString == "https://ship.example/apps/probe/" + (section ?? ""))
     // A page the screen asked for keeps the screen and its scope until the page is ready.
-    #expect(await h.ship.events == (settings ? ["auth", "unsubscribe"] : ["unsubscribe", "auth"]))
+    #expect(await h.ship.events == (section != nil ? ["auth", "unsubscribe"] : ["unsubscribe", "auth"]))
     let cookies = await seed.store.httpCookieStore.allCookies()
     #expect(cookies.contains { $0.name == "urbauth-~sampel-palnet" && $0.value == "test-cookie" })
     await expectEnded(context)

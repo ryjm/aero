@@ -126,18 +126,18 @@ struct NativeContext {
     let siblings: NativeSiblings
     let selectCharge: @MainActor (Charge) -> Void
     let webPage: NativeWebPage
-    private let requestWeb: @MainActor (Term?, @escaping @MainActor () -> Bool) async -> Void
+    private let requestWeb: @MainActor (ShipPath?, @escaping @MainActor () -> Bool) async -> Void
 
     func openWeb() async { await requestWeb(nil, { true }) }
 
     /// Asks for one of the charge's own web pages, such as Settings, while this screen and its scope
     /// stay usable. The page replaces the screen only if the request is not cancelled and `wanted`
     /// still holds in the main-actor turn that publishes it; otherwise nothing changes.
-    func openWebPage(_ section: Term, while wanted: @escaping @MainActor () -> Bool = { true }) async {
+    func openWebPage(_ section: ShipPath, while wanted: @escaping @MainActor () -> Bool = { true }) async {
         await requestWeb(section, wanted)
     }
 
-    fileprivate init(charge: Charge, ship: Ship, access: any ShipAccess, siblings: NativeSiblings, selectCharge: @escaping @MainActor (Charge) -> Void, webPage: NativeWebPage, requestWeb: @escaping @MainActor (Term?, @escaping @MainActor () -> Bool) async -> Void) {
+    fileprivate init(charge: Charge, ship: Ship, access: any ShipAccess, siblings: NativeSiblings, selectCharge: @escaping @MainActor (Charge) -> Void, webPage: NativeWebPage, requestWeb: @escaping @MainActor (ShipPath?, @escaping @MainActor () -> Bool) async -> Void) {
         self.charge = charge
         self.ship = ship
         self.access = access
@@ -394,15 +394,15 @@ final class ShipShell {
                     .contains { $0.charge == selected } }) == true else { return }
                 self.openedCharge = selected
             }, webPage: webPage) { [weak self] section, wanted in
-                guard let self else { return }
+                guard let self, section?.knots.contains(where: { $0 == "." || $0 == ".." }) != true else { return }
                 guard self.openToken == token, self.scope === scope, self.session === session,
                       case .ready = self.connection, let selected = self.openedCharge else { return }
                 if let section {
                     // A page the screen asked for, such as Settings: the screen and its scope stay
                     // usable while the page is prepared, and a withdrawn request publishes nothing.
                     guard case let .web(page) = Destination.choose(charge: selected, module: nil, ship: address.url) else { return }
-                    await self.openWeb(page: page.appendingPathComponent(section.value, isDirectory: false), charge: selected,
-                                       session: session, token: token, from: scope, while: wanted)
+                    let destination = section.knots.reduce(page) { $0.appendingPathComponent($1, isDirectory: false) }
+                    await self.openWeb(page: destination, charge: selected, session: session, token: token, from: scope, while: wanted)
                     return
                 }
                 let ended = await self.endScope()
