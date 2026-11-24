@@ -23,7 +23,8 @@ private func withSourceFile(_ bytes: Data, named name: String = "research notes.
 @Test func seerSourceFileAllowsExactly128KiBOfUTF8() throws {
     let text = String(repeating: "é", count: 65_536)
     try withSourceFile(Data(text.utf8)) { url in
-        #expect(try SeerSourceFile(reading: url).text == text)
+        let file = try SeerSourceFile(reading: url)
+        #expect(file.text == text)
     }
 }
 
