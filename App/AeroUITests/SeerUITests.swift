@@ -42,6 +42,7 @@ final class SeerUITests: XCTestCase {
     func testReviewGradesThroughTheBrowserFormAndFollowsTheShipsQueue() throws {
         try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
             openSeer(app, due: 8)
+            let libraryReads = ship.stacksRequestCount
             let review = element("seer-start-review", in: app)
             XCTAssertTrue(review.waitForExistence(timeout: 10))
             review.tap()
@@ -55,6 +56,7 @@ final class SeerUITests: XCTestCase {
             assertFace(front, label: "What does |= produce?")
             XCTAssertTrue(ship.seer.formPosts.isEmpty)
             XCTAssertEqual(element("seer-tally", in: app).label, "8 to go")
+            XCTAssertEqual(app.progressIndicators["seer-progress"].value as? String, "0%")
             app.buttons["Show answer"].tap()
             let back = element("seer-card-back", in: app)
             assertFace(back, label: "A gate: a core with one arm, $, and a sample.\n\n|=  a=@ud  (add a 1) is a function that adds one.")
@@ -103,6 +105,7 @@ final class SeerUITests: XCTestCase {
                 XCTAssertEqual(ship.seer.formPosts.last?.fields["answer"], grade)
             }
             XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good", "again", "hard", "good", "easy"])
+            XCTAssertEqual(ship.stacksRequestCount, libraryReads, "Local grade facts must not download the whole library")
             backInSeer(app)
             let due = element("seer-due", in: app)
             waitFor(due.label == "3 due", "The live count did not follow the answers: \(due.label)")
@@ -112,6 +115,79 @@ final class SeerUITests: XCTestCase {
             returnToApps(app)
             XCTAssertTrue(ship.channelActions.contains { $0.name == "subscribe" && $0.path == "/seer-primary" })
             XCTAssertTrue(ship.channelActions.contains { $0.name == "unsubscribe" })
+        }
+    }
+
+    func testUnrelatedStackDeletionKeepsTheRevealedAnswer() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            let libraryReads = ship.stacksRequestCount
+            element("seer-start-review", in: app).tap()
+            assertFace(element("seer-card-front", in: app), label: "First front")
+            app.buttons["Show answer"].tap()
+            let back = element("seer-card-back", in: app)
+            assertFace(back, label: "First back")
+
+            let queue = "/seer/update-review.json"
+            ship.setPage(queue, .held)
+            defer { ship.setPage(queue, nil) }
+            ship.deleteStack(named: "secondary")
+            waitFor(ship.isHolding(queue), "Deletion did not reconcile the ordered queue")
+            assertFace(back, label: "First back")
+            app.typeKey("4", modifierFlags: [])
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+            ship.setPage(queue, nil)
+            waitFor(element("seer-tally", in: app).label == "2 to go", "The removed stack still counts toward the queue")
+            assertFace(back, label: "First back")
+            element("seer-grade-easy", in: app).tap()
+            assertFace(element("seer-card-front", in: app), label: "Second front")
+            XCTAssertEqual(ship.seer.revlog.map(\.key), ["~zod|practice|first"])
+            XCTAssertEqual(ship.stacksRequestCount, libraryReads)
+            returnToApps(app)
+        }
+    }
+
+    func testReceiptLimitOpensSettingsWithoutPostingAgain() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            element("seer-start-review", in: app).tap()
+            assertFace(element("seer-card-front", in: app), label: "First front")
+            app.buttons["Show answer"].tap()
+            ship.seer.exhaustNextCommand()
+            element("seer-grade-good", in: app).tap()
+            let settings = element("seer-open-settings", in: app)
+            XCTAssertTrue(settings.waitForExistence(timeout: 10))
+            assertNoControls(app)
+            XCTAssertFalse(element("seer-resend-original", in: app).exists)
+            settings.tap()
+            XCTAssertTrue(app.webViews.staticTexts["Seer settings"].waitForExistence(timeout: 10))
+            XCTAssertEqual(ship.requestCount("/apps/seer/settings"), 1)
+            XCTAssertEqual(ship.seer.formPosts.map(\.route), ["answer"])
+            XCTAssertTrue(ship.seer.revlog.isEmpty)
+            returnToApps(app)
+        }
+    }
+
+    func testLeavingAnUnconfirmedChangedCardNeverGradesItsReplacement() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            element("seer-start-review", in: app).tap()
+            assertFace(element("seer-card-front", in: app), label: "First front")
+            app.buttons["Show answer"].tap()
+            ship.seer.missNextCommandChangingHead()
+            element("seer-grade-hard", in: app).tap()
+            let leave = element("seer-leave-unconfirmed", in: app)
+            XCTAssertTrue(leave.waitForExistence(timeout: 10))
+            assertNoControls(app)
+            let original = try XCTUnwrap(ship.seer.formPosts.first)
+            element("seer-check-result", in: app).tap()
+            XCTAssertTrue(leave.waitForExistence(timeout: 10))
+            leave.tap()
+            assertFace(element("seer-card-front", in: app), label: "Second front")
+            XCTAssertEqual(element("seer-tally", in: app).label, "2 to go")
+            XCTAssertEqual(ship.seer.formPosts, [original])
+            XCTAssertTrue(ship.seer.revlog.isEmpty)
+            returnToApps(app)
         }
     }
 
