@@ -135,8 +135,20 @@ struct SeerAssistantSheet: View {
             if let problem = store.readProblem { SeerLibraryReload(store: store, problem: problem) }
         }
         .lineLimit(nil)
-        .scrollDismissesKeyboard(.interactively)
+        .scrollDismissesKeyboard(.immediately)
         .safeAreaInset(edge: .top, spacing: 0) { SeerMutationStatus(store: store) }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let snapshot, !snapshot.models.isEmpty, card.isFormAddressable {
+                Button("Send request", action: ask)
+                    .buttonStyle(SeerFormSubmitStyle())
+                    .disabled(!canWrite || model == nil || budget == nil || message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityHint("Sends this card, your message and selected excerpts to the provider. Charges may apply.")
+                    .accessibilityIdentifier("seer-assistant-send")
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .background(Color(uiColor: .systemGroupedBackground))
+            }
+        }
         .navigationTitle("Card assistant")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -195,9 +207,6 @@ struct SeerAssistantSheet: View {
                         .font(.footnote)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Button("Send request", action: ask)
-                    .disabled(!canWrite || model == nil || budget == nil || message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("seer-assistant-send")
             } header: { heading("Request") }
         }
     }

@@ -220,6 +220,8 @@ struct SeerScreen: View {
         .onDisappear {
             settings.withdraw()
             webPageRequest?.cancel()
+            // Another sheet can cover the whole native surface without ending its module.
+            guard !context.webPage.isCurrent() else { return }
             presentation = UUID()
             chrome?.inner = nil
             store.endScope()

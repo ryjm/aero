@@ -169,6 +169,20 @@ struct SeerFormSheet<Fields: View>: View {
     }
 }
 
+struct SeerFormSubmitStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(Color(uiColor: enabled ? .systemBackground : .label))
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(Color(uiColor: enabled ? .label : .tertiarySystemFill), in: Capsule())
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
 private let idRule = "Start with a lowercase letter. Use only lowercase letters, digits and hyphens."
 
 private struct SeerField<Control: View>: View {

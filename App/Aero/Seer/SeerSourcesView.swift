@@ -431,7 +431,7 @@ private struct SeerAddSourceSheet: View {
     private var dirty: Bool { !label.isEmpty || !text.isEmpty || !clay.isEmpty || !web.isEmpty || file != nil }
     private var action: SeerAction? {
         let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isPresented(), name.utf8.count <= 240 else { return nil }
+        guard name.utf8.count <= 240 else { return nil }
         let source: SeerAssistantAction.NewSource
         switch kind {
         case .note:
