@@ -1,7 +1,7 @@
 import Foundation
 import AeroKit
 
-/// A write crosses the dispatch boundary once. Recovery reads the receipt; it never constructs another form.
+/// Every POST for an intent uses its original encoded form, epoch and operation ID.
 struct SeerClient: Sendable {
     let access: any ShipAccess
     let our: Ship
@@ -36,12 +36,37 @@ struct SeerClient: Sendable {
         return envelope
     }
 
-    func perform(_ envelope: SeerEnvelope) async -> SeerWriteResult {
+    func perform(_ envelope: SeerEnvelope, stillCurrent: @Sendable () async -> Bool = { true }) async -> SeerWriteResult {
         guard !Task.isCancelled else { return .notSent }
-        // A lost response (including auth or cancellation) does not retract a dispatched form.
-        // Conversely, even a 200 HTML page can be an explanation with no retained receipt.
-        _ = try? await access.request(.post(envelope.body, contentType: "application/x-www-form-urlencoded"), route: envelope.postRoute)
+        do {
+            try await post(envelope)
+        } catch AeroError.http(status: 0, body: _) {
+            return await lookupAndReplayIfMissing(envelope, stillCurrent: stillCurrent)
+        } catch {
+            // Auth, cancellation and other errors do not retract a dispatched form.
+        }
+        // A completed HTTP response, including an explanatory HTML page, never triggers an automatic replay.
         return await lookup(envelope)
+    }
+
+    func retryMissing(_ envelope: SeerEnvelope, after receipt: SeerReceipt,
+                      stillCurrent: @Sendable () async -> Bool = { true }) async -> SeerWriteResult {
+        guard envelope.canReplay(after: receipt) else { return await lookup(envelope) }
+        return await lookupAndReplayIfMissing(envelope, stillCurrent: stillCurrent)
+    }
+
+    private func lookupAndReplayIfMissing(_ envelope: SeerEnvelope,
+                                          stillCurrent: @Sendable () async -> Bool) async -> SeerWriteResult {
+        let result = await lookup(envelope)
+        guard case let .unknown(receipt) = result, envelope.canReplay(after: receipt),
+              !Task.isCancelled, await stillCurrent(), !Task.isCancelled else { return result }
+        // A delayed first delivery can race this GET. The ship, not this check, deduplicates the two arrivals.
+        try? await post(envelope)
+        return await lookup(envelope)
+    }
+
+    private func post(_ envelope: SeerEnvelope) async throws {
+        _ = try await access.request(.post(envelope.body, contentType: "application/x-www-form-urlencoded"), route: envelope.postRoute)
     }
 
     func lookup(_ envelope: SeerEnvelope) async -> SeerWriteResult {

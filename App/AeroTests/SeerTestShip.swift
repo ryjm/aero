@@ -7,12 +7,16 @@ import Testing
 actor SeerTestShip: ShipAccess {
     struct Post: Equatable, Sendable {
         let route: String
-        let form: [String: String]
+        let body: Data
+        var form: [String: String] { SeerTestShip.decode(body) }
     }
 
     enum Drop: Sendable {
         /// The request never reaches the ship.
         case beforeShip
+        /// The client times out; the original packet can still reach the ship later.
+        case delayed
+        case unauthorized
         /// The ship applies the request but the response is lost.
         case afterApply
         /// A form validation page which retained no receipt.
@@ -37,7 +41,7 @@ actor SeerTestShip: ShipAccess {
     private(set) var queue: [CardKey]
     private(set) var epoch: String
     private(set) var posts: [Post] = []
-    private(set) var applied: [Post] = []
+    private var delayed: Post?
     private(set) var stamps = 0
     private(set) var reads: [String] = []
     private(set) var revlog: [ReviewEntry] = []
@@ -64,6 +68,13 @@ actor SeerTestShip: ShipAccess {
     }
 
     func drop(_ drops: Drop...) { self.drops.append(contentsOf: drops) }
+
+    func deliverDelayedPost() {
+        guard let delayed else { Issue.record("No delayed POST"); return }
+        self.delayed = nil
+        apply(delayed.route, form: delayed.form)
+        _ = render()
+    }
     func refuse(_ route: String, status: String, reason: String) { refusals[route] = (status, reason) }
     func remove(route: String) { missingRoutes.insert(route) }
     func retire(to epoch: String) { self.epoch = epoch; receipts.removeAll() }
@@ -135,15 +146,17 @@ actor SeerTestShip: ShipAccess {
         case let (.post(body, contentType), _) where path.hasPrefix("/apps/seer/actions/"):
             guard contentType == "application/x-www-form-urlencoded" else { return ShipResponse(status: 415, contentType: nil, body: Data()) }
             let action = String(path.dropFirst("/apps/seer/actions/".count))
-            let form = Self.decode(body)
-            posts.append(Post(route: action, form: form))
+            let post = Post(route: action, body: body)
+            posts.append(post)
             if missingRoutes.contains(action) { return ShipResponse(status: 404, contentType: nil, body: Data()) }
             let drop = drops.isEmpty ? nil : drops.removeFirst()
             if drop == .beforeShip { throw AeroError.http(status: 0, body: "") }
+            if drop == .delayed { delayed = post; throw AeroError.http(status: 0, body: "") }
+            if drop == .unauthorized { throw AeroError.unauthorized }
             if drop == .htmlWithoutReceipt {
                 return ShipResponse(status: 200, contentType: "text/html", body: Data("<p>Check the form.</p>".utf8))
             }
-            apply(action, form: form)
+            apply(action, form: post.form)
             let page = render()
             try await arrive(.postResponse)
             if drop == .afterApply { throw AeroError.http(status: 0, body: "") }
@@ -265,7 +278,6 @@ actor SeerTestShip: ShipAccess {
             if let source = itemData(card) {
                 clock += 1
                 revlog.append(ReviewEntry(card: card, grade: grade, shownAt: shownAt.removeValue(forKey: card) ?? clock, answeredAt: clock))
-                applied.append(Post(route: action, form: form))
                 queue.removeAll { $0 == card }
                 if owner.name != "~zod" { copies.append((card, source)); effect = "none" }
             } else {

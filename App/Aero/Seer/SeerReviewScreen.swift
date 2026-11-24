@@ -32,7 +32,7 @@ struct SeerReviewScreen: View {
                 ProgressView("Saving answer")
                     .accessibilityIdentifier("seer-review-saving")
             case let .unknown(submission, receipt):
-                unknownResult(for: submission.face, receipt: receipt)
+                unknownResult(for: submission, receipt: receipt)
             case .missing:
                 unavailable("Card unavailable", message: "This card is not in the library.", id: "seer-card-missing")
             case let .unavailable(reason):
@@ -157,13 +157,13 @@ struct SeerReviewScreen: View {
         }
     }
 
-    private func unknownResult(for face: SeerReviewFace, receipt: SeerReceipt?) -> some View {
+    private func unknownResult(for submission: SeerReviewSession.Submission, receipt: SeerReceipt?) -> some View {
         ContentUnavailableView {
             Text("Answer not confirmed")
         } description: {
             VStack(spacing: 8) {
-                Text(face.item.content.title).font(.headline)
-                Text(receipt?.outcome ?? "This answer may already be saved. Check its result before grading again.")
+                Text(submission.face.item.content.title).font(.headline)
+                Text(session.message ?? receipt?.outcome ?? "This answer may already be saved. Check its result before grading again.")
                     .accessibilityFocused($focus, equals: .problem)
                     .accessibilityIdentifier("seer-review-problem")
             }
@@ -173,6 +173,10 @@ struct SeerReviewScreen: View {
             } else {
                 Button("Check result", action: session.checkResult)
                     .accessibilityIdentifier("seer-check-result")
+                if submission.envelope.canReplay(after: receipt), case let .answer(_, grade) = submission.envelope.action {
+                    Button("Resend \(grade.title)") { session.resendMissingGrade() }
+                        .accessibilityIdentifier("seer-resend-original")
+                }
             }
         }
         .foregroundStyle(.primary)

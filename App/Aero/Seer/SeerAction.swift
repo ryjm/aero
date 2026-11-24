@@ -40,6 +40,13 @@ enum SeerAction: Equatable, Sendable {
         }
     }
 
+    /// Only routes that go through `apply-command`'s [epoch operation] fence may replay a missing command.
+    fileprivate var supportsCommandReplay: Bool {
+        switch self {
+        case .answer: true
+        }
+    }
+
     /// A remote grade can emit a copy without changing the tracked card in this event.
     func acceptsSuccess(reason: String, effect: String) -> Bool {
         switch self {
@@ -140,5 +147,10 @@ struct SeerEnvelope: Equatable, Sendable {
         lookupRoute = try ShipRoute(ShipPath("/apps/seer/operation-result"))
             .adding(query: "idempotency-epoch", epoch.rawValue)
             .adding(query: "operation-id", operation.rawValue)
+    }
+
+    func canReplay(after receipt: SeerReceipt?) -> Bool {
+        guard action.supportsCommandReplay, let receipt else { return false }
+        return receipt.epoch == epoch.rawValue && receipt.operation == operation.rawValue && receipt.isLookupMiss
     }
 }

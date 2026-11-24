@@ -189,7 +189,7 @@ final class SeerReviewSession {
                 }
                 let submission = Submission(face: face, envelope: envelope)
                 page = .saving(submission)
-                let result = await store.client.perform(envelope)
+                let result = await store.client.perform(envelope) { await self.canResend(revision: revision) }
                 await receive(result, for: submission, in: store)
             } catch {
                 guard !Task.isCancelled else { return }
@@ -204,12 +204,52 @@ final class SeerReviewSession {
 
     func checkResult() {
         guard visible, !ended, case let .unknown(submission, _) = page, let store else { return }
+        message = nil
         page = .saving(submission)
         writer = Task {
             let result = await store.client.lookup(submission.envelope)
             await receive(result, for: submission, in: store)
         }
     }
+
+    @discardableResult
+    func resendMissingGrade() -> Task<Void, Never>? {
+        guard visible, !ended, case let .unknown(submission, receipt?) = page,
+              submission.envelope.canReplay(after: receipt), let store else { return nil }
+        page = .saving(submission)
+        message = nil
+        writer = Task {
+            let refreshed = await store.refreshLibrary()
+            guard !Task.isCancelled, !ended else { return }
+            guard refreshed, head == .face(submission.face) else {
+                message = refreshed ? "The card changed. Check the original result." : store.readProblem
+                page = .unknown(submission, receipt)
+                return
+            }
+            let revision = headRevision
+            do {
+                let rendered = try await store.client.renderedHead()
+                guard !Task.isCancelled, !ended else { return }
+                guard rendered == submission.face.key, headRevision == revision else {
+                    message = "The card changed. Check the original result."
+                    page = .unknown(submission, receipt)
+                    return
+                }
+                let result = await store.client.retryMissing(submission.envelope, after: receipt) {
+                    await self.canResend(revision: revision)
+                }
+                await receive(result, for: submission, in: store)
+            } catch {
+                guard !Task.isCancelled, !ended else { return }
+                await store.handleReadError(error)
+                message = SeerStore.describe(error)
+                page = .unknown(submission, receipt)
+            }
+        }
+        return writer
+    }
+
+    private func canResend(revision: Int) -> Bool { !ended && revision == headRevision }
 
     private func receive(_ result: SeerWriteResult, for submission: Submission, in store: SeerStore) async {
         guard !Task.isCancelled, !ended, page == .saving(submission) else { return }

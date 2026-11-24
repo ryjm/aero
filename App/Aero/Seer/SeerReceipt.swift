@@ -57,11 +57,15 @@ struct SeerReceipt: Equatable, Sendable {
         action == "unknown" && status == "replay-expired" && reason == "operation-epoch-expired" && effect == "unknown"
     }
 
+    var isLookupMiss: Bool {
+        action == "unknown" && status == "outcome-unknown" && reason == "receipt-not-found" && effect == "unknown"
+    }
+
     func result(for envelope: SeerEnvelope) -> SeerWriteResult {
         guard epoch == envelope.epoch.rawValue, operation == envelope.operation.rawValue else { return .unknown(nil) }
         if action == "unknown" {
             // These are synthesized by the lookup, not acknowledgements of the submitted action.
-            if isExpired || (status == "outcome-unknown" && reason == "receipt-not-found" && effect == "unknown")
+            if isExpired || isLookupMiss
                 || (status == "budget-exhausted" && reason == "receipt-limit" && effect == "none") {
                 return .unknown(self)
             }

@@ -257,3 +257,38 @@ func seerScopeEndDoesNotUndoAnAdmittedWriteOrPublishItsLateResult() async throws
     #expect(desk.review.done == 0)
     #expect(await desk.ship.reads.filter { $0 == "/seer/update-review.json" } == readsBeforeEnd)
 }
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerMissingGradeCanFinishButNeverResendsAfterItsFaceChanges() async throws {
+    let desk = try await ReviewDesk(twoCards: true)
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.drop(.beforeShip, .beforeShip)
+    let grade = try #require(desk.review.grade(.hard))
+    await grade.value
+    guard case let .unknown(submission, receipt?) = desk.review.page else {
+        Issue.record("Two dropped attempts should leave a recoverable missing answer"); return
+    }
+    #expect(submission.envelope.canReplay(after: receipt))
+    #expect(desk.review.grade(.easy) == nil)
+    #expect(await desk.ship.revlog.isEmpty)
+
+    await desk.ship.holdNext(.receipt)
+    let retry = try #require(desk.review.resendMissingGrade())
+    await desk.ship.waitUntilHeld(.receipt)
+    await desk.ship.setQueue([desk.next, desk.first])
+    #expect(await desk.store.refreshQueue())
+    await desk.ship.release(.receipt)
+    await retry.value
+    #expect(await desk.ship.posts.count == 2, "The head changed while the receipt lookup was held")
+    #expect(await desk.ship.revlog.isEmpty)
+    await desk.ship.setQueue([desk.first, desk.next])
+    let recovered = try #require(desk.review.resendMissingGrade())
+    await recovered.value
+    try await desk.waitForFace(desk.next)
+    let posts = await desk.ship.posts
+    #expect(posts.count == 3)
+    #expect(posts.allSatisfy { $0.form["operation-id"] == submission.envelope.operation.rawValue && $0 == posts.first })
+    #expect(await desk.ship.revlog.map(\.grade) == [.hard])
+    #expect(desk.review.done == 1)
+}
