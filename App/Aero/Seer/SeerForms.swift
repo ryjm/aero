@@ -120,7 +120,10 @@ struct SeerFormSheet<Fields: View>: View {
     }
 
     private func requestExit(_ destination: Exit) {
-        if dirty { discard = destination } else { exit(destination) }
+        guard dirty else { exit(destination); return }
+        // Returning from the decision must not restore a keyboard over the draft actions.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        discard = destination
     }
 
     private func exit(_ destination: Exit) {
