@@ -45,31 +45,85 @@ struct GroupsHomeView: View {
     }
 }
 
+enum LitNowLayout: Equatable {
+    case row
+    case column
+
+    static let squares: CGFloat = 3
+    static let gap: CGFloat = 12
+    static let minimumSide: CGFloat = 110
+
+    static func side(width: CGFloat) -> CGFloat {
+        (width - gap * (squares - 1)) / squares
+    }
+
+    static func choose(width: CGFloat, accessibility: Bool) -> LitNowLayout {
+        !accessibility && side(width: width) >= minimumSide ? .row : .column
+    }
+}
+
 private struct LitNow: View {
     let groups: [GroupSummary]
     let now: Date
     let open: (GroupFlag) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var width: CGFloat = 0
 
     var body: some View {
-        if typeSize.isAccessibilitySize {
-            VStack(spacing: 10) { tiles }
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { tiles }
-                VStack(spacing: 10) { tiles }
+        let layout = LitNowLayout.choose(width: width, accessibility: typeSize.isAccessibilitySize)
+        Group {
+            switch layout {
+            case .row:
+                let side = LitNowLayout.side(width: width)
+                HStack(spacing: LitNowLayout.gap) {
+                    ForEach(groups.prefix(Int(LitNowLayout.squares))) { group in
+                        tile(group) { LitSquare(group: group, now: now).frame(width: side, height: side) }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            case .column:
+                VStack(spacing: 8) {
+                    ForEach(groups) { group in
+                        tile(group) { LitCard(group: group, now: now) }
+                    }
+                }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
-    private var tiles: some View {
-        ForEach(groups) { group in
-            Button { open(group.flag) } label: {
-                LitSquare(group: group, now: now)
-            }
+    private func tile<Label: View>(_ group: GroupSummary, @ViewBuilder label: () -> Label) -> some View {
+        Button { open(group.flag) } label: { label() }
             .buttonStyle(.plain)
             .accessibilityIdentifier("groups-lit-\(group.flag.wire)")
-        }
+    }
+}
+
+private struct LitTile<Content: View>: View {
+    let group: GroupSummary
+    let now: Date
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        content
+            .padding(12)
+            .background {
+                shape
+                    .fill(Color(.secondarySystemGroupedBackground))
+                    .overlay {
+                        shape.fill(RadialGradient(
+                            colors: [Lantern.wash.opacity(0.34 * Lantern.warmth(of: group.lastActivity, now: now)), .clear],
+                            center: .topLeading,
+                            startRadius: 0,
+                            endRadius: 150
+                        ))
+                    }
+            }
+            .contentShape(shape)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(GroupRow.spoken(group, now: now))
+            .accessibilityAddTraits(.isButton)
     }
 }
 
@@ -78,45 +132,62 @@ private struct LitSquare: View {
     let now: Date
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top) {
-                GroupGlyph(seed: group.flag.wire, size: 40)
+        LitTile(group: group, now: now) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .top) {
+                    GroupGlyph(seed: group.flag.wire, size: 32)
+                    Spacer(minLength: 4)
+                    UnreadMark(unread: group.unread)
+                }
+                Spacer(minLength: 4)
+                Text(group.meta.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .minimumScaleFactor(0.85)
+                    .allowsTightening(true)
+                    .multilineTextAlignment(.leading)
+                if let time = GroupsTime.short(group.lastActivity, now: now) {
+                    Text(time)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+}
+
+private struct LitCard: View {
+    let group: GroupSummary
+    let now: Date
+
+    var body: some View {
+        LitTile(group: group, now: now) {
+            HStack(spacing: 10) {
+                GroupGlyph(seed: group.flag.wire, size: 32)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(group.meta.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .multilineTextAlignment(.leading)
+                    if let time = GroupsTime.short(group.lastActivity, now: now) {
+                        Text(time)
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Spacer(minLength: 4)
                 UnreadMark(unread: group.unread)
             }
-            Spacer(minLength: 8)
-            Text(group.meta.title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                .truncationMode(.tail)
-                .multilineTextAlignment(.leading)
-            if let time = GroupsTime.short(group.lastActivity, now: now) {
-                Text(time)
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(12)
-        .frame(minWidth: 132, maxWidth: .infinity, minHeight: 132, alignment: .leading)
-        .background {
-            shape
-                .fill(Color(.secondarySystemGroupedBackground))
-                .overlay {
-                    shape.fill(RadialGradient(
-                        colors: [Lantern.wash.opacity(0.34 * Lantern.warmth(of: group.lastActivity, now: now)), .clear],
-                        center: .topLeading,
-                        startRadius: 0,
-                        endRadius: 150
-                    ))
-                }
-        }
-        .contentShape(shape)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(GroupRow.spoken(group, now: now))
-        .accessibilityAddTraits(.isButton)
     }
 }
 
