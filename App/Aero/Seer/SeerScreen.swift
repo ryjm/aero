@@ -21,19 +21,62 @@ enum SeerRoute: Hashable {
     case stack(StackKey)
 }
 
+/// The Settings page a receipt-limit page asked for. It belongs to that page in that visit: a later
+/// action on the page, the page changing, the route changing or Seer disappearing withdraws it, and a
+/// withdrawn request never replaces the screen the learner stayed on.
+@MainActor
+final class SeerSettingsRequest {
+    private static let section = try! Term("settings")
+    private let context: NativeContext
+    private let shown: @MainActor () -> SeerReviewSession.Page
+    private var owner: (page: SeerReviewSession.Page, visit: UUID, task: Task<Void, Never>)?
+
+    init(context: NativeContext, shown: @escaping @MainActor () -> SeerReviewSession.Page) {
+        self.context = context
+        self.shown = shown
+    }
+
+    /// Asks for Settings on behalf of `presented`, if it is still the page shown, replacing any earlier
+    /// request. The page is checked again in the turn that would publish Settings.
+    @discardableResult func open(from presented: SeerReviewSession.Page, visit: UUID) -> Task<Void, Never>? {
+        withdraw()
+        guard shown() == presented else { return nil }
+        let context = context
+        let shown = shown
+        let task = Task { @MainActor in
+            await context.openWebPage(Self.section, while: { shown() == presented })
+        }
+        owner = (presented, visit, task)
+        return task
+    }
+
+    /// A later action on the page that asked for Settings, such as Review current queue, supersedes it.
+    /// A stale press from another page or visit leaves the current request alone.
+    func withdraw(from presented: SeerReviewSession.Page, visit: UUID) {
+        guard let owner, owner.page == presented, owner.visit == visit else { return }
+        withdraw()
+    }
+
+    /// The route changed or Seer is going away.
+    func withdraw() {
+        owner?.task.cancel()
+        owner = nil
+    }
+}
+
 struct SeerScreen: View {
-    private static let settings = try! Term("settings")
     let context: NativeContext
     @State private var store: SeerStore
     @State private var path: [SeerRoute] = []
-    /// A Settings page being prepared for the page that asked for it; any navigation withdraws it.
-    @State private var settingsRequest: Task<Void, Never>?
+    @State private var settings: SeerSettingsRequest
     @Environment(AppChrome.self) private var chrome: AppChrome?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(context: NativeContext) {
         self.context = context
-        _store = State(initialValue: SeerStore(client: SeerClient(access: context.access, our: context.ship), openWeb: context.openWeb))
+        let store = SeerStore(client: SeerClient(access: context.access, our: context.ship), openWeb: context.openWeb)
+        _store = State(initialValue: store)
+        _settings = State(initialValue: SeerSettingsRequest(context: context, shown: { [review = store.review] in review.page }))
     }
 
     private var motion: Animation {
@@ -86,11 +129,9 @@ struct SeerScreen: View {
         }
         .onChange(of: path, initial: true) {
             chrome?.inner = path.isEmpty ? nil : InnerBack(title: backTitle) { pop() }
-            settingsRequest?.cancel()
-            settingsRequest = nil
         }
         .onDisappear {
-            settingsRequest?.cancel()
+            settings.withdraw()
             chrome?.inner = nil
             store.endScope()
         }
@@ -103,8 +144,7 @@ struct SeerScreen: View {
             SeerHome(store: store, open: push)
                 .transition(.opacity)
         case .review:
-            SeerReviewScreen(store: store, openLibrary: { withAnimation(motion) { path.removeAll() } },
-                             openSettings: openSettings)
+            SeerReviewScreen(store: store, openLibrary: { navigate { $0.removeAll() } }, settings: settings)
                 .transition(.opacity)
         case let .stack(key):
             SeerStackScreen(store: store, key: key, open: push)
@@ -113,17 +153,19 @@ struct SeerScreen: View {
         }
     }
 
-    private func openSettings() {
-        settingsRequest?.cancel()
-        settingsRequest = Task { await context.openWebPage(Self.settings) }
+    /// Every route change goes through here, so a Settings page asked for on the old route is withdrawn
+    /// in the same turn as the change, before any late result can publish it.
+    private func navigate(_ change: (inout [SeerRoute]) -> Void) {
+        settings.withdraw()
+        withAnimation(motion) { change(&path) }
     }
 
     private func push(_ route: SeerRoute) {
-        withAnimation(motion) { path.append(route) }
+        navigate { $0.append(route) }
     }
 
     private func pop() {
         guard !path.isEmpty else { return }
-        withAnimation(motion) { _ = path.removeLast() }
+        navigate { _ = $0.removeLast() }
     }
 }

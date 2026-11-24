@@ -19,7 +19,7 @@ func dispatchSeerReviewKey(_ key: KeyEquivalent, phase: KeyPress.Phases, reveale
 struct SeerReviewScreen: View {
     let store: SeerStore
     let openLibrary: () -> Void
-    let openSettings: () -> Void
+    let settings: SeerSettingsRequest
     @State private var visit = UUID()
     @State private var selections = 0
     @State private var flips = 0
@@ -80,7 +80,7 @@ struct SeerReviewScreen: View {
             case let .unknown(submission, receipt):
                 unknownResult(for: submission, receipt: receipt, from: presented)
             case let .receiptLimit(receipt):
-                receiptLimit(receipt)
+                receiptLimit(receipt, from: presented)
             case .missing:
                 unavailable("Card unavailable", message: "This card is not in the library.", id: "seer-card-missing")
             case let .unavailable(reason):
@@ -276,15 +276,20 @@ struct SeerReviewScreen: View {
         }
     }
 
-    private func receiptLimit(_ receipt: SeerReceipt) -> some View {
+    /// Both actions belong to this page in this visit: Review current queue withdraws the Settings
+    /// page this page asked for in the same turn, before the queue is read again.
+    private func receiptLimit(_ receipt: SeerReceipt, from presented: SeerReviewSession.Page) -> some View {
         SeerStateScroll {
             SeerStateHeading(title: "Answer not saved", id: "seer-receipt-limit")
                 .accessibilityFocused($focus, equals: .problem)
             SeerStateDescription(text: receipt.outcome, id: "seer-review-problem")
-            SeerStateButton(title: "Open Settings", action: openSettings)
+            SeerStateButton(title: "Open Settings") { settings.open(from: presented, visit: visit) }
                 .accessibilityIdentifier("seer-open-settings")
-            SeerStateButton(title: "Review current queue", action: session.refresh)
-                .accessibilityIdentifier("seer-current-queue")
+            SeerStateButton(title: "Review current queue") {
+                settings.withdraw(from: presented, visit: visit)
+                session.reviewCurrentQueue(from: presented, visit: visit)
+            }
+            .accessibilityIdentifier("seer-current-queue")
         }
     }
 

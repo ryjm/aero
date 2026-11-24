@@ -193,24 +193,117 @@ func openWebEndsScopeAndSeedsSameCharge(settings: Bool) async throws {
     withExtendedLifetime(watch) {}
 }
 
-/// The learner can leave the page that asked for Settings while it is prepared: the withdrawn
-/// request publishes nothing, and the screen they chose keeps a working scope.
-@Test(.timeLimit(.minutes(1))) @MainActor func withdrawnPageRequestKeepsTheNativeScreenAndItsScope() async throws {
+/// Where a Seer Settings request is when the learner withdraws it.
+enum SettingsWindow: CaseIterable, Sendable { case auth, seed }
+
+/// How the learner withdraws a Seer Settings request, through the receipt-limit page and Seer's routes.
+enum SettingsWithdrawal: CaseIterable, Sendable {
+    /// Review current queue on the page that asked: it withdraws that page's request first.
+    case reviewCurrentQueue
+    /// The review page moves on before the view has re-rendered; only the page check can see it.
+    case pageChanged
+    /// Popping Review or opening the library.
+    case routeChanged
+}
+
+/// The page Seer's review shows, as a Settings request reads it.
+@MainActor final class ShownPage {
+    let presented: SeerReviewSession.Page
+    var page: SeerReviewSession.Page
+    /// For each read, whether the learner had already withdrawn.
+    private(set) var reads: [Bool] = []
+    private(set) var withdrawn = false
+    /// Runs once, inside the next read, after it is recorded.
+    var onNextRead: (@MainActor () -> Void)?
+
+    init() {
+        presented = .receiptLimit(SeerReceipt(epoch: "1", operation: "0v1.op", action: "answer", status: "refused",
+                                              reason: "receipt-limit", effect: "none"))
+        page = presented
+    }
+
+    func read() -> SeerReviewSession.Page {
+        reads.append(withdrawn)
+        if let hook = onNextRead {
+            onNextRead = nil
+            hook()
+        }
+        return page
+    }
+
+    func withdraw(_ withdrawal: SettingsWithdrawal, from settings: SeerSettingsRequest, visit: UUID) {
+        withdrawn = true
+        switch withdrawal {
+        case .reviewCurrentQueue: settings.withdraw(from: presented, visit: visit)
+        case .pageChanged: page = .loading
+        case .routeChanged: settings.withdraw()
+        }
+    }
+}
+
+/// The learner asks for Settings on the receipt-limit page, then withdraws while auth is pending or
+/// while the cookie is being set. Auth and the seed both succeed afterwards; nothing is published and
+/// the screen they stayed on keeps a working scope.
+@Test(.timeLimit(.minutes(1)), arguments: SettingsWindow.allCases, SettingsWithdrawal.allCases) @MainActor
+func withdrawnSettingsKeepsTheNativeScreenAndItsScope(window: SettingsWindow, withdrawal: SettingsWithdrawal) async throws {
     let h = try await NativeHarness.ready()
     try await h.withGates {
         let context = try await h.openNative()
         let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
-        let settings = try Term("settings")
-        await h.ship.holdAuth()
-        let request = Task { await context.openWebPage(settings) }
-        try await h.ship.authEntered.wait()
-        #expect(await h.ship.events == ["auth"])
-        request.cancel()
-        await h.ship.releaseAuth.open()
+        let shown = ShownPage()
+        let visit = UUID()
+        let settings = SeerSettingsRequest(context: context, shown: { shown.read() })
+        let request: Task<Void, Never>
+        switch window {
+        case .auth:
+            await h.ship.holdAuth()
+            request = try #require(settings.open(from: shown.presented, visit: visit))
+            try await h.ship.authEntered.wait()
+            #expect(await h.ship.events == ["auth"])
+            shown.withdraw(withdrawal, from: settings, visit: visit)
+            await h.ship.releaseAuth.open()
+        case .seed:
+            request = try #require(settings.open(from: shown.presented, visit: visit))
+            // The check after auth passes and schedules the withdrawal on the main actor, where it runs
+            // while the seed is under way, before the seed returns.
+            shown.onNextRead = {
+                Task { @MainActor in shown.withdraw(withdrawal, from: settings, visit: visit) }
+            }
+        }
         await request.value
+        // The open's own read, the check after auth and, for the seed window, the check the returned seed meets.
+        #expect(shown.reads == (window == .auth ? [false, true] : [false, false, true]))
         #expect(ObjectIdentifier(try h.context().access as AnyObject) == ObjectIdentifier(context.access as AnyObject))
         #expect(await h.ship.events == ["auth"])
         #expect(try await context.access.fetchJSON(path: ShipPath("/value")) == .null)
+        withExtendedLifetime(watch) {}
+    }
+}
+
+/// A withdrawal that arrives while the replaced screen's scope is still unsubscribing, such as popping
+/// Review, comes after Settings was published: the page and the detached scope are one step, so no
+/// native screen is left on display with a scope that is ending, and nothing undoes the page.
+@Test(.timeLimit(.minutes(1)), arguments: SettingsWithdrawal.allCases) @MainActor
+func settingsIsPublishedWithItsScopeDetachedBeforeTeardownEnds(withdrawal: SettingsWithdrawal) async throws {
+    let h = try await NativeHarness.ready()
+    try await h.withGates {
+        let context = try await h.openNative()
+        let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+        let shown = ShownPage()
+        let visit = UUID()
+        let settings = SeerSettingsRequest(context: context, shown: { shown.read() })
+        await h.ship.holdUnsubscribe()
+        let request = try #require(settings.open(from: shown.presented, visit: visit))
+        try await h.ship.unsubscribeEntered.wait()
+        let seed = try h.webSeed()
+        #expect(seed.url.absoluteString == "https://ship.example/apps/probe/settings")
+        #expect(await h.ship.events == ["auth", "unsubscribe-start"])
+        shown.withdraw(withdrawal, from: settings, visit: visit)
+        await h.ship.releaseUnsubscribe.open()
+        await request.value
+        #expect(try h.webSeed().token == seed.token)
+        #expect(await h.ship.events == ["auth", "unsubscribe-start", "unsubscribe"])
+        await expectEnded(context)
         withExtendedLifetime(watch) {}
     }
 }
@@ -635,8 +728,10 @@ actor ContextShip: ShipSession, ShipAccess {
         events.append("auth")
         if blockAuth {
             await authEntered.open()
+            // The ship answers when released, whether or not the caller has withdrawn meanwhile.
+            let release = releaseAuth
             do {
-                try await releaseAuth.wait()
+                try await Task { try await release.wait() }.value
             } catch {
                 return nil
             }
