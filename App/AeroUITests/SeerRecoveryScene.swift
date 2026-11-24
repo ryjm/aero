@@ -36,18 +36,14 @@ enum SeerRecoveryScene: String {
             if [.empty, .unavailable, .dangling].contains(self) { break }
             XCTAssertTrue(target("seer-card-front").waitForExistence(timeout: 10))
             tap("seer-show-answer")
-            if self == .miss || self == .changedMiss { ship.seer.returnFormWithoutReceipt() }
+            if self == .miss { ship.seer.returnFormWithoutReceipt() }
+            if self == .changedMiss { ship.seer.missNextCommandChangingHead() }
             if self == .expiry { ship.seer.expireNextCommand() }
             if self == .receiptLimit { ship.seer.exhaustNextCommand() }
             let hard = target("seer-grade-hard")
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == YES AND enabled == YES AND hittable == YES"), object: hard)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
             hard.tap()
-            if self == .changedMiss {
-                XCTAssertTrue(target("seer-resend-original").waitForExistence(timeout: 10))
-                ship.deleteStack(named: "practice")
-                XCTAssertTrue(target("seer-leave-unconfirmed").waitForExistence(timeout: 10))
-            }
         }
         XCTAssertTrue(inventory(in: app)[0].element.waitForExistence(timeout: 10), rawValue)
     }
@@ -59,33 +55,44 @@ enum SeerRecoveryScene: String {
             return Text(label: label, element: element)
         }
         func button(_ label: String, _ id: String) -> Text { Text(label: label, element: app.buttons[id].firstMatch, action: true) }
-        let offline = "Seer could not be reached. Check your connection, then try again."
+        // Spell the expected complete message independently of the app. A
+        // missing sentence is a missing reading, even when its cell is lazy.
+        func message(_ sentences: [String], _ id: String) -> [Text] {
+            sentences.enumerated().map { i, sentence in text(sentence, i == 0 ? id : "\(id)-\(i + 1)") }
+        }
+        let offline = ["Seer could not be reached.", "Check your connection, then try again."]
         switch self {
         case .stack:
             return [text("Cards", "seer-cards-heading")]
         case .homeFailed:
-            return [text("Seer unavailable", "seer-home-failure"), text(offline, "seer-home-failure-description"), button("Try again", "seer-retry")]
+            return [text("Seer unavailable", "seer-home-failure")] + message(offline, "seer-home-failure-description") + [button("Try again", "seer-retry")]
         case .stackMissing:
             return [text("Stack unavailable", "seer-stack-missing"), text("This stack is missing or the link is invalid.", "seer-stack-missing-description")]
         case .unavailable, .dangling:
             let title = self == .dangling ? text("Card unavailable", "seer-card-missing") : text("Review unavailable", "seer-review-unavailable")
-            return [title, text(self == .dangling ? "This card is not in the library." : offline, "seer-read-problem"), button("Refresh", "seer-review-retry")]
+            return [title] + message(self == .dangling ? ["This card is not in the library."] : offline, "seer-read-problem") + [button("Refresh", "seer-review-retry")]
         case .receiptLimit:
-            return [text("Answer not saved", "seer-receipt-limit"),
-                    text("Activity history is full, and no saved result is available for this request. Review outstanding tasks before clearing activity history in Settings.", "seer-review-problem"),
-                    button("Open Settings", "seer-open-settings"), button("Review current queue", "seer-current-queue")]
+            return [text("Answer not saved", "seer-receipt-limit")]
+                + message(["Activity history is full, and no saved result is available for this request.",
+                           "Review outstanding tasks before clearing activity history in Settings."], "seer-review-problem")
+                + [button("Open Settings", "seer-open-settings"), button("Review current queue", "seer-current-queue")]
         case .miss, .changedMiss, .expiry:
             let title = [text("Answer not confirmed", "seer-review-unknown"), text("First card")]
             if self == .expiry {
-                return title + [text("This result belongs to activity history that was cleared. Its outcome cannot be confirmed here. Check the related item before submitting it again.", "seer-review-problem"), button("Review current queue", "seer-current-queue")]
+                return title + message(["This result belongs to activity history that was cleared.", "Its outcome cannot be confirmed here.",
+                                        "Check the related item before submitting it again."], "seer-review-problem")
+                    + [button("Review current queue", "seer-current-queue")]
             }
             let changed = self == .changedMiss
-            return title + [text(changed ? "The card changed. Your original answer may still be recorded." : "No saved result was found. This does not show whether the action ran. Check the related item before submitting it again.", "seer-review-problem"),
-                            button("Check result", "seer-check-result"), changed ? button("Leave unconfirmed", "seer-leave-unconfirmed") : button("Resend Hard", "seer-resend-original")]
+            return title + message(changed ? ["The card changed.", "Your original answer may still be recorded."]
+                                          : ["No saved result was found.", "This does not show whether the action ran.",
+                                             "Check the related item before submitting it again."], "seer-review-problem")
+                + [button("Check result", "seer-check-result"), changed ? button("Leave unconfirmed", "seer-leave-unconfirmed") : button("Resend Hard", "seer-resend-original")]
         case .empty, .complete:
-            return [text(self == .empty ? "Nothing to review" : "Session complete", "seer-review-empty"),
-                    text(self == .empty ? "Cards you miss return here on their own." : "1 card reviewed. Missed cards return here in moments."),
-                    button("Open library", "seer-open-library"), text("Review")]
+            return [text(self == .empty ? "Nothing to review" : "Session complete", "seer-review-empty")]
+                + message(self == .empty ? ["Cards you miss return here on their own."] : ["1 card reviewed.", "Missed cards return here in moments."],
+                          "seer-review-empty-description")
+                + [button("Open library", "seer-open-library"), text("Review")]
         }
     }
 }

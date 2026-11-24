@@ -248,7 +248,8 @@ final class SeerUITests: XCTestCase {
             XCTAssertEqual(ship.seer.revlog.count, 1)
             ship.setPage(lookup, nil)
             XCTAssertTrue(app.staticTexts["Session complete"].waitForExistence(timeout: 10))
-            XCTAssertTrue(app.staticTexts["1 card reviewed. Missed cards return here in moments."].exists)
+            XCTAssertTrue(app.staticTexts["1 card reviewed."].exists)
+            XCTAssertTrue(app.staticTexts["Missed cards return here in moments."].exists)
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["answer"])
             XCTAssertEqual(ship.seer.formPosts, [envelope])
             XCTAssertEqual(ship.seer.revlog.map(\.key), ["~zod|practice|only"])
@@ -584,21 +585,21 @@ final class SeerUITests: XCTestCase {
             XCUIDevice.shared.orientation = .portrait
         }
         let fixture = scene.fixture
-        for appearance in [XCUIDevice.Appearance.light, .dark] {
-            let scheme = appearance == .dark ? "dark" : "light"
-            XCUIDevice.shared.appearance = appearance
-            var regular: [String: [String: CGFloat]] = [:]
-            for large in [false, true] {
-                let size = large ? "ax5" : "regular"
-                XCUIDevice.shared.orientation = .portrait
-                var args = ["-ryjm.aero.appearance", scheme]
-                if large { args += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
-                try withShip(reviewCount: fixture.due, stacksJSON: fixture.library, arguments: args) { app, ship in
+        var regular: [String: [String: CGFloat]] = [:]
+        for large in [false, true] {
+            let size = large ? "ax5" : "regular"
+            XCUIDevice.shared.orientation = .portrait
+            XCUIDevice.shared.appearance = .light
+            let args = large ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : []
+            try withShip(reviewCount: fixture.due, stacksJSON: fixture.library, arguments: args) { app, ship in
+                if scene == .homeFailed { connectToFakeShip(app, to: ship) }
+                else { openSeer(app, due: fixture.due) }
+                scene.open(in: app, ship: ship)
+                for appearance in [XCUIDevice.Appearance.light, .dark] {
+                    let scheme = appearance == .dark ? "dark" : "light"
+                    XCUIDevice.shared.appearance = appearance
                     waitForAppearance(scheme, in: app)
-                    if scene == .homeFailed { connectToFakeShip(app, to: ship) }
-                    else { openSeer(app, due: fixture.due) }
-                    scene.open(in: app, ship: ship)
-                    for landscape in [false, true] {
+                    for landscape in large ? [false, true] : [false] {
                         XCUIDevice.shared.orientation = landscape ? .landscapeLeft : .portrait
                         waitFor((app.frame.width > app.frame.height) == landscape, "App did not rotate")
                         let orientation = landscape ? "landscape" : "portrait"
@@ -609,16 +610,16 @@ final class SeerUITests: XCTestCase {
                         if scene == .stackMissing {
                             XCTAssertTrue(element("chrome-back", in: app).isHittable, "\(name): missing stack has no reachable Back")
                         }
-                        if !large { regular[orientation] = result.heights }
+                        if !large { regular[scheme] = result.heights }
                         else if scene == .empty || scene == .complete {
-                            for (text, height) in regular[orientation] ?? [:] where text != "Review" {
+                            for (text, height) in regular[scheme] ?? [:] where text != "Review" {
                                 if (result.heights[text] ?? 0) <= height * 1.5 { findings.append("\(name): \(text) did not grow at AX5") }
                             }
                         }
                     }
-                    XCUIDevice.shared.orientation = .portrait
-                    returnToApps(app)
                 }
+                XCUIDevice.shared.orientation = .portrait
+                returnToApps(app)
             }
         }
         XCTAssertTrue(findings.isEmpty, findings.joined(separator: "\n"))

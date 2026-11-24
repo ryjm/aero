@@ -11,8 +11,8 @@ struct SeerRecoveryAudit {
     /// A partial crop is evidence only for this reading journey, never for an
     /// Apple issue. Extend an ordered prefix by uniquely placed, consecutive
     /// recognized words. Every word advanced has its own measured ink.
-    private struct Progress {
-        var issues: [String] = []
+    struct Progress {
+        var issues: Set<String> = []
         let text: Text
         let expected: [String]
         var count = 0
@@ -29,35 +29,44 @@ struct SeerRecoveryAudit {
         mutating func observe(_ crop: ScreenPixels.Crop, hittable: Bool) {
             let words = crop.words
             if text.action && hittable && crop.readsEntire(text.label) { reached = true }
-            guard count < expected.count else { return }
-            // Clipping can leave a partial word at each end. An interior gap
-            // cannot advance the proven prefix past the missing word.
-            var best: (end: Int, observed: Range<Int>, start: Int)?
+            // Use OCR context, including already-read words, to locate a run.
+            // Only newly measured words advance the prefix. An unreadable
+            // overlap does not invalidate evidence from an earlier viewport.
+            var advanced = count
+            var matched = false
             for first in words.indices {
                 for start in expected.indices where start <= count && words[first].text == expected[start] {
                     var length = 0
                     while first + length < words.count, start + length < expected.count,
                           words[first + length].text == expected[start + length] { length += 1 }
-                    guard start + length > count, start + length > (best?.end ?? -1) else { continue }
-                    let range = start..<(start + length)
-                    let unique = expected.indices.filter { i in
-                        i + length <= expected.count && expected[i..<(i + length)].elementsEqual(expected[range])
-                    }.count == 1
-                    if unique { best = (range.upperBound, first..<(first + length), start) }
+                    let end = start + length
+                    let range = start..<end
+                    guard !expected.indices.contains(where: { i in
+                        i != start && i + length <= expected.count && expected[i..<(i + length)].elementsEqual(expected[range])
+                    }) else { continue }
+                    // A measured failure is evidence even if another exposure
+                    // passes. No measurement is not a failure until scrolling
+                    // ends without ever measuring that word.
+                    for i in range {
+                        let word = words[first + i - start]
+                        if let ink = word.ink, ink.contrast < 4.5 {
+                            issues.insert("\(text.label): \(word.text) measures \(ink.contrast):1")
+                        }
+                    }
+                    guard end > count else { continue }
+                    matched = true
+                    var next = count
+                    while next < end {
+                        let word = words[first + next - start]
+                        guard word.ink != nil else { break }
+                        if next == 0 { firstHeight = word.box.height }
+                        next += 1
+                    }
+                    advanced = max(advanced, next)
                 }
             }
-            guard let best else { return }
-            for i in best.observed {
-                let word = words[i]
-                if let ink = word.ink {
-                    if ink.contrast < 4.5 { issues.append("\(text.label): \(word.text) measures \(ink.contrast):1") }
-                } else {
-                    issues.append("\(text.label): no local glyph measurement for \(word.text)")
-                }
-                if best.start == 0 && i == best.observed.lowerBound { firstHeight = word.box.height }
-            }
-            reports.append(crop.report)
-            count = best.end
+            if matched { reports.append(crop.report) }
+            count = advanced
         }
     }
 
@@ -81,15 +90,12 @@ struct SeerRecoveryAudit {
         let viewport = Self.viewport(app)
         // Rotation can retain the previous orientation's last scroll position.
         if let viewport, let first = labels.first {
-            var previous: CGRect?
             for _ in 0..<20 {
-                let tree = try app.snapshot()
+                // List can recycle every upper row: an absent heading is
+                // not evidence that the viewport stopped moving.
                 if first.element.exists,
-                   let p = SeerAuditEvidence.location(of: try first.element.snapshot(), tree: tree, bounds: app.frame),
-                   p.frame.minY >= p.viewport.minY { break }
-                let frame = first.element.exists ? first.element.frame : CGRect.null
-                if frame == previous { break }
-                previous = frame
+                   let p = SeerAuditEvidence.location(of: try first.element.snapshot(), tree: try app.snapshot(), bounds: app.frame),
+                   !p.readablePart.isEmpty, p.readablePart.minY == p.frame.minY { break }
                 viewport.swipeDown()
             }
         }

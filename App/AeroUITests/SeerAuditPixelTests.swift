@@ -76,6 +76,55 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertNotNil(try pixels.contrastEvidence(for: "Quiet target", frame: target.offsetBy(dx: 0, dy: 94), viewport: screen))
     }
 
+    func testScrollOverlapRetainsMeasuredWordsButNeverBridgesAnUnmeasuredGap() throws {
+        let label = SeerRecoveryAudit.Text(label: "Clear stable answer", element: XCUIApplication().staticTexts["Clear stable answer"])
+        var reading = SeerRecoveryAudit.Progress(label)
+        var gap = SeerRecoveryAudit.Progress(label)
+        @MainActor func exposure(_ words: String, ambiguous: Bool) throws -> ScreenPixels.Crop {
+            let pixels = try fixture { _ in
+                let title = NSMutableAttributedString(string: words, attributes: [
+                    .font: UIFont.systemFont(ofSize: 29, weight: .semibold), .foregroundColor: UIColor.black,
+                ])
+                if ambiguous {
+                    let overlap = (words as NSString).range(of: "stable")
+                    title.addAttribute(.foregroundColor, value: grey, range: NSRange(location: overlap.location, length: 3))
+                }
+                title.draw(at: CGPoint(x: 20, y: 18))
+            }
+            return try XCTUnwrap(pixels.read(target))
+        }
+        let first = try exposure("Clear stable", ambiguous: false)
+        reading.observe(first, hittable: true)
+        gap.observe(try exposure("Clear stable", ambiguous: true), hittable: true)
+        XCTAssertEqual(reading.count, 2)
+        XCTAssertEqual(gap.count, 1)
+
+        let second = try exposure("stable answer", ambiguous: true)
+        XCTAssertTrue(second.readsEntire("stable answer"))
+        XCTAssertNil(second.words.first?.ink, "Two solid inks in one word must not supply a ratio")
+        reading.observe(second, hittable: true)
+        gap.observe(second, hittable: true)
+        XCTAssertTrue(reading.finished)
+        XCTAssertTrue(reading.issues.isEmpty)
+        XCTAssertFalse(gap.finished, "The middle word has never been measured")
+        gap.observe(try exposure("stable answer", ambiguous: false), hittable: true)
+        XCTAssertTrue(gap.finished)
+    }
+
+    func testScrollOverlapCannotEraseAMeasuredContrastFailure() throws {
+        let pixels = try fixture { _ in
+            text("Clear", x: 20, y: 18, ink: .black)
+            text("stable", x: 104, y: 18, ink: grey)
+            text("stable answer", x: 20, y: 112, ink: .black)
+        }
+        let label = SeerRecoveryAudit.Text(label: "Clear stable answer", element: XCUIApplication().staticTexts["Clear stable answer"])
+        var reading = SeerRecoveryAudit.Progress(label)
+        reading.observe(try XCTUnwrap(pixels.read(target)), hittable: true)
+        reading.observe(try XCTUnwrap(pixels.read(target.offsetBy(dx: 0, dy: 94))), hittable: true)
+        XCTAssertTrue(reading.finished)
+        XCTAssertFalse(reading.issues.isEmpty, "A high-contrast second exposure must not erase the grey first exposure")
+    }
+
     func testIdenticalLabelElsewhereDoesNotRescueMissingOrOccludedText() throws {
         for coverFirstWord in [false, true] {
             let pixels = try fixture { context in
