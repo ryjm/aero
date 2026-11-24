@@ -160,15 +160,13 @@ final class SeerShotTests: XCTestCase {
     }
 
     private func settle(_ target: XCUIElement) {
-        var previous = CGRect.null
-        var stable = 0
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            let frame = target.frame
-            stable = frame == previous ? stable + 1 : 0
-            previous = frame
-            return stable >= 3
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 20), .completed)
+        let settled = FrameStillness.wait(
+            until: Date(timeIntervalSinceNow: 20),
+            now: { Date() },
+            sleep: { Thread.sleep(until: $0) },
+            read: { target.frame }
+        )
+        XCTAssertTrue(settled, "\(target) did not hold one frame for \(FrameStillness.quiet) s within 20 s")
     }
 
     private func shot(_ name: String) {
@@ -185,5 +183,93 @@ final class SeerShotTests: XCTestCase {
 
     private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+}
+
+/// Decides when an element's frame has stopped moving, from reads that can each take seconds on a loaded host.
+///
+/// The frame has settled once it has read the same for `quiet` seconds, measured from the end of the first read that saw it
+/// to the start of the read that confirms it: a lower bound on how long it held still. Any differing read restarts that span,
+/// so a frame that is still moving cannot settle. Stillness is measured in time, not in a count of reads: while reads are cheap
+/// they run every `gap` seconds; a read expected to end after the span closes is put off until it closes, so slow reads cost
+/// two per span instead of starving a fixed count.
+@MainActor
+private enum FrameStillness {
+    static let quiet: TimeInterval = 3
+    static let gap: TimeInterval = 0.5
+
+    /// True once the frame has held for `quiet`, by a read that ends no later than `deadline`.
+    static func wait(until deadline: Date, now: () -> Date, sleep: (Date) -> Void, read: () -> CGRect) -> Bool {
+        let first = now()
+        var frame = read()
+        var since = now()
+        var cost = since.timeIntervalSince(first)
+        while true {
+            let soon = now().addingTimeInterval(gap)
+            let closes = since.addingTimeInterval(quiet)
+            let start = soon.addingTimeInterval(cost) < closes ? soon : max(soon, closes)
+            guard start < deadline else { return false }
+            sleep(start)
+            let began = now()
+            let next = read()
+            let ended = now()
+            cost = ended.timeIntervalSince(began)
+            if next != frame {
+                frame = next
+                since = ended
+            } else if began >= closes {
+                return ended <= deadline
+            }
+        }
+    }
+}
+
+/// The settle rule on a virtual clock, against reads as slow as a loaded host makes them and frames that keep moving.
+@MainActor
+final class SeerShotSettleTests: XCTestCase {
+    func testStillFrameSettlesWhenEachReadTakesSeconds() {
+        for cost in [4.0, 7.0, 8.0] {
+            XCTAssertNotNil(settle(cost: cost) { _ in CGRect(x: 20, y: 300, width: 362, height: 160) }, "\(cost) s reads")
+        }
+    }
+
+    func testFrameThatKeepsMovingNeverSettles() {
+        for cost in [0.05, 1.0, 8.0] {
+            XCTAssertNil(settle(cost: cost) { CGRect(x: 20, y: 300 - $0, width: 362, height: 160) }, "\(cost) s reads")
+        }
+    }
+
+    func testFrameSettlesOnlyAQuietSpanAfterItStops() throws {
+        for cost in [0.05, 1.0, 4.0] {
+            let settled = try XCTUnwrap(settle(cost: cost) { CGRect(x: 20, y: 300 - 10 * min($0, 5), width: 362, height: 160) })
+            XCTAssertGreaterThanOrEqual(settled, 5 + FrameStillness.quiet, "\(cost) s reads")
+        }
+    }
+
+    func testMoveAndReturnRestartsTheQuietSpan() throws {
+        let settled = try XCTUnwrap(settle(cost: 0.05) { CGRect(x: 20, y: (1...1.6).contains($0) ? 290 : 300, width: 362, height: 160) })
+        XCTAssertGreaterThanOrEqual(settled, 1.6 + FrameStillness.quiet)
+    }
+
+    func testConfirmationAfterTheDeadlineDoesNotCount() {
+        XCTAssertNil(settle(cost: 11) { _ in CGRect(x: 20, y: 300, width: 362, height: 160) })
+    }
+
+    /// Runs the rule with a 20 s deadline, each read taking `cost` seconds and seeing the frame halfway through.
+    /// Returns the virtual time it settled at, or nil.
+    private func settle(cost: TimeInterval, frame: (TimeInterval) -> CGRect) -> TimeInterval? {
+        let origin = Date(timeIntervalSinceReferenceDate: 0)
+        var clock: TimeInterval = 0
+        let settled = FrameStillness.wait(
+            until: origin.addingTimeInterval(20),
+            now: { origin.addingTimeInterval(clock) },
+            sleep: { clock = max(clock, $0.timeIntervalSince(origin)) },
+            read: {
+                let seen = frame(clock + cost / 2)
+                clock += cost
+                return seen
+            }
+        )
+        return settled ? clock : nil
     }
 }
