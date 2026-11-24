@@ -227,6 +227,8 @@ Open after the restack and the fixes above, with what each needs.
 - **Checked grade, opposite delivery order.** The held-batch journey lets the checked answer arrive first. Let the batch move the head after Good is pressed but before the conditional answer lands. Require a 409, no new answer event and no tally increment.
 - **UI fake ordering.** The fake feeds its prior queue to the SM-2 fallback and scores filing keys instead of the names in the rows. Use the actual SM-2 order and embedded identities. Test a new partial ranking over an old one and a row filed under an alias.
 
+At `0a3529c`, the held-batch case graded the displayed card before releasing its prediction POST. The stale 409 left the next card gradable without a notice or a recovery control. The fixture verified one complete loader form per head. All six selected UI cases passed, including the pinned loader hash; 558 app unit cases passed and one opt-in case was skipped. The separate package run had one failure in `reapedWatchDoesNotTimeOutTheReplacement` (`WaitTimeout`), outside the native Seer module.
+
 ## Settings
 
 The orientation read supplies account summaries. The scoped `/~/scry/seer/logins.noun` keeps the challenge URL and display code, but the ship removes the pasted code, device ID, verifier and nonce before serialization (`A:631–634`). This corrects the slice 1 assumption that a new read was needed for every sign-in challenge. The client does not send the ship session to the provider.
@@ -325,7 +327,7 @@ An approval binds the displayed preview digest to the proposal or change ID. A `
 
 `seerInboxBindsEveryBrowserFormAndNeverReplaysAnApproval` asserts the fields of all twelve forms, including an empty or supplied rejection reason. The approval cases distinguish a matched refusal, the wrong or missing receipt digest and a staged receipt from a confirmed commit. The desk and its real provider are not run by these tests.
 
-The pre-rebase Inbox invocation at `e392e00` executed **zero simulator cases** because its destination was unavailable. On the replacement destination, `testInboxAppearanceShots` passed at pre-rebase `e1036c6` with the original preview UI. Neither run verifies the revised composers, named destructive buttons or native Settings navigation.
+The pre-rebase Inbox invocation at `e392e00` executed zero simulator cases because its destination was unavailable. At pre-rebase `e1036c6`, `testInboxAppearanceShots` passed and produced 12 Inbox captures. The log stopped before any Inbox interaction case finished. The result bundle did not finalize. Neither run verifies the revised composers, named destructive buttons or native Settings navigation.
 
 ## Historical decision trail
 
@@ -896,7 +898,7 @@ The library slice was written on slice 1's `92add41` and is restacked onto main 
 
 The editing capture waits for a quiet frame rather than a count of AX reads. The editor must keep the submitted field value across Return and dismiss the keyboard before the test scrolls. The results below belong to their named revisions.
 
-The outside review examined `db95cb8`, not the reviewed slice 1. Native line numbers in this table refer to that old library slice; `A`, `W`, `E` and `T` still refer to the pinned desk. These are source dispositions, not observations from a live ship.
+The outside review examined the pre-rebase library slice `db95cb8`, not slice 1. Native line numbers in this table refer to that old library slice; `A`, `W`, `E` and `T` still refer to the pinned desk. These are source dispositions, not observations from a live ship.
 
 | Finding | Evidence and decision |
 | --- | --- |
