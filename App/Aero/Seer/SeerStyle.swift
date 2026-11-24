@@ -206,11 +206,21 @@ private struct SeerStateLayout: Layout {
         let actions = subviews.indices.filter { subviews[$0][SeerStateActionKey.self] }
         let first = actions.first ?? subviews.count
         let end = natural - viewport
-        // Each candidate puts a paragraph at the top margin once the page reaches its end.
-        let candidates = (0..<first).map { tops[$0] - margin - end }.filter { $0 >= 0 }
-        let gap = candidates.first { gap in
-            !actions.contains { tops[$0] + gap < viewport && tops[$0] + gap + heights[$0] > viewport }
-        } ?? candidates.first ?? 0
+        // On the first screen, each action lies wholly above its bottom edge or wholly below it.
+        func straddles(_ room: CGFloat) -> Bool {
+            actions.contains { tops[$0] + room < viewport && tops[$0] + room + heights[$0] > viewport }
+        }
+        // At the end, the page's top edge sits at `end + room`. Put it between two paragraphs,
+        // preferably with the lower one at the top margin.
+        let pushes = actions.map { viewport - tops[$0] }
+        var room: CGFloat?
+        for k in 0..<first where room == nil {
+            let lowest = max(0, tops[k] - spacing - end), highest = tops[k] - end
+            room = ([tops[k] - margin - end] + ([lowest] + pushes).sorted()).first {
+                $0 >= lowest && $0 <= highest && !straddles($0)
+            }
+        }
+        let gap = room ?? (straddles(0) ? viewport - tops[first] : 0)
         return (tops.indices.map { tops[$0] + ($0 >= first ? gap : 0) }, natural + gap)
     }
 }
