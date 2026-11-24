@@ -22,13 +22,13 @@ final class SeerShotTests: XCTestCase {
             ])], queue: [])
         try appearances { scheme, large, suffix in
             try session(scheme, large: large, reviewCount: 0, stacksJSON: deck) { app, ship in
-                func show(_ id: String) -> XCUIElement {
+                @MainActor func show(_ id: String) -> XCUIElement {
                     let target = element(id, app)
                     for _ in 0..<8 where !target.isHittable { app.swipeUp() }
                     XCTAssertTrue(target.isHittable, "Cannot reach \(id) at \(suffix)")
                     return target
                 }
-                func discardDraft() {
+                @MainActor func discardDraft() {
                     app.buttons["Cancel"].tap()
                     let discard = app.buttons["Discard"]
                     XCTAssertTrue(discard.waitForExistence(timeout: 5))
