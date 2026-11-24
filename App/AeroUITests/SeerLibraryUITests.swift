@@ -130,11 +130,10 @@ extension SeerUITests {
             let confirm = element("seer-confirm-copy-stack", in: app)
             XCTAssertTrue(confirm.waitForExistence(timeout: 5))
             XCTAssertTrue(confirm.label.contains("~zod/shared"))
-            let warning = labelContaining("will replace", app: app)
-            XCTAssertTrue(warning.exists)
-            XCTAssertTrue(warning.label.contains("~zod/shared"))
-            XCTAssertTrue(warning.label.contains("even if none exists now"))
-            XCTAssertTrue(warning.label.localizedCaseInsensitiveContains("erased"))
+            let warning = element("seer-confirm-consequence", in: app)
+            for fact in ["~nec/shared", "~zod/shared", "created", "before", "replace", "cards"] {
+                XCTAssertTrue(warning.label.localizedCaseInsensitiveContains(fact), warning.label)
+            }
             app.buttons["Cancel"].tap()
             XCTAssertTrue(ship.seer.formPosts.isEmpty)
             copy.tap()
@@ -179,8 +178,9 @@ extension SeerUITests {
             openPile("seer-followed-nec-shared", app: app)
             let reason = element("seer-copy-queued", in: app)
             XCTAssertTrue(reason.waitForExistence(timeout: 5))
-            XCTAssertTrue(reason.label.contains("wouldn’t advance the publisher’s queued cards"))
-            XCTAssertTrue(reason.label.contains("when that queue is empty"))
+            for fact in ["~nec/shared", "~zod/shared", "queued", "stay due"] {
+                XCTAssertTrue(reason.label.localizedCaseInsensitiveContains(fact), reason.label)
+            }
             XCTAssertFalse(element("seer-copy-stack", in: app).exists)
             XCTAssertFalse(element("seer-open-local-stack", in: app).exists)
             XCTAssertTrue(ship.seer.formPosts.isEmpty)

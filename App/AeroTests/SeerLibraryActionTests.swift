@@ -237,8 +237,12 @@ func seerCopyRechecksBothKeysAfterPreparation(_ change: String) async throws {
     await ship.replaceStacks(changed)
     await ship.release(.epoch)
     guard case let .notSent(message) = await submit.value else { Issue.record("Ineligible copy reached dispatch"); return }
-    if change == "queued" {
-        #expect(message.contains("wouldn’t advance") && message.contains("publisher’s queue is empty"))
+    if change == "collision" {
+        #expect(message.contains("~zod/remote"))
+    } else if change == "queued" {
+        for fact in ["~nec/remote", "~zod/remote", "queued", "stay due"] {
+            #expect(message.localizedCaseInsensitiveContains(fact))
+        }
     }
     #expect(await ship.posts.isEmpty)
     #expect(await ship.stacksRequestCount == 2)

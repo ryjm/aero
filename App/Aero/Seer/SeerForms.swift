@@ -166,25 +166,6 @@ struct SeerFormSheet<Fields: View>: View {
     }
 }
 
-struct SeerFormSubmitStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        let destructive = configuration.role == .destructive && enabled
-        let fill = destructive ? SeerTone.destructiveFill : Color(uiColor: enabled ? .label : .tertiarySystemFill)
-        return configuration.label
-            .font(.body.weight(.semibold))
-            .lineLimit(nil)
-            .fixedSize(horizontal: false, vertical: true)
-            .foregroundStyle(destructive ? .white : Color(uiColor: enabled ? .systemBackground : .label))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(fill, in: RoundedRectangle(cornerRadius: 14))
-            .opacity(configuration.isPressed ? 0.8 : 1)
-    }
-}
-
 private let idRule = "Start with a lowercase letter. Use only lowercase letters, digits and hyphens."
 
 private struct SeerField<Control: View>: View {

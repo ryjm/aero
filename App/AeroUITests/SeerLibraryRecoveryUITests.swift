@@ -19,6 +19,7 @@ extension SeerUITests {
             let warning = element("seer-confirm-consequence", in: app)
             close.tap()
             XCTAssertTrue(warning.waitForExistence(timeout: 5) && warning.label.contains("does not cancel"))
+            XCTAssertGreaterThanOrEqual(keep.frame.height, 44)
             keep.tap()
             XCTAssertEqual(title.value as? String, "Moon journal")
 

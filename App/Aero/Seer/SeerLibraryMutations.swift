@@ -98,6 +98,10 @@ final class SeerLibraryMutations {
         worker = nil
     }
 
+    static func queuedCopyRisk(from source: StackKey, to destination: StackKey) -> String {
+        "Cards queued in \(source.address) would stay due in \(destination.address) even after review."
+    }
+
     private func send(_ action: SeerAction, in store: SeerStore) async -> SeerMutationOutcome {
         let envelope: SeerEnvelope
         do {
@@ -118,11 +122,12 @@ final class SeerLibraryMutations {
                   case let .built(info) = source.header, info.owner == key.owner else {
                 return await finish(.notSent("Copy not sent. This followed stack is unavailable."), in: store)
             }
+            let destination = StackKey(owner: library.our, name: key.name)
             guard library.own[key.name] == nil else {
-                return await finish(.notSent("Copy not sent. Open your existing /\(key.name.rawValue) stack instead."), in: store)
+                return await finish(.notSent("Copy not sent. Open your existing stack at \(destination.address) instead."), in: store)
             }
             guard source.queued.isEmpty else {
-                return await finish(.notSent("Copy not sent. The publisher has queued cards. Reviews in a copy wouldn’t advance these cards. Try again when the publisher’s queue is empty."), in: store)
+                return await finish(.notSent("Copy not sent. " + Self.queuedCopyRisk(from: key, to: destination)), in: store)
             }
         }
         if case let .follow(ship, _) = action, ship == store.our {

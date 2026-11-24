@@ -76,33 +76,50 @@ struct SeerStackScreen: View {
         switch choice {
         case .copy:
             SeerConfirmation(title: "Copy stack",
-                             message: "Copying \(key.address) will replace any stack at \(local.address) when it arrives, even if none exists now. Cards only in that local stack will be erased.",
+                             message: "Copy \(key.address) to \(local.address)? If a stack is created there before the copy arrives, the copy replaces that stack and its cards.",
                              action: "Copy to \(local.address)", identifier: "seer-confirm-copy-stack",
-                             enabled: !store.libraryActionsDisabled && (store.library.value.map(canCopy) ?? false),
-                             cancel: cancel) {
+                             disabledReason: copyConfirmationProblem, cancel: cancel) {
                 cancel()
                 run(.copyStack(key))
             }
         case .deleteStack:
             SeerConfirmation(title: "Delete stack", message: "Delete \(key.address) and every card in it?",
                              action: "Delete stack", identifier: "seer-confirm-delete-stack",
-                             enabled: owned && key.name.isFormAddressable && !store.libraryActionsDisabled, cancel: cancel) {
+                             disabledReason: stackEditProblem, cancel: cancel) {
                 cancel()
                 run(.deleteStack(key.name))
             }
         case let .deleteCard(item):
             SeerConfirmation(title: "Delete card", message: "Delete \(item.content.title) at \(key.address)/\(item.name.rawValue)?",
                              action: "Delete card", identifier: "seer-confirm-delete-card",
-                             enabled: owned && key.name.isFormAddressable && item.name.isFormAddressable && !store.libraryActionsDisabled, cancel: cancel) {
+                             disabledReason: item.name.isFormAddressable ? stackEditProblem : "This card is read-only.", cancel: cancel) {
                 cancel()
                 run(.deleteItem(stack: key.name, item: item.name))
             }
         }
     }
 
-    private func canCopy(_ library: SeerLibrary) -> Bool {
-        guard !owned, library.stack(local) == nil, let source = library.stack(key) else { return false }
-        return source.queued.isEmpty && copyProblem(source) == nil
+    private var stackEditProblem: String? {
+        owned && key.name.isFormAddressable ? libraryLockReason : "This stack is read-only."
+    }
+
+    private var libraryLockReason: String? {
+        guard store.libraryActionsDisabled else { return nil }
+        if store.review.hasPendingIntent { return "Check your last answer in Review before changing the library." }
+        if store.mutationUnknown { return "Cancel to check the unconfirmed library request." }
+        if store.mutationPending { return "Another library request is in progress." }
+        if store.libraryWritesInScope { return "Reload the library before making another change." }
+        return "Library changes are unavailable in this session."
+    }
+
+    private var copyConfirmationProblem: String? {
+        if let problem = libraryLockReason { return problem }
+        guard !owned, let library = store.library.value, let source = library.followed[key] else {
+            return "This followed stack is unavailable."
+        }
+        if library.own[key.name] != nil { return "A stack already exists at \(local.address)." }
+        if let problem = copyProblem(source) { return problem }
+        return source.queued.isEmpty ? nil : SeerLibraryMutations.queuedCopyRisk(from: key, to: local)
     }
 
     private func copyProblem(_ stack: SeerStack) -> String? {
@@ -227,7 +244,7 @@ struct SeerStackScreen: View {
         } else if let problem = copyProblem(stack) {
             copyControl(explanation: problem, available: false)
         } else if !stack.queued.isEmpty {
-            Text("Reviews in a copy wouldn’t advance the publisher’s queued cards. Try again when that queue is empty.")
+            Text("Copy unavailable. " + SeerLibraryMutations.queuedCopyRisk(from: key, to: local))
                 .accessibilityIdentifier("seer-copy-queued")
         } else {
             copyControl(explanation: "Copy destination: \(local.address)", available: true)

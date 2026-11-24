@@ -22,7 +22,7 @@ struct SeerConfirmation: View {
     let action: String
     let identifier: String
     var cancelTitle: String? = nil
-    var enabled = true
+    var disabledReason: String? = nil
     let cancel: () -> Void
     let confirm: () -> Void
 
@@ -31,12 +31,14 @@ struct SeerConfirmation: View {
             VStack(alignment: .leading, spacing: 20) {
                 SeerReadingLabel(text: message, id: "seer-confirm-consequence", alignment: .left)
                 Button(action, role: .destructive, action: confirm)
-                    .buttonStyle(SeerFormSubmitStyle())
-                    .disabled(!enabled)
+                    .buttonStyle(SeerDestructiveButtonStyle())
+                    .disabled(disabledReason != nil)
                     .accessibilityIdentifier(identifier)
+                if let disabledReason {
+                    SeerReadingLabel(text: disabledReason, textStyle: .footnote, alignment: .left)
+                }
                 if let cancelTitle {
-                    Button(cancelTitle, action: cancel)
-                        .font(.body)
+                    SeerStateButton(title: cancelTitle, action: cancel)
                         .keyboardShortcut(.cancelAction)
                 }
             }
@@ -52,5 +54,22 @@ struct SeerConfirmation: View {
                 }
             }
         }
+    }
+}
+
+private struct SeerDestructiveButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(enabled ? .white : Color(uiColor: .label))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(enabled ? SeerTone.destructiveFill : Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14))
+            .opacity(configuration.isPressed ? 0.8 : 1)
     }
 }
