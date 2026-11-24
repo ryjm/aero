@@ -275,6 +275,10 @@ Question, work and source commands use `SeerAssistantAction` and the store's ori
 
 `seerSourceFormsPreserveKindAndScope` checks the actual encoded form: a local file carries a filename and text, a web source carries `web-locator`, and a permission change sends only the selected providers. A source's presence on a card is distinct from permission to send it to a model. The shell opens only descendants of the selected charge; an imported stack that the desk cannot address as a term does not become an invented web URL.
 
+In the simulator, `testAssistantCardNotePermissionSelectionAndAnswerFromStackAndReview` at `8991119` added a private note, granted one provider access, and sent only that note with the requested byte limits. The packet named the note and its 22 included bytes. The answer appeared after a separate provider completion. Reopening from Review showed both the current answer and the distinct previous-answer lookup. At `4de21cb`, the held edit receipt could be checked after leaving for another card without clearing that card's draft. The later provider event updated the owned card, with no Inbox approval. A followed card exposed no edit control.
+
+The assistant answer and saved-text labels passed exact-word OCR and contrast checks in light and dark at regular and AX5 size. At `4cc35a6` the lowest word ratio was 13.94:1 for the answer and 12.67:1 for the saved text. Those measurements cover those words, not every control. No real provider usage, hardware VoiceOver or haptic output was tested.
+
 ## Historical decision trail
 
 These entries reproduce the original design record for 2026-11-23. Counts refer to that revision only; none is a result of the later slice 1 fix gate.
