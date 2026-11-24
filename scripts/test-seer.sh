@@ -32,7 +32,8 @@ trap 'kill "$watcher" 2>/dev/null || :; wait "$watcher" 2>/dev/null || :' EXIT
 cmd=(env -u LIBRARY_PATH xcodebuild build test -project App/Aero.xcodeproj -scheme Aero
      -destination "platform=iOS Simulator,id=$sim" -derivedDataPath DerivedData -parallel-testing-enabled NO
      -resultBundlePath "$root/app.xcresult" -only-testing:AeroTests -only-testing:AeroUITests/AeroUITests
-     -only-testing:AeroUITests/SeerUITests -only-testing:AeroUITests/SeerAuditPixelTests -only-testing:AeroUITests/SeerShotTests)
+     -only-testing:AeroUITests/SeerUITests -only-testing:AeroUITests/SeerAuditPixelTests
+     -only-testing:AeroUITests/SeerShotTests -only-testing:AeroUITests/SeerShotSettleTests)
 printf '%q ' "${cmd[@]}"; printf '\n'
 rc=0
 # Keep input events out of the text log. XCTest includes typed values, even for its local sign-in fixture.
@@ -68,12 +69,15 @@ files += [p.stem for p in sorted(ui.glob('SeerLibrary*UITests.swift'))]
 assert 'SeerLibraryUITests' in files
 for file in files:
     source = (ui / (file + '.swift')).read_text()
-    suite = 'SeerUITests' if file.startswith('SeerLibrary') else file
-    methods = re.findall(r'^\s*(?:@objc\s+)?func (test\w+)\(', source, re.M)
-    missing = [m for m in methods if suite + '/' + m + '()' not in ids]
-    if not methods or missing:
-        sys.exit(f'{file}: missing test cases: {missing}')
-    print(f'{file}.swift: {len(methods)} cases found')
+    parts = re.split(r'^\s*(?:(?:final\s+)?class|extension)\s+(\w+Tests)\b', source, flags=re.M)
+    if len(parts) == 1:
+        sys.exit(f'{file}: no test suite found')
+    for suite, body in zip(parts[1::2], parts[2::2]):
+        methods = re.findall(r'^\s*(?:@objc\s+)?func (test\w+)\(', body, re.M)
+        missing = [m for m in methods if suite + '/' + m + '()' not in ids]
+        if not methods or missing:
+            sys.exit(f'{file} ({suite}): missing test cases: {missing}')
+        print(f'{file}.swift ({suite}): {len(methods)} cases found')
 if not counts['AeroTests'] or summary['result'] != 'Passed' or any(c.get('Skipped', 0) for s, c in counts.items() if s != 'AeroTests'):
     sys.exit(1)
 PY

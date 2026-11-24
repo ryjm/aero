@@ -29,9 +29,33 @@ final class SeerShotTests: XCTestCase {
                     XCTAssertTrue(target.isHittable, "Cannot reach \(id) at \(suffix)")
                     return target
                 }
-                @MainActor func audit(_ scene: String, visible target: XCUIElement) throws {
+                // A live query for an absent keyboard can retry inside one poll.
+                // Read the keyboard and its sheet anchor from one hierarchy instead.
+                @MainActor func waitForKeyboard(_ shown: Bool, at id: String, value: String? = nil) {
+                    let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                        guard let tree = try? app.snapshot() else { return false }
+                        var hasKeyboard = false, hasAnchor = false
+                        func visit(_ node: XCUIElementSnapshot) {
+                            if node.elementType == .keyboard { hasKeyboard = true }
+                            if node.identifier == id, !node.frame.isEmpty,
+                               value == nil || node.value as? String == value { hasAnchor = true }
+                            for child in node.children { visit(child) }
+                        }
+                        visit(tree)
+                        return hasAnchor && hasKeyboard == shown
+                    }, object: nil)
+                    XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 10), .completed,
+                                   "\(suffix): expected \(id) with keyboard \(shown ? "shown" : "hidden")")
+                }
+                @MainActor func finishEditing(_ field: XCUIElement, value: String) {
+                    waitForKeyboard(true, at: field.identifier, value: value)
+                    field.typeText("\n")
+                    // A swipe to reveal the next field could dismiss the keyboard itself.
+                    waitForKeyboard(false, at: "seer-form-confirm")
+                }
+                @MainActor func audit(_ scene: String, visible target: XCUIElement, value: String? = nil) throws {
                     XCTAssertTrue(target.isHittable, "\(scene) must be on screen")
-                    wait { !app.keyboards.firstMatch.exists }
+                    waitForKeyboard(false, at: target.identifier, value: value)
                     settle(target)
                     findings += try SeerAuditEvidence.audit(app, scene: "\(scene)-\(suffix)", test: self)
                 }
@@ -62,8 +86,8 @@ final class SeerShotTests: XCTestCase {
                 title.tap()
                 title.typeText("Moon journal")
                 XCTAssertEqual(element("seer-new-stack-id", app).value as? String, "moon-journal")
-                title.typeText("\n")
-                try audit("library-create", visible: show("seer-new-stack-id"))
+                finishEditing(title, value: "Moon journal")
+                try audit("library-create", visible: show("seer-new-stack-id"), value: "moon-journal")
                 if large { try assertVisibleID(element("seer-new-stack-id", app), "moon-journal") }
                 shot("library-create-\(suffix)")
                 try discardDraft(auditing: true)
@@ -77,10 +101,11 @@ final class SeerShotTests: XCTestCase {
                 XCTAssertTrue(element("seer-card-title", app).waitForExistence(timeout: 5))
                 let cardTitle = element("seer-card-title", app)
                 cardTitle.tap()
-                cardTitle.typeText("Autumn equinox\n")
+                cardTitle.typeText("Autumn equinox")
+                finishEditing(cardTitle, value: "Autumn equinox")
                 let cardID = show("seer-card-id")
                 XCTAssertEqual(cardID.value as? String, "autumn-equinox")
-                try audit("library-add", visible: cardID)
+                try audit("library-add", visible: cardID, value: "autumn-equinox")
                 if large { try assertVisibleID(cardID, "autumn-equinox") }
                 shot("library-add-\(suffix)")
                 for field in ["seer-card-front-field", "seer-card-back-field"] {
@@ -130,8 +155,8 @@ final class SeerShotTests: XCTestCase {
                 id.typeText("night-sky")
                 XCTAssertTrue(app.staticTexts["Enter a valid ship name, such as ~nec."].exists)
                 XCTAssertTrue(ship.seer.formPosts.isEmpty)
-                id.typeText("\n")
-                try audit("library-follow", visible: show("seer-follow-stack"))
+                finishEditing(id, value: "night-sky")
+                try audit("library-follow", visible: show("seer-follow-stack"), value: "night-sky")
                 shot("library-follow-\(suffix)")
                 try discardDraft()
 
@@ -401,15 +426,13 @@ final class SeerShotTests: XCTestCase {
     }
 
     private func settle(_ target: XCUIElement) {
-        // System uptime is monotonic: a wall clock change cannot shorten or stretch the quiet span.
-        let uptime = { ProcessInfo.processInfo.systemUptime }
         let settled = FrameStillness.wait(
-            until: uptime() + 20,
-            now: uptime,
-            sleep: { Thread.sleep(forTimeInterval: max(0, $0 - uptime())) },
+            until: Date(timeIntervalSinceNow: 20),
+            now: { Date() },
+            sleep: { Thread.sleep(until: $0) },
             read: { target.frame }
         )
-        XCTAssertTrue(settled, "\(target) did not read one frame across \(FrameStillness.quiet) s within 20 s")
+        XCTAssertTrue(settled, "\(target) did not hold one frame for \(FrameStillness.quiet) s within 20 s")
     }
 
     private func shot(_ name: String) {
@@ -431,33 +454,32 @@ final class SeerShotTests: XCTestCase {
 
 /// Decides when an element's frame has stopped moving, from reads that can each take seconds on a loaded host.
 ///
-/// The frame counts as settled once reads at least `quiet` seconds apart, from the end of the first read that saw it to the
-/// start of the read that confirms it, saw the same frame, with every read between them seeing it too. Motion between two
-/// reads is not observed: this is matching observations, not proof that the frame never moved. Any differing read restarts
-/// the span. Stillness is measured in time, not in a count of reads: while reads are cheap they run every `gap` seconds; a
-/// read expected to end after the span closes is put off until it closes, so slow reads cost two per span instead of
-/// starving a fixed count. Times are seconds on a monotonic clock.
+/// The frame has settled once it has read the same for `quiet` seconds, measured from the end of the first read that saw it
+/// to the start of the read that confirms it: a lower bound on how long it held still. Any differing read restarts that span,
+/// so a frame that is still moving cannot settle. Stillness is measured in time, not in a count of reads: while reads are cheap
+/// they run every `gap` seconds; a read expected to end after the span closes is put off until it closes, so slow reads cost
+/// two per span instead of starving a fixed count.
 @MainActor
 private enum FrameStillness {
     static let quiet: TimeInterval = 3
     static let gap: TimeInterval = 0.5
 
-    /// True once reads `quiet` apart have matched, confirmed by a read that ends no later than `deadline`.
-    static func wait(until deadline: TimeInterval, now: () -> TimeInterval, sleep: (TimeInterval) -> Void, read: () -> CGRect) -> Bool {
+    /// True once the frame has held for `quiet`, by a read that ends no later than `deadline`.
+    static func wait(until deadline: Date, now: () -> Date, sleep: (Date) -> Void, read: () -> CGRect) -> Bool {
         let first = now()
         var frame = read()
         var since = now()
-        var cost = since - first
+        var cost = since.timeIntervalSince(first)
         while true {
-            let soon = now() + gap
-            let closes = since + quiet
-            let start = soon + cost < closes ? soon : max(soon, closes)
+            let soon = now().addingTimeInterval(gap)
+            let closes = since.addingTimeInterval(quiet)
+            let start = soon.addingTimeInterval(cost) < closes ? soon : max(soon, closes)
             guard start < deadline else { return false }
             sleep(start)
             let began = now()
             let next = read()
             let ended = now()
-            cost = ended - began
+            cost = ended.timeIntervalSince(began)
             if next != frame {
                 frame = next
                 since = ended
@@ -483,17 +505,16 @@ final class SeerShotSettleTests: XCTestCase {
         }
     }
 
-    /// The shots need three quiet seconds; this pins that requirement apart from the constant the rule uses.
     func testFrameSettlesOnlyAQuietSpanAfterItStops() throws {
         for cost in [0.05, 1.0, 4.0] {
             let settled = try XCTUnwrap(settle(cost: cost) { CGRect(x: 20, y: 300 - 10 * min($0, 5), width: 362, height: 160) })
-            XCTAssertGreaterThanOrEqual(settled, 5 + 3, "\(cost) s reads")
+            XCTAssertGreaterThanOrEqual(settled, 5 + FrameStillness.quiet, "\(cost) s reads")
         }
     }
 
     func testMoveAndReturnRestartsTheQuietSpan() throws {
         let settled = try XCTUnwrap(settle(cost: 0.05) { CGRect(x: 20, y: (1...1.6).contains($0) ? 290 : 300, width: 362, height: 160) })
-        XCTAssertGreaterThanOrEqual(settled, 1.6 + 3)
+        XCTAssertGreaterThanOrEqual(settled, 1.6 + FrameStillness.quiet)
     }
 
     func testConfirmationAfterTheDeadlineDoesNotCount() {
@@ -503,11 +524,12 @@ final class SeerShotSettleTests: XCTestCase {
     /// Runs the rule with a 20 s deadline, each read taking `cost` seconds and seeing the frame halfway through.
     /// Returns the virtual time it settled at, or nil.
     private func settle(cost: TimeInterval, frame: (TimeInterval) -> CGRect) -> TimeInterval? {
+        let origin = Date(timeIntervalSinceReferenceDate: 0)
         var clock: TimeInterval = 0
         let settled = FrameStillness.wait(
-            until: 20,
-            now: { clock },
-            sleep: { clock = max(clock, $0) },
+            until: origin.addingTimeInterval(20),
+            now: { origin.addingTimeInterval(clock) },
+            sleep: { clock = max(clock, $0.timeIntervalSince(origin)) },
             read: {
                 let seen = frame(clock + cost / 2)
                 clock += cost
