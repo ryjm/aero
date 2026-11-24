@@ -165,8 +165,7 @@ final class SeerShotTests: XCTestCase {
                 @MainActor func reach(_ id: String, up: Bool = true) -> XCUIElement {
                     let target = element(id, app)
                     for _ in 0..<14 where !target.exists || !target.isHittable {
-                        guard let viewport = SeerRecoveryAudit.viewport(app) else { break }
-                        SeerRecoveryAudit.drag(viewport, up: up)
+                        if up { app.swipeUp(velocity: .slow) } else { app.swipeDown(velocity: .slow) }
                     }
                     XCTAssertTrue(target.isHittable, "\(suffix): cannot reach \(id)")
                     return target
@@ -197,7 +196,9 @@ final class SeerShotTests: XCTestCase {
 
                 XCTAssertTrue(element("seer-due", app).waitForExistence(timeout: 10))
                 reach("seer-stack-notes").tap()
-                reach("seer-card-moon").tap()
+                let card = reach("seer-card-moon")
+                card.tap()
+                wait { card.value as? String == "Expanded" }
                 let raise = reach("seer-raise-moon")
                 let remove = reach("seer-delete-moon")
                 XCTAssertTrue(raise.label.contains("Moon"))
