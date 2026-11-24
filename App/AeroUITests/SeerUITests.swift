@@ -516,24 +516,27 @@ final class SeerUITests: XCTestCase {
             for _ in 0..<4 where !start.isHittable { app.swipeUp() }
             start.tap()
             assertFace(element("seer-card-front", in: app), label: "Which bird?")
-            app.buttons["Show answer"].tap()
+            let show = element("seer-show-answer", in: app)
+            scroll(app, toReach: show)
+            show.tap()
             let good = element("seer-grade-good", in: app)
             waitFor(good.exists && good.isEnabled, "Short answer controls did not appear")
             XCTAssertTrue(try screenContains("Silver swan"), "No short answer visible before scrolling at AX5")
+            scroll(app, toReach: good)
             good.tap()
             assertFace(element("seer-card-front", in: app), label: "Long front")
-            app.buttons["Show answer"].tap()
+            scroll(app, toReach: show)
+            show.tap()
             let back = element("seer-card-back", in: app)
             XCTAssertTrue(back.waitForExistence(timeout: 5))
+            waitFor(good.exists && good.isEnabled, "Long answer controls did not appear")
             XCTAssertFalse(try screenContains("Amber finch"), "Fixture does not require scrolling")
+            XCTAssertFalse(good.isHittable, "At AX5 the grades follow the answer; they are not pinned over it")
             var reachedEnd = false
-            // Swipe inside the content viewport, not the fixed grades or the unbounded AX card frame.
             let viewport = app.scrollViews.firstMatch
             XCTAssertTrue(viewport.exists)
             for _ in 0..<24 {
-                let from = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.78))
-                let to = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32))
-                from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
+                drag(viewport)
                 if try screenContains("Amber finch") { reachedEnd = true; break }
             }
             XCTAssertTrue(reachedEnd, "The final answer line never entered the viewport at AX5")
@@ -541,7 +544,13 @@ final class SeerUITests: XCTestCase {
             evidence.name = "seer-final-answer-line-ax5"
             evidence.lifetime = .keepAlways
             add(evidence)
-            XCTAssertTrue(good.isHittable)
+            for _ in 0..<12 where !good.isHittable { drag(viewport) }
+            XCTAssertTrue(good.isHittable, "The grades never came into reach after the long answer")
+            let grades = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            grades.name = "seer-grades-after-long-answer-ax5"
+            grades.lifetime = .keepAlways
+            add(grades)
+            XCTAssertEqual(ship.seer.revlog.count, 1)
             good.tap()
             XCTAssertTrue(app.staticTexts["Session complete"].waitForExistence(timeout: 10))
             XCTAssertTrue(try screenContains("Session complete"), "The completion heading clips at AX5")
@@ -552,6 +561,21 @@ final class SeerUITests: XCTestCase {
             XCTAssertEqual(ship.seer.revlog.count, 2)
             returnToApps(app)
         }
+    }
+
+    /// At accessibility sizes the card's controls scroll after it.
+    private func scroll(_ app: XCUIApplication, toReach control: XCUIElement) {
+        XCTAssertTrue(control.waitForExistence(timeout: 10))
+        let viewport = app.scrollViews.firstMatch
+        for _ in 0..<12 where !control.isHittable { drag(viewport) }
+        XCTAssertTrue(control.isHittable, "\(control.identifier) never scrolled into reach")
+    }
+
+    /// Drag the content up by about half the viewport, slowly, so it stops where the finger does.
+    private func drag(_ viewport: XCUIElement) {
+        let from = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.78))
+        let to = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32))
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
     }
 
     func testNewerSeerManifestUsesWebWithoutPokes() throws {

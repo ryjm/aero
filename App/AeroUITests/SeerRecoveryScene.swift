@@ -40,10 +40,11 @@ enum SeerRecoveryScene: String {
             if self == .changedMiss { ship.seer.missNextCommandChangingHead() }
             if self == .expiry { ship.seer.expireNextCommand() }
             if self == .receiptLimit { ship.seer.exhaustNextCommand() }
+            // At accessibility sizes the grades scroll after the card.
             let hard = target("seer-grade-hard")
-            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == YES AND enabled == YES AND hittable == YES"), object: hard)
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == YES AND enabled == YES"), object: hard)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
-            hard.tap()
+            tap("seer-grade-hard")
         }
         XCTAssertTrue(inventory(in: app)[0].element.waitForExistence(timeout: 10), rawValue)
     }

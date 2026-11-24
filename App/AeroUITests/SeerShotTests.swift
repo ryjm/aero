@@ -66,7 +66,9 @@ final class SeerShotTests: XCTestCase {
             wait { ship.seer.shownAt("~zod|hoon-runes|bartis") != nil }
             settle(front)
             shot("seer-review-front-\(suffix)")
-            app.buttons["Show answer"].tap()
+            let show = app.buttons["Show answer"]
+            for _ in 0..<6 where !show.isHittable { app.swipeUp() }
+            show.tap()
             let back = element("seer-card-back", app)
             XCTAssertTrue(back.waitForExistence(timeout: 5))
             let good = element("seer-grade-good", app)
