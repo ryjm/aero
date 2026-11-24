@@ -16,15 +16,15 @@ struct SeerHome: View {
                 case .loading:
                     placeholder
                 case let .failed(message):
-                    ContentUnavailableView {
-                        Label("Seer unavailable", systemImage: "wifi.exclamationmark")
-                    } description: {
-                        Text(message)
-                    } actions: {
-                        Button("Try again", action: store.retry)
-                            .buttonStyle(.borderedProminent)
+                    VStack(spacing: 16) {
+                        SeerStateHeading(title: "Seer unavailable", symbol: "wifi.exclamationmark", id: "seer-home-failure")
+                        SeerStateDescription(text: message)
+                            .accessibilityIdentifier("seer-home-failure-description")
+                        SeerStateButton(title: "Try again", action: store.retry)
                             .accessibilityIdentifier("seer-retry")
                     }
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
                 case let .loaded(library):
                     hero(library)
                     if let problem = store.feedProblem ?? store.readProblem {

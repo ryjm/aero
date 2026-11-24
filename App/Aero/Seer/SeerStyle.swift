@@ -139,17 +139,96 @@ struct SeerCapsuleStyle: ButtonStyle {
     }
 }
 
+/// The scroll content is centered when short and keeps its full height when it overflows.
+struct SeerStateScroll<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        GeometryReader { viewport in
+            ScrollView {
+                VStack(spacing: 16) { content }
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, minHeight: viewport.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+}
+
+struct SeerStateHeading: View {
+    let title: String
+    var symbol: String? = nil
+    let id: String
+
+    var body: some View {
+        if let symbol {
+            Image(systemName: symbol)
+                .font(.largeTitle)
+                .accessibilityHidden(true)
+        }
+        Text(title)
+            .font(.title2.bold())
+            .foregroundStyle(Color(uiColor: .label))
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier(id)
+    }
+}
+
+struct SeerStateDescription: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.body)
+            .foregroundStyle(Color(uiColor: .label))
+            .lineLimit(nil)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct SeerStateButton: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .lineLimit(nil)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 4)
+                .frame(minHeight: 36)
+        }
+        .buttonStyle(.bordered)
+        .tint(.primary)
+        .foregroundStyle(Color(uiColor: .label))
+    }
+}
+
 /// A card's text with Hoon terms set as code, as the review and stack pages show it.
 struct SeerNoteText: View {
     let note: SeerNote
     var font: Font = .title3
 
     var body: some View {
-        Text(note.markdown)
+        let text = Text(note.markdown)
             .font(font)
             .lineSpacing(6)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .textSelection(.enabled)
+            .accessibilityLabel(note.plainText)
+        if note.hasJoinedRunes {
+            // Native text selection would copy the invisible layout characters too.
+            text.contextMenu {
+                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = note.plainText }
+            }
+        } else {
+            text.textSelection(.enabled)
+        }
     }
 }

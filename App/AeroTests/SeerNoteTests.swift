@@ -23,7 +23,7 @@ import Testing
     let note = SeerNote("Run `seer/read` with **care**.\nKeep _spacing_.")
     #expect(note.body == "Run `seer/read` with **care**.\nKeep _spacing_.")
     #expect(String(note.markdown.characters) == "Run seer/read with care.\nKeep spacing.")
-    #expect(note.accessibilityLabel == "Run seer/read with care.\nKeep spacing.")
+    #expect(note.plainText == "Run seer/read with care.\nKeep spacing.")
     #expect(note.markdown.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
 }
 
@@ -34,7 +34,7 @@ import Testing
         .map { String(note.markdown[$0.range].characters) }
     #expect(code == ["%noun", "%foo-bar2", "@ud", "@tas"])
     #expect(note.body == text)
-    #expect(note.accessibilityLabel == text)
+    #expect(note.plainText == text)
 }
 
 @Test func seerNoteDoesNotRewrapBacktickSpans() {
@@ -42,7 +42,13 @@ import Testing
     let code = note.markdown.runs.filter { $0.inlinePresentationIntent?.contains(.code) == true }
         .map { String(note.markdown[$0.range].characters) }
     #expect(code == ["%foo @bar", "%baz ` @qux", "%outside"])
-    #expect(note.accessibilityLabel == "%foo @bar and %baz ` @qux then %outside.")
+    #expect(note.plainText == "%foo @bar and %baz ` @qux then %outside.")
+}
+
+@Test func seerRunesStayTogetherWithoutChangingSpokenOrCopiedText() {
+    let note = SeerNote("か: use `|=` or ?: here; see <https://example.com/a>.")
+    #expect(String(note.markdown.characters) == "か: use |\u{2060}= or ?\u{2060}: here; see https://example.com/a.")
+    #expect(note.plainText == "か: use |= or ?: here; see https://example.com/a.")
 }
 
 @Test func seerMasterFacesNeverExposeFrontmatterToAccessibility() throws {
@@ -51,8 +57,8 @@ import Testing
         for item in stack.items.values {
             for face in [item.content.front, item.content.back] {
                 let note = SeerNote(face)
-                #expect(!note.accessibilityLabel.contains("[%author"))
-                #expect(!note.accessibilityLabel.contains(";>"))
+                #expect(!note.plainText.contains("[%author"))
+                #expect(!note.plainText.contains(";>"))
             }
         }
     }

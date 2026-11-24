@@ -14,16 +14,15 @@ struct SeerStackScreen: View {
                 if let stack = library.stack(key) {
                     content(stack, library: library)
                 } else {
-                    ContentUnavailableView(
-                        "Stack unavailable",
-                        systemImage: "rectangle.stack.badge.minus",
-                        description: Text("This stack is missing or the link is invalid.")
-                    )
-                    .accessibilityIdentifier("seer-stack-missing")
+                    SeerStateScroll {
+                        SeerStateHeading(title: "Stack unavailable", symbol: "rectangle.stack.badge.minus", id: "seer-stack-missing")
+                        SeerStateDescription(text: "This stack is missing or the link is invalid.")
+                            .accessibilityIdentifier("seer-stack-missing-description")
+                    }
+                    .padding(.horizontal, 20)
                 }
             } else {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                SeerStateScroll { ProgressView() }
             }
         }
         .accessibilityIdentifier("seer-stack-page")
@@ -47,7 +46,7 @@ struct SeerStackScreen: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("seer-stack-header")
             }
-            Section("Cards") {
+            Section {
                 if stack.items.isEmpty {
                     Text("This stack has no cards.")
                         .accessibilityIdentifier("seer-stack-empty")
@@ -59,6 +58,11 @@ struct SeerStackScreen: View {
                         ))
                     }
                 }
+            } header: {
+                Text("Cards")
+                    .foregroundStyle(Color(uiColor: .label))
+                    .textCase(nil)
+                    .accessibilityIdentifier("seer-cards-heading")
             }
         }
         .listStyle(.insetGrouped)
