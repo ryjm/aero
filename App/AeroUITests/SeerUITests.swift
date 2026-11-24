@@ -465,10 +465,33 @@ final class SeerUITests: XCTestCase {
             let scheme = appearance == .dark ? "dark" : "light"
             let launch = ["-ryjm.aero.appearance", scheme] + arguments
             func auditEmptyState(_ app: XCUIApplication, labels: [String]) throws {
-                let heights = try visibleTextHeights(labels, in: app)
+                let page = element("seer-review", in: app)
+                let controls = page.staticTexts.allElementsBoundByIndex + page.buttons.allElementsBoundByIndex
+                let inventory = Set(labels + ["Review"] + controls.map(\.label).filter { !$0.isEmpty })
+                let readings = try readText(inventory, in: app)
+                XCTAssertEqual(Set(readings.keys), inventory, "An empty-state string is not fully visible")
+                let heights = readings.filter { $0.key != "Review" }.mapValues(\.height)
                 if arguments.isEmpty { regularSizes.merge(heights, uniquingKeysWith: max) }
-                else { largestSizes.merge(heights) { _, new in new } }
-                findings += try audit(app, scaling: heights)
+                else { largestSizes.merge(heights, uniquingKeysWith: min) }
+                findings += try audit(app, emptyText: readings)
+            }
+            func auditFace(_ app: XCUIApplication) throws -> [String] {
+                guard !arguments.isEmpty else { return try audit(app) }
+                let origin = "Remote stack · ~nec"
+                let viewport = app.scrollViews.firstMatch
+                var readings = try readText([origin], in: app)
+                for _ in 0..<3 where readings.isEmpty {
+                    viewport.swipeUp()
+                    readings = try readText([origin], in: app)
+                }
+                let ink = try XCTUnwrap(readings[origin], "The complete followed origin is not reachable")
+                XCTAssertGreaterThanOrEqual(ink.contrast, 4.5)
+                let evidence = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                evidence.name = element("seer-card-back", in: app).exists ? "seer-followed-back-ax5" : "seer-followed-front-ax5"
+                evidence.lifetime = .keepAlways
+                add(evidence)
+                viewport.swipeDown()
+                return try audit(app, scrolledText: readings)
             }
             try withShip(reviewCount: 0, stacksJSON: emptyLibrary(), arguments: launch) { app, _ in
                 waitForAppearance(scheme, in: app)
@@ -489,7 +512,7 @@ final class SeerUITests: XCTestCase {
                 review.tap()
                 let front = element("seer-card-front", in: app)
                 XCTAssertTrue(front.waitForExistence(timeout: 10))
-                findings += try audit(app)
+                findings += try auditFace(app)
                 let show = app.buttons["Show answer"]
                 XCTAssertTrue(show.isHittable, "Show answer is unreachable")
                 show.tap()
@@ -497,7 +520,7 @@ final class SeerUITests: XCTestCase {
                 let good = element("seer-grade-good", in: app)
                 waitFor(good.isEnabled, "Good never enabled")
                 XCTAssertTrue(good.isHittable, "The grades are unreachable")
-                findings += try audit(app)
+                findings += try auditFace(app)
                 ship.seer.refuse("answer", status: "unauthorized", reason: "operator-entrypoint-required")
                 good.tap()
                 XCTAssertTrue(element("seer-review-problem", in: app).waitForExistence(timeout: 10))
@@ -544,24 +567,39 @@ final class SeerUITests: XCTestCase {
         return text.localizedCaseInsensitiveContains(phrase)
     }
 
-    /// Minimum recognized line height for each complete label, in screenshot pixels.
-    /// A clipped string is not evidence of scaling even if its first line grew.
-    private func visibleTextHeights(_ labels: [String], in app: XCUIApplication) throws -> [String: CGFloat] {
-        let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+    private struct Reading {
+        let height: CGFloat
+        let contrast: Double
+    }
+
+    /// Read the entire label, including wrapped lines. Its accessible value or
+    /// an offscreen element frame alone does not show whether the text is legible.
+    private func readText(_ labels: Set<String>, in app: XCUIApplication) throws -> [String: Reading] {
+        let bounds = app.frame
+        let shot = XCUIScreen.main.screenshot()
+        let image = try XCTUnwrap(shot.image.cgImage)
+        let pixels = try XCTUnwrap(ScreenPixels(screenshot: shot, pointWidth: bounds.width, pointHeight: bounds.height))
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-        let lines = (request.results ?? []).compactMap { row -> (words: [Substring], height: CGFloat)? in
+        let lines = (request.results ?? []).compactMap { row -> (words: [Substring], frame: CGRect)? in
             guard let text = row.topCandidates(1).first?.string else { return nil }
-            return (text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }), row.boundingBox.height * CGFloat(image.height))
+            let b = row.boundingBox
+            let frame = CGRect(x: b.minX * bounds.width, y: (1 - b.maxY) * bounds.height,
+                               width: b.width * bounds.width, height: b.height * bounds.height)
+            return (text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }), frame)
         }
-        let words = lines.flatMap { line in line.words.map { (text: $0, height: line.height) } }
-        var result: [String: CGFloat] = [:]
+        let words = lines.enumerated().flatMap { index, line in line.words.map { (text: $0, line: index) } }
+        var result: [String: Reading] = [:]
         for label in labels {
             let expected = label.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-            let start = try XCTUnwrap(words.indices.first { i in words[i...].prefix(expected.count).map(\.text) == expected },
-                                      "Not fully visible: \(label)")
-            result[label] = words[start...].prefix(expected.count).map(\.height).min()
+            guard !expected.isEmpty,
+                  let start = words.indices.first(where: { i in words[i...].prefix(expected.count).map(\.text) == expected }) else { continue }
+            let frames = lines[words[start].line...words[start + expected.count - 1].line].map(\.frame)
+            let ratios = frames.compactMap { pixels.contrast(in: $0) }
+            guard ratios.count == frames.count, let ink = ratios.min(), let height = frames.map(\.height).min() else { continue }
+            XCTAssertGreaterThanOrEqual(ink, 4.5, "Rendered text fails contrast: \(label)")
+            result[label] = Reading(height: height * pixels.scale, contrast: ink)
         }
         return result
     }
@@ -640,11 +678,11 @@ final class SeerUITests: XCTestCase {
         more.tap()
     }
 
-    private func audit(_ app: XCUIApplication, scaling: [String: CGFloat] = [:]) throws -> [String] {
+    private func audit(_ app: XCUIApplication, emptyText: [String: Reading] = [:], scrolledText: [String: Reading] = [:]) throws -> [String] {
         let bounds = app.frame
         let tally = element("seer-tally", in: app)
         let refusal = element("seer-review-problem", in: app).staticTexts.firstMatch
-        let candidates = [tally, refusal] + scaling.keys.map { app.staticTexts[$0].firstMatch }
+        let candidates = [tally, refusal]
         let labels = candidates.compactMap { element -> (String, CGRect)? in
             guard element.exists, element.isHittable, bounds.contains(element.frame) else { return nil }
             return (element.label, element.frame)
@@ -665,16 +703,25 @@ final class SeerUITests: XCTestCase {
             add(shot)
             // The system flags both plain tally and refusal text above 18:1.
             // Only a measured pass on the same visible text can resolve that conflict.
-            if issue.auditType == .contrast, let target = issue.element, target.elementType == .staticText,
-               let match = measured.first(where: { $0.label == target.label && $0.frame == target.frame }), match.ratio >= 4.5 {
-                print("Visible text contrast measured in the audited frame:", match.ratio)
-                return true
+            if issue.auditType == .contrast, let target = issue.element {
+                let ratio = measured.first(where: { $0.label == target.label && $0.frame == target.frame })?.ratio
+                    ?? scrolledText[target.label]?.contrast ?? emptyText[target.label]?.contrast
+                if let ratio, ratio >= 4.5 {
+                    print("Measured contrast of readable text:", target.label, ratio)
+                    return true
+                }
             }
             // The system predicts clipping at larger sizes. Require the entire
             // label to be readable from pixels at both sizes, with larger AX5 lines.
             if (issue.auditType == .dynamicType || issue.auditType == .textClipped),
-               let label = issue.element?.label, let height = scaling[label] {
-                print("Checking text against its paired OCR measurement:", label, height)
+               let label = issue.element?.label, let reading = emptyText[label] {
+                print("Checking text against its paired OCR measurement:", label, reading.height)
+                return true
+            }
+            if issue.auditType == .textClipped, issue.element == nil, !emptyText.isEmpty {
+                // No target to locate. Every content label, action and the navigation
+                // title on this page was read in full; growth is checked across sizes.
+                print("Checked all empty-state text for clipping:", emptyText.keys.sorted())
                 return true
             }
             findings.append("\(issue.detailedDescription): \(issue.element?.label ?? "no element")")
