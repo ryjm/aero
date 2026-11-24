@@ -92,6 +92,52 @@ extension SeerUITests {
         }
     }
 
+    @objc func testUnconfirmedAnswerExplainsLibraryLockAndReturnsToOriginatingStack() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            element("seer-start-review", in: app).tap()
+            assertFace(element("seer-card-front", in: app), label: "First front")
+            app.buttons["Show answer"].tap()
+            let good = element("seer-grade-good", in: app)
+            waitFor(good.isEnabled, "The first answer must be gradable")
+            ship.seer.mismatchReceipt(true)
+            good.tap()
+            let check = element("seer-check-result", in: app)
+            XCTAssertTrue(check.waitForExistence(timeout: 10))
+            let original = try XCTUnwrap(ship.seer.formPosts.first)
+            backInSeer(app)
+
+            let reason = element("seer-grade-lock-reason", in: app)
+            let review = element("seer-grade-lock-review", in: app)
+            XCTAssertTrue(reason.waitForExistence(timeout: 5))
+            XCTAssertTrue(reason.label.contains("answer"))
+            let create = element("seer-new-stack", in: app)
+            XCTAssertTrue(create.exists && !create.isEnabled)
+            review.tap()
+            XCTAssertTrue(check.waitForExistence(timeout: 5))
+            XCTAssertFalse(review.exists)
+            backInSeer(app)
+
+            let stack = element("seer-stack-practice", in: app)
+            for _ in 0..<6 where !stack.isHittable { app.swipeUp() }
+            stack.tap()
+            let actions = element("seer-stack-actions", in: app)
+            XCTAssertTrue(actions.waitForExistence(timeout: 5))
+            XCTAssertFalse(actions.isEnabled)
+            XCTAssertTrue(reason.exists)
+            review.tap()
+            XCTAssertTrue(check.waitForExistence(timeout: 5))
+            XCTAssertFalse(reason.exists)
+            ship.seer.mismatchReceipt(false)
+            check.tap()
+            assertFace(element("seer-card-front", in: app), label: "Second front")
+            element("chrome-back", in: app).tap()
+            waitFor(actions.exists && actions.isEnabled, "The originating stack did not unlock")
+            XCTAssertFalse(review.exists)
+            XCTAssertEqual(ship.seer.formPosts, [original])
+        }
+    }
+
     private func submitStackDraft(_ name: String, in app: XCUIApplication) -> XCUIElement {
         element("seer-new-stack", in: app).tap()
         let title = element("seer-new-stack-title", in: app)

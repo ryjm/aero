@@ -153,7 +153,11 @@ struct SeerScreen: View {
             .ignoresSafeArea()
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            SeerMutationStatus(store: store)
+            let instance = presentation
+            SeerMutationStatus(store: store, openReview: path.last == .review ? nil : {
+                guard presentation == instance else { return }
+                push(.review)
+            })
         }
         .environment(\.seerOpenSettings, openSettings)
         .accessibilityElement(children: .contain)

@@ -25,22 +25,57 @@ struct SeerLibraryReload: View {
 /// The receipt belongs to the module, not to the screen that sent the form.
 struct SeerMutationStatus: View {
     let store: SeerStore
+    let openReview: (() -> Void)?
     @State private var hidden = false
+    @State private var showingDetails = false
+    @State private var settingsAfterDismissal = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.seerOpenSettings) private var openSettings
 
     var body: some View {
-        Group {
-            if !store.mutationFormPresented && (store.mutationPending || (!hidden && store.mutationMessage != nil)) {
-                ViewThatFits(in: .vertical) {
-                    notice.fixedSize(horizontal: false, vertical: true)
-                    ScrollView { notice }.frame(height: 170)
+        VStack(alignment: .leading, spacing: 0) {
+            if !store.mutationFormPresented, store.review.hasPendingIntent, let openReview {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Library edits are paused while your answer is unconfirmed.")
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("seer-grade-lock-reason")
+                    SeerStateButton(title: "Open Review", action: openReview)
+                        .accessibilityIdentifier("seer-grade-lock-review")
                 }
-                .frame(maxHeight: 170)
-                .fixedSize(horizontal: false, vertical: true)
-                .background(Color(uiColor: .secondarySystemGroupedBackground))
-                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
+            if !store.mutationFormPresented && (store.mutationPending || (!hidden && store.mutationMessage != nil)) {
+                if typeSize.isAccessibilitySize {
+                    SeerStateButton(title: detailTitle) { showingDetails = true }
+                        .accessibilityHint("Opens the request details and available actions.")
+                        .accessibilityIdentifier("seer-library-status-details")
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 4)
+                } else {
+                    notice
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .sheet(isPresented: $showingDetails, onDismiss: {
+            if settingsAfterDismissal {
+                settingsAfterDismissal = false
+                openSettings?()
+            }
+        }) {
+            NavigationStack {
+                ScrollView { notice }
+                    .navigationTitle("Library request")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            SeerSheetClose(title: "Close") { showingDetails = false }
+                        }
+                    }
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: store.mutationPending)
@@ -53,6 +88,13 @@ struct SeerMutationStatus: View {
         }
     }
 
+    private var detailTitle: String {
+        if store.mutationUnknown { return "Unconfirmed request" }
+        if store.mutationNeedsSettings { return "Receipt limit" }
+        if store.mutationPending { return "Request pending" }
+        return "Request result"
+    }
+
     private var outcomeMessage: String? {
         store.mutationPending && !store.mutationUnknown ? nil : store.mutationMessage
     }
@@ -61,9 +103,9 @@ struct SeerMutationStatus: View {
         VStack(alignment: .leading, spacing: 6) {
             if typeSize.isAccessibilitySize { actions }
             if let message = outcomeMessage {
-                Text(message)
+                SeerReadingLabel(text: message, id: "seer-notice", textStyle: .subheadline, alignment: .left)
+                    .accessibilitySortPriority(1)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("seer-notice")
             }
             if !typeSize.isAccessibilitySize { actions }
         }
@@ -80,15 +122,26 @@ struct SeerMutationStatus: View {
                 HStack { recoveryButtons }.fixedSize()
                 VStack(alignment: .leading) { recoveryButtons }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(SeerSecondaryButtonStyle())
         } else if store.mutationPending {
             ProgressView(store.mutationMessage ?? "Waiting for your ship")
         } else {
             if store.mutationNeedsSettings, let openSettings {
-                Button("Open Settings", action: openSettings)
-                    .accessibilityIdentifier("seer-library-settings")
+                SeerStateButton(title: "Open Settings") {
+                    if showingDetails {
+                        settingsAfterDismissal = true
+                        showingDetails = false
+                    } else {
+                        openSettings()
+                    }
+                }
+                .accessibilityIdentifier("seer-library-settings")
             }
-            Button("Dismiss") { hidden = true }
+            SeerStateButton(title: "Dismiss") {
+                showingDetails = false
+                hidden = true
+            }
+            .accessibilityIdentifier("seer-library-dismiss")
         }
     }
 
