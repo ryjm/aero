@@ -38,7 +38,7 @@ extension SeerUITests {
             XCTAssertTrue(pile.label.contains("~zod/verbs"))
             XCTAssertTrue(element("seer-stack-practice", in: app).label.contains("~zod/practice"))
             pile.tap()
-            let removeCard = element("seer-confirm-delete-card", in: app)
+            let removeCard = app.alerts.buttons["Delete card"]
             @MainActor func selectDelete() {
                 reveal(row, in: app)
                 row.swipeLeft()
@@ -71,7 +71,7 @@ extension SeerUITests {
             XCTAssertTrue(header.exists)
             XCTAssertFalse(ship.seer.formPosts.contains { $0.route == "delete-stack" })
             removeStack.tap()
-            element("seer-confirm-delete-stack", in: app).tap()
+            app.alerts.buttons["Delete stack"].tap()
             XCTAssertTrue(element("seer-due", in: app).waitForExistence(timeout: 10))
             XCTAssertFalse(pile.exists)
             XCTAssertTrue(element("seer-stack-practice", in: app).exists)
@@ -113,7 +113,7 @@ extension SeerUITests {
             openPile("seer-followed-nec-shared", app: app)
             let copy = element("seer-copy-stack", in: app)
             copy.tap()
-            let confirm = element("seer-confirm-copy-stack", in: app)
+            let confirm = app.alerts.buttons["Copy to ~zod/shared"]
             XCTAssertTrue(confirm.waitForExistence(timeout: 5))
             XCTAssertTrue(confirm.label.contains("~zod/shared"))
             let warning = labelContaining("will replace", app: app)
@@ -216,7 +216,8 @@ extension SeerUITests {
             type("!!", into: "seer-follow-ship", app: app)
             type("spanish", into: "seer-follow-stack", app: app)
             let confirm = element("seer-form-confirm", in: app)
-            XCTAssertFalse(confirm.isEnabled)
+            confirm.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(ship.seer.formPosts.isEmpty, "Invalid input must not dispatch a form")
             XCTAssertTrue(labelContaining("Enter a valid ship name", app: app).exists)
             let owner = element("seer-follow-ship", in: app)
             owner.tap()
@@ -247,7 +248,7 @@ extension SeerUITests {
             search.typeText("\n")
             let copy = element("seer-copy-stack", in: app)
             copy.tap()
-            let approve = element("seer-confirm-copy-stack", in: app)
+            let approve = app.alerts.buttons["Copy to ~zod/spanish"]
             XCTAssertTrue(approve.waitForExistence(timeout: 5))
             XCTAssertTrue(approve.label.contains("~zod/spanish"))
             approve.tap()

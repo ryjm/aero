@@ -61,7 +61,8 @@ final class SeerShotTests: XCTestCase {
                 let id = element("seer-follow-stack", app)
                 id.tap()
                 id.typeText("night-sky")
-                XCTAssertFalse(element("seer-form-confirm", app).isEnabled)
+                XCTAssertTrue(app.staticTexts["Enter a valid ship name, such as ~nec."].exists)
+                XCTAssertTrue(ship.seer.formPosts.isEmpty)
                 shot("library-follow-\(suffix)")
                 discardDraft()
 
@@ -69,7 +70,7 @@ final class SeerShotTests: XCTestCase {
                 let copy = show("seer-copy-stack")
                 shot("library-copy-\(suffix)")
                 copy.tap()
-                XCTAssertTrue(element("seer-confirm-copy-stack", app).waitForExistence(timeout: 5))
+                XCTAssertTrue(app.alerts.buttons["Copy to ~zod/night-sky"].waitForExistence(timeout: 5))
                 shot("library-copy-warning-\(suffix)")
                 XCTAssertTrue(ship.seer.formPosts.isEmpty, "Opening the confirmation must not write")
             }

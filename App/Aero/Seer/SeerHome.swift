@@ -51,8 +51,8 @@ struct SeerHome: View {
             }
         }
         .refreshable { await store.reload() }
-        .task(id: phase) {
-            if phase == .active, store.library.value != nil { await store.refreshLibrary() }
+        .onChange(of: phase) { _, phase in
+            if phase == .active { Task { await store.refreshLibrary() } }
         }
         .sheet(item: $sheet) { selected in
             switch selected {

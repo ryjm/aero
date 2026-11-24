@@ -52,10 +52,10 @@ struct SeerStackScreen: View {
         .sheet(isPresented: $adding) { SeerAddCardSheet(store: store, stack: key.name) }
         .sensoryFeedback(.warning, trigger: removals)
         .sensoryFeedback(.error, trigger: errors)
-        .confirmationDialog(dialogTitle, isPresented: Binding(
+        .alert(dialogTitle, isPresented: Binding(
             get: { confirmation != nil },
             set: { if !$0 { confirmation = nil } }
-        ), titleVisibility: .visible, presenting: confirmation) { choice in
+        ), presenting: confirmation) { choice in
             switch choice {
             case .copy:
                 Button("Copy to \(local.address)", role: .destructive) {
