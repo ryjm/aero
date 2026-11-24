@@ -65,8 +65,9 @@ struct SeerClient: Sendable {
         return await lookup(envelope)
     }
 
+    /// The transport must not resend the form after signing in again: only the receipt and render checks here may.
     private func post(_ envelope: SeerEnvelope) async throws {
-        _ = try await access.request(.post(envelope.body, contentType: "application/x-www-form-urlencoded"), route: envelope.postRoute)
+        _ = try await access.request(.postOnce(envelope.body, contentType: "application/x-www-form-urlencoded"), route: envelope.postRoute)
     }
 
     func lookup(_ envelope: SeerEnvelope) async -> SeerWriteResult {

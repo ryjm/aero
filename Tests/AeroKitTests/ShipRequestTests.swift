@@ -83,7 +83,7 @@ private let replayRequests: [ShipRequest] = [
 private func wireMethod(_ request: ShipRequest) -> String {
     switch request {
     case .get: "GET"
-    case .postJSON, .post: "POST"
+    case .postJSON, .post, .postOnce: "POST"
     case .delete, .deleteJSON: "DELETE"
     }
 }
@@ -105,6 +105,30 @@ func requestRefreshesAuthenticationOnce(_ status: Int, _ request: ShipRequest) a
     #expect(sent.first?.headers["content-type"] == sent.last?.headers["content-type"])
     #expect(sent.map { $0.headers["cookie"] } == ["urbauth-~sampel-palnet=0vsession.1", "urbauth-~sampel-palnet=0vsession.2"])
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    try await session.close()
+}
+
+/// A form whose first copy may have applied is not resent after signing in again: the caller
+/// checks its receipt first. A later request still signs in again.
+@Test(arguments: [401, 403])
+func sendOnceRequestReportsAnExpiredSignInWithoutResending(_ status: Int) async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = AeroSession(shipURL: fake.url)
+    try await fake.login(session)
+    let form = Data("answer=good&operation-id=aero-1".utf8)
+    let saved = ShipResponse(status: 200, contentType: "text/html", body: Data("saved".utf8))
+    fake.scriptRoute("/apps/seer/actions/answer", method: "POST", responses: [ShipResponse(status: status, contentType: nil, body: Data()), saved])
+    let receipt = ShipResponse(status: 200, contentType: "application/json", body: Data("{}".utf8))
+    fake.scriptRoute("/receipt", method: "GET", responses: [ShipResponse(status: 401, contentType: nil, body: Data()), receipt])
+    await #expect(throws: status == 401 ? AeroError.unauthorized : AeroError.forbidden) {
+        try await session.request(.postOnce(form, contentType: "application/x-www-form-urlencoded"), path: try ShipPath("/apps/seer/actions/answer"))
+    }
+    #expect(fake.requests().filter { $0.path == "/apps/seer/actions/answer" }.count == 1)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
+    #expect(try await session.request(.get, path: try ShipPath("/receipt")) == receipt)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    #expect(fake.requests().filter { $0.path == "/apps/seer/actions/answer" }.count == 1)
     try await session.close()
 }
 

@@ -140,7 +140,7 @@ public actor AeroSession {
             method = "POST"
             body = json.utf8()
             contentType = "application/json"
-        case let .post(data, type):
+        case let .post(data, type), let .postOnce(data, type):
             method = "POST"
             body = data
             contentType = type
@@ -154,7 +154,9 @@ public actor AeroSession {
             contentType = "application/json"
         }
         let target = route.target
-        return try await withReauth(preservingCancellation: true) { auth, attempt in
+        let resends: Bool
+        if case .postOnce = request { resends = false } else { resends = true }
+        return try await withReauth(preservingCancellation: true, resendingAfterReauth: resends) { auth, attempt in
             let response: HTTPResult
             do {
                 response = try await self.sendAuthed(
@@ -553,6 +555,7 @@ public actor AeroSession {
 
     private func withReauth<T: Sendable>(
         preservingCancellation: Bool = false,
+        resendingAfterReauth: Bool = true,
         _ body: @Sendable (Auth, RequestAttempt) async throws -> T
     ) async throws -> T {
         let auth = try admit()
@@ -563,6 +566,8 @@ public actor AeroSession {
             if preservingCancellation { try Task.checkCancellation() }
             return value
         } catch let error as AeroError where error == .unauthorized || error == .forbidden {
+            // A later request signs in again; this one is reported, not resent.
+            guard resendingAfterReauth else { throw error }
             if preservingCancellation { try Task.checkCancellation() }
             try await refreshSession(failedAuth: auth, failure: error)
             if preservingCancellation { try Task.checkCancellation() }
