@@ -33,7 +33,7 @@ struct ScreenPixels {
             words.map { word in
                 guard let ink = word.ink else { return "\(word.text) \(word.box): unmeasured" }
                 return String(format: "%@ %@ ink #%06X / fill #%06X, %.2f:1",
-                              word.text, NSStringFromCGRect(word.box), ink.foreground, ink.fill, ink.contrast)
+                              word.text, NSCoder.string(for: word.box), ink.foreground, ink.fill, ink.contrast)
             }.joined(separator: "\n")
         }
     }
