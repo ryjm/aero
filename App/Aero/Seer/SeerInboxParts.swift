@@ -3,6 +3,7 @@ import SwiftUI
 struct SeerDraftCardsSheet: View {
     let store: SeerStore
     let isPresented: () -> Bool
+    let done: (SeerReceipt, Bool) -> Void
     @Environment(\.scenePhase) private var phase
     @State private var title = ""
     @State private var goal = ""
@@ -24,7 +25,7 @@ struct SeerDraftCardsSheet: View {
     var body: some View {
         SeerFormSheet(store: store, title: "Draft new cards", confirm: "Create draft", action: action,
                       dirty: !title.isEmpty || !goal.isEmpty || !source.isEmpty,
-                      canSubmit: { isPresented() && phase == .active }) {
+                      canSubmit: { isPresented() && phase == .active }, done: done) {
             Section {
                 SeerField(label: "Topic") {
                     TextField("", text: $title, axis: .vertical)
@@ -40,9 +41,6 @@ struct SeerDraftCardsSheet: View {
                         .accessibilityIdentifier("seer-draft-source")
                 }
                 if let limitProblem { Text(limitProblem).foregroundStyle(SeerTone.danger) }
-            } footer: {
-                Text("Open the draft in Inbox to attach sources and review suggested cards.")
-                    .foregroundStyle(Color(uiColor: .label))
             }
         }
     }
@@ -51,6 +49,7 @@ struct SeerDraftCardsSheet: View {
 struct SeerRequestChangeSheet: View {
     let store: SeerStore
     let isPresented: () -> Bool
+    let done: (SeerReceipt, Bool) -> Void
     @Environment(\.scenePhase) private var phase
     @State private var prompt = ""
     @State private var target = "library"
@@ -78,7 +77,7 @@ struct SeerRequestChangeSheet: View {
 
     var body: some View {
         SeerFormSheet(store: store, title: "Request a change", confirm: "Create request", action: action, dirty: dirty,
-                      canSubmit: { ready }) {
+                      canSubmit: { ready }, done: done) {
             Section {
                 SeerField(label: "What should change?") {
                     TextField("", text: $prompt, axis: .vertical)

@@ -6,7 +6,7 @@ struct SeerInboxControls {
 
     func element(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
 
-    /// A partly clipped row can be hittable even if its center is underneath chrome or the sheet submit button.
+    /// A partly clipped row can be hittable even when its center is under the navigation bar or keyboard.
     @discardableResult
     func row(_ id: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let target = element(id)
@@ -14,8 +14,8 @@ struct SeerInboxControls {
         func bounds() -> ClosedRange<CGFloat> {
             var top = app.frame.minY, bottom = app.frame.maxY - 32
             for bar in app.navigationBars.allElementsBoundByIndex where bar.isHittable { top = max(top, bar.frame.maxY) }
-            let confirm = element("seer-form-confirm")
-            if confirm.isHittable { bottom = min(bottom, confirm.frame.minY) }
+            let keyboard = app.keyboards.firstMatch
+            if keyboard.exists { bottom = min(bottom, keyboard.frame.minY) }
             return top...max(top, bottom)
         }
         func visible() -> Bool { target.isHittable && bounds().contains(target.frame.midY) }
@@ -23,8 +23,12 @@ struct SeerInboxControls {
         for up in [initialUp, !initialUp] {
             for _ in 0..<16 {
                 if visible() { return target }
-                let first = app.coordinate(withNormalizedOffset: CGVector(dx: 0.68, dy: up ? 0.67 : 0.35))
-                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.68, dy: up ? 0.35 : 0.67))
+                let viewport = bounds()
+                let height = viewport.upperBound - viewport.lowerBound
+                let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0.68, dy: 0))
+                let top = viewport.lowerBound - app.frame.minY
+                let first = origin.withOffset(CGVector(dx: 0, dy: top + height * (up ? 0.72 : 0.28)))
+                let end = origin.withOffset(CGVector(dx: 0, dy: top + height * (up ? 0.28 : 0.72)))
                 first.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
             }
         }
@@ -41,6 +45,9 @@ struct SeerInboxControls {
 
     func confirm() {
         let button = app.buttons.matching(identifier: "seer-form-confirm").firstMatch
+        if !app.navigationBars.buttons.matching(identifier: "seer-form-confirm").firstMatch.exists {
+            _ = row("seer-form-confirm")
+        }
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in button.exists && button.isHittable && button.isEnabled }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
         let candidates = app.buttons.matching(identifier: "seer-form-confirm").allElementsBoundByIndex.filter(\.isHittable)
@@ -51,7 +58,10 @@ struct SeerInboxControls {
     }
 
     func dismissOutcome() {
-        let dismiss = app.buttons["Dismiss"].firstMatch
+        let dismiss = element("seer-library-dismiss"), details = element("seer-library-status-details")
+        let result = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in dismiss.isHittable || details.isHittable }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [result], timeout: 10), .completed)
+        if !dismiss.isHittable { details.tap() }
         XCTAssertTrue(dismiss.waitForExistence(timeout: 10) && dismiss.isHittable)
         dismiss.tap()
     }
@@ -93,20 +103,19 @@ extension SeerUITests {
             XCTAssertEqual(begin.fields["title"], "How cores work")
             XCTAssertEqual(begin.fields["goal"], "Batteries, payloads and arms.")
             XCTAssertTrue(ship.seer.receipt(for: begin)["work_ref"] is NSNull)
-            let capture = "capture-" + FakeSeerAI.formKey(begin.fields)
+            let capture = FakeSeerInbox.formID("capture", fields: begin.fields)
             waitFor(ship.isHolding(lookup), "Receipt did not wait for the operator's original lookup")
             ship.seer.assistant { ai in
-                // A different operator created an indistinguishable draft. Only the row's ID is authoritative.
+                // Both drafts have the same visible fields; only the one created by this operation has Lesson notes.
                 ai.inbox.captures["another-draft"] = ai.inbox.capture("another-draft", title: "How cores work", goal: "Batteries, payloads and arms.", source: "")
+                ai.inbox.captures["another-draft"]?["created_at"] = "~2026.11.23..20.46.00"
                 ai.notes = [.init(id: "lesson", label: "Lesson notes", scope: .capture(capture), snapshot: "0x123", text: "A gate has a sample.", allowed: ["codex"])]
             }
             ship.setPage(lookup, nil)
             waitFor(!title.exists, "Confirmed form did not close")
             ui.dismissOutcome()
-            XCTAssertTrue(ui.row("seer-capture-another-draft").label.contains("How cores work"))
-            let created = ui.row("seer-capture-" + capture)
-            XCTAssertTrue(created.label.contains("How cores work"))
-            created.tap()
+            XCTAssertTrue(ui.element("seer-capture-detail").waitForExistence(timeout: 10))
+            XCTAssertTrue(ui.row("seer-capture-source-lesson").isEnabled)
             ui.tap("seer-prepare-sources")
             waitFor(ship.seer.formPosts.count == 2, "Prepare was not sent")
             let prepare = try XCTUnwrap(ship.seer.formPosts.last)
@@ -122,6 +131,12 @@ extension SeerUITests {
             XCTAssertEqual(evidence.label, "Lesson notes")
             XCTAssertEqual(evidence.value as? String, "Included · 20 bytes")
             ui.back()
+            let other = ui.row("seer-capture-another-draft")
+            XCTAssertTrue(other.label.contains("How cores work"))
+            XCTAssertFalse(other.label.contains("another-draft"))
+            let created = ui.row("seer-capture-" + capture)
+            XCTAssertTrue(created.label.contains("How cores work"))
+            XCTAssertFalse(created.label.contains(capture))
             ui.tap("seer-request-change")
             let prompt = ui.row("seer-change-prompt")
             prompt.tap(); prompt.typeText("Shorten the answer about gates.")
@@ -133,15 +148,18 @@ extension SeerUITests {
             XCTAssertEqual(request.fields["model"], "study-mini")
             XCTAssertEqual(request.fields["prompt"], "Shorten the answer about gates.")
             let change = try ship.seer.acceptedWork("change", for: request)
+            XCTAssertEqual(change, FakeSeerInbox.formID("change", fields: request.fields))
             waitFor(!prompt.exists, "Confirmed change composer did not close")
             ui.dismissOutcome()
-            ui.tap("seer-change-" + change)
+            XCTAssertTrue(ui.element("seer-change-detail").waitForExistence(timeout: 10))
             ui.tap("seer-start-change")
             waitFor(ship.seer.formPosts.last?.route == "start-change", "Change request never queued")
             XCTAssertEqual(ship.seer.formPosts.last?.fields["change-id"], change)
             ship.seer.assistant { $0.inbox.finish(change) }
             ui.dismissOutcome()
             XCTAssertTrue(ui.row("seer-apply-change").isEnabled)
+            ui.back()
+            XCTAssertTrue(ui.row("seer-change-" + change).label.contains("Shorten the answer about gates."))
         }
     }
 
@@ -192,6 +210,33 @@ extension SeerUITests {
             let revised = ui.app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@ AND label ENDSWITH %@", "back", "A gate.")).firstMatch
             XCTAssertTrue(revised.waitForExistence(timeout: 10), "The actual card did not acquire its approved answer")
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["approve-proposal", "apply-change", "delete-change"])
+        }
+    }
+
+    @objc func testInboxRecoversCreatedChangeAfterComposerClosesWithoutOpeningIt() throws {
+        try inboxSession(seed: false) { ui, ship in
+            ui.tap("seer-request-change")
+            let prompt = ui.row("seer-change-prompt")
+            prompt.tap(); prompt.typeText("Consolidate duplicate cards.")
+            ship.seer.mismatchReceipt(true)
+            ui.confirm()
+            XCTAssertTrue(ui.element("seer-form-check-mutation").waitForExistence(timeout: 10))
+            let original = try XCTUnwrap(ship.seer.formPosts.first)
+            XCTAssertEqual(original.route, "request-change")
+            XCTAssertFalse(ui.element("seer-change-detail").exists)
+            ui.app.buttons["Close"].tap()
+            ui.tap("seer-discard-draft")
+            ship.seer.mismatchReceipt(false)
+            ui.tap("seer-check-mutation")
+            ui.dismissOutcome()
+            let change = try ship.seer.acceptedWork("change", for: original)
+            XCTAssertTrue(ui.row("seer-change-" + change).label.contains("Consolidate duplicate cards."))
+            XCTAssertFalse(ui.element("seer-change-detail").exists)
+            let operation = try XCTUnwrap(original.fields["operation-id"])
+            let epoch = try XCTUnwrap(original.fields["idempotency-epoch"])
+            XCTAssertEqual(ship.seer.lookupOperations, [operation, operation])
+            XCTAssertEqual(ship.seer.lookupEpochs, [epoch, epoch])
+            XCTAssertEqual(ship.seer.formPosts, [original])
         }
     }
 

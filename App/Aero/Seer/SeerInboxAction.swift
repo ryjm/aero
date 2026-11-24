@@ -1,4 +1,23 @@
 import AeroKit
+import CryptoKit
+import Foundation
+
+enum SeerInboxCreation: String {
+    case capture = "begin-capture"
+    case change = "request-change"
+
+    func route(for confirmed: SeerReceipt) -> SeerRoute? {
+        guard confirmed.action == rawValue else { return nil }
+        // +form-id hashes the printed epoch and operation as two distinct cords, not a parsed date or UUID.
+        let pair = SeerNoun.cell(.cord(confirmed.epoch), .cord(confirmed.operation))
+        let digest = SHA256.hash(data: pair.jam())
+        let suffix = SeerAura.uv(Array(digest)).replacingOccurrences(of: ".", with: "")
+        switch self {
+        case .capture: return .capture("capture-" + suffix)
+        case .change: return .change("change-" + suffix)
+        }
+    }
+}
 
 enum SeerInboxAction: Equatable, Sendable {
     case beginCapture(title: String, goal: String, source: String)
@@ -12,13 +31,13 @@ enum SeerInboxAction: Equatable, Sendable {
 
     var route: String {
         switch self {
-        case .beginCapture: "begin-capture"
+        case .beginCapture: SeerInboxCreation.capture.rawValue
         case .prepareCapture: "prepare-capture"
         case .approveProposal: "approve-proposal"
         case .rejectProposal: "reject-proposal"
         case .discardCapture: "discard-capture"
         case .deleteCapture: "delete-capture"
-        case .requestChange: "request-change"
+        case .requestChange: SeerInboxCreation.change.rawValue
         case .startChange: "start-change"
         case .retryChange: "retry-change"
         case .rejectChange: "reject-change"

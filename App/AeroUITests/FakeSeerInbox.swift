@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Inbox projections in the in-process ship. Provider completion is a separate event from the operator POST.
@@ -10,11 +11,34 @@ struct FakeSeerInbox {
 
         func changeID(_ fields: [String: String]) -> String? {
             switch self {
-            case .request: "change-" + FakeSeerAI.formKey(fields)
+            case .request: FakeSeerInbox.formID("change", fields: fields)
             case .start, .retry, .rejectChange, .apply, .deleteChange: fields["change-id"]
             default: nil
             }
         }
+    }
+
+    private static let digits = Array("0123456789abcdefghijklmnopqrstuv".utf8)
+
+    /// The desk prints the full SHA-256 atom as @uv and strips dots, but keeps "0v".
+    static func formID(_ prefix: String, fields: [String: String]) -> String {
+        let pair = FakeNoun.cell(.cord(fields["idempotency-epoch"]!), .cord(fields["operation-id"]!))
+        let hash = SHA256.hash(data: pair.jam())
+        var lowFirst: [UInt8] = []
+        lowFirst.reserveCapacity(52)
+        var buffer = 0, bits = 0
+        for byte in hash {
+            buffer |= Int(byte) << bits
+            bits += 8
+            while bits >= 5 {
+                lowFirst.append(digits[buffer & 31])
+                buffer >>= 5
+                bits -= 5
+            }
+        }
+        if bits > 0 { lowFirst.append(digits[buffer]) }
+        while lowFirst.count > 1, lowFirst.last == digits[0] { lowFirst.removeLast() }
+        return prefix + "-0v" + String(decoding: lowFirst.reversed(), as: UTF8.self)
     }
 
     static let proposalDigest = "0x1234.abcd", changeDigest = "0x9876.abc1"
@@ -95,7 +119,7 @@ struct FakeSeerInbox {
         let blocked = ("blocked", "action-not-applicable")
         switch form {
         case .begin:
-            let id = "capture-" + FakeSeerAI.formKey(fields)
+            let id = Self.formID("capture", fields: fields)
             captures[id] = capture(id, title: fields["title", default: ""], goal: fields["goal", default: ""], source: fields["source", default: ""])
         case .prepare:
             guard captures[captureID]?["status"] as? String == "open", let model else { return blocked }

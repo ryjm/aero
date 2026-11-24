@@ -12,7 +12,7 @@ struct SeerInboxScreen: View {
     @State private var sheet: Sheet?
 
     private enum Page {
-        case draft, change
+        case create(SeerInboxCreation)
         case deleteCapture(SeerCapture), deleteChange(SeerChange)
     }
 
@@ -100,15 +100,22 @@ struct SeerInboxScreen: View {
             let current = { isPresented() && sheet?.id == visit.id }
             Group {
                 switch visit.page {
-                case .draft:
-                    SeerDraftCardsSheet(store: store, isPresented: current)
-                case .change:
-                    SeerRequestChangeSheet(store: store, isPresented: current)
+                case let .create(kind):
+                    let done: (SeerReceipt, Bool) -> Void = { receipt, _ in
+                        // SeerFormSheet dismisses its own instance before calling done; the binding may already be nil.
+                        guard isPresented(), phase == .active, store.libraryWritesInScope,
+                              sheet == nil || sheet?.id == visit.id, let route = kind.route(for: receipt) else { return }
+                        open(route)
+                    }
+                    switch kind {
+                    case .capture: SeerDraftCardsSheet(store: store, isPresented: current, done: done)
+                    case .change: SeerRequestChangeSheet(store: store, isPresented: current, done: done)
+                    }
                 case let .deleteCapture(capture):
-                    removal(visit, title: "Delete draft history?", id: capture.id,
+                    removal(visit, title: "Delete draft history?", name: capture.title,
                             consequence: "Approved cards stay in your library.", action: .deleteCapture(capture.id))
                 case let .deleteChange(change):
-                    removal(visit, title: "Delete change history?", id: change.id,
+                    removal(visit, title: "Delete change history?", name: change.prompt,
                             consequence: "This removes the request, not any edits already applied.", action: .deleteChange(change.id))
                 }
             }
@@ -135,9 +142,9 @@ struct SeerInboxScreen: View {
             } header: { heading("Proposed changes") }
         }
         Section {
-            Button("Draft new cards") { present(.draft) }
+            Button("Draft new cards") { present(.create(.capture)) }
                 .accessibilityIdentifier("seer-draft-cards")
-            Button("Request a change") { present(.change) }
+            Button("Request a change") { present(.create(.change)) }
                 .accessibilityIdentifier("seer-request-change")
         }
         .disabled(!fresh || store.libraryActionsDisabled)
@@ -163,20 +170,19 @@ struct SeerInboxScreen: View {
     }
 
     private func captureLink(_ capture: SeerCapture, detail: String) -> some View {
-        link(capture.title, id: capture.id, detail: detail, identifier: "seer-capture-\(capture.id)", route: .capture(capture.id))
+        link(capture.title, detail: detail, identifier: "seer-capture-\(capture.id)", route: .capture(capture.id))
     }
 
     private func changeLink(_ change: SeerChange) -> some View {
         let target = change.target == "desk" ? "Seer proposal" : "Library"
-        return link(change.prompt, id: change.id, detail: "\(target) · \(change.pill)", identifier: "seer-change-\(change.id)", route: .change(change.id))
+        return link(change.prompt, detail: "\(target) · \(change.pill)", identifier: "seer-change-\(change.id)", route: .change(change.id))
     }
 
-    private func link(_ title: String, id: String, detail: String, identifier: String, route: SeerRoute) -> some View {
+    private func link(_ title: String, detail: String, identifier: String, route: SeerRoute) -> some View {
         Button { if sheet == nil { open(route) } } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.headline)
-                    Text(id).font(.footnote.monospaced())
                     Text(detail).font(.subheadline)
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -209,9 +215,9 @@ struct SeerInboxScreen: View {
         }
     }
 
-    private func removal(_ visit: Sheet, title: String, id: String, consequence: String, action: SeerInboxAction) -> some View {
+    private func removal(_ visit: Sheet, title: String, name: String, consequence: String, action: SeerInboxAction) -> some View {
         NavigationStack {
-            SeerConfirmation(title: title, message: "Delete \(id) from history? \(consequence)", action: "Delete",
+            SeerConfirmation(title: title, message: "Delete “\(name)” from history? \(consequence)", action: "Delete",
                              identifier: "seer-delete-inbox-item",
                              disabledReason: canRemove(visit) ? nil : "Check outstanding requests and refresh Inbox before deleting this history.",
                              cancel: { if sheet?.id == visit.id { sheet = nil } }, confirm: {
