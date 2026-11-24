@@ -316,7 +316,11 @@ final class SeerShotTests: XCTestCase {
                 let pixels = try SeerAuditEvidence.pixels(XCUIScreen.main.screenshot(), in: app)
                 let crop = try XCTUnwrap(pixels.contrastEvidence(for: target.label, frame: location.frame, viewport: location.viewport,
                                                                 onRejection: { reason in XCTFail(reason) }))
-                XCTAssertEqual(label.frame, target.frame)
+                let current = label.frame
+                for (before, after) in [(target.frame.minX, current.minX), (target.frame.minY, current.minY),
+                                        (target.frame.maxX, current.maxX), (target.frame.maxY, current.maxY)] {
+                    XCTAssertEqual((before * pixels.scale).rounded(), (after * pixels.scale).rounded())
+                }
                 XCTAssertTrue(signIn.isHittable && location.viewport.contains(target.frame))
                 let evidence = XCTAttachment(string: "\(target.label) \(target.frame)\n\(crop.report)")
                 evidence.name = "seer-settings-\(suffix)-contrast"

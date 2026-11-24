@@ -96,8 +96,11 @@ extension SeerUITests {
             XCTAssertTrue(confirm.waitForExistence(timeout: 10))
             XCTAssertFalse(confirm.isEnabled)
             XCTAssertEqual(ship.seer.formPosts.count, 1)
-            tapSettingsControl(element("seer-ack-clear-history", in: app), in: app)
-            XCTAssertTrue(confirm.isEnabled)
+            let acknowledgementSwitch = app.switches["seer-ack-clear-history"]
+            XCTAssertTrue(acknowledgementSwitch.isHittable)
+            // The accessibility frame includes the text. Only the trailing switch changes the value.
+            acknowledgementSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.5)).tap()
+            waitFor(acknowledgementSwitch.value as? String == "1" && confirm.isEnabled, "The approval must be explicit")
             tapSettingsControl(confirm, in: app)
             let cleared = "Activity history was cleared. Review interrupted AI tasks before starting more work."
             waitFor(notice.exists && notice.label == cleared, "The old-epoch retirement acknowledgement was not accepted")
@@ -215,10 +218,16 @@ extension SeerUITests {
     }
 
     private func tapSettingsControl(_ target: XCUIElement, in app: XCUIApplication, beforeTap: () -> Void = {}) {
-        for _ in 0..<8 where !target.isHittable { app.swipeUp() }
-        for _ in 0..<8 where !target.isHittable { app.swipeDown() }
+        for _ in 0..<8 {
+            if target.isHittable { break }
+            app.swipeUp()
+        }
+        for _ in 0..<8 {
+            if target.isHittable { break }
+            app.swipeDown()
+        }
         XCTAssertTrue(target.isHittable)
-        waitFor(target.isEnabled, "Control did not become available")
+        if !target.isEnabled { waitFor(target.isEnabled, "Control did not become available") }
         beforeTap()
         target.tap()
     }
