@@ -341,3 +341,25 @@ The review examined `6b4c928..fa80b05`; the sixth round started at `fa80b05`. Ci
 | 15 | Accept. The inventory adds every other visible text and button on the page; an action needs its expected name and enabled state; the growth gate uses the smallest matched line. Tests: mixed-size lines, disabled and mislabelled actions |
 | 16 | Accept. The matrix dates the old audit result, the card page section states the alignment and OS limits, and this section records the gate |
 
+**Starting gate at `fa80b05`.** The full Seer UI run before this round reported 44 tests, 43 passed: `testLibraryAndReviewShots` failed when a 20-second wait for the stack row's frame to settle expired.
+
+**Gate at `709441d`** (later commits change only this record). App units: 542 total, 541 passed, 1 skipped (the opt-in live `readsLiveWorkbench`). SwiftPM: its three runs passed 265, 228 and 1 tests; the opt-in live ship test was skipped. The first build failed because a module left at the products root by an older build shadowed the package framework's `AeroKit` module (it lacked `postOnce`); moving that directory aside fixed the build.
+
+Each new unit test was checked against its own fix. One at a time, a patch removed the fix, the bundle ran, and the patch was reverted; each run failed exactly these tests and no others:
+
+| Fix removed | Failed |
+| --- | --- |
+| Proof dropped by a fact (1) | `seerCoalescedFactsCannotRestoreAnInvalidatedProof` (both cases), `seerRevealedCardThatLeftAndReturnedToReviewNeedsANewRender`, `seerPrimaryGapNeedsANewRenderEvenWhenTheSnapshotStillMatches` |
+| Stopped feed (2) | `seerLostPrimaryWatchStopsGradingUntilReconnectAndANewRender` |
+| Kick gap and new watch (2) | `seerPrimaryGapNeedsANewRenderEvenWhenTheSnapshotStillMatches` |
+| Rebind acknowledgement (2) | `seerReboundPrimaryWatchNeedsAFullReadAndANewRender` |
+| Followed reads (3) | `seerFollowedCardIsReadFreshWhenPresentedAndBeforeSending` |
+| Desk-faithful unit fake (4) | `seerFollowedGradeKeepsTheOrderedHeadAndAnExistingLocalIdRefusesTheCopy` |
+| Visit-bound recovery (5) | `seerRecoveryActionsFromAnEarlierVisitDoNothing` |
+| Page request keeps the scope (5) | `withdrawnPageRequestKeepsTheNativeScreenAndItsScope`, `openWebEndsScopeAndSeedsSameCharge` (Settings case) |
+| Send once (6) | AeroKit `sendOnceRequestReportsAnExpiredSignInWithoutResending` (both cases: the response of the resent form was returned) |
+| Settled controls (11) | `seerGradeControlsAdvertiseOnlyAnAcceptedGrade` |
+| Checking page (12) | `seerCheckingAResultSendsNothingAndSaysSo` |
+
+The UI-level changes (findings 4, 7, 9, 13, 14 and 15) have not been run: the Seer UI gate was queued behind another job's run on the machine's shared test slot. No result is claimed for them here.
+
