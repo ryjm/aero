@@ -56,6 +56,7 @@ final class SeerStore {
     /// lifetime it was chosen in.
     private let lineage = SeerLineage()
 
+    var contentRevision: Int { mutations.contentRevision }
     var mutationPending: Bool { mutations.pending }
     var mutationUnknown: Bool { mutations.unknown }
     var mutationMessage: String? { mutations.message }

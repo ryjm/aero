@@ -32,6 +32,7 @@ enum SeerAction: Equatable, Sendable {
     case answer(CardKey, SeerGrade, headRevision: SeerReviewRevision? = nil)
     /// The ship's loader made this batch, with its own operation ID and epoch; it is sent as the loader's bytes.
     case rwkvPredictions(SeerPredictionBatch)
+    case settings(SeerSettingsAction)
     case newStack(id: StackName, title: String)
     case deleteStack(StackName)
     case newItem(stack: StackName, id: ItemName, title: String, front: String, back: String)
@@ -49,6 +50,7 @@ enum SeerAction: Equatable, Sendable {
         switch self {
         case let .answer(_, _, revision): revision == nil ? "answer" : "conditional-answer"
         case .rwkvPredictions: "rwkv-predictions"
+        case let .settings(action): action.route
         case .newStack: "new-stack"
         case .deleteStack: "delete-stack"
         case .newItem: "new-item"
@@ -62,13 +64,14 @@ enum SeerAction: Equatable, Sendable {
 
     var receiptAction: String {
         if case .answer = self { return "answered-item" }
+        if case let .settings(action) = self { return action.receiptAction }
         return route
     }
 
     var isGrade: Bool {
         switch self {
         case .answer: true
-        case .rwkvPredictions, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: false
+        case .settings, .rwkvPredictions, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: false
         }
     }
 
@@ -81,7 +84,7 @@ enum SeerAction: Equatable, Sendable {
     var movesReviewHead: Bool {
         switch self {
         case .newItem, .raiseItem, .reviewStack, .deleteItem, .deleteStack, .copyStack, .rwkvPredictions: true
-        case .answer, .newStack, .follow: false
+        case .settings, .answer, .newStack, .follow: false
         }
     }
 
@@ -93,18 +96,26 @@ enum SeerAction: Equatable, Sendable {
              let .raiseItem(stack, _):
             StackKey(owner: our, name: stack)
         case let .copyStack(source): source
-        case .answer, .rwkvPredictions, .newStack, .follow: nil
+        case .settings, .answer, .rwkvPredictions, .newStack, .follow: nil
+        }
+    }
+
+    enum Readback { case library, related }
+    var readback: Readback {
+        switch self {
+        case .settings: .related
+        default: .library
         }
     }
 
     /// `apply-command` sets %committed only for changed card/stack entity keys.
     /// A move (queue publication, import watch, etc.) can succeed without changing one.
     func acceptsSuccess(reason: String, effect: String) -> Bool {
-        guard reason == "ok" else { return false }
         switch self {
-        case .newStack, .newItem, .deleteStack: return effect == "committed"
-        case .follow, .rwkvPredictions: return effect == "none"
-        case .answer, .deleteItem, .raiseItem, .reviewStack, .copyStack: return effect == "committed" || effect == "none"
+        case let .settings(action): action.acceptsSuccess(reason: reason, effect: effect)
+        case .newStack, .newItem, .deleteStack: reason == "ok" && effect == "committed"
+        case .follow, .rwkvPredictions: reason == "ok" && effect == "none"
+        case .answer, .deleteItem, .raiseItem, .reviewStack, .copyStack: reason == "ok" && (effect == "committed" || effect == "none")
         }
     }
 
@@ -112,7 +123,7 @@ enum SeerAction: Equatable, Sendable {
     var headRevision: SeerReviewRevision? {
         switch self {
         case let .answer(_, _, revision): revision
-        case .rwkvPredictions, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: nil
+        case .settings, .rwkvPredictions, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: nil
         }
     }
 
@@ -130,6 +141,8 @@ enum SeerAction: Equatable, Sendable {
             ])
         case .rwkvPredictions:
             SeerForm([])
+        case let .settings(action):
+            action.fields
         case let .newStack(id, title):
             SeerForm([("name", id.rawValue), ("title", title)])
         case let .deleteStack(stack), let .reviewStack(stack):
@@ -154,6 +167,7 @@ enum SeerAction: Equatable, Sendable {
             stack.isFormAddressable
         case let .copyStack(key): key.name.isFormAddressable
         case .rwkvPredictions: true
+        case let .settings(action): action.isFormAddressable
         }
     }
 }
