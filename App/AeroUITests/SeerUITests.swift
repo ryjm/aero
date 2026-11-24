@@ -400,6 +400,11 @@ final class SeerUITests: XCTestCase {
             XCTAssertTrue(good.isHittable)
             good.tap()
             XCTAssertTrue(app.staticTexts["Session complete"].waitForExistence(timeout: 10))
+            XCTAssertTrue(try screenContains("Session complete"), "The completion heading clips at AX5")
+            let completion = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            completion.name = "seer-completion-ax5"
+            completion.lifetime = .keepAlways
+            add(completion)
             XCTAssertEqual(ship.seer.revlog.count, 2)
             returnToApps(app)
         }
