@@ -452,6 +452,55 @@ final class SeerUITests: XCTestCase {
         }
     }
 
+    func testRecoveryInstructionsHaveReadableContrastInBothAppearances() throws {
+        defer { XCUIDevice.shared.appearance = .light }
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            XCUIDevice.shared.appearance = appearance
+            let scheme = appearance == .dark ? "dark" : "light"
+            let arguments = ["-ryjm.aero.appearance", scheme]
+            func check(_ app: XCUIApplication, detailID: String, scene: String) throws {
+                let detail = element(detailID, in: app)
+                XCTAssertTrue(detail.waitForExistence(timeout: 10))
+                XCTAssertFalse(detail.label.isEmpty)
+                let evidence = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                evidence.name = "seer-review-\(scene)-\(scheme)"
+                evidence.lifetime = .keepAlways
+                add(evidence)
+                let page = element("seer-review", in: app)
+                let controls = page.staticTexts.allElementsBoundByIndex + page.buttons.allElementsBoundByIndex
+                let labels = Set([detail.label] + controls.map(\.label).filter { !$0.isEmpty })
+                let measured = try readText(labels, in: app)
+                XCTAssertEqual(Set(measured.keys), labels, "Missing recovery text: \(scene)")
+            }
+
+            try withShip(arguments: arguments) { app, ship in
+                waitForAppearance(scheme, in: app)
+                openSeer(app, due: 3)
+                ship.setPage("/apps/seer/review", .serverError)
+                element("seer-start-review", in: app).tap()
+                try check(app, detailID: "seer-read-problem", scene: "unavailable")
+                ship.setPage("/apps/seer/review", nil)
+                element("seer-review-retry", in: app).tap()
+                assertFace(element("seer-card-front", in: app), label: "First front")
+                app.buttons["Show answer"].tap()
+                ship.seer.returnFormWithoutReceipt()
+                element("seer-grade-hard", in: app).tap()
+                XCTAssertTrue(element("seer-resend-original", in: app).waitForExistence(timeout: 10))
+                try check(app, detailID: "seer-review-problem", scene: "unconfirmed")
+                returnToApps(app)
+            }
+            let dangling = FakeSeerShip.libraryJSON(own: [], queue: [("~zod", "absent", "gone")])
+            try withShip(reviewCount: 1, stacksJSON: dangling, arguments: arguments) { app, _ in
+                waitForAppearance(scheme, in: app)
+                openSeer(app, due: 1)
+                element("seer-start-review", in: app).tap()
+                XCTAssertTrue(element("seer-card-missing", in: app).waitForExistence(timeout: 10))
+                try check(app, detailID: "seer-read-problem", scene: "missing")
+                returnToApps(app)
+            }
+        }
+    }
+
     func testReviewPassesTheAuditInLightDarkAndLargestText() throws {
         let largest = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         let fresh = ["Nothing to review", "Cards you miss return here on their own.", "Open library"]

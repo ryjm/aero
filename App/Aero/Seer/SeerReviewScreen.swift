@@ -148,7 +148,9 @@ struct SeerReviewScreen: View {
         ContentUnavailableView {
             Text(title).accessibilityIdentifier(id)
         } description: {
-            Text(message).accessibilityFocused($focus, equals: .problem)
+            Text(message)
+                .accessibilityFocused($focus, equals: .problem)
+                .accessibilityIdentifier("seer-read-problem")
         } actions: {
             Button("Refresh", action: session.refresh)
                 .foregroundStyle(.primary)
