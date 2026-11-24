@@ -325,6 +325,8 @@ An approval binds the displayed preview digest to the proposal or change ID in `
 
 `seerInboxBindsEveryBrowserFormAndNeverReplaysAnApproval` asserts the fields of all twelve forms, including an empty or supplied rejection reason. The approval cases distinguish a matched refusal, the wrong or missing receipt digest and a staged receipt from a confirmed commit. The desk and its real provider are not run by these tests.
 
+The first Inbox simulator invocation executed **zero cases**: Xcode could no longer resolve the assigned destination. The focused draft, change, stale-preview, receipt-recovery and appearance tests are assertions, not observed journeys. The earlier Settings and Assistant captures above predate the library rebase; they are not Inbox or final-stack evidence.
+
 ## Historical decision trail
 
 These entries reproduce the original design record for 2026-11-23. Counts refer to that revision only; none is a result of the later slice 1 fix gate.
