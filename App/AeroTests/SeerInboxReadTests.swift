@@ -75,7 +75,7 @@ struct SeerInboxReadTests {
         #expect(try await client.captures().map(\.id) == ["draft-a"])
         let capture = try #require(try await client.capture("draft-a"))
         #expect(capture.goal == "Call a gate" && capture.open && capture.packet == "0x2")
-        #expect([capture.approved, capture.rejected, capture.proposals] == [1, 2, 3])
+        #expect(capture.approved == 1 && capture.rejected == 2 && capture.proposals == 3)
         let suggestion = try #require(try await client.proposals(capture: "draft-a").first)
         #expect(suggestion.createdBy == "Example model" && suggestion.packet == capture.packet && suggestion.whyNew == "First example")
         let citation = try #require(suggestion.citations?.first)
