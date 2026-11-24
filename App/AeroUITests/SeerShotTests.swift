@@ -13,14 +13,18 @@ final class SeerShotTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testSeerShots() throws {
+    func testLibraryAndReviewShots() throws {
+        try library("light", large: false)
+        try library("dark", large: false)
+        try library("light", large: true)
+        try library("dark", large: true)
+    }
+
+    func testEmptyAndCompletedReviewShots() throws {
         for appearance in ["light", "dark"] {
-            try library(appearance, large: false)
             try single(appearance)
             try empty(appearance)
         }
-        try library("light", large: true)
-        try library("dark", large: true)
     }
 
     private func library(_ appearance: String, large: Bool) throws {
