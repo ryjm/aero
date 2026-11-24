@@ -580,7 +580,12 @@ final class SeerStore {
     }
 
     nonisolated static func describe(_ error: any Error) -> String {
-        if error is SeerFormError { return "The ship’s form cannot address this imported ID." }
+        if let form = error as? SeerFormError {
+            switch form {
+            case .unaddressableID: return "The ship’s form cannot address this ID."
+            case .notOwner: return "This action is only available to the owner."
+            }
+        }
         return SeerRequestProblem(error).message
     }
 }

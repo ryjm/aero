@@ -55,7 +55,7 @@ struct SeerSource: Equatable, Sendable, Identifiable {
         self.providers = providers
         generation = try row.optional("generation")?.count()
         createdAt = try row.optional("created_at")?.string()
-        created = createdAt.flatMap(SeerAtomOrder.date)
+        created = createdAt.flatMap(SeerTime.date)
         updated = try row.optional("updated_at")?.date()
     }
 

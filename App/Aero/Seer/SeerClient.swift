@@ -35,6 +35,7 @@ struct SeerClient: Sendable {
     /// Failure (including cancellation) here means no POST was dispatched.
     func prepare(_ action: SeerAction) async throws -> SeerEnvelope {
         try Task.checkCancellation()
+        if case let .assistant(form) = action, !form.permits(our) { throw SeerFormError.notOwner }
         if case let .rwkvPredictions(batch) = action {
             return try SeerEnvelope(action: action, epoch: batch.epoch)
         }

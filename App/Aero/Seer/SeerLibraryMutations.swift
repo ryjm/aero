@@ -98,7 +98,7 @@ final class SeerLibraryMutations {
     private static func canMoveCheckedHead(_ action: SeerAction, of card: CardKey) -> Bool {
         switch action {
         // A prediction batch is the store's, never a learner's change being sent: it holds no checked grade.
-        case .settings, .answer, .rwkvPredictions, .newStack, .follow: false
+        case .assistant, .settings, .answer, .rwkvPredictions, .newStack, .follow: false
         // These forms can enqueue a new head, even from another stack.
         case .newItem, .raiseItem, .reviewStack: true
         case let .deleteItem(stack, item): card.stack == stack && card.item == item
@@ -126,7 +126,7 @@ final class SeerLibraryMutations {
         // A grade is the review's, and a prediction batch the store's: neither is a learner's library change.
         switch action {
         case .answer, .rwkvPredictions: return nil
-        case .settings, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: break
+        case .assistant, .settings, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: break
         }
         let history = store.history
         let retiring = action == .settings(.retireOperationEpoch)
@@ -259,7 +259,7 @@ final class SeerLibraryMutations {
             return nil
         case let .deleteStack(name):
             return library.own[name] == nil ? "This stack is no longer in your library." : nil
-        case .settings, .answer, .rwkvPredictions, .newStack, .follow, .copyStack:
+        case .assistant, .settings, .answer, .rwkvPredictions, .newStack, .follow, .copyStack:
             return nil
         }
     }
@@ -352,7 +352,7 @@ final class SeerLibraryMutations {
                 contentRevision += 1
                 return await finish(.notSent("Not sent. Review the current settings before trying again."), in: store)
             }
-        case .answer, .rwkvPredictions, .newStack, .follow:
+        case .assistant, .answer, .rwkvPredictions, .newStack, .follow:
             break
         }
         guard !Task.isCancelled, store.libraryWritesInScope else {
@@ -450,6 +450,9 @@ final class SeerLibraryMutations {
                     if case .settings(.importAccount) = submission.action {
                         return await finish(.refused("Not applied. Seer could not read those credentials. Check the complete value before trying again."), in: store)
                     }
+                    if case .assistant(.askCard) = submission.action {
+                        return await finish(.refused("Request not applied. Refresh the available models before trying again."), in: store)
+                    }
                     return await finish(.refused("Not applied. The ship completed the request without recording this action."), in: store)
                 }
                 return retain(submission, message: "No result was found. Seer cannot tell whether this action ran.")
@@ -516,7 +519,7 @@ final class SeerLibraryMutations {
             return "\(queued) of \(SeerHome.cards(stack.cards.count)) in this stack \(queued == 1 ? "is" : "are") in your review queue."
         case .copyStack:
             return changed ? receipt.outcome : "Nothing changed. Your library already had this copy."
-        case .settings, .answer, .rwkvPredictions, .newStack, .newItem, .deleteStack:
+        case .assistant, .settings, .answer, .rwkvPredictions, .newStack, .newItem, .deleteStack:
             return receipt.outcome
         }
     }
