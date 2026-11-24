@@ -242,3 +242,13 @@ The product cause was `SeerStateScroll` (`SeerStyle.swift:142–157` at `d3407f3
 - The AX5 card page scrolls the card above fixed grade controls. Content below that region still has accessible frames over the controls. **Remote card** at (40, 704, 316.3 × 81) lay entirely under them, **Box 4** at (50, 629, 107 × 61) partly, and the refusal's **Dismiss** at (34, 636.3, 173 × 67.3) partly.
 
 Alignment at rest would remove the first two by construction. That means scroll targets at element edges, or a final viewport that starts at the actions. It was not adopted. The journey drags 40% of the viewport and holds before release. A view-aligned page would settle on the nearest edge, so an AX5 landscape element taller than twice the drag would snap back and stall the reading. The receipt-limit sentence is 221.3 pt against a 113.6 pt drag (not run).
+
+**Gate at `f7b309c`.** SwiftPM passed: 265 AeroKit and 226 UrgitKit tests, with the opt-in live and performance tests skipped. App units: 530 total, 529 passed, 1 skipped. The Seer UI gate: 44 total, 39 passed, 5 failed. Four of the nine audit journeys now pass: completion, empty, receipt limit and unavailable review. Every case that passed at `d3407f3` still passes. The bundle keeps 22 Apple findings, all contrast; none is text clipping, and none is reported at a top-of-page frame. Each one is an element that lies wholly or partly outside its scroll viewport while its frame is still on screen:
+
+- Changed miss: portrait first, **Check result** (the sliver above). Portrait last, **First card** at (90.5, 42, 221 × 74.7), wholly above the viewport's top at 124, over the status bar and navigation controls. Dark landscape first, **Your original answer may still be recorded.** at (110.2, 376.3, 653.7 × 148), wholly below the viewport's bottom at 370.
+- Expiry, portrait last: **Its outcome cannot be confirmed here.** at (26, −48.3, 350 × 221.3).
+- Missing result, portrait last: **This does not show whether the action ran.** at (37.5, −15, 327 × 221.3).
+- Failed Home, landscape last: **Try again** at (303.7, 360.7, 266.7 × 96.7) runs past the screen's bottom. In light appearance, **Seer unavailable** sits at (224.8, 9, 424.3 × 81). Home's failure page scrolls beneath the navigation bar (viewport (82, 0, 710 × 402)), so its text passes under the bar's title.
+- Card page: unchanged (**Remote card**, **Box 4**, **Dismiss**).
+
+Two directions remain, neither measured. Content outside the viewport could leave the screen or the accessibility tree. In the probe's `List`, rows wholly outside the viewport left the tree, but each button would need to keep its own frame. At accessibility sizes, the grades could scroll with the card instead of sitting under clipped content.
