@@ -1,0 +1,355 @@
+import Foundation
+import Testing
+@testable import Aero
+@testable import AeroKit
+
+@Test func seerLibraryFormsMatchWebPostAndApplyCommand() throws {
+    let stack = try StackName("practice")
+    let card = try ItemName("what-is-nock")
+    let nec = try #require(Ship("~nec"))
+    let epoch = try #require(SeerEpoch("~2026.11.23"))
+    // web-post supplies the semantic tag. track-agent-state supplies the changed keys;
+    // apply-command uses those keys, not the HTML notice, to choose the effect.
+    let cases: [(SeerAction, String, [String: String], Set<String>)] = [
+        (.newStack(id: stack, title: "Practice"), "new-stack", ["name": "practice", "title": "Practice"], ["committed"]),
+        (.deleteStack(stack), "delete-stack", ["stack": "practice"], ["committed"]),
+        (.newItem(stack: stack, id: card, title: "What is Nock?", front: "\n;> &+é", back: "Back"), "new-item",
+         ["stack": "practice", "name": "what-is-nock", "title": "What is Nock?", "front": "\n;> &+é", "back": "Back"], ["committed"]),
+        (.deleteItem(stack: stack, item: card), "delete-item", ["stack": "practice", "item": "what-is-nock"], ["committed", "none"]),
+        (.raiseItem(stack: stack, item: card), "raise-item", ["stack": "practice", "item": "what-is-nock"], ["committed", "none"]),
+        (.reviewStack(stack), "review-stack", ["stack": "practice"], ["committed", "none"]),
+        (.follow(ship: nec, stack: stack), "import", ["ship": "~nec", "stack": "practice"], ["none"]),
+        (.copyStack(allowReplacing: StackKey(owner: nec, name: stack)), "copy-stack", ["owner": "~nec", "stack": "practice"], ["committed", "none"]),
+    ]
+    for (action, tag, fields, effects) in cases {
+        let intent = try SeerEnvelope(action: action, epoch: epoch)
+        let id = intent.operation.rawValue
+        let identity = ["operation-id": id, "idempotency-epoch": epoch.rawValue]
+        #expect(intent.postRoute.target == "/apps/seer/actions/" + tag)
+        #expect(SeerTestShip.decode(intent.body) == fields.merging(identity) { _, value in value })
+        func receipt(_ action: String, _ reason: String, _ effect: String, status: String = "ok") -> SeerReceipt {
+            SeerReceipt(epoch: epoch.rawValue, operation: id, action: action, status: status, reason: reason, effect: effect)
+        }
+        for effect in ["none", "committed", "staged", "unknown"] {
+            let ok = receipt(tag, "ok", effect)
+            #expect(ok.result(for: intent) == (effects.contains(effect) ? .confirmed(ok) : .unknown(nil)))
+            #expect(receipt("answered-item", "ok", effect).result(for: intent) == .unknown(nil))
+            #expect(receipt(tag, "no-change", effect).result(for: intent) == .unknown(nil))
+        }
+        let miss = receipt("unknown", "receipt-not-found", "unknown", status: "outcome-unknown")
+        #expect(!intent.canReplay(after: miss))
+    }
+}
+
+@Test func seerSlugsAreTermsTheShipAccepts() throws {
+    for (title, expected) in [("Urbit basics", "urbit-basics"), ("What is Nock?", "what-is-nock"), ("  Hoon -- runes!  ", "hoon-runes"),
+                              ("Café crème", "cafe-creme"), ("2024 goals", "stack-2024-goals"), ("か", "stack"), ("", "stack")] {
+        let slug = SeerSlug.make(from: title, fallback: "stack")
+        #expect(try StackName(slug).rawValue == expected)
+    }
+    #expect(SeerSlug.make(from: String(repeating: "long words ", count: 20), fallback: "card").count <= 49)
+}
+
+@MainActor private func libraryStore(_ ship: SeerTestShip, openWeb: @escaping @MainActor () async -> Void = {}) throws -> SeerStore {
+    SeerStore(client: SeerClient(access: ship, our: try #require(Ship("~zod"))), openWeb: openWeb)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerLibraryIntentAdmitsOneTapAndDuplicateIDRemainsAShipRefusal() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let store = try libraryStore(ship)
+    let id = try StackName("fresh")
+    let action = SeerAction.newStack(id: id, title: "Fresh")
+    #expect(await store.refreshLibrary())
+    await ship.holdNext(.postResponse)
+    let task = try #require(store.submit(action))
+    #expect(store.mutationPending)
+    #expect(store.submit(action) == nil)
+    await ship.waitUntilHeld(.postResponse)
+    #expect(store.submit(.deleteStack(id)) == nil)
+    #expect(store.checkMutation() == nil)
+    #expect(store.library.value?.own[id] == nil)
+    await ship.release(.postResponse)
+    guard case let .confirmed(receipt, true) = await task.value else { Issue.record("Missing creation receipt or full snapshot"); return }
+    #expect(store.library.value?.own[id]?.title == "Fresh")
+    #expect(store.mutationMessage == receipt.outcome)
+    #expect(!store.mutationPending)
+    #expect(await ship.posts.count == 1)
+    let reads = await ship.stacksRequestCount
+    let duplicate = try #require(store.submit(action))
+    #expect(await duplicate.value == .refused(SeerReceipt.problem("stack-id-in-use")))
+    #expect(await ship.stacksRequestCount == reads)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func seerLostDeleteChecksOnlyItsOriginalReceiptAndNeverDeletesAReplacement(_ retired: Bool) async throws {
+    let root = try seerFixture("stacks-synthetic.json")
+    let ship = try SeerTestShip(stacks: root)
+    let store = try libraryStore(ship)
+    let id = try StackName("practice")
+    #expect(await store.refreshLibrary())
+    await ship.drop(.afterApply)
+    await ship.holdNext(.receipt)
+    let task = try #require(store.submit(.deleteStack(id)))
+    await ship.waitUntilHeld(.receipt)
+    let afterDelete = try await store.client.library()
+    #expect(afterDelete.own[id] == nil)
+    await ship.replaceStacks(try seerReplacing(root, ["pubs", "practice", "info", "title"], with: .string("Replacement")))
+    if retired { await ship.retire(to: "~2026.11.24") }
+    else { await ship.failNext(.receipt, with: .unauthorized) }
+    await ship.release(.receipt)
+    #expect(await task.value == .unknown)
+    #expect(store.mutationPending && store.mutationUnknown)
+    #expect(store.mutationMessage?.contains(retired ? "history" : "sign-in") == true)
+    #expect(store.submit(.deleteStack(id)) == nil)
+    await ship.holdNext(.receipt)
+    let check = try #require(store.checkMutation())
+    #expect(store.checkMutation() == nil)
+    await ship.waitUntilHeld(.receipt)
+    await ship.release(.receipt)
+    let checked = await check.value
+    if retired {
+        #expect(checked == .unknown)
+        #expect(store.mutationUnknown)
+    } else {
+        guard case .confirmed(_, true) = checked else { Issue.record("The original receipt was retained"); return }
+        #expect(store.library.value?.own[id]?.title == "Replacement")
+        #expect(!store.mutationPending)
+    }
+    let onShip = try await store.client.library()
+    #expect(onShip.own[id]?.title == "Replacement")
+    let posts = await ship.posts
+    #expect(posts.map(\.route) == ["delete-stack"])
+    let form = try #require(posts.first?.form)
+    let identity = ["operation-id": try #require(form["operation-id"]), "idempotency-epoch": "~2026.11.23..21.00.00"]
+    #expect(await ship.receiptQueries == [identity, identity])
+    #expect(await ship.reads.filter { $0 == "/~/scry/seer/agent-context.json" }.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerConfirmedWriteAndFailedSnapshotRecoverWithAReadOnly() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let store = try libraryStore(ship)
+    let name = try StackName("created")
+    #expect(await store.refreshLibrary())
+    await ship.failNext(.library)
+    let submit = try #require(store.submit(.newStack(id: name, title: "New library")))
+    guard case .confirmed(_, false) = await submit.value else { Issue.record("The POST succeeded, the GET failed"); return }
+    #expect(store.library.value?.own[name] == nil)
+    #expect(store.readProblem != nil)
+    #expect(!store.mutationPending)
+    #expect(store.checkMutation() == nil)
+    #expect(await store.refreshLibrary())
+    #expect(store.library.value?.own[name]?.title == "New library")
+    #expect(store.readProblem == nil)
+    #expect(await ship.posts.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerPostWriteReadSupersedesAnOlderSnapshotBeforeItCanPublish() async throws {
+    let root = try seerFixture("stacks-synthetic.json")
+    let ship = try SeerTestShip(stacks: root)
+    let store = try libraryStore(ship)
+    let old = try StackName("practice"), fresh = try StackName("fresh")
+    #expect(await store.refreshLibrary())
+    await ship.replaceStacks(try seerReplacing(root, ["pubs", "practice", "info", "title"], with: .string("Superseded")))
+    await ship.holdNext(.library)
+    let firstRead = Task { await store.refreshLibrary() }
+    await ship.waitUntilHeld(.library)
+    await ship.replaceStacks(root)
+    let submit = try #require(store.submit(.newStack(id: fresh, title: "Fresh")))
+    try await seerUntil { store.mutationMessage?.contains("Reloading") == true }
+    await ship.holdNext(.library)
+    await ship.release(.library)
+    await ship.waitUntilHeld(.library)
+    #expect(store.library.value?.own[old]?.title == "Practice")
+    await ship.release(.library)
+    #expect(await firstRead.value)
+    guard case .confirmed(_, true) = await submit.value else { Issue.record("Post-write snapshot missing"); return }
+    #expect(store.library.value?.own[fresh]?.title == "Fresh")
+    #expect(store.library.value?.own[old]?.title == "Practice")
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerDeleteReconcilesTileFromQueueUntilTheNextTileFact() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let card = try seerCard("~zod", "practice", "reviewed")
+    await ship.setQueue([card])
+    let store = try libraryStore(ship)
+    let feeds = Task { await store.run() }
+    defer { feeds.cancel() }
+    try await seerUntil { store.due == 1 }
+    let submit = try #require(store.submit(.deleteItem(stack: card.stack, item: card.item)))
+    guard case .confirmed(_, true) = await submit.value else { Issue.record("The only due card was not removed"); return }
+    #expect(store.due == 0)
+    #expect(store.library.value?.due(in: card.stackKey) == 0)
+    #expect(store.review.remaining == 0)
+    #expect(try await ship.primaryFacts.map { try SeerCursor($0).object().keys.sorted() } == [["delete-item"], ["update-stack"]])
+    await ship.emitTile(3)
+    try await seerUntil { store.due == 3 }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ["collision", "queued", "gone", "failed-read"]) @MainActor
+func seerCopyRechecksBothKeysAfterPreparation(_ change: String) async throws {
+    let root = try seerFixture("stacks-synthetic.json")
+    let ship = try SeerTestShip(stacks: root)
+    let store = try libraryStore(ship)
+    let key = StackKey(owner: try #require(Ship("~nec")), name: try StackName("remote"))
+    #expect(await store.refreshLibrary())
+    await ship.holdNext(.epoch)
+    let submit = try #require(store.submit(.copyStack(allowReplacing: key)))
+    await ship.waitUntilHeld(.epoch)
+    let practice = try SeerCursor(root).field("pubs").field("practice")
+    let changed: JSONValue
+    switch change {
+    case "collision": changed = try seerReplacing(root, ["pubs", "remote"], with: practice.value)
+    case "queued": changed = try seerReplacing(root, ["subs", "nec", "remote", "review-items"], with: practice.field("review-items").value)
+    case "failed-read":
+        changed = root
+        await ship.failNext(.library)
+    default: changed = try seerReplacing(root, ["subs", "nec", "remote"], with: nil)
+    }
+    await ship.replaceStacks(changed)
+    await ship.release(.epoch)
+    guard case .notSent = await submit.value else { Issue.record("Ineligible copy reached dispatch"); return }
+    #expect(await ship.posts.isEmpty)
+    #expect(await ship.stacksRequestCount == 2)
+    #expect(await ship.stacks == changed)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerStoredHashCannotBeSubmittedToTermOnlyForms() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let store = try libraryStore(ship)
+    let stack = try StackName("practice")
+    let id = try ItemName(stored: "0v5-q3les-klmn1-ljt4k")
+    let actions: [SeerAction] = [.raiseItem(stack: stack, item: id), .deleteItem(stack: stack, item: id),
+                                 .newItem(stack: stack, id: id, title: "A", front: "B", back: "C")]
+    for action in actions {
+        let task = try #require(store.submit(action))
+        guard case .notSent = await task.value else { Issue.record("A stored hash reached a term-only form"); return }
+    }
+    let answer = SeerAction.answer(CardKey(owner: store.our, stack: stack, item: id), .good)
+    await #expect(throws: SeerFormError.self) { try await store.client.prepare(answer) }
+    #expect(store.submit(answer) == nil)
+    #expect(await ship.posts.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func seerTeardownStopsPreparationAndDiscardsAnAlreadyAppliedLibraryWrite(_ dispatched: Bool) async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    var handoffs = 0
+    let store = try libraryStore(ship) { handoffs += 1 }
+    let id = try StackName("fresh")
+    #expect(await store.refreshLibrary())
+    let endpoint: SeerTestShip.Endpoint = dispatched ? .postResponse : .epoch
+    await ship.holdNext(endpoint)
+    let task = try #require(store.submit(.newStack(id: id, title: "Fresh")))
+    await ship.waitUntilHeld(endpoint)
+    // Another required read became incompatible. Handoff must wait for the intent.
+    await ship.failNext(.library, with: .invalidJSON("invalid snapshot"))
+    #expect(await store.refreshLibrary() == false)
+    #expect(handoffs == 0)
+    store.endScope()
+    await ship.release(endpoint)
+    let outcome = await task.value
+    if dispatched {
+        #expect(outcome == .unknown)
+        #expect(await ship.posts.count == 1)
+    } else {
+        guard case .notSent = outcome else { Issue.record("No form was dispatched"); return }
+        #expect(await ship.posts.isEmpty)
+    }
+    #expect(handoffs == 0)
+    #expect(store.library.value?.own[id] == nil)
+    #expect(store.mutationMessage == nil)
+    #expect(store.checkMutation() == nil)
+    #expect(store.submit(.deleteStack(id)) == nil)
+    #expect(await ship.receiptQueries.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerBrokenReceiptDoesNotHandoffAnUnknownWriteOrReleaseItForResubmission() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    var handoffs = 0
+    let store = try libraryStore(ship) { handoffs += 1 }
+    let action = SeerAction.newStack(id: try StackName("fresh"), title: "Fresh")
+    #expect(await store.refreshLibrary())
+    await ship.nextReceipt(.malformed)
+    let task = try #require(store.submit(action))
+    #expect(await task.value == .unknown)
+    #expect(store.mutationMessage?.contains("cannot be read") == true)
+    #expect(handoffs == 0)
+    await ship.failNext(.library, with: .invalidJSON("invalid snapshot"))
+    #expect(await store.refreshLibrary() == false)
+    #expect(handoffs == 0)
+    #expect(store.submit(action) == nil)
+    let check = try #require(store.checkMutation())
+    guard case .confirmed(_, true) = await check.value else { Issue.record("Checking lost the original result"); return }
+    #expect(handoffs == 1)
+    #expect(await ship.posts.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerLibraryReceiptMissNeverReplaysEvenTheSameEnvelope() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let store = try libraryStore(ship)
+    let action = SeerAction.deleteStack(try StackName("practice"))
+    await ship.drop(.beforeShip)
+    let submit = try #require(store.submit(action))
+    #expect(await submit.value == .unknown)
+    let check = try #require(store.checkMutation())
+    #expect(await check.value == .unknown)
+    #expect(store.submit(action) == nil)
+    #expect(await ship.posts.map(\.route) == ["delete-stack"])
+    #expect(await ship.receiptQueries.count == 2)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerLibraryPermissionReceiptLimitAndEpochFailuresAreNotLostAcknowledgements() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let store = try libraryStore(ship)
+    let action = SeerAction.newStack(id: try StackName("fresh"), title: "Fresh")
+    await ship.failNext(.epoch, with: .unauthorized)
+    let prepare = try #require(store.submit(action))
+    guard case let .notSent(reason) = await prepare.value else { Issue.record("Epoch read cannot send a form"); return }
+    #expect(reason.contains("sign-in"))
+    #expect(await ship.posts.isEmpty)
+    await ship.drop(.forbiddenResponse)
+    let post = try #require(store.submit(action))
+    guard case let .refused(auth) = await post.value else { Issue.record("POST permission denied"); return }
+    #expect(auth.contains("sign-in"))
+    #expect(!store.mutationUnknown)
+    #expect(await ship.receiptQueries.isEmpty)
+    await ship.fillReceiptBudget()
+    let limit = try #require(store.submit(action))
+    guard case let .refused(full) = await limit.value else { Issue.record("Full budget did not apply the form"); return }
+    #expect(full.contains("Not applied") && full.contains("history is full"))
+    #expect(store.checkMutation() == nil)
+    #expect(!store.mutationPending)
+    #expect(await ship.stacksRequestCount == 0)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func seerLibraryCancellationBeforeAndAfterDispatchHaveDifferentRecovery(_ dispatched: Bool) async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let store = try libraryStore(ship)
+    let endpoint: SeerTestShip.Endpoint = dispatched ? .postResponse : .epoch
+    await ship.holdNext(endpoint)
+    let submit = try #require(store.submit(.deleteStack(try StackName("practice"))))
+    await ship.waitUntilHeld(endpoint)
+    submit.cancel()
+    await ship.release(endpoint)
+    let outcome = await submit.value
+    if dispatched {
+        #expect(outcome == .unknown)
+        #expect(store.mutationMessage?.contains("cancelled") == true)
+        let check = try #require(store.checkMutation())
+        guard case .confirmed(_, true) = await check.value else { Issue.record("Cancellation did not undo the applied form"); return }
+        #expect(await ship.posts.count == 1)
+    } else {
+        guard case .notSent = outcome else { Issue.record("No form was sent"); return }
+        #expect(store.checkMutation() == nil)
+        #expect(await ship.posts.isEmpty)
+    }
+}

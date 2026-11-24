@@ -8,6 +8,7 @@ import Testing
 /// head's `head-revision`, and `conditional-answer` grades only the head at that revision; otherwise it is the older
 /// desk, which has no such key and no such route (404, nothing recorded). On both, `answer` grades whatever card a
 /// form names and ignores the field.
+/// It also applies the library forms the store tests exercise (`applyLibrary`), which name no watch.
 actor SeerTestShip: ShipAccess {
     struct Post: Equatable, Sendable {
         let route: String
@@ -21,6 +22,7 @@ actor SeerTestShip: ShipAccess {
         /// The client times out; the original packet can still reach the ship later.
         case delayed
         case unauthorized
+        case forbiddenResponse
         /// The ship applies the request but the response is lost.
         case afterApply
         /// A form validation page which retained no receipt.
@@ -55,6 +57,7 @@ actor SeerTestShip: ShipAccess {
     private var delayed: Post?
     private(set) var stamps = 0
     private(set) var reads: [String] = []
+    private(set) var receiptQueries: [[String: String]] = []
     var stacksRequestCount: Int { reads.filter { $0 == "/seer/stacks.json" }.count }
     private(set) var primaryFacts: [JSONValue] = []
     private(set) var subscriptions: [String] = []
@@ -143,7 +146,7 @@ actor SeerTestShip: ShipAccess {
         self.delayed = nil
         guard serves(delayed.route) else { return }
         apply(delayed.route, form: delayed.form)
-        _ = render()
+        if delayed.route == "answer" || delayed.route == "review-stack" { _ = render() }
     }
     func refuse(_ route: String, status: String, reason: String) { refusals[route] = (status, reason) }
     func remove(route: String) { missingRoutes.insert(route) }
@@ -251,8 +254,9 @@ actor SeerTestShip: ShipAccess {
             return render()
         case (.get, "/apps/seer/operation-result"):
             reads.append(path)
-            try await arrive(.receipt)
             let query = Dictionary(route.query.map { ($0.name, $0.value) }, uniquingKeysWith: { $1 })
+            receiptQueries.append(query)
+            try await arrive(.receipt)
             var value = lookup(query)
             if let fault = receiptFault, case var .object(fields) = value {
                 receiptFault = nil
@@ -261,7 +265,7 @@ actor SeerTestShip: ShipAccess {
                 case .missingField: fields["status"] = nil
                 case .wrongOperation: fields["operation_id"] = .string("someone-else")
                 case .wrongEpoch: fields["idempotency_epoch"] = .string("~2026.1.1")
-                case .wrongAction: fields["action"] = .string("new-stack")
+                case .wrongAction: fields["action"] = fields["action"] == .string("new-stack") ? .string("answered-item") : .string("new-stack")
                 case let .fields(overrides): for (key, value) in overrides { fields[key] = .string(value) }
                 }
                 value = .object(fields)
@@ -272,11 +276,14 @@ actor SeerTestShip: ShipAccess {
             return ShipResponse(status: 400, contentType: nil, body: Data())
         case let (.postOnce(body, contentType, whileLive), _) where path.hasPrefix("/apps/seer/actions/"):
             guard contentType == "application/x-www-form-urlencoded" else { return ShipResponse(status: 415, contentType: nil, body: Data()) }
-            guard let whileLive, whileLive == primaryWatch, primaryLive else {
-                unsentForms += 1
-                throw ShipRequestNotSent(reason: .watchNotLive)
-            }
             let action = String(path.dropFirst("/apps/seer/actions/".count))
+            // An answer form must name the live primary watch. A library form names none; one that does is held to it.
+            if action.hasSuffix("answer") || whileLive != nil {
+                guard let whileLive, whileLive == primaryWatch, primaryLive else {
+                    unsentForms += 1
+                    throw ShipRequestNotSent(reason: .watchNotLive)
+                }
+            }
             if drops.first == .notAdmitted {
                 drops.removeFirst()
                 throw ShipRequestNotSent(reason: .refused(.closed))
@@ -289,11 +296,13 @@ actor SeerTestShip: ShipAccess {
             if drop == .unauthorized { throw AeroError.unauthorized }
             // Eyre's answer for a route the agent lacks (`not-found:gen`): nothing is recorded.
             guard serves(action) else { return ShipResponse(status: 404, contentType: nil, body: Data()) }
+            if drop == .forbiddenResponse { return ShipResponse(status: 403, contentType: nil, body: Data()) }
             if drop == .htmlWithoutReceipt {
                 return ShipResponse(status: 200, contentType: "text/html", body: Data("<p>Check the form.</p>".utf8))
             }
             apply(action, form: post.form)
-            var page = render()
+            var page = action == "answer" || action == "conditional-answer" || action == "review-stack"
+                ? render() : ShipResponse(status: 200, contentType: "text/html", body: Data())
             if refusedConditionally(action, post.form) { page = ShipResponse(status: 409, contentType: page.contentType, body: page.body) }
             try await arrive(.postResponse)
             if drop == .afterApply { throw AeroError.http(status: 0, body: "") }
@@ -591,7 +600,10 @@ actor SeerTestShip: ShipAccess {
                 effect = "none"
             }
         } else {
-            return
+            do {
+                guard let applied = try applyLibrary(action, form: form) else { return }
+                (status, reason, effect) = applied
+            } catch { Issue.record("Invalid library fixture: \(error)"); return }
         }
         receipts[key] = .object([
             "schema_version": .int(3), "idempotency_epoch": .string(sent), "operation_id": .string(operation),
@@ -625,6 +637,46 @@ actor SeerTestShip: ShipAccess {
         guard action == "conditional-answer", let operation = form["operation-id"], let sent = form["idempotency-epoch"],
               case let .object(receipt)? = receipts[sent + "|" + operation] else { return false }
         return receipt["status"] == .string("conflict")
+    }
+
+    // Model the edits exercised by the store tests. An unimplemented route never creates a success receipt.
+    private func applyLibrary(_ action: String, form: [String: String]) throws -> (String, String, String)? {
+        switch action {
+        case "new-stack":
+            guard let name = form["name"], let title = form["title"] else { return nil }
+            let pubs = try SeerCursor(stacks).field("pubs").object()
+            guard pubs[name] == nil else { return ("conflict", "stack-id-in-use", "none") }
+            let stack: JSONValue = .object([
+                "info": .object(["owner": .string("~zod"), "title": .string(title), "filename": .string(name)]),
+                "items": .object([:]), "review-items": .object([:]), "subscribers": .array([]),
+            ])
+            stacks = try seerReplacing(stacks, ["pubs", name], with: stack)
+            emitPrimary(.object(["add-stack": .object(["~zod": .object([name: stack])])]))
+            return ("ok", "ok", "committed")
+        case "delete-stack":
+            guard let name = form["stack"] else { return nil }
+            guard try SeerCursor(stacks).field("pubs").object()[name] != nil else { return ("invalid", "action-trapped", "none") }
+            stacks = try seerReplacing(stacks, ["pubs", name], with: nil)
+            queue.removeAll { $0.stack.rawValue == name }
+            emitPrimary(.object(["delete-stack": .object(["who": .string("~zod"), "stack": .string(name)])]))
+            emitPrimary()
+            emitTile(queue.count)
+            return ("ok", "ok", "committed")
+        case "delete-item":
+            guard let name = form["stack"], let id = form["item"] else { return nil }
+            let card = try seerCard("~zod", name, id)
+            guard stackData(card) != nil else { return ("invalid", "action-trapped", "none") }
+            let existed = itemData(card) != nil
+            stacks = try seerReplacing(stacks, ["pubs", name, "items", id], with: nil)
+            stacks = try seerReplacing(stacks, ["pubs", name, "review-items", id], with: nil)
+            queue.removeAll { $0.stack == card.stack && $0.item == card.item }
+            emitPrimary(.object(["delete-item": .object(["who": .string("~zod"), "stack": .string(name), "item": .string(id)])]))
+            emitStack(card)
+            return ("ok", "ok", existed ? "committed" : "none")
+        case "import":
+            return ("ok", "ok", "none")
+        default: return nil
+        }
     }
 
     private func lookup(_ query: [String: String]) -> JSONValue {
