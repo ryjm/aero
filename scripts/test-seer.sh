@@ -35,7 +35,8 @@ cmd=(env -u LIBRARY_PATH xcodebuild build test -project App/Aero.xcodeproj -sche
      -only-testing:AeroUITests/SeerUITests -only-testing:AeroUITests/SeerAuditPixelTests -only-testing:AeroUITests/SeerShotTests)
 printf '%q ' "${cmd[@]}"; printf '\n'
 rc=0
-"${cmd[@]}" >"$root/app.log" 2>&1 || rc=$?
+# Keep input events out of the text log. XCTest includes typed values, even for its local sign-in fixture.
+"${cmd[@]}" 2>&1 | awk '!/Type .* into |SecureTextField|access-code/ { print; fflush() }' >"$root/app.log" || rc=$?
 if [[ ! -d "$root/app.xcresult" ]]; then tail -40 "$root/app.log"; exit 1; fi
 xcrun xcresulttool get test-results summary --path "$root/app.xcresult" --compact >"$root/summary.json"
 xcrun xcresulttool get test-results tests --path "$root/app.xcresult" --compact >"$root/tests.json"

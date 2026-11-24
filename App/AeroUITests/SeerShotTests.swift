@@ -14,6 +14,7 @@ final class SeerShotTests: XCTestCase {
     }
 
     func testLibraryEditingSurfaces() throws {
+        var findings: [String] = []
         let deck = FakeSeerShip.libraryJSON(
             own: [FakeSeerDeck(owner: "~zod", name: "my-notes", title: "Field notes", cards: [
                 FakeSeerCard(id: "waning", title: "Waning moon", front: "Which side is lit?", back: "Look for the western edge.")
@@ -31,8 +32,7 @@ final class SeerShotTests: XCTestCase {
                 @MainActor func audit(_ scene: String, visible target: XCUIElement) throws {
                     XCTAssertTrue(target.isHittable, "\(scene) must be on screen")
                     wait { !app.keyboards.firstMatch.exists }
-                    let findings = try SeerAuditEvidence.audit(app, scene: "\(scene)-\(suffix)", test: self)
-                    XCTAssertTrue(findings.isEmpty, findings.joined(separator: "\n"))
+                    findings += try SeerAuditEvidence.audit(app, scene: "\(scene)-\(suffix)", test: self)
                 }
                 @MainActor func assertVisibleID(_ field: XCUIElement, _ expected: String) throws {
                     let screen = try SeerAuditEvidence.pixels(XCUIScreen.main.screenshot(), in: app)
@@ -146,6 +146,7 @@ final class SeerShotTests: XCTestCase {
                 XCTAssertTrue(ship.seer.formPosts.isEmpty, "Opening the confirmation must not write")
             }
         }
+        XCTAssertTrue(findings.isEmpty, findings.joined(separator: "\n"))
     }
 
     private func appearances(_ visit: (String, Bool, String) throws -> Void) rethrows {
