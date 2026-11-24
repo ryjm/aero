@@ -301,6 +301,11 @@ extension SeerUITests {
             XCTAssertTrue(element("seer-card-\(hash)", in: app).waitForExistence(timeout: 5))
             XCTAssertTrue(element("seer-stack-header", in: app).label.contains("~zod/spanish"))
             XCTAssertTrue(labelContaining("This imported ID cannot be used", app: app).exists)
+            element("seer-card-\(hash)", in: app).tap()
+            XCTAssertTrue(labelContaining("One imported answer", app: app).waitForExistence(timeout: 5))
+            openStackActions(app)
+            XCTAssertTrue(app.buttons["Add a card"].exists)
+            XCTAssertFalse(app.buttons["Start review"].exists, "No card in this stack can be graded")
             try assertLastPost(ship, "copy-stack", ["owner": "~nec", "stack": "spanish"])
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["import", "copy-stack"])
         }

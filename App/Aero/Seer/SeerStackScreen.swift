@@ -201,7 +201,7 @@ struct SeerStackScreen: View {
         Menu {
             Button("Add a card") { adding = true }
                 .accessibilityIdentifier("seer-add-card")
-            if !stack.cards.isEmpty {
+            if stack.cards.contains(where: { $0.name.isFormAddressable }) {
                 Button("Start review") { run(.reviewStack(key.name)) { open(.review) } }
                     .accessibilityHint("Adds every card in this stack to the review queue")
                     .accessibilityIdentifier("seer-review-stack")
