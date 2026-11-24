@@ -67,7 +67,7 @@ struct SeerStackSourcesSheet: View {
                     SeerSheetClose(title: "Done") { generation = UUID(); dismiss() }
                 }
             }
-            .safeAreaInset(edge: .top, spacing: 0) { SeerMutationStatus(store: store) }
+            .seerSheetMutationStatus(store)
             .refreshable { retry += 1 }
         }
         .seerSourceSheets(store: store)
@@ -276,7 +276,7 @@ private struct SeerSourceDetail: View {
                         .accessibilityIdentifier("seer-source-done")
                 }
             }
-            .safeAreaInset(edge: .top, spacing: 0) { SeerMutationStatus(store: store) }
+            .seerSheetMutationStatus(store)
         }
         .sheet(item: $removing) { selected in
             SeerRemoveSourceSheet(store: store, source: selected)

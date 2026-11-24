@@ -28,6 +28,15 @@ struct SeerAssistantControls {
 
     func tap(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
         let target = show(element(id), file: file, line: line)
+        // A partly visible Form row can be hittable while its center is under Send.
+        let send = element("seer-assistant-send")
+        if id != "seer-assistant-send", send.exists, send.isHittable,
+           target.frame.maxY > send.frame.minY, target.frame.minY < send.frame.maxY {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.67))
+            start.press(forDuration: 0.08, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.37)),
+                        withVelocity: .slow, thenHoldForDuration: 0)
+            XCTAssertTrue(target.isHittable && target.frame.midY < send.frame.minY, "The row is covered by Send", file: file, line: line)
+        }
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in target.isEnabled }, object: nil)
         if !target.isEnabled { XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed, id, file: file, line: line) }
         if target.elementType == .switch {

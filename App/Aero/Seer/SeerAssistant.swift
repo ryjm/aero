@@ -136,7 +136,7 @@ struct SeerAssistantSheet: View {
         }
         .lineLimit(nil)
         .scrollDismissesKeyboard(.immediately)
-        .safeAreaInset(edge: .top, spacing: 0) { SeerMutationStatus(store: store) }
+        .seerSheetMutationStatus(store)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let snapshot, !snapshot.models.isEmpty, card.isFormAddressable {
                 Button("Send request", action: ask)

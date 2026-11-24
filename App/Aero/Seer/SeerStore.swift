@@ -79,6 +79,7 @@ final class SeerStore {
     }
     var mutationNeedsSettings: Bool { mutations.needsSettings }
     var mutationFormPresented = false
+    var mutationSheets: [UUID] = []
 
     private enum Feed: String { case tile = "/seertile", primary = "/seer-primary" }
     private enum Read { case predictions, queue, library }
