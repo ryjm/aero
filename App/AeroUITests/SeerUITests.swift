@@ -641,7 +641,7 @@ final class SeerUITests: XCTestCase {
                     let review = element("seer-start-review", in: app)
                     for _ in 0..<4 where !review.isHittable { app.swipeUp() }
                     review.tap()
-                    func face(_ side: String) throws {
+                    @MainActor func face(_ side: String) throws {
                         let card = element("seer-card-\(side)", in: app)
                         XCTAssertTrue(card.waitForExistence(timeout: 10))
                         let audit = SeerRecoveryAudit(app: app, test: self, scene: "followed-\(side)-\(suffix)")
