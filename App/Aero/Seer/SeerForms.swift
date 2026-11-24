@@ -92,12 +92,6 @@ struct SeerFormSheet<Fields: View>: View {
                 SeerLibraryReload(store: store, problem: readProblem)
             }
             fields.disabled(observing || store.libraryActionsDisabled)
-            if !observing && !store.mutationPending {
-                submitButton
-                    .buttonStyle(SeerFormSubmitStyle())
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-            }
         }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(title)
@@ -106,14 +100,21 @@ struct SeerFormSheet<Fields: View>: View {
             ToolbarItem(placement: .cancellationAction) {
                 SeerSheetClose(title: store.mutationPending ? "Close" : "Cancel") { requestExit(.close) }
             }
+            if !observing && !store.mutationPending {
+                ToolbarItem(placement: .confirmationAction) { submitButton }
+            }
         }
     }
 
     private var submitButton: some View {
-        Button(confirm) {
+        Button {
             guard !observing, let action else { return }
             observe(store.submit(action))
+        } label: {
+            Label(confirm, systemImage: "checkmark")
+                .labelStyle(.iconOnly)
         }
+        .accessibilityShowsLargeContentViewer { Text(confirm) }
         .keyboardShortcut(.return, modifiers: .command)
         .disabled(action == nil || observing || store.libraryActionsDisabled)
         .accessibilityIdentifier("seer-form-confirm")
