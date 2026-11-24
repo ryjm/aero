@@ -55,8 +55,9 @@ final class FakeSeerAgent: @unchecked Sendable {
     private var copies: [(owner: String, stack: String, source: [String: Any])] = []
     private var queueAfterFailure: [String: String]?
     private var requestedImports: [String: Set<String>] = [:]
-    private var lookupIDs: [String] = []
+    private var lookupQueries: [[String: String]] = []
     private var mismatchedReceipt = false
+    private var lookupPlanOverride: String?
     private var skipNextCommand = false
     private var changeHeadOnMiss = false
     private var retireAfterCommand = false
@@ -325,8 +326,11 @@ final class FakeSeerAgent: @unchecked Sendable {
     func assistant(_ change: (inout FakeSeerAI) -> Void) { locked { change(&ai) } }
     var revlog: [Grade] { locked { grades } }
     func shownAt(_ key: String) -> UInt64? { locked { shown[key] } }
-    var lookupOperations: [String] { locked { lookupIDs } }
-    func receipt(for post: Post) -> [String: Any] { locked { lookup(post.fields) } }
+    var lookupOperations: [String] { locked { lookupQueries.map { $0["operation-id"] ?? "" } } }
+    var lookupEpochs: [String] { locked { lookupQueries.map { $0["idempotency-epoch"] ?? "" } } }
+    func receipt(for post: Post) -> [String: Any] {
+        locked { lookup(post.fields.filter { $0.key == "idempotency-epoch" || $0.key == "operation-id" }) }
+    }
 
     /// The next ordered read fails; by the one after, this owned card is due again, with no fact pushed.
     func returnAfterFailedPoll(owner: String, stack: String, item: String) {
@@ -340,6 +344,7 @@ final class FakeSeerAgent: @unchecked Sendable {
     /// Deliberately impossible on the desk, which writes the receipt before it renders the reply: the receipt names
     /// another operation. Exercises the client's operation match only.
     func mismatchReceipt(_ enabled: Bool) { locked { mismatchedReceipt = enabled } }
+    func overrideLookupPlan(_ digest: String?) { locked { lookupPlanOverride = digest } }
 
     /// A later provider callback, not the receipt for `ask-card`. Deliver the returned
     /// stack fact through FakeSeerShip's existing primary subscription.
@@ -349,26 +354,31 @@ final class FakeSeerAgent: @unchecked Sendable {
             let current = cardText(owner: q.owner, stack: q.stack, name: q.card)
             guard let finished = ai.finishQuestion(id, currentCard: current, attempt: attempt) else { return (false, nil) }
             guard let edit = finished.after else { return (finished.status == "answered", nil) }
-            guard q.owner == our, var pubs = root["pubs"] as? [String: [String: Any]], var deck = pubs[q.stack],
-                  var items = deck["items"] as? [String: [String: Any]], var item = items[q.card],
-                  var content = item["content"] as? [String: Any] else { preconditionFailure("Edit lost its owned card") }
-            content["title"] = edit.title
-            content["front"] = edit.front
-            content["back"] = edit.back
-            content["snippet"] = edit.front
-            content["last-edit"] = Int64(Date().timeIntervalSince1970 * 1_000)
-            item["content"] = content
-            items[q.card] = item
-            deck["items"] = items
-            if var due = deck["review-items"] as? [String: [String: Any]], due[q.card] != nil {
-                due[q.card] = item
-                deck["review-items"] = due
-            }
-            pubs[q.stack] = deck
-            contentRevisions["\(our)/\(q.stack)/\(q.card)", default: 1] += 1
-            root["pubs"] = pubs
-            return (true, stackFact(owner: our, name: q.stack, stack: deck))
+            guard q.owner == our, let fact = editCard(q.card, in: q.stack, to: edit) else { preconditionFailure("Edit lost its owned card") }
+            return (true, fact)
         }
+    }
+
+    private func editCard(_ card: String, in stack: String, to edit: FakeSeerAI.CardText) -> String? {
+        guard var pubs = root["pubs"] as? [String: [String: Any]], var deck = pubs[stack],
+              var items = deck["items"] as? [String: [String: Any]], var item = items[card],
+              var content = item["content"] as? [String: Any] else { return nil }
+        content["title"] = edit.title
+        content["front"] = edit.front
+        content["back"] = edit.back
+        content["snippet"] = edit.front
+        content["last-edit"] = Int64(Date().timeIntervalSince1970 * 1_000)
+        item["content"] = content
+        items[card] = item
+        deck["items"] = items
+        if var due = deck["review-items"] as? [String: [String: Any]], due[card] != nil {
+            due[card] = item
+            deck["review-items"] = due
+        }
+        pubs[stack] = deck
+        contentRevisions["\(our)/\(stack)/\(card)", default: 1] += 1
+        root["pubs"] = pubs
+        return stackFact(owner: our, name: stack, stack: deck)
     }
 
     /// Deliberately impossible injection: the next form gets a 200 page with no receipt and no effect, standing in for
@@ -617,6 +627,9 @@ final class FakeSeerAgent: @unchecked Sendable {
             case ("GET", _) where path.hasPrefix("/~/scry/seer/agent-read/"):
                 guard let page = ai.read(path, epoch: currentEpoch, subject: subject(owner:stack:item:)) else { return json(["status": "invalid-query"]) }
                 return json(page)
+            case ("GET", _) where path.hasPrefix("/~/scry/seer/preview-proposal/") || path.hasPrefix("/~/scry/seer/preview-change/"):
+                guard let preview = ai.inbox.preview(path, owner: our) else { return json(["status": "missing"], status: 404) }
+                return json(preview)
             case ("GET", _) where path.hasPrefix("/~/scry/seer/evidence-snapshot/"):
                 let parts = path.split(separator: "/").map(String.init)
                 guard parts.count == 8, Array(parts.suffix(3)) == ["0", "32.768", "65.536.json"] else {
@@ -652,9 +665,10 @@ final class FakeSeerAgent: @unchecked Sendable {
                 }
                 return Reply(contentType: "application/octet-stream", data: blob)
             case ("GET", "/apps/seer/operation-result"):
-                lookupIDs.append(query["operation-id"] ?? "")
+                lookupQueries.append(query)
                 var receipt = lookup(query)
                 if mismatchedReceipt { receipt["operation_id"] = "another-operation" }
+                if let lookupPlanOverride { receipt["plan_digest"] = lookupPlanOverride }
                 return json(receipt)
             case ("POST", _) where path.hasPrefix("/apps/seer/actions/"):
                 let fields = Self.form(String(decoding: body, as: UTF8.self))
@@ -752,13 +766,14 @@ final class FakeSeerAgent: @unchecked Sendable {
     private func apply(_ route: String, fields: [String: String]) -> Reply {
         let settings = FakeSeerAI.Form(rawValue: route)
         let assistant = FakeSeerAI.AssistantForm(rawValue: route)
+        let inbox = FakeSeerInbox.Form(rawValue: route)
         let recorded = fields.filter { $0.key != "credentials" && $0.key != "code" }
         posts.append(Post(route: route, fields: recorded))
         pageReadsAfterPost = 0
         if route == "answer", fields["head-revision"] != nil {
             XCTFail("A form citing head-revision went to the plain answer route, which grades it whatever its card is now")
         }
-        guard settings != nil || assistant != nil || ["answer", "conditional-answer", "new-stack", "new-item", "delete-stack", "delete-item",
+        guard settings != nil || assistant != nil || inbox != nil || ["answer", "conditional-answer", "new-stack", "new-item", "delete-stack", "delete-item",
                                   "raise-item", "review-stack", "import", "copy-stack", "rwkv-predictions"].contains(route) else {
             return Reply(status: 404, contentType: "text/plain", body: "Unknown action")
         }
@@ -769,7 +784,7 @@ final class FakeSeerAgent: @unchecked Sendable {
                 return Reply(contentType: "text/html", body: "<p>Seer could not read those credentials.</p>")
             }
         }
-        if assistant == .ask, !ai.models.contains(where: { $0["model_id"] == fields["model"] }) {
+        if (assistant == .ask || inbox == .request), !ai.models.contains(where: { $0["model_id"] == fields["model"] }) {
             return Reply(contentType: "text/html", body: "<p>That assistant model is unavailable.</p>")
         }
         let prediction = route == "rwkv-predictions" ? FakeRwkv.Batch(fields) : nil
@@ -828,6 +843,11 @@ final class FakeSeerAgent: @unchecked Sendable {
             status = refusal.status
             reason = refusal.reason
             effect = "none"
+        } else if let inbox {
+            let mutation = applyInbox(inbox, fields)
+            (status, reason, effect) = (mutation.status, mutation.reason, mutation.effect)
+            primary = mutation.facts
+            sendsTile = mutation.updatesReview
         } else if let settings {
             (status, reason) = ai.apply(settings, fields, importMethod: importMethod) { owner, stack, card in
                 if let card { return self.item(owner: owner, stack: stack, name: card) != nil }
@@ -904,6 +924,15 @@ final class FakeSeerAgent: @unchecked Sendable {
             "submission": "0x2", "action": settings?.action ?? (route.hasSuffix("answer") ? "answered-item" : route), "status": status, "reason": reason,
             "effect": effect, "authority": "operator", "revision": receipts.count + 1, "observed_at": currentEpoch,
         ]
+        if let inbox {
+            if let id = inbox.changeID(fields) {
+                receipts[key]?["work_ref"] = ["kind": "change", "owner": our, "scope": "root", "id": id]
+                receipts[key]?["attempt"] = ai.inbox.changes[id]?["attempt"] ?? NSNull()
+            } else {
+                receipts[key]?["work_ref"] = NSNull()
+            }
+            receipts[key]?["plan_digest"] = inbox == .approve || inbox == .apply ? fields["digest"] as Any? ?? NSNull() : NSNull()
+        }
         if prediction != nil {
             receipts[key]?.merge([
                 "before": [], "after": [], "before_count": 0, "after_count": 0, "complete": true, "omissions": [],
@@ -918,6 +947,8 @@ final class FakeSeerAgent: @unchecked Sendable {
             if work.kind == "question", let q = ai.questions.first(where: { $0.id == work.id }) {
                 // The operator receipt precedes dispatch of the new provider attempt.
                 attempt = status == "ok" && (assistant == .ask || assistant == .retry) ? max(0, q.attempt - 1) : q.attempt
+            } else if work.kind == "change" {
+                attempt = ai.inbox.changes[work.id]?["attempt"] as? Int
             } else { attempt = ai.notes.first { $0.id == work.id && $0.active }.map { _ in 0 } }
             receipts[key]?["attempt"] = attempt as Any? ?? NSNull()
             receipts[key]?["plan_digest"] = NSNull()
@@ -950,6 +981,44 @@ final class FakeSeerAgent: @unchecked Sendable {
         reply.primary = primary
         if sendsTile { reply.tile = ordered.count }
         return reply
+    }
+
+    private func applyInbox(_ form: FakeSeerInbox.Form, _ fields: [String: String]) -> LibraryMutation {
+        var next = ai.inbox
+        let model = ai.models.first { $0["model_id"] == fields["model"] }
+        let (status, reason) = next.perform(form, fields: fields, model: model, notes: ai.notes)
+        guard status == "ok" else { return .refused(reason, status: status) }
+        let mutation: LibraryMutation
+        switch form {
+        case .approve:
+            var item = FakeSeerInbox.suggested
+            item["stack"] = "hoon-runes"
+            item["name"] = "gate-call"
+            mutation = applyLibrary("new-item", item)
+        case .apply:
+            let original = FakeSeerInbox.original, edit = FakeSeerInbox.edited
+            guard cardText(owner: our, stack: "hoon-runes", name: "bartis") == .init(title: original["title"]!, front: original["front"]!, back: original["back"]!),
+                  let fact = editCard("bartis", in: "hoon-runes", to: .init(title: edit["title"]!, front: edit["front"]!, back: edit["back"]!)) else {
+                return .refused("stale-subject", status: "conflict")
+            }
+            mutation = LibraryMutation(facts: [fact])
+        default:
+            mutation = LibraryMutation(effect: "none")
+        }
+        guard mutation.status == "ok" else { return mutation }
+        ai.inbox = next
+        let archive: FakeSeerAI.Source.Scope? = switch form {
+        case .deleteCapture: fields["capture"].map(FakeSeerAI.Source.Scope.capture)
+        case .deleteChange: fields["change-id"].map(FakeSeerAI.Source.Scope.change)
+        default: nil
+        }
+        if let archive {
+            for i in ai.notes.indices where ai.notes[i].active && ai.notes[i].scope == archive {
+                ai.notes[i].active = false
+                ai.notes[i].generation += 1
+            }
+        }
+        return mutation
     }
 
     private struct LibraryMutation {

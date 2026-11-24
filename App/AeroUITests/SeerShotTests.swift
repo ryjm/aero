@@ -296,6 +296,33 @@ final class SeerShotTests: XCTestCase {
         }
     }
 
+    func testInboxAppearanceShots() throws {
+        try appearances { scheme, large, suffix in
+            try session(scheme, large: large, reviewCount: 8, stacksJSON: FakeSeerShip.library, seed: { ship in
+                ship.seer.assistant { $0.models = [FakeSeerAI.studyMini]; $0.inbox.seed() }
+            }) { app, ship in
+                let ui = SeerInboxControls(app: app)
+                ui.tap("seer-open-inbox")
+                let draft = ui.row("seer-capture-capture-1")
+                XCTAssertTrue(draft.label.contains("How gates work"))
+                settle(draft)
+                shot("seer-inbox-\(suffix)")
+                draft.tap()
+                let proposal = ui.row("seer-preview-proposal-1-0")
+                XCTAssertEqual(proposal.label, "Add card")
+                settle(proposal)
+                shot("seer-inbox-proposal-\(suffix)")
+                ui.back()
+                ui.tap("seer-change-change-1")
+                let change = ui.row("seer-preview-change-1-0")
+                XCTAssertEqual(change.label, "Update card")
+                settle(change)
+                shot("seer-inbox-change-\(suffix)")
+                XCTAssertTrue(ship.seer.formPosts.isEmpty)
+            }
+        }
+    }
+
     func testSettingsAppearanceShots() throws {
         let library = FakeSeerShip.libraryJSON(own: [], queue: [])
         try appearances { scheme, large, suffix in
@@ -567,9 +594,11 @@ final class SeerShotTests: XCTestCase {
 
     private func session(
         _ appearance: String, large: Bool, reviewCount: Int, stacksJSON: String,
+        seed: (FakeSeerShip) -> Void = { _ in },
         body: (XCUIApplication, FakeSeerShip) throws -> Void
     ) throws {
         let ship = try FakeSeerShip(reviewCount: reviewCount, stacksJSON: stacksJSON)
+        seed(ship)
         let app = XCUIApplication()
         app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.appearance", appearance]
         if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
