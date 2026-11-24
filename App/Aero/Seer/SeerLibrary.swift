@@ -41,8 +41,8 @@ struct CardKey: Hashable, Sendable {
 /// `GET /seer/stacks.json`, the agent's `state-to-json`: our stacks, the stacks we follow, and the review queue in the ship's order.
 struct SeerLibrary: Equatable, Sendable {
     let our: Ship
-    let own: [StackName: SeerStack]
-    let followed: [StackKey: SeerStack]
+    private(set) var own: [StackName: SeerStack]
+    private(set) var followed: [StackKey: SeerStack]
     let queue: [CardKey]
 
     init(our: Ship, own: [StackName: SeerStack] = [:], followed: [StackKey: SeerStack] = [:], queue: [CardKey] = []) {
@@ -91,6 +91,53 @@ struct SeerLibrary: Equatable, Sendable {
     func replacingQueue(_ queue: [CardKey]) -> SeerLibrary {
         SeerLibrary(our: our, own: own, followed: followed, queue: queue)
     }
+
+    /// Primary facts carry stack contents, but `update-review` carries a set,
+    /// not the review order. Only the ordered GET replaces `queue`.
+    mutating func apply(_ delta: JSONValue) throws(SeerDecodeError) {
+        let (tag, payload) = try SeerCursor(delta).singleEntry()
+        switch tag {
+        case "update-review":
+            guard case let .array(rows) = payload.value else { throw payload.error("expected review set") }
+            for row in rows { _ = try CardKey(SeerCursor(row)) }
+        case "add-stack", "update-stack", "add-item":
+            let (who, stacks) = try payload.singleEntry()
+            guard let owner = Ship(who) else { throw stacks.error("expected stack owner") }
+            let (name, value) = try stacks.singleEntry()
+            let key = StackKey(owner: owner, name: try StackName(name, path: value.path))
+            if tag == "add-item" {
+                guard var stack = stack(key) else { throw value.error("missing parent stack") }
+                let id = try value.field("name").itemName()
+                stack.items[id] = try SeerItem(value, name: id)
+                setStack(stack, for: key)
+            } else {
+                setStack(try SeerStack(value, key: key), for: key)
+            }
+        case "delete-stack":
+            let key = StackKey(owner: try payload.field("who").ship(), name: try payload.field("stack").stackName())
+            setStack(nil, for: key)
+        case "delete-item":
+            let card = try CardKey(payload)
+            guard var stack = stack(card.stackKey) else { throw payload.error("missing parent stack") }
+            stack.items.removeValue(forKey: card.item)
+            stack.queued.remove(card.item)
+            setStack(stack, for: card.stackKey)
+        default:
+            throw payload.error("unknown primary fact")
+        }
+    }
+
+    private mutating func setStack(_ stack: SeerStack?, for key: StackKey) {
+        if key.owner == our { own[key.name] = stack } else { followed[key] = stack }
+    }
+}
+
+private extension SeerCursor {
+    func singleEntry() throws(SeerDecodeError) -> (String, SeerCursor) {
+        let fields = try object()
+        guard fields.count == 1, let entry = fields.first else { throw error("expected one entry") }
+        return (entry.key, SeerCursor(entry.value, path: childPath(entry.key)))
+    }
 }
 
 enum SeerStackHeader: Equatable, Sendable {
@@ -108,8 +155,8 @@ struct StackInfo: Equatable, Sendable {
 struct SeerStack: Equatable, Sendable {
     let key: StackKey
     let header: SeerStackHeader
-    let items: [ItemName: SeerItem]
-    let queued: Set<ItemName>
+    fileprivate(set) var items: [ItemName: SeerItem]
+    fileprivate(set) var queued: Set<ItemName>
     let subscribers: [Ship]
     let lastUpdate: Date?
 

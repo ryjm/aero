@@ -54,6 +54,39 @@ private let zod = Ship("~zod")!
     #expect(library.ownStacks.map(\.title) == ["broken", "Practice"])
 }
 
+@Test func seerPrimaryDeltasUseSiggedOwnerAndPreserveOrderedQueue() throws {
+    let root = try seerFixture("stacks-synthetic.json")
+    var library = try SeerLibrary(root, our: zod)
+    let order = library.queue
+    let local = try seerCard("~zod", "practice", "reviewed")
+    let remote = try seerCard("~nec", "practice", "reviewed")
+    let deck = try SeerCursor(root).field("pubs").field("practice").value
+    var added = try seerReplacing(deck, ["info", "owner"], with: .string("~nec"))
+    added = try seerReplacing(added, ["info", "title"], with: .string("Followed"))
+    func nested(_ tag: String, _ value: JSONValue) -> JSONValue {
+        .object([tag: .object(["~nec": .object(["practice": value])])])
+    }
+    try library.apply(nested("add-stack", added))
+    #expect(library.stack(remote.stackKey)?.title == "Followed")
+    #expect(library.stack(local.stackKey)?.title == "Practice")
+    let updated = try seerReplacing(added, ["items", "reviewed", "content", "back"], with: .string("Revised answer"))
+    try library.apply(nested("update-stack", updated))
+    #expect(library.item(remote)?.content.back == "Revised answer")
+    #expect(library.item(local)?.content.back == "Stored back")
+    let item = try SeerCursor(added).field("items").field("new-card").value
+    try library.apply(nested("add-item", try seerReplacing(item, ["name"], with: .string("another"))))
+    #expect(library.item(try seerCard("~nec", "practice", "another"))?.content.back == "New back")
+    try library.apply(.object(["delete-item": .object(["who": .string("~nec"), "stack": .string("practice"), "item": .string("reviewed")])]))
+    #expect(library.item(remote) == nil)
+    #expect(library.stack(remote.stackKey)?.queued == [])
+    #expect(library.item(local) != nil)
+    try library.apply(.object(["delete-stack": .object(["who": .string("~nec"), "stack": .string("practice")])]))
+    #expect(library.stack(remote.stackKey) == nil)
+    #expect(library.stack(local.stackKey) != nil)
+    try library.apply(.object(["update-review": .array([])]))
+    #expect(library.queue == order)
+}
+
 @Test func seerAuraTextAcceptsTypedValues() throws {
     let cases: [(String, String, Double)] = [
         ("ease", ".2.36", 2.36), ("ease", ".0", 0),

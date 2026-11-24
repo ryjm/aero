@@ -18,7 +18,7 @@ enum SeerLoad<Value: Equatable & Sendable>: Equatable, Sendable {
 @MainActor @Observable
 final class SeerStore {
     let client: SeerClient
-    let review = SeerReviewSession()
+    let review: SeerReviewSession
     private(set) var library: SeerLoad<SeerLibrary> = .loading
     private(set) var due: Int?
     private(set) var readProblem: String?
@@ -35,9 +35,13 @@ final class SeerStore {
     @ObservationIgnored private var reader: Task<Void, Never>?
     @ObservationIgnored private var pending: Read?
     @ObservationIgnored private var needsFullRetry = false
+    @ObservationIgnored private var readingFull = false
+    @ObservationIgnored private var staged: SeerLibrary?
+    @ObservationIgnored private var primaryGap: Int?
     @ObservationIgnored private var waiters: [CheckedContinuation<Bool, Never>] = []
 
-    init(client: SeerClient, openWeb: @escaping @MainActor () async -> Void) {
+    init(client: SeerClient, review: SeerReviewSession = SeerReviewSession(), openWeb: @escaping @MainActor () async -> Void) {
+        self.review = review
         self.client = client
         self.openWeb = openWeb
     }
@@ -63,24 +67,26 @@ final class SeerStore {
         guard current(id) else { return }
         due = nil
         feedProblem = nil
-        // AeroSession returns only after Eyre acknowledges the watch. Facts
-        // arriving during the snapshot stay in the subscription's stream.
+        primaryGap = nil
+        // Subscribe before the snapshot and consume primary facts during it:
+        // a GET superseded in flight must not establish an ordered head.
         async let tile = subscribe(.tile, id: id)
         async let primary = subscribe(.primary, id: id)
         let subscriptions = await (tile, primary)
-        if current(id) { await refreshLibrary() }
-        if current(id), library.value != nil {
-            await withTaskGroup(of: Void.self) { group in
+        await withTaskGroup(of: Void.self) { group in
+            if let primary = subscriptions.1 {
+                group.addTask { await self.follow(.primary, subscription: primary, id: id) }
+            }
+            if current(id) { await refreshLibrary() }
+            if current(id), library.value != nil {
                 if let tile = subscriptions.0 {
                     group.addTask { await self.follow(.tile, subscription: tile, id: id) }
                 }
-                if let primary = subscriptions.1 {
-                    group.addTask { await self.follow(.primary, subscription: primary, id: id) }
-                }
+            } else {
+                group.cancelAll()
+                if let tile = subscriptions.0 { try? await client.access.unsubscribe(tile) }
             }
         }
-        if let tile = subscriptions.0 { try? await client.access.unsubscribe(tile) }
-        if let primary = subscriptions.1 { try? await client.access.unsubscribe(primary) }
     }
 
     private func current(_ id: Int) -> Bool {
@@ -88,6 +94,7 @@ final class SeerStore {
     }
 
     private func subscribe(_ feed: Feed, id: Int) async -> Subscription? {
+        guard current(id) else { return nil }
         do {
             return try await client.access.subscribe(app: Term("seer"), path: ShipPath(feed.rawValue), ship: nil)
         } catch {
@@ -97,19 +104,56 @@ final class SeerStore {
     }
 
     private func follow(_ feed: Feed, subscription: Subscription, id: Int) async {
+        guard await consume(feed, subscription: subscription, id: id, reconnectOnKick: true), current(id) else {
+            try? await client.access.unsubscribe(subscription)
+            return
+        }
+        // A kick ends this token. Keep the other feed connected while we
+        // replace this one, then read across the gap after acknowledgment.
+        try? await client.access.unsubscribe(subscription)
+        let replacement = await subscribe(feed, id: id)
+        if feed == .primary, primaryGap == id {
+            primaryGap = nil
+            enqueue(.library)
+        }
+        guard let replacement else { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { _ = await self.consume(feed, subscription: replacement, id: id, reconnectOnKick: false) }
+            let reconciled = feed == .primary ? await awaitCurrentSnapshot() : await refreshQueue()
+            if !reconciled {
+                group.cancelAll()
+                if current(id) { await lost(feed) }
+            }
+        }
+        try? await client.access.unsubscribe(replacement)
+    }
+
+    /// Returns true when the caller owns a reconnect. EOF, rejection, read
+    /// errors and kicks on a replacement watch are terminal.
+    private func consume(_ feed: Feed, subscription: Subscription, id: Int, reconnectOnKick: Bool) async -> Bool {
+        guard current(id) else { return false }
         do {
             for try await event in subscription.events {
-                guard current(id) else { return }
+                guard current(id) else { return false }
                 switch event {
-                case .kick, .watchAck(_, .err):
+                case .kick:
+                    if feed == .primary {
+                        review.snapshotInvalidated()
+                        if reconnectOnKick { primaryGap = id }
+                        enqueue(.library)
+                    } else {
+                        due = nil
+                    }
+                    if !reconnectOnKick { await lost(feed) }
+                    return reconnectOnKick
+                case .watchAck(_, .err):
                     await lost(feed)
-                    return
+                    return false
                 case let .fact(_, json, _):
                     switch feed {
                     case .tile: due = try SeerTile(json).review
                     case .primary:
-                        review.snapshotInvalidated()
-                        enqueue(Self.onlyQueueChanged(json) ? .queue : .library)
+                        receivedPrimary(json)
                     }
                 case .watchAck, .pokeAck: break
                 }
@@ -118,6 +162,7 @@ final class SeerStore {
         } catch {
             if current(id) { await lost(feed, error: error) }
         }
+        return false
     }
 
     private func lost(_ feed: Feed, error: (any Error)? = nil) async {
@@ -130,14 +175,33 @@ final class SeerStore {
         }
     }
 
-    /// `%update-review` reorders the queue and changes no card, so the small queue read is enough.
-    static func onlyQueueChanged(_ delta: JSONValue) -> Bool {
-        guard case let .object(fields) = delta else { return false }
-        return fields.count == 1 && fields["update-review"] != nil
+    private func receivedPrimary(_ delta: JSONValue) {
+        review.snapshotInvalidated()
+        // A full GET in flight may have captured the state before this fact.
+        // Don't patch an older base and then overwrite it with that response.
+        guard !readingFull, pending != .library, !needsFullRetry else {
+            enqueue(.library)
+            return
+        }
+        if staged == nil { staged = library.value }
+        guard staged != nil else { enqueue(.library); return }
+        do {
+            try staged?.apply(delta)
+            enqueue(.queue)
+        } catch {
+            enqueue(.library)
+        }
     }
 
     @discardableResult func refreshLibrary() async -> Bool { await refresh(.library) }
     @discardableResult func refreshQueue() async -> Bool { await refresh(.queue) }
+
+    /// Wait for a fact's ordered reconciliation without scheduling another GET.
+    func awaitCurrentSnapshot() async -> Bool {
+        guard !Task.isCancelled, !ended, handoff != .opened else { return false }
+        if primaryGap == nil, reader == nil { return library.value != nil && readProblem == nil }
+        return await withCheckedContinuation { waiters.append($0) }
+    }
 
     private func refresh(_ read: Read) async -> Bool {
         guard !Task.isCancelled else { return false }
@@ -151,15 +215,17 @@ final class SeerStore {
         }
         if let waiter { waiters.append(waiter) }
         if pending != .library { pending = read }
-        if reader == nil { reader = Task { await drainReads() } }
+        if reader == nil, primaryGap == nil { reader = Task { await drainReads() } }
     }
 
     private func drainReads() async {
         defer { reader = nil }
-        while let demand = pending {
+        while primaryGap == nil, let demand = pending {
             pending = nil
-            let full = demand == .library || needsFullRetry || library.value == nil
+            let full = demand == .library || needsFullRetry || (staged == nil && library.value == nil)
+            readingFull = full
             let published = await readSnapshot(full: full)
+            readingFull = false
             needsFullRetry = full && !published
             if pending == nil {
                 for waiter in waiters { waiter.resume(returning: published) }
@@ -172,17 +238,24 @@ final class SeerStore {
         guard !ended, handoff != .opened else { return false }
         do {
             let loaded: SeerLibrary
-            if !full, let cached = library.value {
-                loaded = cached.replacingQueue(try await client.queue())
+            if !full {
+                let ordered = try await client.queue()
+                guard let base = staged ?? library.value else { return false }
+                loaded = base.replacingQueue(ordered)
             } else {
                 loaded = try await client.library()
             }
             guard !ended, handoff != .opened, !Task.isCancelled else { return false }
-            readProblem = nil
-            library = .loaded(loaded)
-            // Keep a full snapshot's metadata, but don't enable grading from
-            // a head the next queued read may already have superseded.
-            if pending == nil { review.libraryChanged(loaded) }
+            // If another fact arrived, only its subsequent ordered read can
+            // publish. In particular, don't expose a transient head to Review.
+            if pending == nil {
+                staged = nil
+                readProblem = nil
+                library = .loaded(loaded)
+                review.libraryChanged(loaded)
+            } else if full, pending != .library {
+                staged = loaded
+            }
             return true
         } catch {
             guard !ended, handoff != .opened, !Task.isCancelled else { return false }
