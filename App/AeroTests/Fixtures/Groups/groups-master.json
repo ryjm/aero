@@ -1,0 +1,74 @@
+{
+ "~master-littel-wolfur/v2h4ggls": {
+  "admins": [
+   "admin"
+  ],
+  "seats": {
+   "~master-littel-wolfur": {
+    "joined": 1788904987339,
+    "roles": [
+     "admin"
+    ]
+   }
+  },
+  "active-channels": [
+   "chat/~master-littel-wolfur/v2im5thv"
+  ],
+  "admissions": {
+   "banned": {
+    "ships": [],
+    "ranks": []
+   },
+   "invited": {},
+   "pending": {},
+   "tokens": {},
+   "privacy": "secret",
+   "requests": {}
+  },
+  "flagged-content": {},
+  "channels": {
+   "chat/~master-littel-wolfur/v2im5thv": {
+    "join": false,
+    "added": 1788904987339,
+    "readers": [],
+    "section": "default",
+    "meta": {
+     "image": "",
+     "title": "General",
+     "cover": "",
+     "description": ""
+    }
+   }
+  },
+  "sections": {
+   "default": {
+    "order": [
+     "chat/~master-littel-wolfur/v2im5thv"
+    ],
+    "meta": {
+     "image": "",
+     "title": "Sectionless",
+     "cover": "",
+     "description": ""
+    }
+   }
+  },
+  "roles": {
+   "admin": {
+    "image": "",
+    "title": "Admin",
+    "cover": "",
+    "description": "Admins can add and remove channels and edit metadata"
+   }
+  },
+  "meta": {
+   "image": "",
+   "title": "~master-littel-wolfur\u2060",
+   "cover": "",
+   "description": ""
+  },
+  "section-order": [
+   "default"
+  ]
+ }
+}

@@ -32,9 +32,9 @@ func resolveNativeSiblings(rows: [Charge], excluding opened: Charge, session: an
         var next = candidates.makeIterator()
         func enqueue(_ charge: Charge) {
             group.addTask {
-                guard !Task.isCancelled,
-                      let manifest = try? await session.nativeManifest(for: charge),
-                      let module = registry.resolve(charge: charge, manifest: manifest) else { return nil }
+                guard !Task.isCancelled else { return nil }
+                let manifest = try? await session.nativeManifest(for: charge)
+                guard !Task.isCancelled, let module = registry.resolve(charge: charge, manifest: manifest) else { return nil }
                 return NativeSibling(charge: charge, module: module)
             }
         }
