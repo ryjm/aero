@@ -832,21 +832,37 @@ final class SeerUITests: XCTestCase {
     }
 
     func testStackPageListsCardsByIdWithTheirFaces() throws {
-        try withShip(stacksJSON: FakeSeerShip.library) { app, ship in
-            openSeer(app, due: 3)
+        try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, _ in
+            openSeer(app, due: 8)
             let stack = element("seer-stack-hoon-runes", in: app)
             XCTAssertTrue(stack.waitForExistence(timeout: 10))
+            XCTAssertTrue(stack.label.contains("6 cards"))
+            XCTAssertTrue(stack.label.contains("3 due"))
             stack.tap()
             let header = element("seer-stack-header", in: app)
             XCTAssertTrue(header.waitForExistence(timeout: 5))
             XCTAssertTrue(header.label.contains("6 cards · owned by ~zod"), header.label)
             let first = element("seer-card-barcen", in: app)
             XCTAssertTrue(first.waitForExistence(timeout: 5))
-            let order = ["barcen", "bartis", "colhep", "sigpam", "tisfas", "wutcol"].map { element("seer-card-\($0)", in: app).frame.minY }
-            XCTAssertEqual(order, order.sorted(), "Cards are not listed by id")
+            for _ in 0..<4 where !first.isHittable { app.swipeUp(velocity: .slow) }
             first.tap()
+            let question = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "What does", "|%")).firstMatch
+            XCTAssertTrue(question.waitForExistence(timeout: 5), "The expanded card does not show its front")
             let answer = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "A core with no sample")).firstMatch
             XCTAssertTrue(answer.waitForExistence(timeout: 5), "The expanded card does not show its back")
+            first.tap()
+            let ids = ["barcen", "bartis", "colhep", "sigpam", "tisfas", "wutcol"]
+            let rows = ids.map { element("seer-card-\($0)", in: app) }
+            var encountered: [String] = []
+            for _ in 0..<8 {
+                let visible = zip(ids, rows).filter { $0.1.isHittable }.sorted { $0.1.frame.minY < $1.1.frame.minY }
+                for (id, _) in visible where !encountered.contains(id) { encountered.append(id) }
+                if encountered.count == ids.count { break }
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+                start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+            }
+            XCTAssertEqual(encountered, ids, "Cards are not listed by id")
             backInSeer(app)
             let followed = element("seer-followed-sampel-palnet-japanese-kana", in: app)
             for _ in 0..<6 where !followed.isHittable { app.swipeUp() }
@@ -1110,7 +1126,7 @@ final class SeerUITests: XCTestCase {
     }
 
 
-    private func openSeer(_ app: XCUIApplication, due: Int) {
+    func openSeer(_ app: XCUIApplication, due: Int) {
         connectToFakeShip(app, to: currentShip!)
         app.buttons["Seer"].tap()
         XCTAssertTrue(element("seer-screen", in: app).waitForExistence(timeout: 10))
@@ -1121,7 +1137,7 @@ final class SeerUITests: XCTestCase {
 
     private var currentShip: FakeSeerShip?
 
-    private func withShip(
+    func withShip(
         minVersion: String = "1.0.0",
         reviewCount: Int = 3,
         stacksJSON: String = FakeSeerShip.stacks,
@@ -1151,18 +1167,18 @@ final class SeerUITests: XCTestCase {
         try body(app, ship)
     }
 
-    private func waitFor(_ condition: @autoclosure @escaping () -> Bool, _ message: String, timeout: TimeInterval = 10) {
+    func waitFor(_ condition: @autoclosure @escaping () -> Bool, _ message: String, timeout: TimeInterval = 10) {
         let met = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [met], timeout: timeout), .completed, message)
     }
 
-    private func assertFace(_ face: XCUIElement, label: String, file: StaticString = #filePath, line: UInt = #line) {
+    func assertFace(_ face: XCUIElement, label: String, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(face.waitForExistence(timeout: 10), file: file, line: line)
         let matches = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: face)
         XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: 10), .completed, "face is \(face.label)", file: file, line: line)
     }
 
-    private func backInSeer(_ app: XCUIApplication) {
+    func backInSeer(_ app: XCUIApplication) {
         let back = element("chrome-back", in: app)
         XCTAssertTrue(back.waitForExistence(timeout: 5))
         XCTAssertEqual(back.label, "Back to Seer")
@@ -1184,7 +1200,7 @@ final class SeerUITests: XCTestCase {
         more.tap()
     }
 
-    private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+    func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any)[identifier].firstMatch
     }
 }
