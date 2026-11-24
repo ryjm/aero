@@ -168,12 +168,17 @@ final class SeerReviewSession {
         page = .reconciling
     }
 
-    /// The primary watch ended for good. Grading waits for a reconnect and a new render.
+    /// The primary watch ended for good. Grading waits for a reconnect and a new render; a card,
+    /// or a read that was in progress, gives way to a page whose Refresh reconnects.
     func primaryStopped() {
         primaryChanged(nil)
-        guard visible, !ended, !hasPendingIntent, case .card = page else { return }
-        reader?.cancel()
-        page = .unavailable(Self.stopped)
+        guard visible, !ended, !hasPendingIntent else { return }
+        switch page {
+        case .empty, .missing, .unavailable, .receiptLimit: return
+        default:
+            reader?.cancel()
+            page = .unavailable(Self.stopped)
+        }
     }
 
     func snapshotFailed(_ reason: String) {
