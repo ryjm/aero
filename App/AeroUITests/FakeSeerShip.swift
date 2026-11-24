@@ -158,11 +158,21 @@ final class FakeSeerShip: @unchecked Sendable {
     /// Delivers the local copy a followed grade poked; only an added copy publishes facts.
     func deliverRemoteCopy() -> FakeSeerAgent.CopyOutcome? {
         guard let copy = seer.deliverCopy() else { return nil }
-        if !copy.facts.isEmpty {
-            emitPrimary(copy.facts)
-            emitReview(seer.queueCount)
-        }
+        publish(copy.facts)
         return copy.outcome
+    }
+
+    /// Applies a direct %new-item copy of a followed card, not reached through a due head; see `FakeSeerAgent.copyFollowed`.
+    func copyFollowedCard(owner: String, stack: String, item: String) -> FakeSeerAgent.CopyOutcome? {
+        guard let copy = seer.copyFollowed(owner: owner, stack: stack, item: item) else { return nil }
+        publish(copy.facts)
+        return copy.outcome
+    }
+
+    private func publish(_ facts: [String]) {
+        guard !facts.isEmpty else { return }
+        emitPrimary(facts)
+        emitReview(seer.queueCount)
     }
 
     func deleteStack(named name: String) {

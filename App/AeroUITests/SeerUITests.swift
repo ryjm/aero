@@ -94,10 +94,10 @@ final class SeerUITests: XCTestCase {
             assertFace(front, label: "How does ?: branch?")
             XCTAssertEqual(ship.seer.formPosts.last?.fields["answer"], "again")
             XCTAssertEqual(ship.seer.formPosts.last?.fields["item"], "nock")
+            XCTAssertEqual(ship.stacksRequestCount, libraryReads, "Local grade facts must not download the whole library")
             for (key, grade, item, next) in [
                 ("2", "hard", "wutcol", "What does check-ship-alignment.mjs verify?"),
                 ("3", "good", "canary", "What is :-?"),
-                ("4", "easy", "colhep", "How is か read?")
             ] {
                 app.typeKey(" ", modifierFlags: [])
                 let button = element("seer-grade-\(grade)", in: app)
@@ -106,9 +106,19 @@ final class SeerUITests: XCTestCase {
                 assertFace(front, label: next)
                 XCTAssertEqual(ship.seer.formPosts.last?.fields["item"], item)
                 XCTAssertEqual(ship.seer.formPosts.last?.fields["answer"], grade)
+                XCTAssertEqual(ship.stacksRequestCount, libraryReads, "Local grade facts must not download the whole library")
             }
+            app.typeKey(" ", modifierFlags: [])
+            let easy = element("seer-grade-easy", in: app)
+            waitFor(easy.exists && easy.isEnabled, "easy never enabled")
+            app.typeKey("4", modifierFlags: [])
+            // No local fact reports a followed card's edits, so the app reads the library before it shows one. Its face
+            // is ~sampel-palnet's current text, not our fork's ("Read か aloud.").
+            assertFace(front, label: "How is か read?")
+            XCTAssertEqual(ship.seer.formPosts.last?.fields["item"], "colhep")
+            XCTAssertEqual(ship.seer.formPosts.last?.fields["answer"], "easy")
+            XCTAssertGreaterThanOrEqual(ship.stacksRequestCount, libraryReads + 1, "The followed head was shown without reading its owner's current copy")
             XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good", "again", "hard", "good", "easy"])
-            XCTAssertEqual(ship.stacksRequestCount, libraryReads, "Local grade facts must not download the whole library")
             backInSeer(app)
             let due = element("seer-due", in: app)
             waitFor(due.label == "3 due", "The live count did not follow the answers: \(due.label)")
@@ -268,6 +278,10 @@ final class SeerUITests: XCTestCase {
             XCTAssertTrue(message.waitForExistence(timeout: 10))
             let refused = try XCTUnwrap(ship.seer.formPosts.first)
             XCTAssertEqual(ship.seer.formPosts, [refused])
+            XCTAssertEqual(refused.route, "answer")
+            for (field, value) in [("owner", "~zod"), ("stack", "practice"), ("item", "only"), ("answer", "good")] {
+                XCTAssertEqual(refused.fields[field], value, "The refused form must name the shown card and grade")
+            }
             XCTAssertTrue(ship.seer.revlog.isEmpty, "A refused grade reached the revlog")
             XCTAssertEqual(element("seer-tally", in: app).label, "1 to go")
             assertFace(element("seer-card-back", in: app), label: "Only back")
@@ -409,6 +423,9 @@ final class SeerUITests: XCTestCase {
             assertFace(front, label: "Remote prompt")
             XCTAssertTrue(element("seer-show-answer", in: app).exists)
             XCTAssertNotNil(ship.seer.shownAt("~nec|shared|remote"), "The ship never rendered the unchanged head again")
+            // The answer POST's own reply renders the page and restamps the head, so `shownAt` alone does not prove a
+            // reread. Only a review-page GET after that POST does.
+            XCTAssertGreaterThanOrEqual(ship.seer.reviewPageReadsSinceLastPost, 1, "The unchanged head was shown without reading the review page after the answer")
             XCTAssertEqual(ship.seer.queueCount, 1)
             XCTAssertEqual(ship.seer.revlog.map(\.key), ["~nec|shared|remote"])
             let posts = ship.seer.formPosts
@@ -431,8 +448,22 @@ final class SeerUITests: XCTestCase {
             XCTAssertEqual(ship.seer.ownStack("shared"), held, "A refused copy changed our stack")
             XCTAssertEqual(ship.seer.queueCount, 1)
             XCTAssertTrue(header.label.contains("2 cards · owned by ~zod"))
+            // The fork's two maps disagree on authorship, as `update-owner` leaves them: our copy is ours, the review
+            // snapshot that keys the queue is still ~nec's (`desk/app/seer.hoon:852–865,5602–5608`).
+            let forked = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(held.utf8)) as? [String: Any])
+            func author(_ map: String, _ id: String) -> String? {
+                (((forked[map] as? [String: Any])?[id] as? [String: Any])?["content"] as? [String: Any])?["author"] as? String
+            }
+            XCTAssertEqual(author("items", "remote"), "~zod")
+            XCTAssertEqual(author("review-items", "remote"), "~nec")
+            // A non-due followed card copies by a direct %new-item command (`desk/tests/seer.hoon:2276–2290`).
+            XCTAssertEqual(ship.copyFollowedCard(owner: "~nec", stack: "shared", item: "extra"), .added)
+            waitFor(header.label.contains("3 cards · owned by ~zod"), "The direct copy did not reach our stack: \(header.label)")
+            XCTAssertTrue(element("seer-card-extra", in: app).waitForExistence(timeout: 5))
+            XCTAssertEqual(ship.seer.queueCount, 2)
             fork.tap()
-            for text in ["Remote prompt", "Remote answer"] {
+            // Our copy's own text, not ~nec's edited card that the review showed.
+            for text in ["Forked prompt", "Forked answer"] {
                 XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.waitForExistence(timeout: 5))
             }
             XCTAssertEqual(ship.seer.formPosts, posts)

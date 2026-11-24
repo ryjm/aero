@@ -17,12 +17,17 @@ struct FakeSeerDeck {
     let name: String
     let title: String
     let cards: [FakeSeerCard]
+    /// The stack's `review-items`, a separate map of item snapshots (`desk/sur/seer.hoon` `stack`). Nil derives it as
+    /// `add-review-item` fills it for our own cards (`desk/app/seer.hoon:801–810`): each queued card's own item.
+    /// A fork sets it explicitly: `%copy-stack` copies the publisher's `review-items` with their authors, while
+    /// `update-owner` rewrites only `items[*].content.author` to us (`desk/app/seer.hoon:852–865,2826–2839`).
+    var review: [FakeSeerCard]?
 }
 
 /// `/seer/stacks.json` as `state-to-json` writes it (`desk/lib/seer-json.hoon`). The desk derives its queue from our own
-/// stacks' `review-items`, keyed by each item's author (`sm2-reviews`), so every queued card sits in both `items` and
-/// `review-items` of our own stack of that name. A followed key is our copy of the remote author's card; its face comes
-/// from the followed stack (`lookup-stack`).
+/// stacks' `review-items`, keyed by each snapshot's author (`sm2-reviews`, `desk/app/seer.hoon:5602–5608`), not from
+/// `items`. In a fork the two disagree: `items` holds our copy, authored by us, and `review-items` the snapshot still
+/// authored by the remote ship, whose key `[remote stack item]` takes its face from the followed stack (`lookup-stack`).
 extension FakeSeerShip {
     static func libraryJSON(own: [FakeSeerDeck], followed: [FakeSeerDeck] = [], queue: [(String, String, String)]) -> String {
         let queued = Set(queue.map { "\($0.0)|\($0.1)|\($0.2)" })
@@ -40,11 +45,14 @@ extension FakeSeerShip {
         }
         func stack(_ deck: FakeSeerDeck, own: Bool) -> [String: Any] {
             var items: [String: Any] = [:]
+            for card in deck.cards { items[card.id] = item(card, owner: deck.owner) }
             var review: [String: Any] = [:]
-            for card in deck.cards {
-                let encoded = item(card, owner: deck.owner)
-                items[card.id] = encoded
-                if own, queued.contains("\(card.author ?? deck.owner)|\(deck.name)|\(card.id)") { review[card.id] = encoded }
+            if let snapshots = deck.review {
+                for card in snapshots { review[card.id] = item(card, owner: deck.owner) }
+            } else if own {
+                for card in deck.cards where queued.contains("\(card.author ?? deck.owner)|\(deck.name)|\(card.id)") {
+                    review[card.id] = items[card.id]
+                }
             }
             return [
                 "info": [
@@ -69,15 +77,22 @@ extension FakeSeerShip {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// Our own `shared` holds a copy of ~nec's card that ~nec still authors, as a fork leaves it, so the queue key
-    /// `[~nec shared remote]` is ours to review while its face comes from the followed stack.
+    /// Our own `shared` is a fork of ~nec's: `items` holds our copy, rewritten to our authorship, and `review-items`
+    /// the publisher's snapshot, still authored by ~nec (`desk/app/seer.hoon:852–865,2826–2839`; the desk asserts the
+    /// local author at `desk/tests/seer.hoon:1301–1311`). The SM-2 key `[~nec shared remote]` comes from the snapshot
+    /// (`sm2-reviews`) and its face from the followed stack, which ~nec has since edited: the followed text ("Remote …")
+    /// differs from our copy ("Forked …"), so each surface shows which map it read. ~nec's `extra` is not ours and not
+    /// due; copying it is the direct %new-item command that succeeds (`desk/tests/seer.hoon:2276–2290`).
     static let sameNamedStacks = libraryJSON(
         own: [FakeSeerDeck(owner: "~zod", name: "shared", title: "Local stack", cards: [
             FakeSeerCard(id: "local", title: "Local card", front: "Local prompt", back: "Local answer"),
-            FakeSeerCard(id: "remote", title: "Remote card", front: "Remote prompt", back: "Remote answer", author: "~nec"),
+            FakeSeerCard(id: "remote", title: "Forked card", front: "Forked prompt", back: "Forked answer"),
+        ], review: [
+            FakeSeerCard(id: "remote", title: "Forked card", front: "Forked prompt", back: "Forked answer", author: "~nec"),
         ])],
         followed: [FakeSeerDeck(owner: "~nec", name: "shared", title: "Remote stack", cards: [
-            FakeSeerCard(id: "remote", title: "Remote card", front: "Remote prompt", back: "Remote answer", box: 4)
+            FakeSeerCard(id: "remote", title: "Remote card", front: "Remote prompt", back: "Remote answer", box: 4),
+            FakeSeerCard(id: "extra", title: "Extra card", front: "Extra prompt", back: "Extra answer"),
         ])],
         queue: [("~nec", "shared", "remote")]
     )
@@ -90,9 +105,12 @@ extension FakeSeerShip {
         queue: [("~zod", "practice", "only")]
     )
 
-    /// Our copy of ~nec's card is still due, but we no longer follow ~nec's stack: `lookup-stack` finds nothing.
+    /// Our fork of ~nec's card is still due by ~nec's review snapshot, but we no longer follow ~nec's stack:
+    /// `lookup-stack` finds nothing (`desk/app/seer/index.hoon:4734–4737`).
     static let dangling = libraryJSON(
         own: [FakeSeerDeck(owner: "~zod", name: "absent", title: "Absent", cards: [
+            FakeSeerCard(id: "gone", title: "Gone card", front: "Gone front", back: "Gone back"),
+        ], review: [
             FakeSeerCard(id: "gone", title: "Gone card", front: "Gone front", back: "Gone back", author: "~nec"),
         ])],
         queue: [("~nec", "absent", "gone")]
@@ -113,7 +131,7 @@ extension FakeSeerShip {
 
     private static let day: Int64 = 86_400_000
 
-    /// A library that reads like a real one: Hoon runes, Urbit basics, a stack whose notes carry Seer's `;>` frontmatter, and a stack followed from another ship whose first card we forked into our own stack of that name.
+    /// A library that reads like a real one: Hoon runes, Urbit basics, a stack whose notes carry Seer's `;>` frontmatter, and a stack followed from another ship whose first card we forked into our own stack of that name. As for `sameNamedStacks`, our forked `ka` is ours in `items` and ~sampel-palnet's in `review-items`, and the publisher has since reworded its card.
     static let library = libraryJSON(
         own: [
             FakeSeerDeck(owner: "~zod", name: "hoon-runes", title: "Hoon runes", cards: [
@@ -135,7 +153,9 @@ extension FakeSeerShip {
                 FakeSeerCard(id: "catalog", title: "Model catalog", front: ":-  :~\n  [%author '~zod']\n    ==\n;>\nWhere does the bridge learn which models a provider offers?", back: ":-  :~\n  [%author '~zod']\n    ==\n;>\nFrom the provider's catalog, which the ship refreshes when you ask it to. The bridge registers only profiles it can run."),
             ]),
             FakeSeerDeck(owner: "~zod", name: "japanese-kana", title: "Japanese kana", cards: [
-                FakeSeerCard(id: "ka", title: "か", front: "How is か read?", back: "ka", author: "~sampel-palnet"),
+                FakeSeerCard(id: "ka", title: "か", front: "Read か aloud.", back: "ka"),
+            ], review: [
+                FakeSeerCard(id: "ka", title: "か", front: "Read か aloud.", back: "ka", author: "~sampel-palnet"),
             ]),
         ],
         followed: [

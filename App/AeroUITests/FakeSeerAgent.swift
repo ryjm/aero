@@ -48,6 +48,9 @@ final class FakeSeerAgent: @unchecked Sendable {
     private let our: String
     private var posts: [Post] = []
     private var refusals: [String: (status: String, reason: String)] = [:]
+    /// GETs of the review page since the last form POST. The POST's own reply renders the page too (`apply`), so only
+    /// this counter proves the app read the head again independently of its answer.
+    private var pageReadsAfterPost = 0
     private var currentEpoch = "~2026.11.23..21.00.00"
     var epoch: String { locked { currentEpoch } }
 
@@ -93,11 +96,18 @@ final class FakeSeerAgent: @unchecked Sendable {
             queueAfterFailure = ["who": owner, "stack": stack, "item": item]
         }
     }
+    /// Deliberately impossible on the desk, which writes the receipt before it renders the reply: the receipt names
+    /// another operation. Exercises the client's operation match only.
     func mismatchReceipt(_ enabled: Bool) { locked { mismatchedReceipt = enabled } }
 
+    /// Deliberately impossible injection: the next form gets a 200 page with no receipt and no effect, standing in for
+    /// a reply whose command never reached the agent.
     func returnFormWithoutReceipt() { locked { skipNextCommand = true } }
 
+    /// Deliberately impossible injection: as `returnFormWithoutReceipt`, and the head leaves the queue at that moment,
+    /// standing in for an answer from elsewhere racing the lost command.
     func missNextCommandChangingHead() { locked { changeHeadOnMiss = true } }
+    var reviewPageReadsSinceLastPost: Int { locked { pageReadsAfterPost } }
     func expireNextCommand() { locked { retireAfterCommand = true } }
     func exhaustNextCommand() { locked { fillBudgetOnCommand = true } }
 
@@ -119,33 +129,52 @@ final class FakeSeerAgent: @unchecked Sendable {
         }
     }
 
-    /// The later local %new-item poke a followed grade emits, separate from its answer receipt. Like the desk, it
-    /// fails `card-id-in-use` with no change and no facts when our stack of that name already has the item id.
+    /// The later local %new-item poke a followed grade emits, separate from its answer receipt (`desk/app/seer.hoon:
+    /// 2864–2892`). Like the desk, it fails `card-id-in-use` with no change and no facts when our stack of that name
+    /// already has the item id (`:2758–2761`), which it always does for a due followed key: that key is due only
+    /// because our fork holds the item.
     func deliverCopy() -> (outcome: CopyOutcome, facts: [String])? {
         locked {
-            guard let copy = copies.first, var pubs = root["pubs"] as? [String: [String: Any]],
-                  var stack = pubs[copy.stack], var items = stack["items"] as? [String: Any],
-                  var content = copy.source["content"] as? [String: Any] else { return nil }
+            guard let copy = copies.first else { return nil }
             copies.removeFirst()
-            guard items[copy.item] == nil else { return (outcome: CopyOutcome.refused("card-id-in-use"), facts: [String]()) }
-            content["author"] = our
-            content["date-created"] = Int64(Date().timeIntervalSince1970 * 1000)
-            let item: [String: Any] = ["name": copy.item, "content": content, "last-review": NSNull(),
-                                       "learn": ["ease": ".2.5", "interval": "~s0", "box": "0"]]
-            items[copy.item] = item
-            stack["items"] = items
-            let added = stackFact(owner: our, name: copy.stack, stack: stack)
-            var due = stack["review-items"] as? [String: Any] ?? [:]
-            due[copy.item] = item
-            stack["review-items"] = due
-            pubs[copy.stack] = stack
-            root["pubs"] = pubs
-            order.append(["who": our, "stack": copy.stack, "item": copy.item])
-            return (outcome: CopyOutcome.added, facts: [
-                json(["add-item": [our: [copy.stack: item]]]).body, added,
-                stackFact(owner: our, name: copy.stack, stack: stack), reviewFact()
-            ])
+            return add(copy: copy.item, from: copy.source, into: copy.stack)
         }
+    }
+
+    /// A direct %new-item command copying `owner`'s followed card into our stack of that name, as the desk's positive
+    /// copy test submits it (`desk/tests/seer.hoon:2276–2290`), not through a rendered due head. It succeeds only for
+    /// an item id our stack lacks, which a due followed key never is.
+    func copyFollowed(owner: String, stack: String, item name: String) -> (outcome: CopyOutcome, facts: [String])? {
+        locked {
+            guard let source = item(owner: owner, stack: stack, name: name) else { return nil }
+            return add(copy: name, from: source, into: stack)
+        }
+    }
+
+    /// `%new-item` then `add-item` (`desk/app/seer.hoon:2758–2777,777–787`): the new item is authored by the poking
+    /// ship, us (`create-item`, `desk/lib/seer-effects.hoon:13–35`), starts fresh learn, and is added to both `items`
+    /// and `review-items` with that author.
+    private func add(copy name: String, from source: [String: Any], into stackName: String) -> (outcome: CopyOutcome, facts: [String])? {
+        guard var pubs = root["pubs"] as? [String: [String: Any]], var stack = pubs[stackName],
+              var items = stack["items"] as? [String: Any], var content = source["content"] as? [String: Any] else { return nil }
+        guard items[name] == nil else { return (outcome: CopyOutcome.refused("card-id-in-use"), facts: [String]()) }
+        content["author"] = our
+        content["date-created"] = Int64(Date().timeIntervalSince1970 * 1000)
+        let item: [String: Any] = ["name": name, "content": content, "last-review": NSNull(),
+                                   "learn": ["ease": ".2.5", "interval": "~s0", "box": "0"]]
+        items[name] = item
+        stack["items"] = items
+        let added = stackFact(owner: our, name: stackName, stack: stack)
+        var due = stack["review-items"] as? [String: Any] ?? [:]
+        due[name] = item
+        stack["review-items"] = due
+        pubs[stackName] = stack
+        root["pubs"] = pubs
+        order.append(["who": our, "stack": stackName, "item": name])
+        return (outcome: CopyOutcome.added, facts: [
+            json(["add-item": [our: [stackName: item]]]).body, added,
+            stackFact(owner: our, name: stackName, stack: stack), reviewFact()
+        ])
     }
 
     /// Takes `key` out of our own stack's review items, as an answer from elsewhere would.
@@ -204,6 +233,7 @@ final class FakeSeerAgent: @unchecked Sendable {
                 }
                 return json(queue)
             case ("GET", "/apps/seer/review"):
+                pageReadsAfterPost += 1
                 return render()
             case ("GET", "/~/scry/seer/agent-context.json"):
                 return json(["schema_version": 3, "status": "ok", "idempotency_epoch": currentEpoch, "work": [Any]()])
@@ -245,8 +275,11 @@ final class FakeSeerAgent: @unchecked Sendable {
                let title = content["title"] as? String, let front = content["front"] as? String, let back = content["back"] as? String,
                let box = (item["learn"] as? [String: Any])?["box"] as? String {
                 let stackTitle = (deck["info"] as? [String: Any])?["title"] as? String ?? stack
+                // `review-card` prints `body-text` of the head item's current front and back (`desk/app/seer/index.hoon:
+                // 4766,4774`); `SeerReviewDocument` escapes them, and the title in `aria-label`, as Sail does.
                 card = .init(owner: owner, stack: stack, item: name, title: title,
-                             origin: owner == our ? stackTitle : "\(stackTitle) · \(owner)", front: front, back: back, box: box)
+                             origin: owner == our ? stackTitle : "\(stackTitle) · \(owner)",
+                             front: Self.bodyText(front), back: Self.bodyText(back), box: box)
             }
         }
         let stacks = (root["pubs"] as? [String: Any])?.count ?? 0
@@ -258,6 +291,7 @@ final class FakeSeerAgent: @unchecked Sendable {
 
     private func apply(_ route: String, fields: [String: String]) -> Reply {
         posts.append(Post(route: route, fields: fields))
+        pageReadsAfterPost = 0
         if skipNextCommand {
             skipNextCommand = false
             return Reply(status: 200, contentType: "text/html", body: "<p>No operation was applied.</p>")
@@ -283,6 +317,16 @@ final class FakeSeerAgent: @unchecked Sendable {
         var effect = "committed"
         var primary: [String] = []
         if let refusal = refusals[route] {
+            // The refusal is global and precedes any key check, so a form naming another card would be refused all the
+            // same. Hold the refused form to the head the page renders (`render`), like the accepted path's lookup.
+            if route == "answer" {
+                let named = [fields["owner"], fields["stack"], fields["item"]]
+                let head = queue.first.map { [$0["who"], $0["stack"], $0["item"]] }
+                let graded = ["again", "hard", "good", "easy"].contains(fields["answer"] ?? "")
+                if named != head || !graded {
+                    XCTFail("A refused answer names \(named) \(fields["answer"] ?? "nil"), not the rendered head \(head ?? [])")
+                }
+            }
             status = refusal.status
             reason = refusal.reason
             effect = "none"
@@ -367,6 +411,16 @@ final class FakeSeerAgent: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return body()
+    }
+
+    /// `body-text` (`desk/app/seer/index.hoon:6661–6667`): the bytes after the first `;>` and the one byte after it,
+    /// else the whole text.
+    static func bodyText(_ raw: String) -> String {
+        let bytes = Array(raw.utf8)
+        guard let marker = bytes.indices.first(where: {
+            bytes[$0] == UInt8(ascii: ";") && $0 + 1 < bytes.count && bytes[$0 + 1] == UInt8(ascii: ">")
+        }) else { return raw }
+        return String(decoding: bytes[min(marker + 3, bytes.count)...], as: UTF8.self)
     }
 
     static func form(_ text: String) -> [String: String] {
