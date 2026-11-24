@@ -741,7 +741,8 @@ func seerLostPrimaryWatchStopsGradingUntilReconnectAndANewRender() async throws 
     let renders = await desk.ship.stamps
     desk.review.refresh()
     #expect(desk.store.primaryFeed == .connecting)
-    let restarted = Task { await desk.store.run() }
+    let store = desk.store
+    let restarted = Task { await store.run() }
     defer { restarted.cancel() }
     try await seerUntil { desk.store.primaryFeed == .watched && desk.face()?.item.learn.box == 5 }
     try await desk.waitForFace(desk.first)
