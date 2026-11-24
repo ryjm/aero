@@ -22,7 +22,7 @@ import Testing
     try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
     try await waitFor { subscribeCount(fake) >= 2 }
     fake.pushFact(.string("back"))
-    let fact = try await firstEvent(subscription)
+    let fact = try await eventAfterRebind(subscription)
     #expect(fact == .fact(id: 1, json: .string("back"), mark: nil))
 }
 
@@ -112,7 +112,7 @@ import Testing
     fake.dropStreams()
     try await waitFor { subscribeCount(fake) >= 2 }
     fake.pushFact(.string("replacement ready"))
-    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("replacement ready"), mark: nil))
+    #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("replacement ready"), mark: nil))
     fake.releaseHeldPuts(status: 403)
     await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
     #expect(fake.pokeExecutions().isEmpty)
@@ -138,7 +138,7 @@ import Testing
     fake.releaseHeldPuts()
     try await waitFor { await session.isSettled }
     fake.pushFact(.string("kept"))
-    #expect(try await firstEvent(first) == .fact(id: 1, json: .string("kept"), mark: nil))
+    #expect(try await eventAfterRebind(first) == .fact(id: 1, json: .string("kept"), mark: nil))
     #expect(try await firstEvent(second) == nil)
     #expect(fake.subscriptionIDs() == [1])
     #expect(subscribeCount(fake) == 3)
@@ -278,7 +278,7 @@ import Testing
         try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("hi"))
     }
     try await session.close()
-    #expect(try await firstEvent(subscription) == nil)
+    #expect(try await eventAfterRebind(subscription) == nil)
     let gets = fake.requests().filter { $0.method == "GET" && $0.path.hasPrefix("/~/channel/") }
     #expect(gets.count >= 3)
 }
@@ -403,8 +403,27 @@ import Testing
     let secondUID = String(try #require(subscribes.last).path.dropFirst("/~/channel/".count))
     #expect(secondUID != firstUID)
     fake.pushFact(.string("later"))
-    let fact = try await firstEvent(subscription)
+    let fact = try await eventAfterRebind(subscription)
     #expect(fact == .fact(id: 1, json: .string("later"), mark: nil))
+}
+
+@Test func reboundWatchReportsItsNewAckBeforeLaterFacts() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.pushFact(.string("before"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("before"), mark: nil))
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { subscribeCount(fake) >= 2 }
+    let ack = try await firstEvent(subscription)
+    guard case .watchAck(_, .ok)? = ack else {
+        Issue.record("expected the rebind ack, got \(String(describing: ack))")
+        return
+    }
+    fake.pushFact(.string("after"))
+    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("after"), mark: nil))
+    try await session.close()
 }
 
 @Test func forbiddenChannelLogsInOnceAndResubscribes() async throws {
@@ -416,7 +435,7 @@ import Testing
     try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
     try await waitFor { subscribeCount(fake) >= 2 }
     fake.pushFact(.string("again"))
-    let fact = try await firstEvent(subscription)
+    let fact = try await eventAfterRebind(subscription)
     #expect(fact == .fact(id: 1, json: .string("again"), mark: nil))
     let puts = fake.requests().filter { $0.method == "PUT" && $0.body.contains("subscribe") }
     #expect(puts.count >= 2)
@@ -505,7 +524,7 @@ import Testing
     fake.dropStreams()
     try await waitFor { subscribeCount(fake) >= 3 }
     fake.pushFact(.string("replacement ready"))
-    #expect(try await firstEvent(kept) == .fact(id: 1, json: .string("replacement ready"), mark: nil))
+    #expect(try await eventAfterRebind(kept) == .fact(id: 1, json: .string("replacement ready"), mark: nil))
     fake.releaseHeldPuts()
     try await unsub.value
     #expect(try await firstEvent(leaving) == nil)
@@ -545,7 +564,7 @@ import Testing
     fake.dropStreams()
     try await waitFor { subscribeCount(fake) >= 2 }
     fake.pushFact(.string("replacement ready"))
-    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("replacement ready"), mark: nil))
+    #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("replacement ready"), mark: nil))
     #expect(fake.requests().contains { $0.path == "/~/channel/\(oldUID)" && $0.body.contains("\"delete\"") } == false)
     fake.releaseHeldPuts()
     try await waitFor {
@@ -701,7 +720,7 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     #expect(unsubscribes.count == 1)
     #expect(try await firstEvent(second) == nil)
     fake.pushFact(.string("still live"), uid: String(replacement.path.dropFirst("/~/channel/".count)), subscription: 1)
-    #expect(try await firstEvent(first) == .fact(id: 1, json: .string("still live"), mark: nil))
+    #expect(try await eventAfterRebind(first) == .fact(id: 1, json: .string("still live"), mark: nil))
     try await session.close()
 }
 
@@ -751,7 +770,7 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     #expect(fake.subscriptionIDs() == [1])
     #expect(try await firstEvent(second) == nil)
     try await session.close()
-    #expect(try await firstEvent(first) == nil)
+    #expect(try await eventAfterRebind(first) == nil)
 }
 
 @Test func firstResubscribeAckIsNotStuckBehindTheNextPut() async throws {
@@ -764,14 +783,14 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     fake.dropStreams()
     try await waitFor { fake.heldPutCount() == 1 }
     fake.pushFact(.string("early"))
-    let fact = try await firstEvent(first)
+    let fact = try await eventAfterRebind(first)
     #expect(fact == .fact(id: 1, json: .string("early"), mark: nil))
     fake.releaseHeldPuts()
     try await waitFor { await session.isSettled }
     let replacement = try #require(fake.requests().last { $0.body.contains("\"subscribe\"") })
     let uid = String(replacement.path.dropFirst("/~/channel/".count))
     fake.pushFact(.string("second ready"), uid: uid, subscription: 2)
-    #expect(try await firstEvent(second) == .fact(id: 2, json: .string("second ready"), mark: nil))
+    #expect(try await eventAfterRebind(second) == .fact(id: 2, json: .string("second ready"), mark: nil))
     try await session.close()
 }
 
@@ -812,7 +831,7 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     #expect(uid != oldUID)
     try await waitFor { fake.hasStream(uid) }
     fake.pushFact(.string("recovered"), uid: uid, subscription: 1)
-    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("recovered"), mark: nil))
+    #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("recovered"), mark: nil))
     try await session.close()
     #expect(fake.pokeExecutions() == ["parked"])
     #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 1)
@@ -939,7 +958,7 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     #expect(fake.pokeExecutions() == ["once"])
     #expect(fake.requests().filter { $0.body.contains("\"json\":\"once\"") }.count == 1)
     fake.pushFact(.string("healthy"))
-    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("healthy"), mark: nil))
+    #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("healthy"), mark: nil))
     try await session.close()
     #expect(try await firstEvent(subscription) == nil)
 }
@@ -1065,7 +1084,7 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     _ = try await scry.value
     try await waitFor { subscribeCount(fake) >= 2 }
     fake.pushFact(.string("kept"))
-    let fact = try await firstEvent(subscription)
+    let fact = try await eventAfterRebind(subscription)
     #expect(fact == .fact(id: 1, json: .string("kept"), mark: nil))
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
 }
@@ -1121,7 +1140,7 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     #expect(fake.requests().filter { $0.body.contains("\"json\":\"accepted\"") }.count == 1)
     let revivedUID = String(revived.path.dropFirst("/~/channel/".count))
     fake.pushFact(.string("later"), uid: revivedUID, subscription: 1)
-    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("later"), mark: nil))
+    #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("later"), mark: nil))
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
     #expect(fake.channelLive(uid) == false)
     try await session.close()
@@ -1157,7 +1176,7 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     #expect(revived.path != "/~/channel/\(uid)")
     try await waitFor { await session.recoveries > recoveries }
     fake.pushFact(.string("held"))
-    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("held"), mark: nil))
+    #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("held"), mark: nil))
 }
 
 @Test func scryDuringAndAfterCloseSendsNothing() async throws {
@@ -1195,7 +1214,7 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
         try await waitFor { await session.pendingCleanups == 0 }
     }
     fake.pushFact(.string("survived"))
-    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("survived"), mark: nil))
+    #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("survived"), mark: nil))
     try await session.close()
 }
 
@@ -1243,8 +1262,8 @@ func unattributableMalformedEventRecoversChannelConsumers(_ payload: String) asy
     #expect(fake.subscriptionIDs() == [1, 2])
     fake.pushRaw(#"{"id":1,"response":"diff","json":"first recovered"}"#)
     fake.pushRaw(#"{"id":2,"response":"diff","json":"second recovered"}"#)
-    #expect(try await firstEvent(first) == .fact(id: 1, json: .string("first recovered"), mark: nil))
-    #expect(try await firstEvent(second) == .fact(id: 2, json: .string("second recovered"), mark: nil))
+    #expect(try await eventAfterRebind(first) == .fact(id: 1, json: .string("first recovered"), mark: nil))
+    #expect(try await eventAfterRebind(second) == .fact(id: 2, json: .string("second recovered"), mark: nil))
     #expect(fake.pokeExecutions() == ["pending"])
     #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 1)
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
@@ -1373,12 +1392,12 @@ func closeReleasesRefreshCallersBeforeLoginReturns(_ joinedBeforeClose: Bool) as
     fake.dropStreams()
     try await waitFor { await gate.reached }
     fake.pushFact(.string("first recovery"))
-    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("first recovery"), mark: nil))
+    #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("first recovery"), mark: nil))
     fake.failNextChannelGets([404])
     fake.dropStreams()
     try await waitFor { subscribeCount(fake) == 3 }
     fake.pushFact(.string("recovered twice"))
-    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("recovered twice"), mark: nil))
+    #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("recovered twice"), mark: nil))
     await gate.release()
     try await waitFor { await session.isSettled }
     #expect(await session.recoveries == 2)
@@ -1401,7 +1420,7 @@ func closeReleasesRefreshCallersBeforeLoginReturns(_ joinedBeforeClose: Bool) as
     fake.dropStreams()
     try await waitFor { subscribeCount(fake) == 3 }
     fake.pushFact(.string("kept"))
-    #expect(try await firstEvent(kept) == .fact(id: 1, json: .string("kept"), mark: nil))
+    #expect(try await eventAfterRebind(kept) == .fact(id: 1, json: .string("kept"), mark: nil))
     fake.releaseHeldPuts(status: 500)
     try await unsubscribe.value
     #expect(try await firstEvent(leaving) == nil)
@@ -1489,7 +1508,7 @@ func oldCookieSuccessDoesNotForgiveReplacementFailure(_ status: Int) async throw
         fake.dropStreams()
         try await waitFor { subscribeCount(fake) == count }
         fake.pushFact(.int(Int64(count)))
-        #expect(try await firstEvent(subscription) == .fact(id: 1, json: .int(Int64(count)), mark: nil))
+        #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .int(Int64(count)), mark: nil))
     }
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 3)
     try await session.close()
@@ -1664,7 +1683,7 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     }
     try await waitFor { subscribeCount(fake) == 2 }
     fake.pushFact(.string("replacement ready"))
-    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("replacement ready"), mark: nil))
+    #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("replacement ready"), mark: nil))
     #expect(!fake.requests().contains { $0.path == "/~/channel/\(uid)" && $0.body.contains("\"delete\"") })
     fake.releaseHeldPutsAsAccepted()
     await #expect(throws: AeroError.outcomeUnknown) { try await poke.value }
@@ -1716,7 +1735,7 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 2)
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
     fake.pushFact(.string("healthy"))
-    #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("healthy"), mark: nil))
+    #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("healthy"), mark: nil))
     try await session.close()
 }
 
@@ -1735,8 +1754,8 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     let second = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
     let unknown = #"{"id":999,"response":"diff","json":"noise"}"#
     fake.setSubscribeTrailingEvents([unknown, "{}"])
-    let firstEnd = Task { try await firstEvent(first, timeout: timeout) }
-    let secondEnd = Task { try await firstEvent(second, timeout: timeout) }
+    let firstEnd = Task { try await eventAfterRebind(first, timeout: timeout) }
+    let secondEnd = Task { try await eventAfterRebind(second, timeout: timeout) }
     fake.writeHeartbeat()
     fake.pushRaw(unknown)
     let firstMalformedAt = ContinuousClock.now
@@ -1786,7 +1805,7 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     try await waitFor(timeout: timeout) { await session.recoveries == recoveries + 1 }
     #expect(subscribeCount(fake) == subscribes.count + 3)
     fake.pushFact(.string("usable"))
-    #expect(try await firstEvent(next, timeout: timeout) == .fact(id: 1, json: .string("usable"), mark: nil))
+    #expect(try await eventAfterRebind(next, timeout: timeout) == .fact(id: 1, json: .string("usable"), mark: nil))
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
     try await session.close()
 }
@@ -1914,6 +1933,24 @@ func firstEvent(_ subscription: Subscription, timeout: Duration = .seconds(2)) a
         let value = try await group.next() ?? nil
         group.cancelAll()
         return value
+    }
+}
+
+/// Skips the `.watchAck(_, .ok)` a rebound watch reports and returns the next event, expecting at least one such ack.
+func eventAfterRebind(
+    _ subscription: Subscription,
+    timeout: Duration = .seconds(2),
+    sourceLocation: SourceLocation = #_sourceLocation
+) async throws -> ChannelEvent? {
+    var acks = 0
+    while true {
+        let event = try await firstEvent(subscription, timeout: timeout)
+        if case .watchAck(_, .ok)? = event {
+            acks += 1
+            continue
+        }
+        #expect(acks > 0, "rebound watch reported no rebind ack", sourceLocation: sourceLocation)
+        return event
     }
 }
 

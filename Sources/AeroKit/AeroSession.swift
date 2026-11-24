@@ -1184,6 +1184,10 @@ public actor AeroSession {
             watch.awaiting = false
             switch result {
             case .ok:
+                // A second ack means runRecover rebound this watch on a new channel: facts sent
+                // between the old channel's reap and this ack are lost, so the consumer must reconcile.
+                if watch.acknowledged && !watch.dropping { watch.events.yield(.watchAck(id: id, result: .ok)) }
+                watch.acknowledged = true
                 watch.wait?.resume()
                 watch.wait = nil
             case let .err(message):
@@ -1593,6 +1597,7 @@ private final class Watch: @unchecked Sendable {
     var awaiting = true
     var dropping = false
     var finished = false
+    var acknowledged = false
     var subscribeSettled = false
     var bound: (Incarnation, Int)?
     var unsubscribeSent: (Incarnation, Int)?
