@@ -1,186 +1,189 @@
 # Seer parity
 
-Native Seer in Aero should do what a person can do in the web %seer. This document derives the feature list from the desk source, names the native design, records the RWKV decision, and keeps the decision trail.
+Parity means a learner can do the same work without changing what the ship records. In particular, the client must not turn a lost acknowledgement into a second review, or a queue prediction into evidence that the ship showed a card.
 
 ## Depth prompt
 
-The task ran the ambitious-mode Depth prompt on Jake's words, "now we need to enhance the aero swift native version - it needs to have parity with the web version in terms of functionality. use ambitious mode, we want this looking pristine".
+The starting request was: “now we need to enhance the aero swift native version - it needs to have parity with the web version in terms of functionality. use ambitious mode, we want this looking pristine”.
 
 > I want a deeper version of this task, not a bigger one. Before rewriting it: (1) say what a top professional in this field would do here that I'm not asking for; (2) name the rawest material they would start from instead of what has already been digested for me; (3) name the specific methods and tools they would use; (4) say what, other than you or me, would show the result is right. Then rewrite my prompt to ask for exactly that.
 
-1. **What a top professional would do that the prompt does not ask for.** Treat the ship as the contract, not the web layout. Derive the feature list from the agent's routes and handlers. Send native writes through the same entry point the browser uses, so they carry the same authority, idempotency and receipts. Find the side effects a JSON-only client would silently skip, such as the review page stamping when a card was shown. Decide in writing which features stay on the web and why. Prove accessibility with audits, not by eye.
-2. **The rawest material.** The Hoon source: `web-get` and `web-post` in `desk/app/seer.hoon`, `apply-command` and `apply-seer-action`, the JSON encoders in `desk/lib/seer-json.hoon`, `desk/lib/seer-read.hoon` and `desk/lib/seer-effects.hoon`, the Sail renderers in `desk/app/seer/index.hoon`, the loader `desk/lib/web/rwkv-loader.js`, and the desk tests that pin authority rules. Behaviour on the simulator itself, not claims about it.
-3. **Methods and tools.** A parity matrix with `file:line` for every row. Typed Swift values parsed at the boundary. A fake ship that speaks the agent's real wire formats, used by unit tests, UI tests and screenshots. Swift Testing for decoders and state machines, XCUITest for flows, `performAccessibilityAudit` in light, dark and the largest text size. Probes on the simulator for JavaScriptCore and WebKit. A stub wasm engine that implements the RWKV engine ABI so the real loader can run end to end.
-4. **Outside judges.** The ship's own receipts and its desk tests. The ship's loader bytes running unmodified in WebKit and posting the same body Node posts. Test results from the simulator, counted from the result bundle. Screenshots. Jake's review.
+1. Treat the ship as the contract, not the web layout. Derive the inventory from routes and handlers, including side effects such as stamping when the card was shown. Match the browser's operator authority and the ship's receipt rules. Identify features that need a web handoff. Assess accessibility with audits, legibility checks and input tests, not visual resemblance.
+2. Start from `web-get`, `web-post`, `apply-command` and `apply-seer-action`; the Hoon JSON encoders and Sail renderers; the desk tests; and `desk/lib/web/rwkv-loader.js`. Compare the actual form, ordered reads, and accessible UI against these sources.
+3. Cite the route or renderer for each row. Parse wire values at the Swift boundary. Use a fake ship that can apply an answer even when the client loses the response. Exercise decoders and state transitions with Swift Testing, navigation and audits with XCUITest, and appearance and text size with screenshots. Compare JavaScriptCore and WebKit with the real loader and a stub implementing the wasm engine ABI.
+4. Independent checks include desk receipt semantics and desk assertions, observed simulator behavior, result bundles, screenshot pixels, the Node loader oracle, and a learner's review. They answer different questions: a matching stub POST does not validate real weights, and an audit cannot hear VoiceOver.
 
-**Rewritten prompt.** Make native Seer in Aero do everything a person can do in the web %seer, using the ship as the contract. Derive a parity matrix from the desk's routes, handlers and renderers, with `file:line` for each row. Send every write through the operator form routes the browser uses, with an idempotent operation id and a receipt that confirms the result. Keep RWKV scheduling byte-identical by running the ship's own loader in WebKit. Show the web's information in native SwiftUI idioms. Prove each slice on the simulator with a fake ship that speaks the real formats, unit and UI tests, accessibility audits, and screenshots in light and dark. Leave a feature on the web only with a written reason.
+**Rewritten prompt.** Make native Seer do the work a person can do on web Seer, using the ship as the contract. Derive a cited parity matrix from the routes, handlers and renderers. Use the browser's operator form routes; bind identity and content before dispatch and confirm the outcome by the rules of that route. Preserve RWKV scheduling by using the ship's own loader rather than a Swift reimplementation. Present the information in SwiftUI. Test each slice with a protocol-faithful fake ship, unit and UI assertions, accessibility audits, and light and dark captures. Name each web handoff and the read that would make it unnecessary.
+
+## Sources and evidence
+
+The web reference is `srrs` **47720e2**. `A`, `W`, `T` and `E` below mean `desk/app/seer.hoon`, `desk/app/seer/index.hoon`, `desk/tests/seer.hoon` and `desk/lib/seer-effects.hoon` at that revision. The native baseline is **458bf9b**. The outside review examined **705bc99** and the fix started at **81fddb0**. Basenames refer to `App/Aero/Seer`, `App/AeroTests` or `App/AeroUITests`.
+
+The first table describes delivered behavior. The second lists later work. A desk test cited here is a source reference unless a run is explicitly recorded.
 
 ## What the desk source says
 
-These findings shape every native slice. Each is backed by source and, where marked, by a measurement.
+- **Operator authority is a property of the entry point.** `trusted-operator` allows `/gall/hood`, `/gall/dojo`, `/gall/seer`, `/gall/seer-cli` and `/dill`; an Eyre channel deal carries `/eyre` (`A:155,2512,2588`). `T:1488` asserts that using planner transport for a grade returns `unauthorized` / `operator-entrypoint-required` and leaves the box at zero. The answer form calls `web-command` with `operator-authorized %.y` (`A:1656–1666`).
+- **Form identity is not just an operation ID.** `identify-posts` adds the operation ID and epoch to POST forms (`W:164–184`). The ID must be nonempty and at most 128 bytes. `apply-command` checks the `[epoch operation]` pair before entering domain code; a new command must also match its payload digest (`A:1656–1666,2553–2561,2584–2588`). `form-id` derives capture, change, source and question IDs from the form's identity (`A:1077,1240,1293,1401,1592`). Do not replace either part of an admitted intent.
+- **An answer returns HTML.** `apply-web-action` renders a page with a notice; the structured outcome is at `GET /apps/seer/operation-result` (`A:965–978,1636–1651`). A miss in the current epoch normally yields `outcome-unknown` / `receipt-not-found`. Retirement and receipt-budget exhaustion have different results (`E:562–591`). A page response on another form can explain invalid input without creating any receipt.
+- **Review render changes the timing data.** `stamp-shown` records the first render of the current head. The answer POST may stamp the next head while rendering its response. `%answered-item` consumes the saved `shown-at` for the graded key, defaulting to answer time if none exists (`A:1648–1651,1727–1745,2840–2859`). RWKV uses elapsed answer time (`A:5586–5599`). Merely reading a JSON head does not perform the render or prove which card was shown.
+- **A JSON projection is not necessarily the rendered page.** `agent-read` takes a jammed query noun encoded in `@uv` and projects stacks, cards, captures, proposals, questions, changes, contexts, logins and models (`A:510–528`; `desk/lib/seer-read.hoon`). In particular it blanks the login URL, one-time code and message; lookup of a single receipt is not the Activity list.
+- **Direct provider edits are distinct from manual forms and Inbox plans.** There is no raw card edit, stack rename, unsubscribe, or RWKV settings form in `A:1069–1590`. An owner may request **Edit this card now**; the provider can update it directly (`W:6315–6346`; `A:3546–3555,3575–3586,4842–4847`). `%set-rwkv-config` is an operator/dojo action, not an Eyre channel write (`RWKV.md`, Configuration).
 
-- **Channel pokes are not operator actions.** `trusted-operator` (`desk/app/seer.hoon:2512`) accepts only `sap` paths `/gall/hood`, `/gall/dojo`, `/gall/seer`, `/gall/seer-cli` and `/dill`. Eyre's deals carry `sap` `/eyre` (`from-eyre`, `desk/app/seer.hoon:155`). `apply-command` then refuses every non-planner action with `unauthorized` / `operator-entrypoint-required` (`desk/app/seer.hoon:2588`). The desk test `test-planner-transport-cannot-grant-operator-actions` (`desk/tests/seer.hoon:1488`) proves a grade sent that way is refused and the card's box stays 0. The browser's form routes call `web-command` with `operator-authorized %.y` (`desk/app/seer.hoon:1656`). Native writes therefore use those routes. `ShipAccess.request` already does an authenticated form POST, so the SDK needs no `poke`.
-- **Every form carries an envelope.** `identify-posts` (`desk/app/seer/index.hoon:164`) adds a hidden `operation-id` and `idempotency-epoch` to every POST form. `web-command` refuses an empty or over-128-byte operation id (`desk/app/seer.hoon:1661`). `apply-command` ignores a repeat of `[epoch operation]` (`desk/app/seer.hoon:2556`), so a retry with the same id never applies twice. New capture, change, source and question ids derive from the envelope (`form-id`, `desk/app/seer.hoon:1592`).
-- **The answer route returns a page, not a result.** `apply-web-action` renders the next page with a notice (`desk/app/seer.hoon:1636`). The structured result is `GET /apps/seer/operation-result` (`desk/app/seer.hoon:965`), which returns `receipt-json` and reports a miss as `outcome-unknown` / `receipt-not-found` (`desk/lib/seer-effects.hoon:562`).
-- **Showing a card has a side effect.** `stamp-shown` records when the review page first renders its head card (`desk/app/seer.hoon:1737`). `%answered-item` logs that time as `shown-at` (`desk/app/seer.hoon:2848`), and RWKV uses `answered_at - shown_at` as the answer time (`RWKV.md`, Replay). A client that never renders `/apps/seer/review` logs every answer as shown when answered. The answer POST renders the review page, so it stamps the next head itself.
-- **Most AI state is readable as JSON, some is not.** `agent-read` (`desk/lib/seer-read.hoon:7`) serves stacks, cards, captures, proposals, questions, changes, contexts, logins and models as JSON, keyed by a jammed query noun in `@uv`. It blanks the sign-in link, one-time code and failure message (`desk/lib/seer-read.hoon:581`). The Activity receipt list, shared clay paths, other ships' manifests, the clay desk list and file walk, staleness badges and the saved-copy inventory exist only in rendered HTML.
-- **No web form edits a card or renames a stack.** `%edit-item` and `%edit-stack` are reachable only through assistant change plans (`desk/app/seer.hoon:1069-1590` has no route for either). There is no unsubscribe form. Settings has no RWKV controls; `%set-rwkv-config` is a dojo poke (`RWKV.md`, Configuration), which a channel poke cannot send.
+## Review and library matrix
 
-## Parity matrix
+| Feature and web source | Native baseline | Implemented at | Test or assertion | Observed result | Planned or not established |
+| --- | --- | --- | --- | --- | --- |
+| Ordered head (`A:867–872,1041–1044,5467–5469,5492–5496`) | Browse all already sorted by original queue index (`SeerScreenState.swift:69–80`); free navigation | `SeerLibrary`, `SeerStore`, `SeerReviewSession`. A primary fact invalidates the old head before the ordered read returns | `seerPrimaryInvalidationLocksTheOldFaceEvenWhenTheReadFails`, `seerInvalidatesARevealedFaceDuringEnvelopePreparation` | Unit: no grade of the stale face or send during the changed preparation | A primary delta contains a set, not order. Only the ship could enforce head-at-commit across clients |
+| Four grades (`W:5232–5248`; `A:1193–1202,1656–1666`) | No writes | `SeerAction.answer`, `SeerEnvelope`, `SeerClient.perform` | `seerRemoteGradePostsOneFormAndOnlyTheLaterCopyChangesTheLocalStack`, form escaping cases; keyboard flow checks all four wire values | Unit: operator form uses remote owner and the prepared envelope | No channel poke or production-ship test |
+| Render the shown key (`A:888–894,1648–1651,1727–1745,2840–2859`; `W:4733–4758`) | None | `SeerRenderedHead`, `SeerReviewSession.readHead` match a successful review render with the resolved ordered head | `seerRejectsAReorderBetweenQueueAndRender`, `seerRechecksTheHeadAfterTheAnswerPageRenders`, `seerFailedPostGradeQueueNeverPromotesAPrediction` | Unit: one log entry with the earlier render timestamp; a failed or mismatched render enables no grade | The POST's rendered key is not evidence for a later GET |
+| Resolve, flip and hide (`W:4733–4742,4766–4781`) | Deck flip | `SeerReviewFace` requires an item; only the card page installs actions | `testDanglingHeadHasNoFlipOrGrade`, `testReviewGradesThroughTheBrowserFormAndFollowsTheShipsQueue` | See UI gate: flip both ways; missing face offers refresh | No fallback to a same-named local stack |
+| Origin, owner, title, box, position (`W:4743–4768`) | Title and box | `SeerReviewCard` gives VoiceOver the active body, side, title, origin, box and position; `SeerReviewScreen` targets the next face or actual problem | `testLibraryRetryRestartsFeedsAndFollowedGradeCopiesOnlyAfterItemFact` compares both values on a followed card | See UI gate: accessibility tree, not audio | Spoken focus transitions, rotor dispatch and physical haptics need a device |
+| Strip the `;>` header (`W:6661–6667`) | Different header rule | `SeerBody.text` | `seerBodyTextFollowsTheWebRule` checks independent strings, empty suffix and multibyte text | Unit passed | No claim about arbitrary markup conversion |
+| Tally, progress and completion (`W:1649–1675`) | None | The module store retains the intent across Review navigation. Only a matched success increments `done` | `seerReentryKeepsAnUncertainEnvelopeAndDefersTheWebHandoff`, `testLastCardReceiptSurvivesPopAndReentryBeforeCompletion` | Unit: unresolved last grade stays locked; 1 of 2 yields 0.5. See UI gate for pop and re-entry | A closed module cannot revoke a dispatched POST |
+| Five-second empty poll (`W:4707–4715`) | “All caught up” | `SeerReviewSession.pollWhileEmpty` runs only while visible and empty; retries a transient read | `testEmptyQueuePollRecoversFromOneFailureWithoutPush` | See UI gate: returned prompt with no primary fact | No background polling |
+| Space and 1–4 (`W:4841–4848`) | None | Eligible buttons declare shortcuts; front-side numeric keys cannot grade | `testReviewGradesThroughTheBrowserFormAndFollowsTheShipsQueue` sends space and all four numbers and checks ship fields | See UI gate: simulated keyboard input | Physical key repeat and shared shortcuts are separate checks |
+| Live badge, library changes and fallback (`A:250–256,5333`) | `/seertile`; UI checked count while in deck (`458bf9b:AeroUITests.swift:84–96`) | `SeerStore.run`, `drainReads`, `handleReadError`, `SeerHome`. Review shows session tally, not the home badge | `SeerStoreTests` holds a full read across a queue delta, fails the full read, retries initial load, kicks tile, ends primary, supplies incompatible library/queue/tile | Unit: retry consumes both feeds; renamed stack survives; failed full read remains owed. Unsupported read opens scoped web only when safe | Terminal feed offers reconnect. Auth and transport are not schema failures |
+| Followed grade and local copy (`W:6647–6652`; `A:2840–2892,2758–2777`) | No grading | `SeerLibrary` resolves `subs`; native submits only the remote grade | Fake holds the separate copy; client test reads the local and remote stacks. `T:2257–2290` independently delivers the ship's copy message | Unit: original local card survives; copy appears only after delivery. See UI gate for full primary refresh | Outer receipt does not acknowledge the later copy |
+| Library/followed lists, counts, sorted stack cards and both faces (`W:5254,5302,5365,5417,5677`) | Due piles and deck | Delivered in slice 1: `SeerHome`, `SeerStackScreen` | `testStackPageListsCardsByIdWithTheirFaces` checks count/owner, visual order, expanded answer and followed header | See UI gate | Stack editing remains in slice 2 |
+| Receipt language (`desk/lib/seer.hoon:93,289,321`) | None | `SeerOutcomeText`, `SeerReceipt.outcome` | `seerReceiptTextFollowsTheShipsRules` samples decisions and defaults; generator comparison is separate | `scripts/seer-outcome-text.py` output for `47720e2` matched the Swift file byte for byte | Sampled selection is not exhaustive conformance |
+| Indeterminate and retired receipts (`E:562–591`; `T:1384–1400`) | No writes | `SeerClient.prepare`, `perform`, `lookup`; `SeerReceipt.result(for:)`; `SeerReviewSession.checkResult` | `seerRetirementAfterApplyNeverMovesTheGradeToTheNewEpoch`, `seerBrokenOrUnmatchedReceiptRecoversByLookupOnly`, auth/cancellation and HTML-without-receipt cases | Unit: an applied grade survives retirement with exactly one POST and revlog entry. Lookup can recover confirmation without another write | An expired result cannot be reconstructed; the learner must review current state |
+| Lost delivery of an idempotent command (`A:2553–2561`; `E:562–591`) | No writes | `SeerEnvelope.canReplay`, `SeerClient.retryMissing`, `SeerReviewSession.resendMissingGrade` | `seerTransportLossBeforeDeliveryReplaysTheSameBytesAfterOneMatchedMiss`, `seerDelayedOriginalAndReplayThatCrossInFlightProduceOneReview`, `testMissingResultCanResendOnlyTheOriginalGrade` | See final gate for the byte comparisons, original grade and revlog counts | Future routes must explicitly establish command deduplication before enabling replay |
+| AX5 reading, contrast and actions | Read-only deck | `SeerCardFace` leads with the active body; native scroll indicators; selection on tap, success on receipt | `testLargestTextShowsShortAnswerAndScrollsToFinalLongAnswerLine` uses screen OCR, not an accessibility label; audits include refused and empty states | See UI gate and pixel measurements | Neither a still image nor an audit measures motion, speech or physical feedback |
 
-"Native today" is `458bf9b`. "Plan" names the branch. "Verified by" names the check that proves the row, and is updated as each gate passes. Web paths are relative to `srrs/`.
+## Remaining parity matrix
 
-### Review
+Except where noted, all entries below share these facts: **baseline:** absent; **implemented at 81fddb0:** absent; **behavioral assertion in native slice 1:** none; **observed native result:** none. The right column describes *planned* behavior and the check that would distinguish it from an incomplete implementation.
 
-| Feature | Web source | Native today | Plan | Verified by |
-| --- | --- | --- | --- | --- |
-| Review queue in ship order, head card only | `desk/app/seer/index.hoon:4667`, `desk/app/seer.hoon:5492` | Read-only deck by stack, any order | 1 | Session unit tests; UI test grades in queue order |
-| Grade Again, Hard, Good, Easy | `desk/app/seer/index.hoon:5233`, `desk/app/seer.hoon:1192` | None | 1 | Fake ship records `answer` fields; UI test |
-| Shown-at stamping before grading | `desk/app/seer.hoon:1737`, `:2848` | None | 1 | Fake ship counts review renders; session unit tests |
-| Flip and hide the answer | `desk/app/seer/index.hoon:4762` | Flip | 1 | UI test |
-| Card origin, title, box | `desk/app/seer/index.hoon:4742` | Title, box | 1 | UI test |
-| `;>` body stripping | `desk/app/seer/index.hoon:6666` | Different rule (`:-  :~` header) | 1 | Unit test with the web's byte rule |
-| Session tally and progress | `desk/app/seer/index.hoon:1636` | None | 1 | Session unit tests |
-| Empty state and five-second refresh | `desk/app/seer/index.hoon:4700` | "All caught up" | 1 | UI test |
-| Session complete line | `desk/app/seer/index.hoon:1773` | None | 1 | Session unit tests |
-| Keys: space, 1-4 | `desk/app/seer/index.hoon:1961` | None | 1 | Hardware keyboard shortcuts on the grade and flip buttons |
-| Live due count | `desk/app/seer.hoon:5333` | `/seertile` | 1 | Existing UI test, kept |
-| Grading a followed stack's card copies it | `desk/app/seer.hoon:2840` | None | 1 | Ship-side effect; native sends the same route |
-| Review assistant panel | `desk/app/seer/index.hoon:4786` | None | 4 | UI test |
-
-### Library, stacks, shared
-
-| Feature | Web source | Native today | Plan | Verified by |
-| --- | --- | --- | --- | --- |
-| Library list with card counts | `desk/app/seer/index.hoon:5254` | Due piles only | 2 | UI test |
-| New stack | `desk/app/seer/index.hoon:5563`, `desk/app/seer.hoon:1112` | None | 2 | Fake ship records fields; duplicate id message |
-| Stack page header and card list sorted by id | `desk/app/seer/index.hoon:5365`, `:5417` | None | 2 | UI test |
-| Card front and back | `desk/app/seer/index.hoon:5677` | Deck | 2 | UI test |
-| Add card | `desk/app/seer/index.hoon:5628`, `desk/app/seer.hoon:1122` | None | 2 | Fake ship records fields |
-| Delete card, confirmed | `desk/app/seer/index.hoon:6636` | None | 2 | UI test confirms |
-| Review next (raise card) | `desk/app/seer/index.hoon:6627` | None | 2 | Fake ship records fields |
-| Start review (queue stack) | `desk/app/seer/index.hoon:5398` | None | 2 | UI test lands in review |
-| Delete stack, confirmed | `desk/app/seer/index.hoon:5666` | None | 2 | UI test confirms |
-| Owner-only controls hidden on followed stacks | `desk/app/seer/index.hoon:5395` | n/a | 2 | UI test |
-| Shared list | `desk/app/seer/index.hoon:5302` | None | 2 | UI test |
-| Follow a stack (import) | `desk/app/seer/index.hoon:5591`, `desk/app/seer.hoon:1571` | None | 2 | Fake ship records fields |
-| Copy a followed stack | `desk/app/seer/index.hoon:5408`, `desk/app/seer.hoon:1581` | None | 2 | Fake ship records fields |
-| Missing stack page | `desk/app/seer/index.hoon:5369` | n/a | 2 | Unit test |
-| Search and filter | none on the web | None | 2 | Native addition: filter cards by title and text |
-| Stack and card sources | `desk/app/seer/index.hoon:5720` | None | 4 | UI test |
-| Shared with other ships | `desk/app/seer/index.hoon:5433` | None | 7 | HTML-only state; see Gaps |
-| Clay picker, stack-browse `desk`, `q`, `pick` | `desk/app/seer/index.hoon:5933`, `desk/app/seer.hoon:1922` | None | 7 | HTML-only state; see Gaps |
-| Another ship's shared files | `desk/app/seer/index.hoon:6003`, `desk/app/seer.hoon:1325` | None | 7 | HTML-only state; see Gaps |
-
-### Assistant
-
-| Feature | Web source | Native today | Plan | Verified by |
-| --- | --- | --- | --- | --- |
-| Ask about a card or edit it | `desk/app/seer/index.hoon:6313`, `desk/app/seer.hoon:1376` | None | 4 | Fake ship records fields; UI test |
-| Question history, answers, edit before and after | `desk/app/seer/index.hoon:6391` | None | 4 | Decoder tests from `agent-read` |
-| Retry, dismiss, cancel a request | `desk/app/seer.hoon:1512`, `:1527`, `:1098` | None | 4 | Fake ship records fields |
-| Sources to include, size limits | `desk/app/seer/index.hoon:6361`, `:844` | None | 4 | Unit test of form fields |
-| Add a note, ship file or web page source | `desk/app/seer/index.hoon:6076`, `desk/app/seer.hoon:1284` | None | 4 | Fake ship records fields |
-| Rename, remove, retry, refresh, sharing permissions | `desk/app/seer/index.hoon:874`, `desk/app/seer.hoon:1086-1323` | None | 4 | Fake ship records fields |
-| Inbox: card drafts and proposals | `desk/app/seer/index.hoon:4512`, `:4576` | None | 5 | UI test approves with preview digest |
-| Inbox: change requests and previews | `desk/app/seer/index.hoon:4329`, `:4441` | None | 5 | UI test applies with preview digest |
-| Draft new cards, request a change | `desk/app/seer/index.hoon:4238`, `:4265` | None | 5 | Fake ship records fields |
-| Prepared sources (packet) panel | `desk/app/seer/index.hoon:330` | None | 5 | Decoder test |
-| Provider accounts | `desk/app/seer/index.hoon:4890` | None | 6 | Orientation `providers` decoder test |
-| Provider sign-in steps | `desk/app/seer/index.hoon:5164`, `:5188` | None | 6 | See Gaps |
-| Paste credentials, sign out, refresh models | `desk/app/seer.hoon:1440-1464` | None | 6 | Fake ship records fields |
-
-### Settings, activity, receipts
-
-| Feature | Web source | Native today | Plan | Verified by |
-| --- | --- | --- | --- | --- |
-| Clear activity history (new epoch) | `desk/app/seer/index.hoon:952`, `desk/app/seer.hoon:1108` | None | 6 | Client refreshes its epoch; unit test |
-| Archive unused sources, remove unused copies | `desk/app/seer/index.hoon:983` | None | 6 | Fake ship records fields |
-| Delete saved source text | `desk/app/seer/index.hoon:1023` | None | 6 | By reference; list is HTML-only |
-| Activity list | `desk/app/seer/index.hoon:513` | None | 6 | See Gaps |
-| Find an action by id | `desk/app/seer.hoon:945` | None | 6 | `operation-result` decoder test |
-| Outcome text for every receipt | `desk/lib/seer.hoon:93`, `:289`, `:321` | None | 1 | Generated from the desk source; unit test |
-| Stale epoch recovery | `desk/lib/seer-effects.hoon:562` | n/a | 1 | Client unit test |
-| Outcome unknown after a dropped POST | `desk/lib/seer-effects.hoon:562` | n/a | 1 | Client unit test: retry with the same id |
-
-### RWKV
-
-| Feature | Web source | Native today | Plan | Verified by |
-| --- | --- | --- | --- | --- |
-| Loader runs while the review page is open | `desk/app/seer/index.hoon:4694`, `desk/lib/web/rwkv-loader.js` | None | 3 | WebKit test: ship loader posts to the fake ship |
-| Same manifest, engine and weights hashes | `desk/lib/web/rwkv-loader.js:29` | None | 3 | Same loader bytes from the ship |
-| Predictions post and receipt | `desk/app/seer.hoon:1203` | None | 3 | Fake ship records the body |
-| Fresh only while head matches the live revlog | `desk/app/seer.hoon:5503` | None | 3 | Ship-side rule; native shows `fresh` |
-| Config display | `desk/app/seer.hoon:5569` | None | 3 | Decoder test |
-
-### Guest and auth states
-
-| Feature | Web source | Native today | Plan | Verified by |
-| --- | --- | --- | --- | --- |
-| Login redirect for guests | `desk/app/seer.hoon:237` | Shell signs in first | n/a | AeroKit re-login on 401 and login redirect |
-| `403` from the RWKV store for non-owners | `desk/app/seer.hoon:242` | n/a | 3 | Loader runs with the seeded cookie |
+| Feature and web source | Slice | Planned behavior or deliberate handoff |
+| --- | --- | --- |
+| New stack, add/delete card, raise card, queue stack, delete stack (`W:5395–5408,5563,5628,5666,6627–6644`; `A:1112–1128`) | 2 | Check fields and duplicate-ID refusal, queue/return to Review, confirm destructive actions, and withhold owner-only controls on followed stacks |
+| Follow/import, copy a followed stack, missing stack (`W:5369,5408,5591`; `A:1571–1590`) | 2 | Verify owner and name on the wire, observe the changed library, distinguish missing stack. Title/text filter is a native addition, not web parity |
+| Shared files, Clay desk/path picker, recent picks and remote manifests (`W:5433,5933,6003`; `A:1325,1922`) | 7 | Open scoped web for HTML-only browser and noun-only sharing/manifest state until equivalent JSON exists |
+| Shared keyboard help, navigation chords, close/hide, focus and disclosure restoration (`W:1681–1690,1793–1813,4841–4884`) | 1–7 | Native Back, system keyboard navigation and accessible disclosures need not copy every web chord. Preserve the selected item, focus and expanded state across refresh; provide discoverable help/close. Check with keyboard, not shortcut declarations |
+| Review assistant and card questions (`W:4786,6254–6264,6315–6346,6391`; `A:1376`) | 4 | Submit selected model, prompt, context and budget; warn what leaves the ship and that the provider may charge. Compare question history, answer and edit before/after; exercise retry/dismiss/cancel (`A:1098,1512,1527`) |
+| **Edit this card now** (`W:6315–6346`; `A:4842–4847,3546–3555,3575–3586`) | 4 | Owner-only provider request may directly update the card. Check actual changed body without an Inbox approval. A followed card permits asking, not editing. There is no general-purpose raw edit/rename or unsubscribe form |
+| Past AI responses / Previous answers and decisions (`W:412–454,6300–6308,6489–6490`; `A:497–507`) | 4 | Use `/x/learning` scoped artifact lookups by provider/objective. Show unavailable earlier responses and separate them from the current question transcript |
+| Latest 20 recall ratings and dates (`W:455–471`; `A:560–565,5515–5525`) | 4 | Open the card on the web pending a JSON observation read. `/x/revlog` returns a noun; `/x/rwkv` replays live incarnations, not this list |
+| Stack/card sources, selection, packet budget, rename/remove/retry/refresh/sharing (`W:844,874,5720,6076,6361`; `A:1086–1323`) | 4 | Compare selected IDs, permissions, limit fields and returned status. Keep render-time staleness badges on web pending equivalent JSON |
+| Add Note, Ship file, Web page, **Local file** (`W:1600–1628,6163–6175,6208–6214`; `A:1284`) | 4 | Native file picker reads text locally. Assert filename/locator, label and body, not an uploaded URL. Reject >131072 bytes, NUL or whitespace-only input before POST |
+| Pending questions, changes, sources, sign-in (`W:4226–4228,6254–6264,5729–5738,4895–4911`) | 4–6 | Refresh while work is pending (web: 2 s; sign-in: 3 s); check terminal state appears without reopening and refresh stops on exit |
+| Prepare drafts, proposals, change requests (`W:4238,4265,4290–4307,4312–4319,4452–4488,4512,4580–4584,4614–4637`; `A:1156–1181,1257–1282`) | 5 | Preview before approval; send matching digest and refuse incomplete/stale preview. Test reject with/without reason, discard draft, delete draft history, retry/delete change. A desk improvement is a written developer proposal; do not apply it to the library |
+| Prepared sources, omissions and quotations (`W:330–352,391–408,6489`; `A:542–555`) | 4–5 | Read bounded `/x/context-packet` projection; show included/omitted reasons and incomplete material. For quotation validation, full prompt or dependent text not reproducible from projection and question detail, hand off to the rendered panel rather than inventing evidence |
+| Provider accounts, sign-in steps, paste credentials, sign out, refresh models (`W:4890,5164,5188`; `A:1440–1464`; `desk/lib/seer-read.hoon:581`) | 6 | Decode orientation/accounts; use scoped web for redacted sign-in link, code and message. Never log credentials. Invalid credentials or unavailable model can return explanatory HTML **without a receipt** (`A:1228–1245,1446–1455`); require a route-specific contract, not inferred success |
+| Recent actions vs background updates; related items and technical details (`W:546–595,617–640`) | 6 | Use web for HTML-only lists; preserve separate categories, links and details. Do not equate lookup with a complete activity list |
+| Find by ID, optional epoch and payload digest (`A:945–978`; `W:558–587`) | 6 | Default omitted epoch to current for a **user search**, validate fingerprint and show digest conflict. JSON lookup requires an explicit epoch. Intent recovery must use its original epoch |
+| Clear history; archive unused sources, remove unused copies; purge saved source text (`W:952–1050`; `A:1108`) | 6 | Explain effects; require explicit acknowledgement for retirement and permanent deletion. Distinguish archive/cleanup from targeted deletion. Choose a **labeled saved copy**; keep destructive picker on web until inventory is available. Test protected copies and dependent AI text |
+| RWKV config, artifacts, worker, predictions and freshness (`A:1203,1793,2904–2919,5503–5513,5569`; `W:4694`) | 3 | Display ship config/freshness; keep configuration writes in dojo, not a fabricated Settings form. See runner decision below |
+| Guest page and non-owner blob (`A:237–246`; `T:698–718`) | Shell / 3 | Baseline shell signs in before native entry. Desk test asserts page 307, blob 403 for guest and stranger, owner gets bytes. An owner-cookie success is not negative authorization coverage |
 
 ## Gaps that stay on the web for now
 
-These rows read state the ship renders only into HTML. Native reads JSON and nothing else, so each stays on the web until the ship exposes it. A JSON read on the ship closes each gap; those reads are listed so the desk can add them.
+These handoffs are for missing or redacted *data*, not a general rule against HTML. Slice 1 reads one identity from the review render because that GET records the shown time. Do not scrape a mutable UI for source inventory, approval evidence or credentials.
 
-| Gap | Why it stays | Ship-side read that would close it |
+| Gap | What the pinned desk provides | Ship-side read needed for native parity |
 | --- | --- | --- |
-| Activity list | Receipts are listed only by `activity-page`; JSON has lookup by id | A receipts page in `agent-read` |
-| Provider sign-in link, code and message | `agent-read` blanks them | Return `auth_url`, `user_code`, `message`, `deadline` in the `login` detail projection |
-| Clay desk list, file walk, recent picks | `clay-browse` returns an HTML fragment | A JSON variant of `clay-browse` |
-| Shared with other ships | `/shared-context` serves a `%noun` fact | A JSON read of `shared-context` |
-| Another ship's shared files | `remote-manifests` is noun state | The same JSON read keyed by ship |
-| Staleness badges | `clay-source-stale` runs during render | Include it in the `context` row |
-| Saved-copy list for deletion | Rendered into a select | A snapshot listing in `agent-read` |
+| Activity list | Separate recent actions and background updates in `activity-page`; JSON lookup needs an ID (`W:546–595`; `A:965–978`) | Page receipts by category with related-item references and technical details |
+| Provider sign-in link, code and message | The login projection redacts them (`desk/lib/seer-read.hoon:584–590`) | An authorized, scoped login detail with `auth_url`, `user_code`, `message` and deadline; do not log or broadly expose it |
+| Clay desk list, file walk and recent picks | `clay-browse` returns an HTML fragment (`A:1037–1038,1922`; `W:5933–5998`) | Bounded JSON listing with desk, query, picked path and recent paths |
+| Shared paths and permissions | `/shared-context` serves a noun fact (`A:261–262,1789,1826`; `W:5433`) | JSON projection of the owner's shared paths and access |
+| Another ship's shared files | `remote-manifests` is noun state (`A:1790,5282–5293`; `W:6003`) | Authorized manifest projection keyed by remote ship |
+| Source staleness badges | `clay-source-stale` is computed for render (`A:1773,1841`; `W:5819–5823`) | Include current/stale/gone state in each context row |
+| Saved copies for permanent deletion | Labeled choices come from a rendered select, not a JSON list (`W:1025–1050`) | A snapshot inventory with labels, references and protection status, before selecting and acknowledging deletion |
+| Per-card dated recall history | Render uses learner observations; `/x/learning` looks up AI artifacts, not grades (`W:455–471`; `A:497–507`) | Latest 20 observations keyed by card, with grade and timestamp |
 
-## RWKV on native
+## Slice 1 safety contract
 
-The browser runs `rwkv-loader.js` in the review page. The loader reads `/~/scry/seer/rwkv.json`, fetches the manifest, engine and weights, checks each SHA-256, runs the engine in a Web Worker, and posts the result. The ship accepts it only while `head` names the live revlog and `artifact` is the configured hash.
+**Authority and identity.** An Eyre channel poke does not grant operator authority (`A:155,2512,2588`; `T:1488`). Use the browser form route. At `81fddb0` the only `SeerAction` was `.answer`; the other forms above are plans. Before first dispatch bind one user intent to one epoch, bounded operation ID, expected action and encoded payload. The ship deduplicates **the pair** `[epoch operation]`, not an ID across epochs (`A:2553–2561`). History retirement drops receipts, not the learned card or revlog (`A:2846–2864,2926–2930`). Retiring an epoch permits new intents to bind a new epoch. It never moves the old intent there.
 
-### Options
+**Write outcomes.** Distinguish failure before dispatch, a matched definitive refusal, and an unknown result after dispatch. Only matched success advances the tally. Neither HTTP success nor an explanatory HTML page is a receipt. On unknown, retain the bound intent and check its original lookup. Wrong operation, epoch or action; malformed or unreadable response; auth failure; and expiry do **not** authorize replay. A synthetic `action=unknown` is not a refusal of `.answer`.
 
-| Option | Same loader bytes | Same environment | New code in Aero | Verdict |
-| --- | --- | --- | --- | --- |
-| A. Hidden `WKWebView` on the ship origin runs `/apps/seer/rwkv-loader.js` | Yes, fetched from the ship | WebKit: `fetch`, `crypto.subtle`, `Worker`, `WebAssembly`, cookies | A runner that loads a two-element shell document and calls the loader's own scheduler | **Pick** |
-| B. JavaScriptCore runs the loader with shims | Yes | No. `JSContext` has no `fetch`, `crypto`, `Worker`, `TextEncoder`, `TextDecoder`, `URL` or `URLSearchParams` (measured) | Eight shims that reimplement the browser's fetch and cookie rules | Rejected: the shims are where behaviour would drift |
-| C. Native Swift loader with CryptoKit and a wasm runtime | No, a second loader | No | A Swift port of `run()` plus a wasm interpreter dependency | Rejected: two loaders to keep in step |
-| D. Server-side predictions | n/a | n/a | n/a | Rejected earlier by Jake; %seer serves many ships |
+**Narrow replay rule.** For an explicitly replay-safe route backed by `apply-command`, a *lost POST response* followed by a matching current-epoch `outcome-unknown` / `receipt-not-found` with `effect=unknown` permits one automatic replay of the **identical bound envelope**. Match the lookup's ID and epoch; do not treat arbitrary `action=unknown`, a stale epoch, or HTML without a receipt as that signal. If the receipt remains missing, ordinary recovery still checks the result without posting. An informed manual replay may reuse that same envelope only after validating the current rendered and resolved face. Neither path creates a new operation, refreshes the envelope's epoch, or assumes that the first POST failed. Other routes need their own explicit acknowledgement and replay contract. The SDK's same-origin re-login with identical request bytes is a separate transport policy.
 
-### Measurements
+**Rendered head.** Queue order comes from `/seer/stacks.json` and `/seer/update-review.json`; the `/seer-primary` set is only an invalidation. A successful review GET or answer POST can stamp a head, **not necessarily the head of a subsequent queue read**. Identify the review article by the rendered `data-key-item` (`W:4743–4758`); match owner, stack and item against the confirmed ordered head, and resolve content through the library. A missing or mismatched face, failed render/read or changed head cannot authorize a grade. A fresh render is necessary when previous evidence no longer matches. `%answered-item` accepts an existing card and falls back to answer time if no shown time exists (`A:2840–2859`); the client cannot promise a head-at-commit precondition across concurrent clients without a desk change.
 
-- **JavaScriptCore has WebAssembly on the iOS 27.2 simulator.** A `JSContext` in a process spawned with `simctl spawn` loaded `iOS 27.2.simruntime/.../JavaScriptCore.framework`, reported `typeof WebAssembly` as `object`, and instantiated a module. With `JSC_useJIT=false` the wasm loop took 1437 ms instead of 94 ms, so the option took effect and WebAssembly still ran. The claim that JavaScriptCore on iOS lacks WebAssembly is NOT VERIFIED on the simulator. A device was not available, so device behaviour is INCONCLUSIVE. Option B still loses because the loader needs seven web APIs `JSContext` does not have.
-- **The ship loader runs unmodified in a hidden `WKWebView`.** A test in the app host started a local server that served the real loader from `srrs` `47720e2`, a `rwkv.json`, a manifest, a 273-byte stub engine that implements the engine ABI, and weights. A `WKWebView` with no window, a data store holding the session cookie, and `loadHTMLString(_:baseURL:)` on `<ship>/apps/seer/review` ran the loader. The server saw the config read, the three store reads with the cookie, the Worker fetching the loader, and one POST. The body matched the body Node posts for the same inputs: `operation-id=rwkv-4242-1764000000000`, the head, the artifact hash and the `ppm` rows. Calling `window.seerRwkvRequest` again posted a second time. The page reported `WebAssembly`, `Worker` and `crypto.subtle`, and its origin was the ship. First run 0.69 s. VERIFIED on the simulator.
+The slice 1 fix chooses **no optimistic next face**. Keep the current intent in a saving state until its matched receipt arrives. After a confirmed answer, read the ordered queue and independently GET the review render for its head. Do not use the answer POST's render as authority for the new queue. This extra read is intentional: it distinguishes a changed head from a changed screen.
 
-### Shape
+**Lifetime and feeds.** Keep the in-flight review intent in the module store across pop/re-entry; do not show an optimistically empty queue as completion. Ending `ModuleScope` rejects new I/O but cannot retract an admitted request. Suppress late publication and follow-up work after scope end (`Sources/AeroKit/ModuleScope.swift:16–37,77–106`; `docs/design/0004-first-native-module.md:248–259`). Establish both watches and reconcile with a snapshot to close the registration gap; retry the lifecycle after first-load failure. A full-library invalidation remains owed until a successful full snapshot; a later queue delta cannot cancel that debt. Do not present a terminal feed's old tile as live. Retry transient empty polls while visible. Malformed JSON bytes and incompatible shapes on required reads mean scoped web fallback; transport failure means recovery, not format mismatch. Never turn a broken **receipt lookup** into permission to grade again.
 
-`SeerRwkvRunner` owns one hidden `WKWebView` while the review screen is open. The shell asks for a seeded data store through `NativeContext`, so the runner never sees the cookie value. The document is the review page's own hook: a `data-review` section that contains `<script src="/apps/seer/rwkv-loader.js">`. Loading it runs the loader once, as the browser does when the review view appears. After each answer the runner calls `window.seerRwkvRequest(view)`, the loader's own scheduler, as htmx does when it swaps in the next card. While the queue is empty the review screen refreshes every five seconds, as `review-empty` does, and requests a run each time. The runner starts only when `rwkv.json` says RWKV is enabled with both artifact fields, the rule the page uses to include the script (`desk/app/seer.hoon:1793`). After a run, native reads the queue again. The ship decides freshness.
-
-Over plain `http` to a host that is not loopback, WebKit has no `crypto.subtle` and the loader stops, exactly as a browser at that address would.
+**Credential boundary.** The shell, not Seer, owns the session and cookie, validates module and session identity on handoff and seeds per-ship web storage (`App/Aero/ShipShell.swift:288–309,334–365,416–425`; `App/Aero/WebSeed.swift:29–39,51–68`). At `81fddb0`, form requests and `fetchJSON` disabled redirects; the epoch used `scry`, whose legacy JSON path did not give that guarantee (`SeerClient.swift:38–43`; `Sources/AeroKit/AeroSession.swift:156–198,451–462`). Require a fixed same-ship read with no arbitrary redirects. No cross-origin credential forwarding was demonstrated. A jammed `agent-read` client for AI state is planned, not part of slice 1.
 
 ## Native shape
 
-### Writes
+| Responsibility | Slice 1 | Later slices |
+| --- | --- | --- |
+| Writes | `SeerAction.answer` supplies typed grade and card fields. `SeerClient.prepare` reads the epoch via the fixed same-ship `/~/scry/seer/agent-context.json` path; `perform` and `lookup` use the bound form and receipt route. `SeerReceipt` interprets action, status, reason and effect; `SeerOutcomeText` supplies generated labels | Add typed form routes individually, with checks for permissions, no-receipt responses, and whether `apply-command` makes exact-envelope replay safe |
+| Reads | `/seer/stacks.json` returns the owned/followed library and ordered queue; `/seer/update-review.json` returns the ordered queue alone. `/seertile` carries the due count; `/seer-primary` invalidates snapshots. A fresh render of `/apps/seer/review` identifies the card the desk stamped | Add the bounded `agent-read` JSON client for AI state, encoding its query with `jam` and `@uv`. Use explicit web handoff where those projections omit required fields |
+| Review session | `SeerStore` owns `SeerReviewSession` and the pending intent, not the pushed view. The session resolves and matches a rendered head, reveals it, then saves without predicting the next face. After confirmation it reads the ordered queue and renders the new head independently | Reuse the store's scoped lifecycle for later entry points; a head-at-commit guarantee would require the ship to enforce a POST precondition |
 
-`SeerAction` lists every web action route with typed fields. `SeerClient.perform` sends one action as a form POST with a fresh operation id and the current epoch, then reads the receipt. A dropped POST is sent again with the same operation id, which the ship applies at most once. A receipt with `operation-epoch-expired` means the epoch moved; the client reads the new epoch and sends once more. The outcome text, state chip and title come from `SeerOutcomeText`, generated from `desk/lib/seer.hoon`.
+## RWKV decision and limits
 
-### Reads
+Keep the ship's `desk/lib/web/rwkv-loader.js`. It verifies artifact digests, limits authenticated blob fetches to the same-origin store without redirects, runs inference in a worker using **ship** time, then requests a refresh after an accepted run (`:29–41,141–177,190–209,225–241`). A batch must match live head and configured artifact; predictions are fresh only while enabled, matching and unexpired. The ordered queue already reflects that decision (`A:2904–2919,5492–5513`). Do not sort the native queue or reimplement freshness in Swift.
 
-`/seer/stacks.json` gives the library, followed stacks and the queue. `/seer/update-review.json` gives the queue alone after an answer. `/seertile` gives the due count and `/seer-primary` signals library changes. `agent-read` gives AI state; the client encodes its query noun with `jam` and `@uv`.
+### Options
 
-### Review session
+| Option | What would run | Decision |
+| --- | --- | --- |
+| A. Hidden `WKWebView` on the ship origin | The ship's `/apps/seer/rwkv-loader.js`, with browser `fetch`, Web Crypto, worker, wasm and scoped cookies | Chosen for slice 3. Aero would supply a small review document, lifecycle and native refresh, not a second inference implementation |
+| B. JavaScriptCore with shims | The same loader in `JSContext`, with Aero supplying missing browser APIs and credential/redirect semantics | Rejected. The measured context lacked `fetch`, `crypto`, `Worker`, `TextEncoder`, `TextDecoder`, `URL` and `URLSearchParams`; wasm availability alone is insufficient |
+| C. Native Swift loader | New code for fetching, hashes, replay, scheduling and a wasm runtime | Rejected. Changes to the ship loader would need a corresponding Swift implementation |
+| D. Server-side predictions | Move client inference to a shared service | Rejected in the original design: the desk serves many ships and the web contract runs inference on the client |
 
-`SeerReviewSession` is a value with no IO. It shows the ship's head card. After a grade it shows the next card it expects at once, but the grade buttons stay off until the ship's queue confirms that card is the head. The first head of a session is stamped with one `GET /apps/seer/review`; each answer's response stamps the next head.
+### Historical measurements
 
-## Decision trail
+The original iOS 27.2 simulator `JSContext` reported `typeof WebAssembly` as `object` and instantiated a wasm module. The recorded loop timings were 94 ms by default and 1437 ms with `JSC_useJIT=false`. These single-probe observations establish neither device capabilities nor a production performance estimate. The WebKit probe used `loadHTMLString(_:baseURL:)` at the local review URL, a seeded data store, and a 273-byte ABI stub engine. Its server recorded the config and three authenticated store reads, worker fetch and prediction POST; the saved first-run time was 0.69 s. Neither that time nor a second POST printed by the probe is an acceptance test.
 
-| When | Decision | Why | Evidence | Result |
-| --- | --- | --- | --- | --- |
-| 2026-11-23 21:12 | Baseline on `458bf9b` before any change | Compare every gate to the starting point | `swift test`: 265, 226 and 1 tests passed; `AeroTests`: 488 total, 487 passed, 1 skipped; 4 Seer UI tests passed | VERIFIED |
-| 2026-11-23 21:15 | Inventory the web from the desk source with three read-only scouts | The matrix must cite source, not guesses | Inventories of review and stacks, assistant and settings, JSON surfaces | Done |
-| 2026-11-23 21:20 | Use the browser's form routes for writes, not channel pokes | Eyre pokes lack operator authority | `desk/app/seer.hoon:2512`, `desk/tests/seer.hoon:1488` | VERIFIED from source and desk test |
-| 2026-11-23 21:20 | Do not add `poke` to `ShipAccess` | Seer cannot use it, and `request` already posts forms | `Sources/AeroKit/ShipAccess.swift` | Decided |
-| 2026-11-23 21:22 | Read %seer state on the moon for fixtures | Realistic fixtures | Lens answered 500 at the `?=(~ job.state)` assertion: another job holds it | NOT DONE. Cancelling would poke lens and could drop another caller's job. Fixtures come from the desk encoders and `srrs/tools/fixtures` |
-| 2026-11-23 21:25 | Check whether JavaScriptCore on iOS has WebAssembly | The task asked to check the claim | `simctl spawn` probe, JIT on and off | NOT VERIFIED on the simulator; device INCONCLUSIVE |
-| 2026-11-23 21:31 | Run the ship loader in a hidden `WKWebView` | Smallest option with the same loader bytes and browser environment | Probe test: POST body matches Node's | VERIFIED on the simulator |
-| 2026-11-23 21:35 | Stamp shown-at with `GET /apps/seer/review` at the start of a session | Without it the revlog's answer times change | `desk/app/seer.hoon:1737`, `:2848` | Decided |
+The prior simulator probes informed the choice of WebKit over a second loader in Swift or browser API shims in JavaScriptCore. A saved JavaScriptCore probe instantiated wasm even with JIT disabled; its context lacked browser APIs including `fetch`, `Worker` and Web Crypto. That does not settle device JIT or wasm behavior. The outside review compared the saved WebKit probe's loader bytes and its 407-byte form body against the pinned loader and Node stub output (`proto/probe-result.txt:2–5`, `proto/stubcheck.mjs:13–23` in the separate probe materials). The probe used stub weights/engine and an owner session on a local server. It asserted three body substrings, printed the second run and accepted any POST (`proto/RwkvWebKitProbeTests.swift:71–78,101–121`). Those are historical observations, not evidence of real model accuracy, hardware behavior or an Aero runner at `81fddb0`.
+
+### Planned runner shape
+
+`SeerRwkvRunner` is the proposed owner of one hidden `WKWebView` while Review is visible, **not a slice 1 type**. The shell would supply a per-ship seeded data store without giving Seer the raw cookie. Load a document on the ship origin with a `data-review` section containing `<script src="/apps/seer/rwkv-loader.js">`. Start only for enabled config with both artifact fields (`A:1793`); let the loader skip fresh or headless inputs. After answers and visible five-second empty refreshes, request a run through `window.seerRwkvRequest(view)`. Refresh native queue state on acceptance; do not infer acceptance merely because the worker ran. Without Web Crypto on an insecure non-loopback origin, leave inference unavailable rather than bypassing verification.
+
+Slice 3 plan: run the unmodified loader in a scoped, same-origin `WKWebView` with a shell-seeded data store; no raw credentials in Seer. Check exact route **and full encoded body**, accepted response versus 409, no refresh on rejection, and adoption of the changed ordered head on acceptance. Without htmx the loader's default refresh returns immediately; triggering its worker alone cannot update native UI. Also check disabled/incomplete config, fresh/expired predictions, hash failure, access denial, and unavailable Web Crypto on insecure origins. No slice-3 gate is claimed here.
+
+## Historical decision trail
+
+These entries reproduce the original design record for 2026-11-23. Counts refer to that revision only; none is a result of the later slice 1 fix gate.
+
+| Time | Decision | Evidence and limits |
+| --- | --- | --- |
+| 21:12 | Record the starting gate at `458bf9b` | The original record reports `swift test` groups of 265, 226 and 1 passed; `AeroTests`: 488 total, 487 passed, one skipped; four Seer UI tests passed. This is baseline evidence, not a run on `705bc99`, `81fddb0` or the fix |
+| 21:15 | Inventory the web routes before selecting native screens | Three read-only inventories covered review/stacks, assistant/settings and JSON reads. The pinned desk, not the inventories, is the source of the matrix |
+| 21:20 | Use the browser form route for operator writes | The authority check and desk test distinguish the operator route from an Eyre channel poke (`A:2512,2588`; `T:1488`) |
+| 21:20 | Do not add `poke` to `ShipAccess` | `Sources/AeroKit/ShipAccess.swift` already exposes scoped requests; no new authority is needed |
+| 21:22 | Do not interrupt another job to obtain live fixture data | The original read did not complete: Lens returned HTTP 500 at `?=(~ job.state)`. No cancellation or live sample followed. Fixtures came from the desk encoders and `srrs/tools/fixtures`, not that ship |
+| 21:25 | Test the claim that JavaScriptCore lacks wasm | The saved simulator probe instantiated wasm with JIT on and off; the claim did not hold there. Device behavior remained untested |
+| 21:31 | Prefer the ship loader in a hidden WebKit view | Saved WebKit and Node stub bodies matched for the probe input. This was a feasibility measurement, not delivery of a native runner |
+| 21:35 | Render the first review head to stamp `shown-at` | `A:1737,2848` explain the timing requirement. The fix strengthens that original decision: identify the rendered key, and repeat the check after a confirmed answer rather than trusting the POST render |
+
+### What the tests asserted before the fix
+
+At **81fddb0**, `SeerUITests.swift:11–43` compared displayed faces, fields, count and tally and sent space and `1`, not `2`–`4`. `SeerReviewSessionTests.swift:21–53,129–145` checked the local grade gate, reorder, tally, progress and completion; two consecutive toggles did not check the hidden intermediate face. `FakeSeerAgent.swift:56–64,87–100` counted renders without independently recording a shown time for each key. `SeerShotTests.swift:111–128` captured an initially empty queue, not recovery on a later poll.
+
+`SeerClientTests.swift:15–29` used a followed grade whose key was absent from the fixture's `subs`; the UI opened the followed stack without grading it (`SeerUITests.swift:116–122`). The old client tests dropped before/after apply without retiring the epoch, or retired it before application. Neither case covered an applied operation whose receipt later disappeared. `SeerLibraryTests.swift:170–177` did check literal expected strings for body stripping. Receipt copy samples checked decisions and defaults, not every possible receipt (`SeerClientTests.swift:103–119`). These are historical source facts, distinct from the runtime observations below.
+
+## Review decision trail
+
+Line citations in this section identify **81fddb0** unless stated otherwise. The dispositions below are design decisions; source findings or earlier screenshots are not a fresh simulator run.
+
+| Finding | Decision and evidence |
+| --- | --- |
+| 1–2: epoch switch, unreadable or mismatched receipt | Accept. `SeerClient.swift:47–81`, `SeerReceipt.swift:29–46`, `SeerReviewScreen.swift:245–265` permit an applied operation to become a fresh grade. Bind once and preserve unknowns; include applied-before-retirement and broken lookup in the gate. Reject retrying under a new epoch |
+| 3–5: blind stamp, navigation, missing face | Accept. `SeerReviewScreen.swift:36–55,185–205,229–265,334–367` and `SeerReview.swift:57–105` allow a local stamp, pending intent or missing item to outlive the evidence for it. Keep store ownership; gate every input on resolved confirmed/rendered face. Do not claim cross-client atomicity |
+| 6–9: retry, refresh ordering, empty poll, incompatible formats | Accept. `SeerStore.swift:43–120`, `SeerReviewScreen.swift:185–221`, `Sources/AeroKit/AeroSession.swift:451–462`. The baseline “retries” test only checks initial failure (`SeerStoreTests.swift:48–56`). Gate retry → tile + primary, full-read/queue-delta overlap, registration gap, empty → error → nonempty, malformed bytes and wrong shapes |
+| AX5 layout and Library heading | Partly superseded. `SeerHome.swift:101–115` already stacks the count. `SeerReviewScreen.swift:36–55,435–442` already moves AX scrolling outside the card, avoiding its overlaid cue at that size. But `:454–470` still puts heading and question **before** answer. Lead with answer at accessibility sizes; verify a short answer onscreen before scrolling and the end of a long answer remains reachable |
+| VoiceOver and feedback | Accept missing owner/box (`SeerReviewScreen.swift:347–359,373–377`) and premature Easy success (`:229–237,269–275`). Keep default/custom actions and Reduce Motion opacity; use selection on intent and success only on confirmed success. Accessible labels/audits do not prove spoken output, custom-action dispatch, focus or physical haptics |
+| Contrast | Confirmed on the reviewed captures, not on the later style. Sampling the old light PNGs gave Open library 2.63:1, Dismiss 3.20:1 on the dominant modal fill, and Hard 4.23:1. At `81fddb0`, `SeerScreen.swift:61`, `SeerReviewScreen.swift:144–145,176–178,301–307` and `SeerStyle.swift:123–135` already produce 12.34:1, 18.02:1 and 7.20:1 respectively. Keep explicit adaptive ink; measure the final controls on their actual fills |
+| Scroll cue and unused notice | Accept. Outside AX layout `SeerStyle.swift:157–205` sets overflow true unconditionally on iOS 17. Prefer native indicators to a permanent mask. The notice/banner has no grading producer (`SeerStyle.swift:209–236`, `SeerReviewScreen.swift:245–265`); announce the real problem instead. A screenshot handshake or two different scroll screenshots do not establish that the last line is readable |
+| Keyboard, browsing, copy and generator coverage | Reject “no hardware key [input in the test]” as a source claim: `SeerUITests.swift:21–40` sends space and 1, not 2–4. No physical execution claim. Reject assigning delivered read-only browsing to slice 2. Keep the desk's separate copy proof and the outcome generator byte comparison distinct from native behavior assertions |
+| RWKV, redirects and scope | Accept the narrower claims above. Owner-cookie success cannot prove non-owner denial (`T:698–718`); saved probes cannot prove a production runner. The scoped API is appropriate; fix epoch read policy rather than infer a credential leak or inject a session into Seer |
+
+## Slice 1 observations
+
+The fake ship records shown time per key independently of its revlog. At `d79b38d`, 503 of 504 app unit cases passed; the opt-in live Workbench case was skipped, none failed. All 69 Seer-named cases passed. A POST dropped before delivery produced two byte-identical attempts and one log entry; after application, a lost response needed only a lookup. A delayed original crossing a replay also produced exactly one entry. An expired or mismatched lookup authorized no further POST. SwiftPM's 265 AeroKit and 226 UrgitKit Swift Testing cases passed; live login and opt-in performance testing were not run.
+
+The simulator accepted space and keys 1–4 on the eligible face, rejected numeric grades on the front, and retained exactly one ID across last-card pop/re-entry. After a failed empty poll, a card appeared without a push. A missing face installed no controls. Malformed library and queue HTTP responses handed off to the web for the same charge. The followed-copy scenario observed the remote owner on both accessible faces and the new local item only after a later full-change fact.
+
+Thirty light, dark and AX5 captures show the delivered UI. A separate OCR test found the short answer before scrolling and the final long-answer line after scrolling; both grades were recorded. Normal-size and AX5 grade-button ratios are identical in the PNGs. Measured ink/fill contrast (light, dark): Again **7.83, 7.45**; Hard **9.14, 7.89**; Good **21.00, 21.00**; Easy **7.92, 8.21**; Open library **12.34, 10.37**; Dismiss and refusal text **18.02, 15.25**. These are sRGB pixel measurements, not ratios inferred from a color declaration.
+
+As a control, the unchanged `81fddb0` accessibility audit on the same simulator reported a contrast failure on “8 to go”. For the fix, the audited “1 to go” frame measured 18.82:1, and the refusal paragraph 18.02:1. The system empty state's default secondary text **did** fail in light mode (3.29:1); the final body measures 18.82:1 in light and 21.00:1 in dark. The audit still asks for all issue types. A conflicting contrast result requires measured AA contrast for the same visible text frame. A predicted clipping or scaling issue for an empty-state label requires reading the complete label from the pixels at both sizes and measuring larger AX5 lines. All other findings remain failures. Speech, tactile response, iOS 17 runtime and device keyboard repeat remain unobserved.
