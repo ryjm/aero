@@ -28,10 +28,31 @@ final class SeerShotTests: XCTestCase {
                     XCTAssertTrue(target.isHittable, "Cannot reach \(id) at \(suffix)")
                     return target
                 }
-                @MainActor func discardDraft() {
+                @MainActor func audit(_ scene: String, visible target: XCUIElement) throws {
+                    XCTAssertTrue(target.isHittable, "\(scene) must be on screen")
+                    wait { !app.keyboards.firstMatch.exists }
+                    let findings = try SeerAuditEvidence.audit(app, scene: "\(scene)-\(suffix)", test: self)
+                    XCTAssertTrue(findings.isEmpty, findings.joined(separator: "\n"))
+                }
+                @MainActor func assertVisibleID(_ field: XCUIElement, _ expected: String) throws {
+                    let screen = try SeerAuditEvidence.pixels(XCUIScreen.main.screenshot(), in: app)
+                    let crop = try XCTUnwrap(screen.read(field.frame.intersection(app.frame)))
+                    let text = crop.words.map(\.text).joined().filter { !$0.isWhitespace }
+                    XCTAssertTrue(text.contains(expected), "ID \(expected) not fully visible: \(text)")
+                }
+                @MainActor func confirmation(_ scene: String, button: String) throws {
+                    let consequence = element("seer-confirm-consequence", app)
+                    XCTAssertTrue(consequence.waitForExistence(timeout: 5))
+                    try audit(scene, visible: consequence)
+                    shot("\(scene)-\(suffix)")
+                    let action = element(button, app)
+                    if !action.isHittable { try audit("\(scene)-action", visible: show(button)) }
+                }
+                @MainActor func discardDraft(auditing: Bool = false) throws {
                     app.buttons["Cancel"].tap()
                     let discard = element("seer-discard-draft", app)
                     XCTAssertTrue(discard.waitForExistence(timeout: 5))
+                    if auditing { try confirmation("library-discard-warning", button: "seer-discard-draft") }
                     discard.tap()
                 }
                 show("seer-new-stack").tap()
@@ -40,8 +61,11 @@ final class SeerShotTests: XCTestCase {
                 title.tap()
                 title.typeText("Moon journal")
                 XCTAssertEqual(element("seer-new-stack-id", app).value as? String, "moon-journal")
+                title.typeText("\n")
+                try audit("library-create", visible: show("seer-new-stack-id"))
+                if large { try assertVisibleID(element("seer-new-stack-id", app), "moon-journal") }
                 shot("library-create-\(suffix)")
-                discardDraft()
+                try discardDraft(auditing: true)
 
                 show("seer-stack-my-notes").tap()
                 let header = element("seer-stack-header", app)
@@ -50,7 +74,29 @@ final class SeerShotTests: XCTestCase {
                 show("seer-stack-actions").tap()
                 app.buttons["Add a card"].firstMatch.tap()
                 XCTAssertTrue(element("seer-card-title", app).waitForExistence(timeout: 5))
+                let cardTitle = element("seer-card-title", app)
+                cardTitle.tap()
+                cardTitle.typeText("Autumn equinox\n")
+                let cardID = show("seer-card-id")
+                XCTAssertEqual(cardID.value as? String, "autumn-equinox")
+                try audit("library-add", visible: cardID)
+                if large { try assertVisibleID(cardID, "autumn-equinox") }
                 shot("library-add-\(suffix)")
+                for field in ["seer-card-front-field", "seer-card-back-field"] {
+                    let face = element(field, app)
+                    if !face.isHittable { try audit("library-add-\(field)", visible: show(field)) }
+                }
+                try discardDraft()
+                show("seer-stack-actions").tap()
+                app.buttons["Delete stack"].firstMatch.tap()
+                try confirmation("library-delete-stack-warning", button: "seer-confirm-delete-stack")
+                app.buttons["Cancel"].tap()
+                show("seer-card-waning").swipeLeft()
+                let delete = app.buttons["Delete"].firstMatch
+                XCTAssertTrue(delete.waitForExistence(timeout: 5) && delete.isHittable)
+                if scheme == "dark" { shot("library-swipe-\(suffix)") }
+                delete.tap()
+                try confirmation("library-delete-card-warning", button: "seer-confirm-delete-card")
                 app.buttons["Cancel"].tap()
                 show("seer-card-waning").tap()
                 let answer = app.descendants(matching: .any)
@@ -74,6 +120,8 @@ final class SeerShotTests: XCTestCase {
                 show("seer-follow").tap()
                 let owner = element("seer-follow-ship", app)
                 XCTAssertTrue(owner.waitForExistence(timeout: 5))
+                try audit("library-follow-empty", visible: owner)
+                shot("library-follow-empty-\(suffix)")
                 owner.tap()
                 owner.typeText("invalid")
                 let id = element("seer-follow-stack", app)
@@ -81,16 +129,20 @@ final class SeerShotTests: XCTestCase {
                 id.typeText("night-sky")
                 XCTAssertTrue(app.staticTexts["Enter a valid ship name, such as ~nec."].exists)
                 XCTAssertTrue(ship.seer.formPosts.isEmpty)
+                id.typeText("\n")
+                try audit("library-follow", visible: show("seer-follow-stack"))
                 shot("library-follow-\(suffix)")
-                discardDraft()
+                try discardDraft()
 
                 show("seer-followed-nec-night-sky").tap()
                 let copy = show("seer-copy-stack")
                 shot("library-copy-\(suffix)")
                 copy.tap()
                 XCTAssertTrue(element("seer-confirm-consequence", app).waitForExistence(timeout: 5))
+                try audit("library-copy-warning", visible: element("seer-confirm-consequence", app))
                 shot("library-copy-warning-\(suffix)")
                 XCTAssertTrue(show("seer-confirm-copy-stack").label.contains("~zod/night-sky"))
+                try audit("library-copy-action", visible: element("seer-confirm-copy-stack", app))
                 XCTAssertTrue(ship.seer.formPosts.isEmpty, "Opening the confirmation must not write")
             }
         }

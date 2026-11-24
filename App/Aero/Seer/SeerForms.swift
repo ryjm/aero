@@ -11,48 +11,86 @@ struct SeerFormSheet<Fields: View>: View {
     var done: (SeerReceipt, Bool) -> Void = { _, _ in }
     @ViewBuilder let fields: Fields
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.seerOpenSettings) private var openSettings
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var instance = UUID()
     @State private var observing = false
-    @State private var discard = false
+    private enum Exit { case close, settings }
+    @State private var discard: Exit?
+    @State private var stoppedWaiting = false
     @State private var problem: String?
     @State private var errors = 0
+    @State private var focusedError = 0
     @AccessibilityFocusState private var problemFocused: Bool
 
     var body: some View {
         NavigationStack {
-            if discard {
-                SeerConfirmation(title: "Discard draft?", message: "Your unsent changes will be lost.",
-                                 action: "Discard", identifier: "seer-discard-draft", cancelTitle: "Keep editing",
-                                 cancel: { discard = false }, confirm: leave)
+            if let discard {
+                SeerConfirmation(title: "Discard draft?", message: store.mutationPending || stoppedWaiting
+                                 ? "Your edits will be lost. Discarding does not cancel the request."
+                                 : "Your edits will be lost.",
+                                 action: discard == .settings ? "Discard and open Settings" : "Discard",
+                                 identifier: "seer-discard-draft", cancelTitle: "Keep editing",
+                                 cancel: { self.discard = nil }, confirm: { exit(discard) })
             } else {
-                editor
+                ScrollViewReader { scroll in
+                    editor.onChange(of: errors) { scroll.scrollTo("seer-form-problem", anchor: .top) }
+                }
             }
         }
-        .interactiveDismissDisabled(dirty && !store.mutationPending)
-        .onDisappear { instance = UUID() }
+        .interactiveDismissDisabled(dirty)
+        .onAppear { store.mutationFormPresented = true }
+        .onDisappear {
+            store.mutationFormPresented = false
+            instance = UUID()
+        }
         .sensoryFeedback(.error, trigger: errors)
     }
 
     private var editor: some View {
         Form {
-            fields.disabled(observing || store.libraryActionsDisabled)
-            if let message = problem ?? (store.mutationUnknown ? store.mutationMessage : nil) {
+            if let message = problem ?? (store.mutationUnknown || stoppedWaiting ? store.mutationMessage : nil) {
                 Section {
                     Text(message)
                         .foregroundStyle(SeerTone.danger)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityFocused($problemFocused)
                         .accessibilityIdentifier("seer-form-problem")
+                        .id("seer-form-problem")
+                        .task(id: errors) {
+                            guard focusedError != errors else { return }
+                            focusedError = errors
+                            problemFocused = true
+                        }
+                }
+                if store.mutationNeedsSettings, openSettings != nil {
+                    Button("Open Settings") { requestExit(.settings) }
+                        .accessibilityIdentifier("seer-form-open-settings")
                 }
             }
             if store.mutationUnknown {
-                Button("Check result") { observe(store.checkMutation()) }
-                    .disabled(observing)
-                    .accessibilityIdentifier("seer-check-mutation")
+                Section {
+                    Button("Check result") { observe(store.checkMutation()) }
+                        .accessibilityIdentifier("seer-check-mutation")
+                    Button("Stop waiting") {
+                        store.stopWaitingForMutation()
+                        stoppedWaiting = true
+                        problem = nil
+                    }
+                    .accessibilityIdentifier("seer-stop-waiting")
+                } footer: {
+                    Text("Seer cannot tell whether the request ran. Stopping will not cancel it.")
+                        .foregroundStyle(Color(uiColor: .label))
+                }
+                .disabled(observing)
             } else if observing || store.mutationPending {
                 ProgressView("Waiting for your ship")
-            } else if typeSize.isAccessibilitySize {
+            }
+            if stoppedWaiting, let readProblem = store.readProblem {
+                SeerLibraryReload(store: store, problem: readProblem)
+            }
+            fields.disabled(observing || store.libraryActionsDisabled)
+            if !store.mutationPending && !observing && typeSize.isAccessibilitySize {
                 submitButton
             }
         }
@@ -62,7 +100,7 @@ struct SeerFormSheet<Fields: View>: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button(store.mutationPending ? "Close" : "Cancel") {
-                    if dirty && !store.mutationPending { discard = true } else { leave() }
+                    requestExit(.close)
                 }
                 .keyboardShortcut(.cancelAction)
             }
@@ -82,6 +120,15 @@ struct SeerFormSheet<Fields: View>: View {
         .accessibilityIdentifier("seer-form-confirm")
     }
 
+    private func requestExit(_ destination: Exit) {
+        if dirty { discard = destination } else { exit(destination) }
+    }
+
+    private func exit(_ destination: Exit) {
+        leave()
+        if destination == .settings { openSettings?() }
+    }
+
     private func leave() {
         instance = UUID()
         dismiss()
@@ -89,8 +136,10 @@ struct SeerFormSheet<Fields: View>: View {
 
     private func observe(_ task: Task<SeerMutationOutcome, Never>?) {
         guard let task else { return }
+        stoppedWaiting = false
         let origin = instance
         observing = true
+        problemFocused = false
         problem = nil
         Task {
             let outcome = await task.value
@@ -111,8 +160,6 @@ struct SeerFormSheet<Fields: View>: View {
     private func report(_ message: String) {
         problem = message
         errors += 1
-        problemFocused = true
-        AccessibilityNotification.Announcement(message).post()
     }
 }
 
@@ -135,6 +182,7 @@ struct SeerNewStackSheet: View {
     let created: (StackKey) -> Void
     @State private var title = ""
     @State private var id = ""
+    @FocusState private var editingTitle: Bool
     @State private var editedID = false
 
     private var name: StackName? { try? StackName(id) }
@@ -152,19 +200,22 @@ struct SeerNewStackSheet: View {
             Section {
                 SeerField(label: "Display name") {
                     TextField("", text: $title)
+                        .focused($editingTitle)
+                        .submitLabel(.done).onSubmit { editingTitle = false }
                         .accessibilityIdentifier("seer-new-stack-title")
                         .onChange(of: title) {
                             if !editedID { id = title.isEmpty ? "" : SeerSlug.make(from: title, fallback: "stack") }
                         }
                 }
                 SeerField(label: "Stack ID") {
-                    TextField("", text: Binding(get: { id }, set: { id = $0; editedID = true }))
+                    TextField("", text: Binding(get: { id }, set: { id = $0; editedID = true }), axis: .vertical)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .font(.body.monospaced())
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("seer-new-stack-id")
                 }
             } footer: {
-                Text(!id.isEmpty && name == nil ? idRule : "The stack ID is permanent.")
+                Text(id.isEmpty ? "Enter a permanent stack ID." : name == nil ? idRule : "The stack ID is permanent.")
                     .foregroundStyle(Color(uiColor: .label))
             }
         }
@@ -200,7 +251,7 @@ struct SeerFollowSheet: View {
                       dirty: !ship.isEmpty || !stack.isEmpty) {
             Section {
                 SeerField(label: "Ship") {
-                    TextField("Ship", text: $ship, prompt: Text("~sampel-palnet").foregroundColor(.primary))
+                    TextField("", text: $ship)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.asciiCapable)
                         .focused($focus, equals: .ship)
                         .submitLabel(.next).onSubmit { focus = .stack }
@@ -208,7 +259,7 @@ struct SeerFollowSheet: View {
                 }
                 if let shipError { Text(shipError).foregroundStyle(SeerTone.danger) }
                 SeerField(label: "Stack ID") {
-                    TextField("Stack ID", text: $stack, prompt: Text("urbit-basics").foregroundColor(.primary))
+                    TextField("", text: $stack)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .focused($focus, equals: .stack)
                         .onSubmit { focus = nil }
@@ -238,6 +289,7 @@ struct SeerAddCardSheet: View {
     let stack: StackName
     @State private var title = ""
     @State private var id = ""
+    @FocusState private var editingTitle: Bool
     @State private var editedID = false
     @State private var front = ""
     @State private var back = ""
@@ -256,15 +308,18 @@ struct SeerAddCardSheet: View {
             Section {
                 SeerField(label: "Title") {
                     TextField("", text: $title)
+                        .focused($editingTitle)
+                        .submitLabel(.done).onSubmit { editingTitle = false }
                         .accessibilityIdentifier("seer-card-title")
                         .onChange(of: title) {
                             if !editedID { id = title.isEmpty ? "" : SeerSlug.make(from: title, fallback: "card") }
                         }
                 }
                 SeerField(label: "Card ID") {
-                    TextField("", text: Binding(get: { id }, set: { id = $0; editedID = true }))
+                    TextField("", text: Binding(get: { id }, set: { id = $0; editedID = true }), axis: .vertical)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .font(.body.monospaced())
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("seer-card-id")
                 }
             } footer: {
