@@ -103,8 +103,8 @@ struct SeerLearningSection: View {
                 }
             } label: {
                 Text("Previous answers and decisions").foregroundStyle(Color(uiColor: .label))
+                    .accessibilityIdentifier("seer-learning-disclosure")
             }
-            .accessibilityIdentifier("seer-learning-disclosure")
         }
     }
 }
@@ -191,9 +191,9 @@ struct SeerPacketSection: View {
             }
         } label: {
             Text("Prepared sources")
+                .accessibilityIdentifier("seer-packet-disclosure")
         }
         .foregroundStyle(Color(uiColor: .label))
-        .accessibilityIdentifier("seer-packet-disclosure")
     }
 }
 
@@ -218,6 +218,9 @@ private struct SeerPacketEntries: View {
                             Text(verbatim: entries[index].state).font(.footnote)
                         }
                         .accessibilityElement(children: .combine)
+                        .accessibilityLabel(entries[index].label ?? entries[index].source)
+                        .accessibilityValue(entries[index].state)
+                        .accessibilityIdentifier("seer-packet-entry-\(entries[index].source)")
                     }
                 } else { Text("Source details were not returned.") }
             }
