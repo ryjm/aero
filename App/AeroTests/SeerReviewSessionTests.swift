@@ -115,6 +115,27 @@ func seerFailedPostGradeQueueNeverPromotesAPrediction() async throws {
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
+func seerResolvesANewQueueEntryFromAFreshLibrary() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    let name = "arrived"
+    let card = try seerCard("~zod", "practice", name)
+    let root = try seerFixture("stacks-synthetic.json")
+    let items = ["pubs", "practice", "items"]
+    let source = try SeerCursor(root).field("pubs").field("practice").field("items").field("new-card").value
+    var newItem = try seerReplacing(source, ["content", "front"], with: .string("A newly arrived question"))
+    newItem = try seerReplacing(newItem, ["name"], with: .string(name))
+    await desk.ship.replaceStacks(try seerReplacing(root, items + [name], with: newItem))
+    await desk.ship.setQueue([card])
+    #expect(desk.store.library.value?.item(card) == nil)
+    desk.review.enter(desk.store)
+    try await desk.waitForFace(card)
+    guard case let .card(face, false) = desk.review.page else { Issue.record("Expected a resolved front"); return }
+    #expect(face.item.content.front == "A newly arrived question")
+    #expect(await desk.ship.posts.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
 func seerPrimaryInvalidationLocksTheOldFaceEvenWhenTheReadFails() async throws {
     let desk = try await ReviewDesk(twoCards: true)
     defer { desk.running.cancel() }

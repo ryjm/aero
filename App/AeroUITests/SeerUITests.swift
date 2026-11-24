@@ -283,6 +283,19 @@ final class SeerUITests: XCTestCase {
         }
     }
 
+    func testNonJSONLibraryHandsOffTheSameCharge() throws {
+        try withShip { app, ship in
+            connectToFakeShip(app, to: ship)
+            ship.setPage("/seer/stacks.json", .malformedJSON)
+            app.buttons["Seer"].tap()
+            XCTAssertTrue(element("ship-web", in: app).waitForExistence(timeout: 10))
+            XCTAssertTrue(app.webViews.staticTexts["Fake Seer web"].waitForExistence(timeout: 10))
+            XCTAssertFalse(element("seer-retry", in: app).exists)
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+            returnToApps(app)
+        }
+    }
+
     func testMalformedQueueOpensScopedWebInsteadOfOfflineRetry() throws {
         try withShip { app, ship in
             openSeer(app, due: 3)
