@@ -104,6 +104,9 @@ struct SeerReviewScreen: View {
         .sensoryFeedback(.success, trigger: session.done) { old, new in new > old }
         .sensoryFeedback(.error, trigger: session.message) { _, new in new != nil }
         .sensoryFeedback(.impact(weight: .light), trigger: flips)
+        .focusable(keyboardCard != nil, interactions: .edit)
+        .focused($keyboardFocus)
+        .onKeyPress(phases: [.down, .repeat, .up]) { reviewKey($0, from: presented) }
         .onChange(of: keyboardCard, initial: true) { _, key in keyboardFocus = key != nil }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, keyboardCard != nil { keyboardFocus = true }
@@ -123,9 +126,6 @@ struct SeerReviewScreen: View {
             SeerNoteText(note: note)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
-                .focusable(interactions: .edit)
-                .focused($keyboardFocus)
-                .onKeyPress(phases: [.down, .repeat, .up]) { reviewKey($0, from: presented) }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(note.plainText)
                 .accessibilityValue("\(revealed ? "Answer" : "Question"), \(face.item.content.title), \(origin), Box \(face.item.learn.box), card \(session.done + 1) of \(session.done + session.remaining)")
