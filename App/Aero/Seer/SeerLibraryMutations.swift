@@ -470,7 +470,7 @@ final class SeerLibraryMutations {
         case let .confirmed(receipt):
             if case let .form(form) = submission.action, form.readback == .library {
                 if case .inbox = form {
-                    store.review.primaryChanged(store.library.value)
+                    store.review.primaryChanged(nil)
                     contentRevision += 1
                 }
                 state = .working(form, "Confirmed. Reloading the library…")
