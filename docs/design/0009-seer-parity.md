@@ -21,6 +21,8 @@ The web reference is `srrs` **47720e2**. `A`, `W`, `T` and `E` below mean `desk/
 
 The first table records slice 1. Later sections distinguish restacked behavior from the original plans. A desk test cited here is a source reference unless a run is explicitly recorded.
 
+**Evidence scope:** Historical measurements, screenshots and test counts below are pre-rebase observations, not results for the current branch heads. External WebKit and JavaScriptCore probes did not run the native application. A test description without a run and revision states an assertion, not an observation.
+
 ## What the desk source says
 
 - **Operator authority is a property of the entry point.** `trusted-operator` allows `/gall/hood`, `/gall/dojo`, `/gall/seer`, `/gall/seer-cli` and `/dill`; an Eyre channel deal carries `/eyre` (`A:155,2512,2588`). `T:1488` asserts that using planner transport for a grade returns `unauthorized` / `operator-entrypoint-required` and leaves the box at zero. The answer form calls `web-command` with `operator-authorized %.y` (`A:1656–1666`).
@@ -144,11 +146,11 @@ The prior simulator probes informed the choice of WebKit over a second loader in
 
 Slice 3 keeps the ship's loader, hash checks, ship time, worker and wasm ABI. The shell seeds a hidden review page on the ship origin for the current module open. The loader's injected fetch hands its finished prediction form back to native instead of posting from WebKit. The page has no native command bridge. Neither a finished worker nor a second read of `fresh` acknowledges this run.
 
-`SeerPredictionBatch` retains the loader's **encoded bytes**, including its `rwkv-<head>-<now_ms>` operation ID and configuration epoch. The store admits the batch through the same `SeerClient` as the other forms. This one route returns a JSON receipt directly (`A:1203–1220`): 200 for `ok`, 409 otherwise. Match operation, epoch, action and effect. If delivery or the reply is unclear, check the original receipt without sending the batch again. On confirmation, read the ordered queue. A new head still needs independent render proof before grading.
+`SeerPredictionBatch` retains the loader's **encoded bytes**, including extension fields, its `rwkv-<head>-<now_ms>` operation ID and epoch. The loader decides whether to run. After inference, native reads the head again and discards a stale batch. The store sends a current batch through `SeerClient` outside the learner's write slot. This route returns a JSON receipt (`A:1203–1220`): match its operation, epoch, action, status and effect. A validation 400 or a matched refusal needs no lookup. An unclear reply permits two quiet reads of the original receipt, never another POST. Only a matched acceptance requests a new ordered queue. Failure of that optional read preserves the rendered face; a changed head requires independent render proof.
 
 `seerUncertainPredictionKeepsLoaderBytesAndChecksOnlyItsOriginalEpoch` asserts one prediction POST across a lost response and a retired epoch. The simulator fixture uses the pinned loader and a wasm engine that returns fixed rows, not trained weights. Real model accuracy, device execution, insecure-origin Web Crypto and the desk's guest authorization tests are separate from this fixture.
 
-At `4dfb44f`, the two prediction journeys passed. The fake received both complete loader bodies. Its accepted head changed Gate to Gall; grading used Gall's render stamp. When head 2's batch was held, the app showed Gate, then Gall again after acceptance. A `409 conflict/stale-predictions/none` left Gate gradable without another queue read or render. The app and focused UI bundle had 557 passed, 0 failed and 1 live test skipped.
+Pre-rebase at `4dfb44f`, the two prediction journeys passed. The fake received both complete loader bodies. Its accepted head changed Gate to Gall; grading used Gall's render stamp. When head 2's batch was held, the app showed Gate, then Gall again after acceptance. A `409 conflict/stale-predictions/none` left Gate gradable without another queue read or render. The app and focused UI bundle had 557 passed, 0 failed and 1 live test skipped.
 
 ## Historical decision trail
 

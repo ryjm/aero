@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 
 extension SeerUITests {
@@ -11,6 +12,15 @@ extension SeerUITests {
         ])
         ship.seer.enableRwkv(model)
         return model
+    }
+
+    @objc func testBundledRwkvLoaderMatchesPinnedDeskSHA256() throws {
+        let desk = FakeSeerAgent(stacksJSON: FakeSeerShip.library, our: "~zod")
+        let reply = try XCTUnwrap(desk.handle(method: "GET", target: "/apps/seer/rwkv-loader.js", body: Data()))
+        XCTAssertEqual(reply.status, 200)
+        let digest = SHA256.hash(data: reply.body).map { String(format: "%02x", $0) }.joined()
+        // srrs 47720e2, desk/lib/web/rwkv-loader.js
+        XCTAssertEqual(digest, "813137e834ba39501ded56667698283726db7b4232c6a0b0670e6d3b0b6d007b")
     }
 
     @objc func testTheShipsRwkvLoaderReordersTheReviewAndRunsAgainAfterAGrade() throws {
@@ -83,6 +93,63 @@ extension SeerUITests {
             XCTAssertNil(ship.seer.shownAt("~zod|urbit-basics|gall"))
             XCTAssertEqual(ship.requestCount("/apps/seer/review"), renders)
             XCTAssertEqual(ship.requestCount("/seer/update-review.json"), queueReads)
+        }
+    }
+
+    @objc func testGradeWhilePredictionIsHeldSilentlyDiscardsTheStaleBatch() throws {
+        try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
+            let model = installPredictionModel(on: ship)
+            ship.setPage(Self.predictionsPath, .held)
+            openSeer(app, due: 8)
+            element("seer-start-review", in: app).tap()
+            let front = element("seer-card-front", in: app)
+            assertFace(front, label: "What does |= produce?")
+            let firstKey = "~zod|hoon-runes|bartis"
+            waitFor(ship.seer.shownAt(firstKey) != nil, "The ship never stamped the rendered card")
+            let shown = try XCTUnwrap(ship.seer.shownAt(firstKey))
+            waitFor(ship.isHolding(Self.predictionsPath), "The first batch did not reach the ship")
+
+            // Keep head 2 from reordering the next card until the stale reply has been observed.
+            let config = "/~/scry/seer/rwkv.json"
+            ship.setPage(config, .held)
+            app.buttons["Show answer"].tap()
+            let good = element("seer-grade-good", in: app)
+            waitFor(good.exists && good.isEnabled, "The held batch disabled Good")
+            @MainActor
+            func assertNoPredictionNotice(line: UInt = #line) {
+                for id in ["seer-notice", "seer-check-mutation", "seer-stop-waiting", "seer-library-status-details"] {
+                    XCTAssertFalse(element(id, in: app).exists, id, line: line)
+                }
+                XCTAssertFalse(app.progressIndicators["Sending to Seer…"].exists, line: line)
+            }
+            assertNoPredictionNotice()
+            good.tap()
+            assertFace(front, label: "What is Nock?")
+            XCTAssertEqual(ship.seer.revlog.count, 1)
+            let grade = try XCTUnwrap(ship.seer.revlog.first)
+            XCTAssertEqual(grade.key, firstKey)
+            XCTAssertEqual(grade.shownAt, shown)
+            XCTAssertTrue(ship.isHolding(Self.predictionsPath))
+            XCTAssertTrue(ship.predictions.isEmpty)
+            app.buttons["Show answer"].tap()
+            let back = element("seer-card-back", in: app)
+            let answer = "A tiny combinator calculus with twelve rules. Every Urbit program compiles to it."
+            assertFace(back, label: answer)
+            waitFor(good.exists && good.isEnabled, "The next card was locked by the held batch")
+
+            ship.setPage(Self.predictionsPath, nil)
+            waitFor(ship.predictions.count == 1, "The desk never rejected the old revlog head")
+            waitFor(ship.isHolding(config), "The loader did not start the next head")
+            XCTAssertFalse(ship.seer.lookupOperations.contains("rwkv-1-1800000000000"))
+            try assertPrediction(on: ship, model: model, head: 1, milliseconds: "1800000000000", accepted: false)
+            assertNoPredictionNotice()
+            assertFace(back, label: answer)
+            XCTAssertTrue(good.isEnabled)
+
+            ship.setPage(config, nil)
+            waitFor(ship.predictions.count == 2, "No fresh batch arrived after grading")
+            try assertPrediction(on: ship, model: model, head: 2, milliseconds: "1800000001000", accepted: true)
+            XCTAssertEqual(ship.requestCount(Self.predictionsPath), 2, "Only one POST per head is allowed")
         }
     }
 
