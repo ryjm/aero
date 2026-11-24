@@ -230,38 +230,68 @@ struct ChannelThreshold: View {
     }
 }
 
+enum ReadOnlyBarLayout: Equatable {
+    case full
+    case compact
+
+    static let noteLabel = "Read-only for now"
+    static let webLabel = "Open in Groups web"
+
+    static func choose(_ size: DynamicTypeSize) -> ReadOnlyBarLayout {
+        size.isAccessibilitySize ? .compact : .full
+    }
+}
+
 struct ReadOnlyBar: View {
     let openWeb: @MainActor () async -> Void
     @State private var opening = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
+        layout
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.bar)
+            .overlay(alignment: .top) { Divider() }
+            .task(id: opening) {
+                guard opening else { return }
+                await openWeb()
+                opening = false
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("groups-read-only")
+    }
+
+    @ViewBuilder private var layout: some View {
+        switch ReadOnlyBarLayout.choose(dynamicTypeSize) {
+        case .full:
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    note
+                    Spacer(minLength: 8)
+                    button
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    note
+                    button
+                }
+            }
+        case .compact:
             HStack(spacing: 12) {
-                note
+                Image(systemName: "lock")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(ReadOnlyBarLayout.noteLabel)
                 Spacer(minLength: 8)
-                button
+                iconButton
             }
-            VStack(alignment: .leading, spacing: 8) {
-                note
-                button
-            }
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
-        .task(id: opening) {
-            guard opening else { return }
-            await openWeb()
-            opening = false
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("groups-read-only")
     }
 
     private var note: some View {
-        Text("Read-only for now")
+        Text(ReadOnlyBarLayout.noteLabel)
             .font(.footnote)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -271,13 +301,28 @@ struct ReadOnlyBar: View {
         Button {
             opening = true
         } label: {
-            Text("Open in Groups web")
+            Text(ReadOnlyBarLayout.webLabel)
                 .font(.footnote.weight(.semibold))
                 .frame(minHeight: 32)
         }
         .buttonStyle(.bordered)
         .disabled(opening)
-        .accessibilityIdentifier("groups-thread-web")
+        .accessibilityIdentifier("groups-read-only-web")
+    }
+
+    private var iconButton: some View {
+        Button {
+            opening = true
+        } label: {
+            Image(systemName: "safari")
+                .font(.body.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .disabled(opening)
+        .accessibilityLabel(ReadOnlyBarLayout.webLabel)
+        .accessibilityIdentifier("groups-read-only-web")
     }
 }
 
