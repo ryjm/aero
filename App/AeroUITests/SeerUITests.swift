@@ -18,7 +18,7 @@ final class SeerUITests: XCTestCase {
             assertFace(back, label: "A gate: a core with one arm, $, and a sample.\n\n|=  a=@ud  (add a 1) is a function that adds one.")
             let good = element("seer-grade-good", in: app)
             waitFor(good.isEnabled, "Good never enabled")
-            good.tap()
+            app.typeKey(" ", modifierFlags: [])
             assertFace(front, label: "What is Nock?")
             let tally = element("seer-tally", in: app)
             waitFor(tally.label == "1 down · 7 to go", "The tally did not count the grade")
@@ -31,10 +31,10 @@ final class SeerUITests: XCTestCase {
             XCTAssertEqual(posts.first?.fields["answer"], "good")
             XCTAssertEqual(posts.first?.fields["idempotency-epoch"], ship.seer.epoch)
             XCTAssertTrue(posts.first?.fields["operation-id"]?.hasPrefix("aero-") == true)
-            app.buttons["Show answer"].tap()
+            app.typeKey(" ", modifierFlags: [])
             let again = element("seer-grade-again", in: app)
             waitFor(again.isEnabled, "Again never enabled on the second card")
-            again.tap()
+            app.typeKey("1", modifierFlags: [])
             assertFace(front, label: "How does ?: branch?")
             XCTAssertEqual(ship.seer.formPosts.last?.fields["answer"], "again")
             XCTAssertEqual(ship.seer.formPosts.last?.fields["item"], "nock")
@@ -287,8 +287,12 @@ final class SeerUITests: XCTestCase {
     }
 
     private func audit(_ app: XCUIApplication) throws {
-        let report: (XCUIAccessibilityAuditIssue) throws -> Bool = { issue in
-            print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
+        let report: (XCUIAccessibilityAuditIssue) throws -> Bool = { [self] issue in
+            print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.detailedDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = "audit-issue"
+            shot.lifetime = .keepAlways
+            add(shot)
             return false
         }
         do {
