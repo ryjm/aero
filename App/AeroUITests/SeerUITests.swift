@@ -263,6 +263,32 @@ final class SeerUITests: XCTestCase {
         }
     }
 
+    func testMissingResultCanResendOnlyTheOriginalGrade() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            element("seer-start-review", in: app).tap()
+            assertFace(element("seer-card-front", in: app), label: "First front")
+            app.buttons["Show answer"].tap()
+            ship.seer.returnFormWithoutReceipt()
+            element("seer-grade-hard", in: app).tap()
+            let resend = element("seer-resend-original", in: app)
+            XCTAssertTrue(resend.waitForExistence(timeout: 10))
+            XCTAssertEqual(resend.label, "Resend Hard")
+            assertPending(app)
+            let original = try XCTUnwrap(ship.seer.formPosts.first)
+            XCTAssertEqual(ship.seer.formPosts, [original], "HTML is not an instruction to resend")
+            XCTAssertTrue(ship.seer.revlog.isEmpty)
+            app.buttons["Check result"].tap()
+            XCTAssertTrue(resend.waitForExistence(timeout: 10))
+            XCTAssertEqual(ship.seer.formPosts, [original], "Checking the result is a GET")
+            resend.tap()
+            assertFace(element("seer-card-front", in: app), label: "Second front")
+            XCTAssertEqual(ship.seer.formPosts, [original, original])
+            XCTAssertEqual(ship.seer.revlog.map(\.answer), ["hard"])
+            returnToApps(app)
+        }
+    }
+
     func testEmptyQueuePollRecoversFromOneFailureWithoutPush() throws {
         let empty = emptyLibrary()
         try withShip(reviewCount: 0, stacksJSON: empty) { app, ship in
@@ -432,6 +458,7 @@ final class SeerUITests: XCTestCase {
         let complete = ["Session complete", "1 card reviewed. Missed cards return here in moments.", "Open library"]
         var largestSizes: [String: CGFloat] = [:]
         var regularSizes: [String: CGFloat] = [:]
+        var findings: [String] = []
         for (appearance, arguments) in [(XCUIDevice.Appearance.light, []), (.dark, []), (.light, largest)] {
             XCUIDevice.shared.appearance = appearance
             defer { XCUIDevice.shared.appearance = .light }
@@ -439,9 +466,9 @@ final class SeerUITests: XCTestCase {
             let launch = ["-ryjm.aero.appearance", scheme] + arguments
             func auditEmptyState(_ app: XCUIApplication, labels: [String]) throws {
                 let heights = try visibleTextHeights(labels, in: app)
-                if arguments.isEmpty { regularSizes.merge(heights) { _, new in new } }
+                if arguments.isEmpty { regularSizes.merge(heights, uniquingKeysWith: max) }
                 else { largestSizes.merge(heights) { _, new in new } }
-                try audit(app, scaling: heights)
+                findings += try audit(app, scaling: heights)
             }
             try withShip(reviewCount: 0, stacksJSON: emptyLibrary(), arguments: launch) { app, _ in
                 waitForAppearance(scheme, in: app)
@@ -456,13 +483,13 @@ final class SeerUITests: XCTestCase {
             try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.sameNamedStacks, arguments: launch) { app, ship in
                 waitForAppearance(scheme, in: app)
                 openSeer(app, due: 1)
-                try audit(app)
+                findings += try audit(app)
                 let review = element("seer-start-review", in: app)
                 for _ in 0..<4 where !review.isHittable { app.swipeUp() }
                 review.tap()
                 let front = element("seer-card-front", in: app)
                 XCTAssertTrue(front.waitForExistence(timeout: 10))
-                try audit(app)
+                findings += try audit(app)
                 let show = app.buttons["Show answer"]
                 XCTAssertTrue(show.isHittable, "Show answer is unreachable")
                 show.tap()
@@ -470,11 +497,11 @@ final class SeerUITests: XCTestCase {
                 let good = element("seer-grade-good", in: app)
                 waitFor(good.isEnabled, "Good never enabled")
                 XCTAssertTrue(good.isHittable, "The grades are unreachable")
-                try audit(app)
+                findings += try audit(app)
                 ship.seer.refuse("answer", status: "unauthorized", reason: "operator-entrypoint-required")
                 good.tap()
                 XCTAssertTrue(element("seer-review-problem", in: app).waitForExistence(timeout: 10))
-                try audit(app)
+                findings += try audit(app)
                 ship.seer.allow("answer")
                 let dismiss = app.buttons["Dismiss"]
                 if !dismiss.isHittable { app.scrollViews.firstMatch.swipeUp() }
@@ -491,6 +518,7 @@ final class SeerUITests: XCTestCase {
         for (label, regular) in regularSizes {
             XCTAssertGreaterThan(try XCTUnwrap(largestSizes[label]), regular * 1.5, "AX5 text did not grow: \(label)")
         }
+        XCTAssertTrue(findings.isEmpty, findings.joined(separator: "\n"))
     }
 
     private static let reviewControlIDs = ["seer-show-answer", "seer-grade-again", "seer-grade-hard", "seer-grade-good", "seer-grade-easy"]
@@ -612,11 +640,12 @@ final class SeerUITests: XCTestCase {
         more.tap()
     }
 
-    private func audit(_ app: XCUIApplication, scaling: [String: CGFloat] = [:]) throws {
+    private func audit(_ app: XCUIApplication, scaling: [String: CGFloat] = [:]) throws -> [String] {
         let bounds = app.frame
         let tally = element("seer-tally", in: app)
         let refusal = element("seer-review-problem", in: app).staticTexts.firstMatch
-        let labels = [tally, refusal].compactMap { element -> (String, CGRect)? in
+        let candidates = [tally, refusal] + scaling.keys.map { app.staticTexts[$0].firstMatch }
+        let labels = candidates.compactMap { element -> (String, CGRect)? in
             guard element.exists, element.isHittable, bounds.contains(element.frame) else { return nil }
             return (element.label, element.frame)
         }
@@ -627,6 +656,7 @@ final class SeerUITests: XCTestCase {
             XCTAssertGreaterThanOrEqual(ratio, 4.5, "Visible text fails WCAG AA: \(label)")
             return (label: label, frame: frame, ratio: ratio)
         }
+        var findings: [String] = []
         let report: (XCUIAccessibilityAuditIssue) throws -> Bool = { [self] issue in
             print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.detailedDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
             let shot = XCTAttachment(screenshot: screenshot)
@@ -640,19 +670,22 @@ final class SeerUITests: XCTestCase {
                 print("Visible text contrast measured in the audited frame:", match.ratio)
                 return true
             }
-            // The caller fails the test unless this exact label is read in full
-            // at both sizes and the AX5 glyph lines actually grow.
-            if issue.auditType == .dynamicType, let label = issue.element?.label, let height = scaling[label] {
-                print("Checking Dynamic Type against the paired OCR measurement:", label, height)
+            // The system predicts clipping at larger sizes. Require the entire
+            // label to be readable from pixels at both sizes, with larger AX5 lines.
+            if (issue.auditType == .dynamicType || issue.auditType == .textClipped),
+               let label = issue.element?.label, let height = scaling[label] {
+                print("Checking text against its paired OCR measurement:", label, height)
                 return true
             }
-            return false
+            findings.append("\(issue.detailedDescription): \(issue.element?.label ?? "no element")")
+            return true // Report every unverified issue together across the three appearances.
         }
         do {
             try app.performAccessibilityAudit(for: .all, report)
         } catch let error as NSError where error.domain == "com.apple.xcode.xctest.accessibilityAudit" && error.code == -56 {
             try app.performAccessibilityAudit(for: .all, report)
         }
+        return findings
     }
 
     private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {

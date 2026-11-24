@@ -32,6 +32,7 @@ final class FakeSeerAgent: @unchecked Sendable {
     private var queueAfterFailure: [[String: String]]?
     private var lookupIDs: [String] = []
     private var mismatchedReceipt = false
+    private var skipNextCommand = false
     private let our: String
     private var posts: [Post] = []
     private var stacksReads = 0
@@ -55,6 +56,8 @@ final class FakeSeerAgent: @unchecked Sendable {
         locked { queueAfterFailure = [["who": owner, "stack": stack, "item": item]] }
     }
     func mismatchReceipt(_ enabled: Bool) { locked { mismatchedReceipt = enabled } }
+
+    func returnFormWithoutReceipt() { locked { skipNextCommand = true } }
 
     /// Deliver the separate %new-item message to the local stack, then publish its full-change fact.
     func deliverCopy() -> String? {
@@ -151,6 +154,10 @@ final class FakeSeerAgent: @unchecked Sendable {
 
     private func apply(_ route: String, fields: [String: String]) -> Reply {
         posts.append(Post(route: route, fields: fields))
+        if skipNextCommand {
+            skipNextCommand = false
+            return Reply(status: 200, contentType: "text/html", body: "<p>No operation was applied.</p>")
+        }
         guard let operation = fields["operation-id"], !operation.isEmpty, fields["idempotency-epoch"] == epoch else { return render() }
         let key = epoch + "|" + operation
         guard receipts[key] == nil else { return render() }
