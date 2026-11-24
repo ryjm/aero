@@ -130,6 +130,30 @@ struct SeerInboxReadTests {
         #expect(oldChanged != editPreview && !editPreview.matches(proposal))
     }
 
+    @Test func changeMustMatchTheOrderedPreviewIncludingExpandedStackDeletion() throws {
+        let owner = try #require(Ship("~zod"))
+        let deleteStack = try inboxJSON(#"{"kind":"delete-stack","stack_id":"gates","card_id":"","original_title":"Gates","original_front":"","original_back":"","title":"","front":"","back":""}"#)
+        let stackDiff = try inboxJSON(#"{"operation":"delete-stack","stack_id":"gates","card_id":"","before":{"title":"Gates","front":"","back":""},"after":null,"review_effect":"removed","learning_state":"removed-with-entity"}"#)
+        let cardDiff = try inboxJSON(#"{"operation":"delete-card","stack_id":"gates","card_id":"call","before":{"title":"Call a gate","front":"How?","back":"(inc 1)"},"after":null,"review_effect":"removed","learning_state":"removed-with-entity"}"#)
+        var preview = try seerReplacing(inboxJSON(previewWire), ["diff_count"], with: .int(2))
+        preview = try seerReplacing(preview, ["diffs"], with: .array([stackDiff, cardDiff]))
+        let reviewed = try SeerPlanPreview(preview, owner: owner)
+        let wire = try seerReplacing(inboxJSON(changeWire), ["operations"], with: .array([deleteStack]))
+        let change = try SeerChange(SeerCursor(wire))
+        #expect(change.operations == 1 && reviewed.diffs.count == 2 && reviewed.matches(change))
+        let reordered = try SeerPlanPreview(seerReplacing(preview, ["diffs"], with: .array([cardDiff, stackDiff])), owner: owner)
+        #expect(!reordered.matches(change))
+        let mismatches: [([String], JSONValue)] = [
+            (["plan_digest"], .string("0x2")), (["status"], .string("applied")), (["target"], .string("desk")),
+            (["operations"], .array([])), (["operations", "0", "kind"], .string("unknown-operation")),
+            (["operations", "0", "stack_id"], .string("another")), (["operations", "0", "original_title"], .string("Stale title")),
+        ]
+        for (key, replacement) in mismatches {
+            let other = try SeerChange(SeerCursor(seerReplacing(wire, key, with: replacement)))
+            #expect(!reviewed.matches(other))
+        }
+    }
+
     @Test func contradictoryMissingAndUnsupportedEffectsCannotApprove() throws {
         let wire = try inboxJSON(previewWire)
         let owner = try #require(Ship("~zod"))

@@ -86,7 +86,8 @@ struct SeerChange: Equatable, Sendable, Identifiable {
     let plan: String?
     let modelLabel: String?
     let packet: String?
-    let operations: Int
+    fileprivate let planOperations: [Operation]
+    var operations: Int { planOperations.count }
     let updated: Date?
     let work: SeerWork?
     let citations: [SeerCitation]?
@@ -106,7 +107,7 @@ struct SeerChange: Equatable, Sendable, Identifiable {
         plan = try row.optional("plan_digest")?.string()
         modelLabel = try row.optional("model_label")?.string()
         packet = try row.optional("packet_ref")?.string()
-        operations = try row.field("operations").array().count
+        planOperations = try row.field("operations").array().map(Operation.init)
         updated = try row.optional("updated_at")?.date()
         work = try SeerWork(row)
         citations = try SeerCitation.read(row)
@@ -125,6 +126,30 @@ struct SeerChange: Equatable, Sendable, Identifiable {
         default: "Closed"
         }
     }
+
+    fileprivate struct Operation: Equatable, Sendable {
+        let kind: String
+        let stack: String
+        let card: String
+        let before: SeerPlanPreview.Face?
+        let after: SeerPlanPreview.Face?
+
+        init(_ row: SeerCursor) throws(SeerDecodeError) {
+            kind = try row.field("kind").string()
+            stack = try seerInboxID(row.field("stack_id").string())
+            card = try row.field("card_id").string()
+            let original = try SeerPlanPreview.Face(row, prefix: "original_")
+            let proposed = try SeerPlanPreview.Face(row, prefix: "")
+            before = original.empty ? nil : original
+            after = proposed.empty ? nil : proposed
+        }
+
+        func matches(_ diff: SeerPlanPreview.Diff) -> Bool {
+            guard kind == diff.operation, stack == diff.stack, card == diff.card, before == diff.before else { return false }
+            if kind == "queue-card" { return after == nil && before == diff.after }
+            return after == diff.after
+        }
+    }
 }
 
 /// `preview-envelope` from `seer-effects.hoon`. A complete plan accounts for each affected entity,
@@ -137,10 +162,16 @@ struct SeerPlanPreview: Equatable, Sendable {
 
         init?(_ side: SeerCursor) throws(SeerDecodeError) {
             guard side.value != .null else { return nil }
-            title = try side.field("title").string()
-            front = SeerBody.text(try side.field("front").string())
-            back = SeerBody.text(try side.field("back").string())
+            try self.init(side, prefix: "")
         }
+
+        fileprivate init(_ row: SeerCursor, prefix: String) throws(SeerDecodeError) {
+            title = try row.field(prefix + "title").string()
+            front = SeerBody.text(try row.field(prefix + "front").string())
+            back = SeerBody.text(try row.field(prefix + "back").string())
+        }
+
+        fileprivate var empty: Bool { title.isEmpty && front.isEmpty && back.isEmpty }
     }
 
     struct Diff: Equatable, Sendable, Identifiable {
@@ -272,6 +303,23 @@ struct SeerPlanPreview: Equatable, Sendable {
         guard approvable, diffs.count == 1, let diff = diffs.first, let face = diff.after else { return false }
         return diff.operation == "create-card" && diff.stack == proposal.stack && diff.card == proposal.card &&
             face.title == proposal.title && face.front == proposal.front && face.back == proposal.back
+    }
+
+    func matches(_ change: SeerChange) -> Bool {
+        guard approvable, change.target == "library", change.status == "ready", change.plan == digest,
+              !change.planOperations.isEmpty else { return false }
+        var index = diffs.startIndex
+        for operation in change.planOperations {
+            guard index < diffs.endIndex, operation.matches(diffs[index]) else { return false }
+            index += 1
+            // `deletion-diffs` follows each deleted stack with one row per removed card.
+            if operation.kind == "delete-stack" {
+                while index < diffs.endIndex, diffs[index].operation == "delete-card", diffs[index].stack == operation.stack {
+                    index += 1
+                }
+            }
+        }
+        return index == diffs.endIndex
     }
 
     var problem: String? {

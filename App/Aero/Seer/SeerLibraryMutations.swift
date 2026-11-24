@@ -487,6 +487,7 @@ final class SeerLibraryMutations {
             }
         case let .refused(receipt):
             if case .form(.settings) = submission.action { contentRevision += 1 }
+            if case .form(.inbox) = submission.action { contentRevision += 1 }
             if submission.isAssistant { contentRevision += 1 }
             return await finish(.refused(receipt.outcome), in: store)
         case let .receiptLimit(receipt):
@@ -499,6 +500,7 @@ final class SeerLibraryMutations {
                 if submission.postCompleted {
                     store.history.forget(submission)
                     if submission.isAssistant { contentRevision += 1 }
+                    if case .form(.inbox) = submission.action { contentRevision += 1 }
                     if case .form(.settings(.importAccount)) = submission.action {
                         return await finish(.refused("Not applied. Seer could not read those credentials. Check the complete value before trying again."), in: store)
                     }
