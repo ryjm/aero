@@ -252,3 +252,43 @@ Alignment at rest would remove the first two by construction. That means scroll 
 - Card page: unchanged (**Remote card**, **Box 4**, **Dismiss**).
 
 Two directions remain, neither measured. Content outside the viewport could leave the screen or the accessibility tree. In the probe's `List`, rows wholly outside the viewport left the tree, but each button would need to keep its own frame. At accessibility sizes, the grades could scroll with the card instead of sitting under clipped content. That conflicts with the earlier decision to keep AX5 grades fixed. It also conflicts with `testLargestTextShowsShortAnswerAndScrollsToFinalLongAnswerLine` (`SeerUITests.swift:529–545`), which stops as soon as the last answer line is on screen and then requires Good to be hittable.
+
+## Aligned state pages
+
+The fourth round started at `59a95c1`. Its five failing journeys were all contrast crops of content that lay outside its scroll viewport while its frame was still on screen.
+
+**Probes.** Throwaway tests, not committed, opened a recovery page at AX5 in light appearance. Each ran `.all` at the top, then dragged to the end and ran it again. Issues, top / end:
+
+| Expiry page | Portrait | Landscape |
+| --- | --- | --- |
+| `List` with clear, unseparated rows, from 8 pt below the bar to the screen bottom | 0 / 2 | 0 / 1 |
+| That `List` with room above the actions, so the end starts on a whole row | 0 / 2 | 0 / 2 |
+| The same, each action wrapped in a containing element | 0 / 2 | 0 / 2 |
+| `VStack` with that room, to the screen bottom | 0 / 1 | 0 / 0 |
+| Custom layout with that room, wholly hidden paragraphs moved off screen, to the screen bottom | 0 / 1 | 0 / 0 |
+| The same, stopping 8 pt short of the home indicator (chosen) | 0 / 0 | 0 / 0 |
+
+Without the 8 pt stop, the same layout left missing result at 0 / 3 and changed miss at 0 / 1 in portrait. With it, both gave 0 / 0, as did Home's failure page in landscape.
+
+What the probes showed:
+
+- **A `List` cell becomes the accessible element.** Every row reported the cell's frame: (0, y, 402 × h) in portrait. **Review current queue** failed contrast while fully visible. Wrapping the action in a containing element changed nothing, and the list did not come back to its end after the audit.
+- **The crop covers whatever is drawn over a hidden paragraph's frame.** Above the viewport, that is the bar. In landscape the centered text overlaps only the bar's title, and those crops passed. In portrait it overlaps the glass back button and the trailing controls, and they failed.
+- **Clipping leaves a hidden view's frame in place.** A `visualEffect` offset moves the frame with the pixels. After the drag, the paragraphs above the last screen reported frames near y = −10 000. At the top, everything below the first screen reported frames near y = +11 000.
+- **The page must not run under the home indicator.** There, the audit's text size round trip brought a reader at the end back 32.7 pt short of it in portrait and 19.3 pt short in landscape. The bottom insets are 34 pt and 21 pt. Part of the paragraph above came back into view, and its crop failed. Stopping 8 pt short of the indicator restored the end exactly: every frame matched before and after the audit.
+
+**Decision.** `SeerStateScroll` (`SeerStyle.swift`) places its children with `SeerStateLayout`:
+
+- While they fit, they stay centered, as before.
+- When the page scrolls, room opens above the actions. Once the page reaches its end, the room puts its top edge between two paragraphs, preferably with the lower one at the top margin, so the last screen starts on a whole paragraph. The layout picks the smallest such room that also leaves every action wholly above or wholly below the first screen's bottom edge. An aborted gate run of the first version, which allowed only the top margin, left **Refresh** and **Open library** straddling that edge on the dangling and empty pages in AX5 landscape, and both failed contrast.
+- `SeerOffscreenWhenHidden` moves a child that is wholly out of view off screen, so its frame no longer sits under the bar while it is clipped. Nothing leaves the accessibility tree. Whether VoiceOver scrolls such a child back into view was not observed.
+- The scroll view stops 8 pt short of the bar and of the home indicator. No text is drawn under the bar. That includes Home's failure page in landscape, where the text used to pass under the "Seer" title.
+- The scroll indicator flashes when a page opens. An action that would straddle the first screen's edge starts below it, so that screen can end in blank space. Changed miss in portrait does this.
+
+The card page is unchanged.
+
+**Card page (open).** At AX5 the card scrolls between the tally and the pinned grade controls. Its first audit sees **Remote card** wholly below that region, and **Box 4** and the refusal's **Dismiss** cut by its bottom edge. Moving wholly hidden content off screen would clear **Remote card**. It would not clear the cut elements: their crops reach into the grade controls, and the first screen of a tall card is always cut somewhere above them. Clearing those needs either nothing drawn on screen below the card's region, which means grades that are not pinned under it, or a first screen that ends on an element boundary, which leaves blank paper inside the card. Neither was built.
+
+**Gate at `61f7792`.** SwiftPM passed: 265 AeroKit and 226 UrgitKit tests, with the opt-in live and performance tests skipped. App units: 530 total, 529 passed, 1 skipped. The Seer UI gate: 44 total, 42 passed, 2 failed. All nine recovery audit journeys pass, including changed miss, expiry, missing result and failed Home, and no harness override fired. The card page audit fails with the same ten findings as at `f7b309c`. `testEdgeSwipeLeavesAnOpenedAppButCardSwipesStayInSeer` failed once: XCTest found the card front's visible frame empty when it tried to swipe. It passed in both earlier runs of this round and in a re-run at `61f7792`. It is treated as a flake; its cause was not established.
+
+The screenshots show one more change. Home's failure page now shows its large "Seer" title in portrait. Its bar had shown no title while the page ran under it. At AX5 the title pushes **Try again** below the first screen.
