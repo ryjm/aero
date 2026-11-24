@@ -255,59 +255,98 @@ struct GroupsScreen: View {
     @ViewBuilder private func page(_ item: GroupsPage, home: GroupsHome) -> some View {
         switch item {
         case .rail:
-            GroupRail(home: home, selected: current.group, now: now()) { flag in
-                selection.open(flag)
-            }
+            railPage(home: home)
         case .home:
-            GroupsHomeView(home: home, now: now(), refresh: { await state.load() }) { flag in
-                selection.open(flag)
-            }
+            homePage(home: home)
         case let .group(flag):
-            if let group = home.group(flag) {
-                GroupPage(
-                    group: group,
-                    bands: ChannelRooms.arrange(group: group, activity: home.activity, heads: home.heads, now: now()),
-                    selected: layout == .split ? current.channel : nil,
-                    now: now(),
-                    refresh: { await state.load() },
-                    openWeb: openWeb
-                ) { nest in
-                    selection.select(nest)
-                }
-            }
+            groupPage(flag: flag, home: home)
         case let .channel(flag, nest):
-            if let group = home.group(flag), let room = Self.room(nest, in: group, home: home, now: now()) {
-                ThreadView(
-                    room: room,
-                    threads: threads,
-                    layout: layout,
-                    now: now(),
-                    openWeb: openWeb
-                ) { id in
-                    selection.openThread(id)
-                }
-                .id(nest)
-            }
+            threadPage(flag: flag, nest: nest, home: home)
         case let .replies(flag, nest, id):
-            if let group = home.group(flag), let room = Self.room(nest, in: group, home: home, now: now()) {
-                ReplyView(
-                    room: room,
-                    id: id,
-                    threads: threads,
-                    now: now(),
-                    openWeb: openWeb,
-                    back: layout == .split ? { selection.openThread(nil) } : nil
-                )
-                .id(GroupsPage.replies(flag, nest, id))
-            }
+            repliesPage(flag: flag, nest: nest, id: id, home: home)
         case .pickChannel:
-            ContentUnavailableView {
-                Label("Pick a channel", systemImage: "bubble.left.and.bubble.right")
-            } description: {
-                Text(current.group == nil ? "Choose a group, then a channel to read." : "Choose a channel to read.")
-            }
-            .accessibilityIdentifier("groups-detail")
+            pickChannelPage()
         }
+    }
+
+    @ViewBuilder private func railPage(home: GroupsHome) -> some View {
+        let date: Date = now()
+        let open: (GroupFlag?) -> Void = { flag in selection.open(flag) }
+        GroupRail(home: home, selected: current.group, now: date, select: open)
+    }
+
+    @ViewBuilder private func homePage(home: GroupsHome) -> some View {
+        let date: Date = now()
+        let refresh: @MainActor () async -> Void = { await state.load() }
+        let open: (GroupFlag) -> Void = { flag in selection.open(flag) }
+        GroupsHomeView(home: home, now: date, refresh: refresh, open: open)
+    }
+
+    @ViewBuilder private func groupPage(flag: GroupFlag, home: GroupsHome) -> some View {
+        if let group = home.group(flag) {
+            let date: Date = now()
+            let bands: [RoomBand] = ChannelRooms.arrange(group: group, activity: home.activity, heads: home.heads, now: date)
+            let selected: ChannelNest? = layout == .split ? current.channel : nil
+            let refresh: @MainActor () async -> Void = { await state.load() }
+            let open: (ChannelNest) -> Void = { nest in selection.select(nest) }
+            GroupPage(
+                group: group,
+                bands: bands,
+                selected: selected,
+                now: date,
+                refresh: refresh,
+                openWeb: openWeb,
+                open: open
+            )
+        }
+    }
+
+    @ViewBuilder private func threadPage(flag: GroupFlag, nest: ChannelNest, home: GroupsHome) -> some View {
+        let date: Date = now()
+        if let group = home.group(flag), let room = Self.room(nest, in: group, home: home, now: date) {
+            let openReplies: (PostID) -> Void = { id in selection.openThread(id) }
+            ThreadView(
+                room: room,
+                threads: threads,
+                layout: layout,
+                now: date,
+                openWeb: openWeb,
+                openReplies: openReplies
+            )
+            .id(nest)
+        }
+    }
+
+    @ViewBuilder private func repliesPage(flag: GroupFlag, nest: ChannelNest, id: PostID, home: GroupsHome) -> some View {
+        let date: Date = now()
+        if let group = home.group(flag), let room = Self.room(nest, in: group, home: home, now: date) {
+            let back: (@MainActor () -> Void)? = replyBack()
+            let key: GroupsPage = .replies(flag, nest, id)
+            ReplyView(
+                room: room,
+                id: id,
+                threads: threads,
+                now: date,
+                openWeb: openWeb,
+                back: back
+            )
+            .id(key)
+        }
+    }
+
+    private func replyBack() -> (@MainActor () -> Void)? {
+        guard layout == .split else { return nil }
+        return { selection.openThread(nil) }
+    }
+
+    @ViewBuilder private func pickChannelPage() -> some View {
+        let message: String = current.group == nil ? "Choose a group, then a channel to read." : "Choose a channel to read."
+        ContentUnavailableView {
+            Label("Pick a channel", systemImage: "bubble.left.and.bubble.right")
+        } description: {
+            Text(message)
+        }
+        .accessibilityIdentifier("groups-detail")
     }
 
     private func back() {
