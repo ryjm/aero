@@ -5,6 +5,8 @@ enum SeerWriteResult: Equatable, Sendable {
     case notSent
     case confirmed(SeerReceipt)
     case refused(SeerReceipt)
+    case receiptLimit(SeerReceipt)
+    case lookupUnavailable
     case unknown(SeerReceipt?)
 }
 
@@ -65,10 +67,8 @@ struct SeerReceipt: Equatable, Sendable {
         guard epoch == envelope.epoch.rawValue, operation == envelope.operation.rawValue else { return .unknown(nil) }
         if action == "unknown" {
             // These are synthesized by the lookup, not acknowledgements of the submitted action.
-            if isExpired || isLookupMiss
-                || (status == "budget-exhausted" && reason == "receipt-limit" && effect == "none") {
-                return .unknown(self)
-            }
+            if status == "budget-exhausted", reason == "receipt-limit", effect == "none" { return .receiptLimit(self) }
+            if isExpired || isLookupMiss { return .unknown(self) }
             return .unknown(nil)
         }
         guard action == envelope.action.receiptAction else { return .unknown(nil) }

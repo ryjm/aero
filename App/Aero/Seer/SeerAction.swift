@@ -124,9 +124,31 @@ struct SeerEpoch: Hashable, Sendable {
     let rawValue: String
 
     init?(_ raw: String) {
-        guard raw.hasPrefix("~"), raw.count > 1,
-              raw.dropFirst().allSatisfy({ $0.isASCII && ($0.isNumber || $0 == "." || ($0.isLetter && $0.isLowercase)) })
+        // `scot %da` omits midnight and trailing zero fraction words. The base
+        // has printed both unpadded and two-digit month/day pairs.
+        guard let date = raw.wholeMatch(of: #/~([1-9][0-9]*)(-?)\.([0-9]{1,2})\.([0-9]{1,2})(?:\.\.([0-9]{2})\.([0-9]{2})\.([0-9]{2}))?(?:\.\.([0-9a-f]{4}(?:\.[0-9a-f]{4}){0,3}))?/#),
+              let month = Int(date.3), let day = Int(date.4), (1...12).contains(month),
+              (date.3.count == 2 && date.4.count == 2) || (date.3.first != "0" && date.4.first != "0")
         else { return nil }
+        let beforeEra = !date.2.isEmpty
+        if beforeEra {
+            guard let year = UInt64(date.1), year <= 292_277_024_401 else { return nil }
+        }
+        // Hoon's year has arbitrary precision. Leap days depend only on its
+        // Gregorian cycle; 1 BCE is astronomical year zero.
+        let cycle = date.1.utf8.reduce(0) { ($0 * 10 + Int($1 - 48)) % 400 }
+        let year = beforeEra ? 1 - cycle : cycle
+        let leap = year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400))
+        let lastDay = month == 2 ? (leap ? 29 : 28) : ([4, 6, 9, 11].contains(month) ? 30 : 31)
+        guard (1...lastDay).contains(day) else { return nil }
+        if let hour = date.5, let minute = date.6, let second = date.7 {
+            guard hour < "24", minute < "60", second < "60",
+                  hour != "00" || minute != "00" || second != "00" || date.8 != nil
+            else { return nil }
+        }
+        if let fraction = date.8 {
+            guard date.5 != nil, !fraction.hasSuffix("0000") else { return nil }
+        }
         rawValue = raw
     }
 }

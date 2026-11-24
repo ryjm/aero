@@ -177,7 +177,7 @@ func seerLocalGradeFactsUpdateScheduleAndQueueWithoutFullGETPerGrade() async thr
     try await seerUntil { store.due == 2 }
     for (card, grade, expectedBox, remaining) in [(first, SeerGrade.easy, 2, [second]), (second, .again, 0, [])] {
         let readsBefore = await ship.stacksRequestCount
-        #expect(try await store.client.renderedHead() == card)
+        #expect(try await store.client.renderedHead() == .card(card))
         let envelope = try await store.client.prepare(.answer(card, grade))
         guard case .confirmed = await store.client.perform(envelope) else { Issue.record("Grade not saved"); return }
         try await seerUntil { store.library.value?.queue == remaining && store.library.value?.item(card)?.learn.box == expectedBox }

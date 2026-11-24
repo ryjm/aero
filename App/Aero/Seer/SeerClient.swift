@@ -14,7 +14,7 @@ struct SeerClient: Sendable {
         try CardKey.queue(try await json("/seer/update-review.json"))
     }
 
-    func renderedHead() async throws -> CardKey? {
+    func renderedHead() async throws -> SeerRenderedHead {
         let response = try await access.request(.get, path: ShipPath("/apps/seer/review"))
         if response.status == 401 { throw AeroError.unauthorized }
         if response.status == 403 { throw AeroError.forbidden }
@@ -74,12 +74,19 @@ struct SeerClient: Sendable {
         do {
             let response = try await access.request(.get, route: envelope.lookupRoute)
             guard !Task.isCancelled else { return .unknown(nil) }
+            if Self.isTransient(response.status) { return .lookupUnavailable }
             guard (200..<300).contains(response.status) else { return .unknown(nil) }
             let receipt = try SeerReceipt(JSONValue.parse(response.body))
             return receipt.result(for: envelope)
+        } catch let AeroError.http(status, _) where Self.isTransient(status) && !Task.isCancelled {
+            return .lookupUnavailable
         } catch {
             return .unknown(nil)
         }
+    }
+
+    private static func isTransient(_ status: Int) -> Bool {
+        status == 0 || status == 408 || status == 429 || (500..<600).contains(status)
     }
 
     private func json(_ path: String) async throws -> JSONValue {

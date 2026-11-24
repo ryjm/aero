@@ -3,7 +3,9 @@ import AeroKit
 
 /// Reads the small identity-bearing part of Seer's generated HTML, without executing or fetching anything.
 /// This is deliberately not an HTML recovery parser: an ambiguous page supplies no proof of a render.
-enum SeerRenderedHead {
+enum SeerRenderedHead: Equatable, Sendable {
+    case empty, missing, card(CardKey)
+
     private static let invalid = SeerDecodeError(path: "/apps/seer/review", reason: "unrecognized review page")
     // Markup delimiters are ASCII bytes, not Swift Characters (a quote can precede a combining mark).
     private typealias Bytes = Substring.UTF8View
@@ -12,13 +14,13 @@ enum SeerRenderedHead {
     private static let textTags: Set<String> = ["script", "style", "textarea", "title", "iframe", "xmp", "noembed", "noframes"]
     private static let containers: Set<String> = ["html", "body", "main", "div"]
 
-    static func read(_ data: Data) throws -> CardKey? {
+    static func read(_ data: Data) throws -> Self {
         guard let html = String(data: data, encoding: .utf8) else { throw invalid }
         var source = html[...].utf8
         var stack: [String] = []
         var sectionDepth: Int?
         var empty: Bool?
-        var head: CardKey?
+        var head: Self?
 
         while let open = source.firstIndex(of: UInt8(ascii: "<")) {
             source = source[source.index(after: open)...]
@@ -63,7 +65,8 @@ enum SeerRenderedHead {
                         source = source[value.endIndex...]
                     }
                 } else { value = source.prefix(0) }
-                if (tag == "article" || tag == "section"), attr.starts(with: "data-".utf8) {
+                if ((tag == "article" || tag == "section") && attr.starts(with: "data-".utf8))
+                    || (tag == "div" && sectionDepth == stack.count && attr.elementsEqual("class".utf8)) {
                     guard attrs.updateValue(String(decoding: value, as: UTF8.self), forKey: String(decoding: attr, as: UTF8.self)) == nil else { throw invalid }
                 }
             }
@@ -86,17 +89,24 @@ enum SeerRenderedHead {
                 empty = count == "0"
                 sectionDepth = stack.count + 1
             }
+            if tag == "div", sectionDepth == stack.count, attrs["class"] == "empty" {
+                guard empty == false, head == nil,
+                      source.starts(with: "This review points to a card that is no longer available.</div>".utf8)
+                        || source.starts(with: "This review points to a stack that is no longer available.</div>".utf8)
+                else { throw invalid }
+                head = .missing
+            }
             if tag == "article", attrs["data-review-card"] != nil {
                 guard let sectionDepth, stack[sectionDepth...].allSatisfy({ $0 == "div" }),
                       empty == false, head == nil, let key = attrs["data-key-item"] else { throw invalid }
                 let parts = key.split(separator: "|", omittingEmptySubsequences: false)
                 guard parts.count == 4, parts[0] == "review", let owner = Ship(String(parts[1])) else { throw invalid }
-                head = try CardKey(owner: owner, stack: StackName(String(parts[2])), item: ItemName(String(parts[3])))
+                head = .card(try CardKey(owner: owner, stack: StackName(String(parts[2])), item: ItemName(String(parts[3]))))
             }
             stack.append(tag)
         }
         guard stack.isEmpty, let empty, empty == (head == nil) else { throw invalid }
-        return head
+        return head ?? .empty
     }
 
     private static func name(in source: inout Bytes) -> Bytes {
