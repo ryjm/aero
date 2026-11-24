@@ -3,7 +3,7 @@ import Testing
 @testable import Aero
 @testable import AeroKit
 
-/// An in-memory %seer for app tests. It answers the JSON reads, applies the browser's form routes once per `[epoch operation]` as `apply-command` does, keeps receipts, and counts review page renders.
+/// An in-memory model of the answer route, its separate copy message, and `[epoch operation]` receipts.
 actor SeerTestShip: ShipAccess {
     struct Post: Equatable, Sendable {
         let route: String
@@ -15,6 +15,22 @@ actor SeerTestShip: ShipAccess {
         case beforeShip
         /// The ship applies the request but the response is lost.
         case afterApply
+        /// A form validation page which retained no receipt.
+        case htmlWithoutReceipt
+    }
+
+    enum Endpoint: Hashable, Sendable { case epoch, library, queue, render, postResponse, receipt }
+
+    enum ReceiptFault: Sendable {
+        case malformed, missingField, wrongOperation, wrongEpoch, wrongAction
+        case fields([String: String])
+    }
+
+    struct ReviewEntry: Equatable, Sendable {
+        let card: CardKey
+        let grade: SeerGrade
+        let shownAt: Int
+        let answeredAt: Int
     }
 
     private(set) var stacks: JSONValue
@@ -24,6 +40,16 @@ actor SeerTestShip: ShipAccess {
     private(set) var applied: [Post] = []
     private(set) var stamps = 0
     private(set) var reads: [String] = []
+    private(set) var revlog: [ReviewEntry] = []
+    private(set) var shownAt: [CardKey: Int] = [:]
+    private var clock = 0
+    private var copies: [(CardKey, JSONValue)] = []
+    private var holds: Set<Endpoint> = []
+    private var held: [Endpoint: CheckedContinuation<Void, Never>] = [:]
+    private var failures: [Endpoint: AeroError] = [:]
+    private var receiptFault: ReceiptFault?
+    private var renderReply: ShipResponse?
+    private var queueResponse: JSONValue?
     private var receipts: [String: JSONValue] = [:]
     private var drops: [Drop] = []
     private var refusals: [String: (status: String, reason: String)] = [:]
@@ -45,28 +71,83 @@ actor SeerTestShip: ShipAccess {
     func emitTile(_ count: Int) { tile?.yield(.fact(id: 1, json: .object(["review": .int(Int64(count))]), mark: "json")) }
     func emitPrimary(_ delta: JSONValue = .object(["update-review": .array([])])) { primary?.yield(.fact(id: 2, json: delta, mark: "seer-primary-delta")) }
     func replaceStacks(_ stacks: JSONValue) { self.stacks = stacks }
+    func setQueueResponse(_ value: JSONValue?) { queueResponse = value }
+    func emitTile(_ json: JSONValue) { tile?.yield(.fact(id: 1, json: json, mark: "json")) }
+
+    func finishFeed(_ path: String, with event: ChannelEvent? = nil) {
+        let continuation = path == "/seer-primary" ? primary : tile
+        if let event { continuation?.yield(event) }
+        continuation?.finish()
+    }
+
+    func holdNext(_ endpoint: Endpoint) { holds.insert(endpoint) }
+    func release(_ endpoint: Endpoint) { held.removeValue(forKey: endpoint)?.resume() }
+    func failNext(_ endpoint: Endpoint, with error: AeroError = .http(status: 0, body: "")) { failures[endpoint] = error }
+    func nextReceipt(_ fault: ReceiptFault) { receiptFault = fault }
+    func nextRender(status: Int, html: String) {
+        renderReply = ShipResponse(status: status, contentType: "text/html", body: Data(html.utf8))
+    }
+
+    func waitUntilHeld(_ endpoint: Endpoint) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while held[endpoint] == nil {
+            guard ContinuousClock.now < deadline, !Task.isCancelled else {
+                Issue.record("No request held at \(endpoint)")
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private func arrive(_ endpoint: Endpoint) async throws {
+        if holds.remove(endpoint) != nil {
+            await withCheckedContinuation { held[endpoint] = $0 }
+        }
+        if let error = failures.removeValue(forKey: endpoint) { throw error }
+    }
 
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
         let path = "/" + route.segments.joined(separator: "/")
         switch (request, path) {
         case (.get, "/apps/seer/review"):
-            stamps += 1
-            return ShipResponse(status: 200, contentType: "text/html", body: Data("<!doctype html>".utf8))
+            reads.append(path)
+            try await arrive(.render)
+            if let reply = renderReply { renderReply = nil; return reply }
+            return render()
         case (.get, "/apps/seer/operation-result"):
             reads.append(path)
+            try await arrive(.receipt)
             let query = Dictionary(route.query.map { ($0.name, $0.value) }, uniquingKeysWith: { $1 })
-            return ShipResponse(status: 200, contentType: "application/json", body: lookup(query).utf8())
+            var value = lookup(query)
+            if let fault = receiptFault, case var .object(fields) = value {
+                receiptFault = nil
+                switch fault {
+                case .malformed: return ShipResponse(status: 200, contentType: "application/json", body: Data("{".utf8))
+                case .missingField: fields["status"] = nil
+                case .wrongOperation: fields["operation_id"] = .string("someone-else")
+                case .wrongEpoch: fields["idempotency_epoch"] = .string("~2026.1.1")
+                case .wrongAction: fields["action"] = .string("new-stack")
+                case let .fields(overrides): for (key, value) in overrides { fields[key] = .string(value) }
+                }
+                value = .object(fields)
+            }
+            return ShipResponse(status: 200, contentType: "application/json", body: value.utf8())
         case let (.post(body, contentType), _) where path.hasPrefix("/apps/seer/actions/"):
             guard contentType == "application/x-www-form-urlencoded" else { return ShipResponse(status: 415, contentType: nil, body: Data()) }
             let action = String(path.dropFirst("/apps/seer/actions/".count))
+            let form = Self.decode(body)
+            posts.append(Post(route: action, form: form))
             if missingRoutes.contains(action) { return ShipResponse(status: 404, contentType: nil, body: Data()) }
             let drop = drops.isEmpty ? nil : drops.removeFirst()
             if drop == .beforeShip { throw AeroError.http(status: 0, body: "") }
-            let form = Self.decode(body)
-            posts.append(Post(route: action, form: form))
+            if drop == .htmlWithoutReceipt {
+                return ShipResponse(status: 200, contentType: "text/html", body: Data("<p>Check the form.</p>".utf8))
+            }
             apply(action, form: form)
+            let page = render()
+            try await arrive(.postResponse)
             if drop == .afterApply { throw AeroError.http(status: 0, body: "") }
-            return ShipResponse(status: 200, contentType: "text/html", body: Data("<!doctype html>".utf8))
+            return page
         default:
             reads.append(path)
             return ShipResponse(status: 404, contentType: nil, body: Data())
@@ -74,20 +155,29 @@ actor SeerTestShip: ShipAccess {
     }
 
     func scry(app: Term, path: ShipPath) async throws -> JSONValue {
-        reads.append("/~/scry/\(app.value)\(path.wire).json")
-        guard path.wire == "/agent-context" else { throw AeroError.http(status: 404, body: "") }
-        return .object(["schema_version": .int(3), "status": .string("ok"), "idempotency_epoch": .string(epoch), "work": .array([])])
+        Issue.record("Expected a fixed JSON GET, not a redirect-following scry")
+        throw AeroError.http(status: 404, body: "")
     }
 
     func fetchJSON(path: ShipPath) async throws -> JSONValue {
         reads.append(path.wire)
         switch path.wire {
+        case "/~/scry/seer/agent-context.json":
+            try await arrive(.epoch)
+            return .object(["idempotency_epoch": .string(epoch)])
         case "/seer/stacks.json":
-            guard case var .object(root) = stacks else { return stacks }
-            root["review"] = Self.encode(queue)
-            return .object(root)
+            let snapshot: JSONValue
+            if case var .object(root) = stacks {
+                root["review"] = Self.encode(queue)
+                snapshot = .object(root)
+            } else {
+                snapshot = stacks
+            }
+            try await arrive(.library)
+            return snapshot
         case "/seer/update-review.json":
-            return Self.encode(queue)
+            try await arrive(.queue)
+            return queueResponse ?? Self.encode(queue)
         default:
             throw AeroError.http(status: 404, body: "")
         }
@@ -111,6 +201,52 @@ actor SeerTestShip: ShipAccess {
 
     func unsubscribe(_ subscription: Subscription) async throws {}
 
+    private func stackData(_ card: CardKey) -> SeerCursor? {
+        let root = SeerCursor(stacks)
+        if card.owner.name == "~zod" { return try? root.field("pubs").field(card.stack.rawValue) }
+        return try? root.field("subs").field(card.owner.bare).field(card.stack.rawValue)
+    }
+
+    private func itemData(_ card: CardKey) -> JSONValue? {
+        try? stackData(card)?.field("items").field(card.item.rawValue).value
+    }
+
+    private func render() -> ShipResponse {
+        stamps += 1
+        clock += 1
+        var article = ""
+        if let head = queue.first {
+            if shownAt[head] == nil { shownAt[head] = clock }
+            if itemData(head) != nil {
+                article = "<article data-review-card=\"\" data-key-item=\"review|\(head.owner.name)|\(head.stack.rawValue)|\(head.item.rawValue)\"></article>"
+            }
+        }
+        let page = "<section data-review=\"\" data-remaining=\"\(queue.count)\">\(article)</section>"
+        return ShipResponse(status: 200, contentType: "text/html", body: Data(page.utf8))
+    }
+
+    /// Deliver the later local `new-item` message. Its result is not part of the answer receipt.
+    func deliverCopies() throws {
+        for (card, source) in copies {
+            let local = ["pubs", card.stack.rawValue]
+            if (try? SeerCursor(stacks).field("pubs").field(card.stack.rawValue)) == nil {
+                var base = try #require(stackData(card)?.value)
+                base = try seerReplacing(base, ["info", "owner"], with: .string("~zod"))
+                base = try seerReplacing(base, ["items"], with: .object([:]))
+                base = try seerReplacing(base, ["review-items"], with: .object([:]))
+                stacks = try seerReplacing(stacks, local, with: base)
+            }
+            let localKey = CardKey(owner: try #require(Ship("~zod")), stack: card.stack, item: card.item)
+            guard itemData(localKey) == nil else { continue }
+            var copy = try seerReplacing(source, ["content", "author"], with: .string("~zod"))
+            copy = try seerReplacing(copy, ["learn"], with: .object(["ease": .string(".2.5"), "box": .string("0"), "interval": .string("~s0")]))
+            copy = try seerReplacing(copy, ["last-review"], with: .null)
+            stacks = try seerReplacing(stacks, local + ["items", card.item.rawValue], with: copy)
+        }
+        copies.removeAll()
+        emitPrimary(.object(["update-stack": .object([:])]))
+    }
+
     private func apply(_ action: String, form: [String: String]) {
         guard let operation = form["operation-id"], !operation.isEmpty, operation.utf8.count <= 128,
               let sent = form["idempotency-epoch"], sent == epoch else { return }
@@ -123,13 +259,22 @@ actor SeerTestShip: ShipAccess {
             status = refusal.status
             reason = refusal.reason
             effect = "none"
-        } else {
-            applied.append(Post(route: action, form: form))
-            if action == "answer", let owner = form["owner"].flatMap(Ship.init), let stack = try? StackName(form["stack"] ?? ""),
-               let item = try? ItemName(form["item"] ?? "") {
-                queue.removeAll { $0 == CardKey(owner: owner, stack: stack, item: item) }
-                effect = "committed"
+        } else if action == "answer", let owner = form["owner"].flatMap(Ship.init), let stack = try? StackName(form["stack"] ?? ""),
+                  let item = try? ItemName(form["item"] ?? ""), let grade = form["answer"].flatMap(SeerGrade.init(rawValue:)) {
+            let card = CardKey(owner: owner, stack: stack, item: item)
+            if let source = itemData(card) {
+                clock += 1
+                revlog.append(ReviewEntry(card: card, grade: grade, shownAt: shownAt.removeValue(forKey: card) ?? clock, answeredAt: clock))
+                applied.append(Post(route: action, form: form))
+                queue.removeAll { $0 == card }
+                if owner.name != "~zod" { copies.append((card, source)); effect = "none" }
+            } else {
+                status = "invalid"
+                reason = "action-trapped"
+                effect = "none"
             }
+        } else {
+            return
         }
         receipts[key] = .object([
             "schema_version": .int(3), "idempotency_epoch": .string(sent), "operation_id": .string(operation),

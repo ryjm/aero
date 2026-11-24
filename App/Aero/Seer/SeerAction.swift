@@ -34,6 +34,19 @@ enum SeerAction: Equatable, Sendable {
         }
     }
 
+    var receiptAction: String {
+        switch self {
+        case .answer: "answered-item"
+        }
+    }
+
+    /// A remote grade can emit a copy without changing the tracked card in this event.
+    func acceptsSuccess(reason: String, effect: String) -> Bool {
+        switch self {
+        case .answer: reason == "ok" && (effect == "committed" || effect == "none")
+        }
+    }
+
     var fields: SeerForm {
         switch self {
         case let .answer(card, grade):
@@ -94,7 +107,7 @@ struct SeerForm: Equatable, Sendable {
     }
 }
 
-/// The form's `operation-id`. One per user intent; a resend of the same intent reuses it, and the ship applies it at most once.
+/// The idempotency key is the pair of this identifier and the epoch, not this identifier alone.
 struct SeerOperationID: Hashable, Sendable {
     let rawValue: String
 
@@ -112,5 +125,25 @@ struct SeerEpoch: Hashable, Sendable {
               raw.dropFirst().allSatisfy({ $0.isASCII && ($0.isNumber || $0 == "." || ($0.isLetter && $0.isLowercase)) })
         else { return nil }
         rawValue = raw
+    }
+}
+
+struct SeerEnvelope: Equatable, Sendable {
+    let action: SeerAction
+    let operation: SeerOperationID
+    let epoch: SeerEpoch
+    let postRoute: ShipRoute
+    let body: Data
+    let lookupRoute: ShipRoute
+
+    init(action: SeerAction, operation: SeerOperationID, epoch: SeerEpoch) throws {
+        self.action = action
+        self.operation = operation
+        self.epoch = epoch
+        postRoute = try ShipRoute(ShipPath("/apps/seer/actions")).appending(action.route)
+        body = action.fields.adding("operation-id", operation.rawValue).adding("idempotency-epoch", epoch.rawValue).encoded()
+        lookupRoute = try ShipRoute(ShipPath("/apps/seer/operation-result"))
+            .adding(query: "idempotency-epoch", epoch.rawValue)
+            .adding(query: "operation-id", operation.rawValue)
     }
 }

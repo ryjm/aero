@@ -1,6 +1,13 @@
 import Foundation
 import AeroKit
 
+enum SeerWriteResult: Equatable, Sendable {
+    case notSent
+    case confirmed(SeerReceipt)
+    case refused(SeerReceipt)
+    case unknown(SeerReceipt?)
+}
+
 /// `receipt-json` from `GET /apps/seer/operation-result` (`desk/lib/seer-effects.hoon`). The ship returns a receipt for every lookup; a miss is `outcome-unknown` / `receipt-not-found`.
 struct SeerReceipt: Equatable, Sendable {
     let epoch: String
@@ -29,7 +36,7 @@ struct SeerReceipt: Equatable, Sendable {
     init(_ json: JSONValue) throws(SeerDecodeError) {
         let root = SeerCursor(json)
         if let code = try root.optional("code"), try root.optional("status") == nil {
-            throw code.error("receipt lookup refused: \(try code.string())")
+            throw code.error("lookup did not return a receipt")
         }
         epoch = try root.field("idempotency_epoch").string()
         operation = try root.field("operation_id").string()
@@ -44,6 +51,33 @@ struct SeerReceipt: Equatable, Sendable {
             revision = nil
         }
         observedAt = try root.optional("observed_at")?.string()
+    }
+
+    var isExpired: Bool {
+        action == "unknown" && status == "replay-expired" && reason == "operation-epoch-expired" && effect == "unknown"
+    }
+
+    func result(for envelope: SeerEnvelope) -> SeerWriteResult {
+        guard epoch == envelope.epoch.rawValue, operation == envelope.operation.rawValue else { return .unknown(nil) }
+        if action == "unknown" {
+            // These are synthesized by the lookup, not acknowledgements of the submitted action.
+            if isExpired || (status == "outcome-unknown" && reason == "receipt-not-found" && effect == "unknown")
+                || (status == "budget-exhausted" && reason == "receipt-limit" && effect == "none") {
+                return .unknown(self)
+            }
+            return .unknown(nil)
+        }
+        guard action == envelope.action.receiptAction else { return .unknown(nil) }
+        if status == "ok", envelope.action.acceptsSuccess(reason: reason, effect: effect) { return .confirmed(self) }
+        if status == "outcome-unknown", effect == "unknown", !isMissing { return .unknown(self) }
+        switch status {
+        case "invalid", "blocked", "conflict", "unauthorized", "budget-exhausted":
+            guard effect == "none", !reason.isEmpty, !isUncertain, !isMissing,
+                  reason != "ok", reason != "no-change" else { return .unknown(nil) }
+            return .refused(self)
+        default:
+            return .unknown(nil)
+        }
     }
 
     var isOK: Bool { status == "ok" }
