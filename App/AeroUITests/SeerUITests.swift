@@ -230,7 +230,8 @@ final class SeerUITests: XCTestCase {
             waitFor(good.isEnabled, "The refused card is no longer gradable")
             good.tap()
             assertFace(front, label: "What is Nock?")
-            waitFor(element("seer-tally", in: app).label == "1 down · 7 to go", "The accepted grade was not counted once")
+            let tally = element("seer-tally", in: app)
+            waitFor(tally.label == "1 down · 7 to go", "The accepted grade was not counted once")
             let posts = ship.seer.formPosts
             XCTAssertEqual(posts.count, 2)
             let accepted = posts[1]
