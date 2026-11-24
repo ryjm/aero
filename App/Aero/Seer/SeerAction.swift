@@ -30,6 +30,8 @@ enum SeerAction: Equatable, Sendable {
     /// grades the form only while the card is its review head at that revision. Nil for an older ship, which has no
     /// route that checks the field, so the form omits it there and never sends it empty.
     case answer(CardKey, SeerGrade, headRevision: SeerReviewRevision? = nil)
+    /// The ship's loader made this batch, with its own operation ID and epoch; it is sent as the loader's bytes.
+    case rwkvPredictions(SeerPredictionBatch)
     case newStack(id: StackName, title: String)
     case deleteStack(StackName)
     case newItem(stack: StackName, id: ItemName, title: String, front: String, back: String)
@@ -46,6 +48,7 @@ enum SeerAction: Equatable, Sendable {
     var route: String {
         switch self {
         case let .answer(_, _, revision): revision == nil ? "answer" : "conditional-answer"
+        case .rwkvPredictions: "rwkv-predictions"
         case .newStack: "new-stack"
         case .deleteStack: "delete-stack"
         case .newItem: "new-item"
@@ -65,18 +68,18 @@ enum SeerAction: Equatable, Sendable {
     var isGrade: Bool {
         switch self {
         case .answer: true
-        case .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: false
+        case .rwkvPredictions, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: false
         }
     }
 
     /// Whether this form can change which card a ship that does not check answers serves first, and so the card a plain
     /// grade names. A new card and Review next queue cards and Start review sets a stack's queue; anywhere in the library,
     /// a delete takes cards and their answers out of the replay that keeps predictions fresh, and a copy adds cards that
-    /// predictions can rank (desk `31c3f8f`, `app/seer.hoon:142–159,5563–5567,5632–5672`). Follow and a new, empty stack
-    /// change no stack of ours.
+    /// predictions can rank (desk `31c3f8f`, `app/seer.hoon:142–159,5563–5567,5632–5672`). An accepted prediction batch
+    /// makes the ship serve its order (`+all-reviews`, `:5555–5560`). Follow and a new, empty stack change no stack of ours.
     var movesReviewHead: Bool {
         switch self {
-        case .newItem, .raiseItem, .reviewStack, .deleteItem, .deleteStack, .copyStack: true
+        case .newItem, .raiseItem, .reviewStack, .deleteItem, .deleteStack, .copyStack, .rwkvPredictions: true
         case .answer, .newStack, .follow: false
         }
     }
@@ -89,7 +92,7 @@ enum SeerAction: Equatable, Sendable {
              let .raiseItem(stack, _):
             StackKey(owner: our, name: stack)
         case let .copyStack(source): source
-        case .answer, .newStack, .follow: nil
+        case .answer, .rwkvPredictions, .newStack, .follow: nil
         }
     }
 
@@ -99,7 +102,7 @@ enum SeerAction: Equatable, Sendable {
         guard reason == "ok" else { return false }
         switch self {
         case .newStack, .newItem, .deleteStack: return effect == "committed"
-        case .follow: return effect == "none"
+        case .follow, .rwkvPredictions: return effect == "none"
         case .answer, .deleteItem, .raiseItem, .reviewStack, .copyStack: return effect == "committed" || effect == "none"
         }
     }
@@ -108,10 +111,11 @@ enum SeerAction: Equatable, Sendable {
     var headRevision: SeerReviewRevision? {
         switch self {
         case let .answer(_, _, revision): revision
-        case .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: nil
+        case .rwkvPredictions, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: nil
         }
     }
 
+    /// The fields `web-post` reads. A prediction batch has none here: the envelope sends the loader's own bytes.
     var fields: SeerForm {
         switch self {
         case let .answer(card, grade, revision):
@@ -123,6 +127,8 @@ enum SeerAction: Equatable, Sendable {
             ] + (revision.map { [("head-revision", $0.rawValue)] } ?? []) + [
                 ("answer", grade.rawValue),
             ])
+        case .rwkvPredictions:
+            SeerForm([])
         case let .newStack(id, title):
             SeerForm([("name", id.rawValue), ("title", title)])
         case let .deleteStack(stack), let .reviewStack(stack):
@@ -146,6 +152,7 @@ enum SeerAction: Equatable, Sendable {
         case let .newStack(stack, _), let .deleteStack(stack), let .reviewStack(stack), let .follow(_, stack):
             stack.isFormAddressable
         case let .copyStack(key): key.name.isFormAddressable
+        case .rwkvPredictions: true
         }
     }
 }
@@ -220,7 +227,17 @@ struct SeerForm: Equatable, Sendable {
 
 /// The idempotency key is the pair of this identifier and the epoch, not this identifier alone.
 struct SeerOperationID: Hashable, Sendable {
-    let rawValue = "aero-" + UUID().uuidString.lowercased()
+    let rawValue: String
+
+    init() { rawValue = "aero-" + UUID().uuidString.lowercased() }
+
+    init?(rwkvID: Substring, head: Substring) {
+        let parts = rwkvID.split(separator: "-", omittingEmptySubsequences: false)
+        guard rwkvID.utf8.count <= 128, parts.count == 3, parts[0] == "rwkv", parts[1] == head,
+              !head.isEmpty, head.utf8.allSatisfy({ (48...57).contains($0) }),
+              !parts[2].isEmpty, parts[2].utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        rawValue = String(rwkvID)
+    }
 }
 
 /// The form's `idempotency-epoch`, an `@da` the ship moves when activity history is cleared.
@@ -259,7 +276,7 @@ struct SeerEpoch: Hashable, Sendable {
 
 struct SeerEnvelope: Equatable, Sendable {
     let action: SeerAction
-    let operation = SeerOperationID()
+    let operation: SeerOperationID
     let epoch: SeerEpoch
     let postRoute: ShipRoute
     let body: Data
@@ -270,7 +287,15 @@ struct SeerEnvelope: Equatable, Sendable {
         self.action = action
         self.epoch = epoch
         postRoute = try ShipRoute(ShipPath("/apps/seer/actions")).appending(action.route)
-        body = action.fields.adding("operation-id", operation.rawValue).adding("idempotency-epoch", epoch.rawValue).encoded()
+        if case let .rwkvPredictions(batch) = action {
+            // The loader bound the batch to its operation ID and epoch; its bytes go as they are.
+            guard epoch == batch.epoch else { throw SeerPredictionBatch.InvalidForm() }
+            operation = batch.operation
+            body = batch.body
+        } else {
+            operation = SeerOperationID()
+            body = action.fields.adding("operation-id", operation.rawValue).adding("idempotency-epoch", epoch.rawValue).encoded()
+        }
         lookupRoute = try ShipRoute(ShipPath("/apps/seer/operation-result"))
             .adding(query: "idempotency-epoch", epoch.rawValue)
             .adding(query: "operation-id", operation.rawValue)

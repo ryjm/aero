@@ -95,8 +95,8 @@ final class SeerLibraryMutations {
     private static func canMoveCheckedHead(_ action: SeerAction, of card: CardKey) -> Bool {
         switch action {
         case .answer, .newStack, .follow: false
-        // These forms can enqueue a new head, even from another stack.
-        case .newItem, .raiseItem, .reviewStack: true
+        // These forms can enqueue a new head, even from another stack, and an accepted prediction batch can put any card first.
+        case .newItem, .raiseItem, .reviewStack, .rwkvPredictions: true
         case let .deleteItem(stack, item): card.stack == stack && card.item == item
         case let .deleteStack(stack): card.stack == stack
         case let .copyStack(source): card.stack == source.name
@@ -118,7 +118,11 @@ final class SeerLibraryMutations {
         case .idle, .receiptLimit: break
         case .working, .checking, .unknown, .awaitingReload, .ended: return nil
         }
-        if case .answer = action { return nil }
+        // A grade is the review's, and a prediction batch the store's: neither is a learner's library change.
+        switch action {
+        case .answer, .rwkvPredictions: return nil
+        case .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: break
+        }
         state = .working(action, "Sending to Seer…")
         worker = Task { await send(action, chosen: chosen, in: store) }
         return worker
@@ -215,7 +219,7 @@ final class SeerLibraryMutations {
             return nil
         case let .deleteStack(name):
             return library.own[name] == nil ? "This stack is no longer in your library." : nil
-        case .answer, .newStack, .follow, .copyStack:
+        case .answer, .rwkvPredictions, .newStack, .follow, .copyStack:
             return nil
         }
     }
@@ -287,7 +291,7 @@ final class SeerLibraryMutations {
             }
         case .follow(let ship, _) where ship == store.our:
             return await finish(.notSent("You cannot follow your own ship."), in: store)
-        case .answer, .newStack, .follow:
+        case .answer, .rwkvPredictions, .newStack, .follow:
             break
         }
         guard !Task.isCancelled, store.libraryWritesInScope else {
@@ -398,7 +402,7 @@ final class SeerLibraryMutations {
             return "\(queued) of \(SeerHome.cards(stack.cards.count)) in this stack \(queued == 1 ? "is" : "are") in your review queue."
         case .copyStack:
             return changed ? receipt.outcome : "Nothing changed. Your library already had this copy."
-        case .answer, .newStack, .newItem, .deleteStack:
+        case .answer, .rwkvPredictions, .newStack, .newItem, .deleteStack:
             return receipt.outcome
         }
     }

@@ -35,6 +35,9 @@ struct SeerClient: Sendable {
     /// Failure (including cancellation) here means no POST was dispatched.
     func prepare(_ action: SeerAction) async throws -> SeerEnvelope {
         try Task.checkCancellation()
+        if case let .rwkvPredictions(batch) = action {
+            return try SeerEnvelope(action: action, epoch: batch.epoch)
+        }
         let context = try await json("/~/scry/seer/agent-context.json")
         let raw = try SeerCursor(context).field("idempotency_epoch").string()
         guard let epoch = SeerEpoch(raw) else { throw SeerDecodeError(path: "idempotency_epoch", reason: "expected @da text") }
@@ -80,23 +83,30 @@ struct SeerClient: Sendable {
         return await lookup(envelope, answered: status)
     }
 
-    /// Sends `envelope` once; every Seer form, grade or library, leaves the app here. The transport must not resend it
-    /// after signing in again: only a grade's receipt and current-card checks may send the same bytes again, and a
-    /// library form is never sent again. Every send uses the envelope's own route and bytes.
+    /// Sends `envelope` once; every Seer form, grade, library or prediction batch, leaves the app here. The transport
+    /// must not resend it after signing in again: only a grade's receipt and current-card checks may send the same bytes
+    /// again, and a library form or prediction batch is never sent again. Every send uses the envelope's own route and
+    /// bytes.
     ///
-    /// Returns the ship's HTTP status, or nil when the form was refused before any request existed for it
+    /// Returns the ship's response, or nil when the form was refused before any request existed for it
     /// (`ShipRequestNotSent`, or this task was cancelled first), so the ship cannot have received it. Any error thrown
     /// may have followed dispatch: only the form's receipt decides its outcome. The caller's isolation is inherited, so
     /// a send follows the caller's last check without another actor hop.
-    func post(_ envelope: SeerEnvelope, whileLive watch: Subscription.ID? = nil,
-              isolation: isolated (any Actor)? = #isolation) async throws -> Int? {
+    func send(_ envelope: SeerEnvelope, whileLive watch: Subscription.ID? = nil,
+              isolation: isolated (any Actor)? = #isolation) async throws -> ShipResponse? {
         guard !Task.isCancelled else { return nil }
         do {
             return try await access.request(.postOnce(envelope.body, contentType: "application/x-www-form-urlencoded", whileLive: watch),
-                                            route: envelope.postRoute).status
+                                            route: envelope.postRoute)
         } catch is ShipRequestNotSent {
             return nil
         }
+    }
+
+    /// `send`, keeping the ship's HTTP status: a grade's or library form's page is not its outcome.
+    func post(_ envelope: SeerEnvelope, whileLive watch: Subscription.ID? = nil,
+              isolation: isolated (any Actor)? = #isolation) async throws -> Int? {
+        try await send(envelope, whileLive: watch)?.status
     }
 
     /// The lookup after a delivery the ship answered with `status`. A desk without the route that checks answers
