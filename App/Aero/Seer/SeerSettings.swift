@@ -312,18 +312,21 @@ private struct SeerSecretForm: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text(label).font(.subheadline)
+            Text(label).font(.subheadline).accessibilityHidden(true)
             SecureField(label, text: $text, prompt: Text(""))
                 .textFieldStyle(.roundedBorder)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .privacySensitive()
                 .focused($editing)
+                .submitLabel(.done)
+                .onSubmit { editing = false }
                 .accessibilityIdentifier(fieldID)
             Button(button) {
                 if submit(text) { text = ""; editing = false }
             }
             .buttonStyle(.bordered)
+            .fixedSize(horizontal: false, vertical: true)
             .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityIdentifier(buttonID)
         }

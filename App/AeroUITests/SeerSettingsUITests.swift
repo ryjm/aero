@@ -36,11 +36,13 @@ extension SeerUITests {
             tapSettingsControl(element("seer-sign-in-claude", in: app), in: app)
             waitFor(ship.seer.formPosts.first?.route == "request-login", "No Claude sign-in form")
             ship.seer.assistant { XCTAssertTrue($0.offerChallenge("claude")) }
-            let field = element("seer-login-code-claude", in: app)
+            let field = app.secureTextFields["seer-login-code-claude"]
             XCTAssertTrue(field.waitForExistence(timeout: 10))
             tapSettingsControl(field, in: app)
             field.typeText("fixture") // Not a credential; no provider is contacted.
-            tapSettingsControl(element("seer-submit-login-code", in: app), in: app)
+            finishSecretEditing(field, in: app)
+            XCTAssertEqual(ship.seer.formPosts.map(\.route), ["request-login"], "Done must not exchange the code")
+            tapSettingsControl(app.buttons["seer-submit-login-code"], in: app)
             waitFor(ship.seer.formPosts.last?.route == "submit-login-code", "The exchange was not requested")
             let exchange = try XCTUnwrap(ship.seer.formPosts.last)
             XCTAssertEqual(exchange.fields["login-id"], "login-claude")
@@ -129,11 +131,13 @@ extension SeerUITests {
         try withShip { app, ship in
             openProviderSettings(app)
             tapSettingsControl(element("seer-import-codex", in: app), in: app)
-            let field = element("seer-credentials-codex", in: app)
+            let field = app.secureTextFields["seer-credentials-codex"]
             tapSettingsControl(field, in: app)
             field.typeText("{}") // Valid JSON; no credential fields.
+            finishSecretEditing(field, in: app)
+            XCTAssertTrue(ship.seer.formPosts.isEmpty, "Done must not import credentials")
             ship.seer.mismatchReceipt(true)
-            tapSettingsControl(element("seer-save-credentials-codex", in: app), in: app)
+            tapSettingsControl(app.buttons["seer-save-credentials-codex"], in: app)
             let check = element("seer-check-mutation", in: app)
             XCTAssertTrue(check.waitForExistence(timeout: 10), "A miss for a different operation cannot settle this form")
             let post = try XCTUnwrap(ship.seer.formPosts.last)
@@ -152,6 +156,30 @@ extension SeerUITests {
             let summary = element("seer-account-summary-codex", in: app)
             waitFor(!check.exists && summary.exists && summary.label == "Not signed in on this ship.", "An invalid import claimed to sign in")
             XCTAssertEqual(ship.seer.formPosts.count, 1)
+        }
+    }
+
+    @objc func testSettingsLeavingCredentialImportAtAX5DiscardsTheDraft() throws {
+        try withShip(arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]) { app, ship in
+            openProviderSettings(app)
+            let disclosure = element("seer-import-codex", in: app)
+            tapSettingsControl(disclosure, in: app)
+            let field = app.secureTextFields["seer-credentials-codex"]
+            tapSettingsControl(field, in: app)
+            field.typeText("{}")
+            finishSecretEditing(field, in: app)
+            let save = app.buttons["seer-save-credentials-codex"]
+            XCTAssertTrue(save.exists && save.isEnabled)
+            XCTAssertGreaterThan(save.frame.midY, field.frame.midY)
+
+            element("chrome-back", in: app).tap()
+            tapSettingsControl(element("seer-open-settings", in: app), in: app)
+            XCTAssertTrue(disclosure.waitForExistence(timeout: 10))
+            tapSettingsControl(disclosure, in: app)
+            waitFor(field.exists && field.isEnabled, "The import form did not reopen")
+            XCTAssertTrue(save.exists)
+            XCTAssertFalse(save.isEnabled, "Reopening Settings must not restore the credential draft")
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
         }
     }
 
@@ -217,14 +245,31 @@ extension SeerUITests {
         tapSettingsControl(element("seer-lookup-find", in: app), in: app)
     }
 
+    private func finishSecretEditing(_ field: XCUIElement, in app: XCUIApplication) {
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "The software keyboard must be open")
+        field.typeText("\n")
+        waitFor(!app.keyboards.firstMatch.exists, "Done must dismiss the keyboard")
+    }
+
     private func tapSettingsControl(_ target: XCUIElement, in app: XCUIApplication, beforeTap: () -> Void = {}) {
-        for _ in 0..<8 {
-            if target.isHittable { break }
-            app.swipeUp()
-        }
-        for _ in 0..<8 {
-            if target.isHittable { break }
-            app.swipeDown()
+        if !target.isHittable {
+            guard let viewport = SeerRecoveryAudit.viewport(app) else { return XCTFail("No scrollable content") }
+            let keyboard = app.keyboards.firstMatch
+            for up in [true, false] {
+                for _ in 0..<8 {
+                    if target.isHittable { break }
+                    let frame = viewport.frame
+                    let visible = frame.intersection(app.frame)
+                    let bottom = keyboard.exists ? min(visible.maxY, keyboard.frame.minY) : visible.maxY
+                    guard bottom > visible.minY else { return XCTFail("No visible scrollable content") }
+                    let height = bottom - visible.minY
+                    let top = viewport.coordinate(withNormalizedOffset: .zero).withOffset(
+                        CGVector(dx: visible.midX - frame.minX, dy: visible.minY - frame.minY + height * 0.25))
+                    let bottomPoint = top.withOffset(CGVector(dx: 0, dy: height * 0.5))
+                    (up ? bottomPoint : top).press(forDuration: 0.1, thenDragTo: up ? top : bottomPoint,
+                                                   withVelocity: .slow, thenHoldForDuration: 0.1)
+                }
+            }
         }
         XCTAssertTrue(target.isHittable)
         if !target.isEnabled { waitFor(target.isEnabled, "Control did not become available") }
