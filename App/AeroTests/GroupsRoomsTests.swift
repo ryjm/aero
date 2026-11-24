@@ -1,5 +1,6 @@
 import AeroKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Aero
 
@@ -247,4 +248,20 @@ private func capturedGroups() throws -> JSONValue {
 @Test func channelPagesFoldWithBackAndWeb() {
     #expect(GroupsToolbar.folded(.channel, hosted: false) == [.back, .openWeb])
     #expect(GroupsToolbar.folded(.channel, hosted: true).count <= 3)
+}
+
+@Test func groupHeaderIsOneRowAtDefaultSizes() {
+    let layout = GroupHeaderLayout.choose(accessibility: false)
+    #expect(layout.axis == .horizontal)
+    #expect(layout.descriptionLines == 2)
+}
+
+@Test func groupHeaderStacksAtEveryAccessibilitySize() {
+    let sizes = DynamicTypeSize.allCases.filter(\.isAccessibilitySize)
+    #expect(sizes.count == 5)
+    for size in sizes {
+        let layout = GroupHeaderLayout.choose(accessibility: size.isAccessibilitySize)
+        #expect(layout.axis == .vertical)
+        #expect(layout.descriptionLines == 3)
+    }
 }
