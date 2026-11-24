@@ -235,6 +235,8 @@ Sign-in, cancel, retry, paste-back, account import, sign-out, model refresh, sou
 
 `seerSettingsFormsMatchWebCommandsNotJustRouteNames` checks each route's fields, receipt action, effect and permitted no-change result. `seerImportValidationPageIsNotAnAccountOrAnUncertainDelivery` checks the explanatory HTML path without storing a credential. The full activity lists and the permanent-deletion inventory remain web reads. No provider credentials, live provider sign-in or user ship are part of the native gate.
 
+At `8fe45cc`, the Settings bundle had 580 passed, 0 failed and 1 live test skipped. The displayed account changed only after the corrected `clear-account` receipt. After retirement, searching the old epoch found the retirement acknowledgement but not the earlier logout. The invalid import test received a mismatch followed by the exact miss: one POST, no account. All four appearance captures read the entire sign-in label at 4.5:1 or better. The first capture attempt at `95dcb34` compared the bounds of a form row, not its visible caption. No spoken VoiceOver or live provider flow was observed.
+
 ## Historical decision trail
 
 These entries reproduce the original design record for 2026-11-23. Counts refer to that revision only; none is a result of the later slice 1 fix gate.
