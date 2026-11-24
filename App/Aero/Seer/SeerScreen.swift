@@ -26,6 +26,8 @@ struct SeerScreen: View {
     let context: NativeContext
     @State private var store: SeerStore
     @State private var path: [SeerRoute] = []
+    /// A Settings page being prepared for the page that asked for it; any navigation withdraws it.
+    @State private var settingsRequest: Task<Void, Never>?
     @Environment(AppChrome.self) private var chrome: AppChrome?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -84,8 +86,11 @@ struct SeerScreen: View {
         }
         .onChange(of: path, initial: true) {
             chrome?.inner = path.isEmpty ? nil : InnerBack(title: backTitle) { pop() }
+            settingsRequest?.cancel()
+            settingsRequest = nil
         }
         .onDisappear {
+            settingsRequest?.cancel()
             chrome?.inner = nil
             store.endScope()
         }
@@ -99,13 +104,18 @@ struct SeerScreen: View {
                 .transition(.opacity)
         case .review:
             SeerReviewScreen(store: store, openLibrary: { withAnimation(motion) { path.removeAll() } },
-                             openSettings: { Task { await context.openWebPage(Self.settings) } })
+                             openSettings: openSettings)
                 .transition(.opacity)
         case let .stack(key):
             SeerStackScreen(store: store, key: key, open: push)
                 .id(key)
                 .transition(.opacity)
         }
+    }
+
+    private func openSettings() {
+        settingsRequest?.cancel()
+        settingsRequest = Task { await context.openWebPage(Self.settings) }
     }
 
     private func push(_ route: SeerRoute) {

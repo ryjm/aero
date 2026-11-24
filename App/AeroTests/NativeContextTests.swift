@@ -185,11 +185,34 @@ func openWebEndsScopeAndSeedsSameCharge(settings: Bool) async throws {
     }
     let seed = try h.webSeed()
     #expect(seed.url.absoluteString == (settings ? "https://ship.example/apps/probe/settings" : "https://ship.example/apps/probe/"))
-    #expect(await h.ship.events == ["unsubscribe", "auth"])
+    // A page the screen asked for keeps the screen and its scope until the page is ready.
+    #expect(await h.ship.events == (settings ? ["auth", "unsubscribe"] : ["unsubscribe", "auth"]))
     let cookies = await seed.store.httpCookieStore.allCookies()
     #expect(cookies.contains { $0.name == "urbauth-~sampel-palnet" && $0.value == "test-cookie" })
     await expectEnded(context)
     withExtendedLifetime(watch) {}
+}
+
+/// The learner can leave the page that asked for Settings while it is prepared: the withdrawn
+/// request publishes nothing, and the screen they chose keeps a working scope.
+@Test(.timeLimit(.minutes(1))) @MainActor func withdrawnPageRequestKeepsTheNativeScreenAndItsScope() async throws {
+    let h = try await NativeHarness.ready()
+    try await h.withGates {
+        let context = try await h.openNative()
+        let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+        let settings = try Term("settings")
+        await h.ship.holdAuth()
+        let request = Task { await context.openWebPage(settings) }
+        try await h.ship.authEntered.wait()
+        #expect(await h.ship.events == ["auth"])
+        request.cancel()
+        await h.ship.releaseAuth.open()
+        await request.value
+        #expect(ObjectIdentifier(try h.context().access as AnyObject) == ObjectIdentifier(context.access as AnyObject))
+        #expect(await h.ship.events == ["auth"])
+        #expect(try await context.access.fetchJSON(path: ShipPath("/value")) == .null)
+        withExtendedLifetime(watch) {}
+    }
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor func openWebStillWorksAfterALaterOpenFails() async throws {

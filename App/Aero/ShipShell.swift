@@ -301,6 +301,14 @@ final class ShipShell {
                 guard let self else { return }
                 guard self.openToken == token, self.scope === scope, self.session === session,
                       case .ready = self.connection, let selected = self.openedCharge else { return }
+                if let section {
+                    // A page the screen asked for, such as Settings: the screen and its scope stay
+                    // usable while the page is prepared, and a withdrawn request publishes nothing.
+                    guard case let .web(page) = Destination.choose(charge: selected, module: nil, ship: address.url) else { return }
+                    await self.openWeb(page: page.appendingPathComponent(section.value, isDirectory: false), charge: selected,
+                                       session: session, token: token, from: scope)
+                    return
+                }
                 let ended = await self.endScope()
                 defer {
                     self.clearIfStillDisplayed(ended)
@@ -308,8 +316,7 @@ final class ShipShell {
                 }
                 guard self.openToken == token, self.session === session, case .ready = self.connection else { return }
                 guard case let .web(page) = Destination.choose(charge: selected, module: nil, ship: address.url) else { return }
-                let destination = section.map { page.appendingPathComponent($0.value, isDirectory: false) } ?? page
-                await self.openWeb(page: destination, charge: selected, session: session, token: token)
+                await self.openWeb(page: page, charge: selected, session: session, token: token)
             }
             opened = .native(screen, context)
             openedCharge = charge
@@ -334,15 +341,18 @@ final class ShipShell {
         }
     }
 
-    private func openWeb(page: URL, charge: Charge, session: any ShipSession, token: UUID) async {
+    /// With `native`, the request comes from that displayed screen: it is withdrawn when cancelled or
+    /// when that screen is no longer displayed, and its scope ends only when the page is published.
+    private func openWeb(page: URL, charge: Charge, session: any ShipSession, token: UUID, from native: ModuleScope? = nil) async {
+        func requested() -> Bool { native.map { !Task.isCancelled && self.scope === $0 } ?? true }
         guard let auth = await session.urbauth() else { return }
-        guard openToken == token, self.session === session, case let .ready(address, _, _) = connection else { return }
+        guard requested(), openToken == token, self.session === session, case let .ready(address, _, _) = connection else { return }
         let harbor = harbor ?? web.harbor(for: ShipKey(address))
         self.harbor = harbor
         guard let seed = await Trace.span("Seed", { await harbor.seed(url: page, auth: auth) }) else { return }
-        guard openToken == token, self.session === session, case .ready = connection else { return }
+        guard requested(), openToken == token, self.session === session, case .ready = connection else { return }
         await Trace.span("Unwatch") { await endHomeScope() }
-        guard openToken == token, self.session === session, case .ready = connection else { return }
+        guard requested(), openToken == token, self.session === session, case .ready = connection else { return }
         let ended = await endScope()
         guard openToken == token, self.session === session, case .ready = connection else {
             clearIfStillDisplayed(ended)
