@@ -244,7 +244,7 @@ struct SeerReviewScreen: View {
     private var empty: some View {
         let title = session.done > 0 ? "Session complete" : "Nothing to review"
         return SeerStateScroll {
-            SeerStateHeading(title: title, symbol: session.done > 0 ? "checkmark.seal" : "checkmark.circle", id: "seer-review-empty")
+            SeerStateHeading(title: title, id: "seer-review-empty")
                 .accessibilityFocused($focus, equals: .empty)
             SeerStateDescription(text: session.emptyReadFailed ? "Could not refresh. Checking again shortly." :
                 (session.done > 0 ? session.completion : "Cards you miss return here on their own."), id: "seer-review-empty-description")

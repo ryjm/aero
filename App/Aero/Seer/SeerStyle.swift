@@ -139,45 +139,35 @@ struct SeerCapsuleStyle: ButtonStyle {
     }
 }
 
-/// A stable row for each sentence and action lets VoiceOver scroll to it at any text size.
+/// Keep short states centered without replacing the accessibility tree when text grows.
 struct SeerStateScroll<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        List {
-            content()
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+        GeometryReader { viewport in
+            ScrollView {
+                LazyVStack(spacing: 16, content: content)
+                    .multilineTextAlignment(.center)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, minHeight: viewport.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .scrollBounceBehavior(.basedOnSize)
     }
 }
 
 struct SeerStateHeading: View {
     let title: String
-    var symbol: String? = nil
     let id: String
 
     var body: some View {
-        VStack(spacing: 8) {
-            if let symbol {
-                Image(systemName: symbol)
-                    .font(.largeTitle)
-                    .accessibilityHidden(true)
-            }
-            Text(title)
-                .font(.title2.bold())
-                .foregroundStyle(Color(uiColor: .label))
-                .lineLimit(nil)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier(id)
-        }
-        .frame(maxWidth: .infinity)
-        .multilineTextAlignment(.center)
+        Text(title)
+            .font(.title2.bold())
+            .foregroundStyle(Color(uiColor: .label))
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier(id)
     }
 }
 

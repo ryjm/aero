@@ -16,7 +16,7 @@ struct SeerHome: View {
                 ScrollView { placeholder.padding(20) }
             case let .failed(message):
                 SeerStateScroll {
-                    SeerStateHeading(title: "Seer unavailable", symbol: "wifi.exclamationmark", id: "seer-home-failure")
+                    SeerStateHeading(title: "Seer unavailable", id: "seer-home-failure")
                     SeerStateDescription(text: message, id: "seer-home-failure-description")
                     SeerStateButton(title: "Try again", action: store.retry)
                         .accessibilityIdentifier("seer-retry")

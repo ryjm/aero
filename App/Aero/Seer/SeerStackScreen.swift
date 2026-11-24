@@ -15,7 +15,7 @@ struct SeerStackScreen: View {
                     content(stack, library: library)
                 } else {
                     SeerStateScroll {
-                        SeerStateHeading(title: "Stack unavailable", symbol: "rectangle.stack.badge.minus", id: "seer-stack-missing")
+                        SeerStateHeading(title: "Stack unavailable", id: "seer-stack-missing")
                         SeerStateDescription(text: "This stack is missing or the link is invalid.", id: "seer-stack-missing-description")
                     }
                     .padding(.horizontal, 20)
