@@ -28,6 +28,7 @@ struct SeerFormSheet<Fields: View>: View {
     /// The stack the draft was started on: the form goes only to that stack, as the learner chose it.
     var chosen: SeerChoice? = nil
     var sourceForm: SeerSourceForm? = nil
+    var canSubmit: () -> Bool = { true }
     var done: (SeerReceipt, Bool) -> Void = { _, _ in }
     @ViewBuilder let fields: Fields
     @Environment(\.dismiss) private var dismiss
@@ -139,7 +140,7 @@ struct SeerFormSheet<Fields: View>: View {
 
     private var submitButton: some View {
         Button {
-            guard !observing, let action else { return }
+            guard !observing, canSubmit(), let action else { return }
             if let sourceForm {
                 guard case let .assistant(assistant) = action else { return }
                 let origin = instance
@@ -153,7 +154,7 @@ struct SeerFormSheet<Fields: View>: View {
         }
         .accessibilityShowsLargeContentViewer { Text(confirm) }
         .keyboardShortcut(.return, modifiers: .command)
-        .disabled(action == nil || observing || (sourceForm == nil ? store.libraryActionsDisabled : store.assistantActionsDisabled))
+        .disabled(action == nil || observing || !canSubmit() || (sourceForm == nil ? store.libraryActionsDisabled : store.assistantActionsDisabled))
         .accessibilityIdentifier("seer-form-confirm")
     }
 
@@ -220,7 +221,7 @@ struct SeerFormSubmitStyle: ButtonStyle {
 
 private let idRule = "Start with a lowercase letter. Use only lowercase letters, digits and hyphens."
 
-private struct SeerField<Control: View>: View {
+struct SeerField<Control: View>: View {
     let label: String
     @ViewBuilder let control: Control
 
