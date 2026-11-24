@@ -21,7 +21,6 @@ struct SeerHome: View {
                     SeerStateButton(title: "Try again", action: store.retry)
                         .accessibilityIdentifier("seer-retry")
                 }
-                .padding(.horizontal, 20)
             case let .loaded(library):
                 ScrollView {
                     VStack(alignment: .leading, spacing: 28) {

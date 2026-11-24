@@ -139,7 +139,12 @@ struct SeerCapsuleStyle: ButtonStyle {
     }
 }
 
-/// Keep short states centered without replacing the accessibility tree when text grows.
+/// A state page: a heading, its explanation and its actions, centered while they fit.
+///
+/// The page stops short of the navigation bar and the home indicator instead of scrolling under
+/// them: under the indicator, a text size change returned a reader at the end about one inset
+/// short of it. A paragraph scrolled wholly out of view moves off screen, so the accessibility
+/// tree never places clipped text under the bar.
 struct SeerStateScroll<Content: View>: View {
     @ViewBuilder let content: () -> Content
     /// Where the reader last stopped scrolling, from 0 (top) to 1 (end).
@@ -148,13 +153,75 @@ struct SeerStateScroll<Content: View>: View {
     var body: some View {
         GeometryReader { viewport in
             ScrollView {
-                LazyVStack(spacing: 16, content: content)
-                    .multilineTextAlignment(.center)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity, minHeight: viewport.size.height)
+                SeerStateLayout(viewport: viewport.size.height) {
+                    Group(content: content).modifier(SeerOffscreenWhenHidden())
+                }
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 20)
             }
             .scrollBounceBehavior(.basedOnSize)
             .keepingReadingPosition($progress)
+        }
+        .padding(.vertical, 8)
+    }
+}
+
+private struct SeerStateActionKey: LayoutValueKey {
+    static let defaultValue = false
+}
+
+/// Stacks a state page. When it scrolls, room opens above the actions so that the end of the page
+/// starts on a whole paragraph, and no action straddles the edge of the first screen.
+private struct SeerStateLayout: Layout {
+    let viewport: CGFloat
+    private let spacing: CGFloat = 16
+    private let margin: CGFloat = 12
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions().width
+        return CGSize(width: width, height: tops(width: width, subviews: subviews).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let width = ProposedViewSize(width: bounds.width, height: nil)
+        for (subview, top) in zip(subviews, tops(width: bounds.width, subviews: subviews).tops) {
+            subview.place(at: CGPoint(x: bounds.midX, y: bounds.minY + top), anchor: .top, proposal: width)
+        }
+    }
+
+    private func tops(width: CGFloat, subviews: Subviews) -> (tops: [CGFloat], height: CGFloat) {
+        let heights = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
+        var tops: [CGFloat] = []
+        var y = margin
+        for height in heights {
+            tops.append(y)
+            y += height + spacing
+        }
+        let natural = y - (heights.isEmpty ? 0 : spacing) + margin
+        guard natural > viewport else {
+            let center = (viewport - natural) / 2
+            return (tops.map { $0 + center }, viewport)
+        }
+        let actions = subviews.indices.filter { subviews[$0][SeerStateActionKey.self] }
+        let first = actions.first ?? subviews.count
+        let end = natural - viewport
+        // Each candidate puts a paragraph at the top margin once the page reaches its end.
+        let candidates = (0..<first).map { tops[$0] - margin - end }.filter { $0 >= 0 }
+        let gap = candidates.first { gap in
+            !actions.contains { tops[$0] + gap < viewport && tops[$0] + gap + heights[$0] > viewport }
+        } ?? candidates.first ?? 0
+        return (tops.indices.map { tops[$0] + ($0 >= first ? gap : 0) }, natural + gap)
+    }
+}
+
+/// Clipping hides a scrolled-away view but leaves its frame on screen, under the navigation bar.
+/// Move a view that is wholly out of view off screen, where the accessibility tree then reports it.
+private struct SeerOffscreenWhenHidden: ViewModifier {
+    func body(content: Content) -> some View {
+        content.visualEffect { content, proxy in
+            let visible = proxy.bounds(of: .scrollView) ?? CGRect(origin: .zero, size: proxy.size)
+            let shift: CGFloat = visible.minY >= proxy.size.height ? -10_000 : visible.maxY <= 0 ? 10_000 : 0
+            return content.offset(y: shift)
         }
     }
 }
@@ -239,6 +306,7 @@ struct SeerStateButton: View {
         .buttonBorderShape(.roundedRectangle(radius: 10))
         .tint(.primary)
         .foregroundStyle(Color(uiColor: .label))
+        .layoutValue(key: SeerStateActionKey.self, value: true)
     }
 }
 

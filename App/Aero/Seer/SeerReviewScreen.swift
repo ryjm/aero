@@ -76,26 +76,28 @@ struct SeerReviewScreen: View {
             case .empty:
                 empty
             case let .card(face, revealed):
-                header
-                if typeSize.isAccessibilitySize {
-                    ScrollView {
-                        VStack(spacing: 14) {
-                            if let message = session.message { problemBar(message) }
-                            card(face, revealed: revealed, scrolls: false, from: presented)
+                VStack(spacing: 14) {
+                    header
+                    if typeSize.isAccessibilitySize {
+                        ScrollView {
+                            VStack(spacing: 14) {
+                                if let message = session.message { problemBar(message) }
+                                card(face, revealed: revealed, scrolls: false, from: presented)
+                            }
                         }
+                        .id(revealed)
+                        .scrollBounceBehavior(.basedOnSize)
+                    } else {
+                        card(face, revealed: revealed, scrolls: true, from: presented)
+                        if let message = session.message { problemBar(message) }
                     }
-                    .id(revealed)
-                    .scrollBounceBehavior(.basedOnSize)
-                } else {
-                    card(face, revealed: revealed, scrolls: true, from: presented)
-                    if let message = session.message { problemBar(message) }
+                    controls(revealed: revealed, from: presented)
                 }
-                controls(revealed: revealed, from: presented)
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.38, dampingFraction: 0.86), value: flips)
         .accessibilityElement(children: .contain)

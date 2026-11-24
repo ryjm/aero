@@ -18,7 +18,6 @@ struct SeerStackScreen: View {
                         SeerStateHeading(title: "Stack unavailable", id: "seer-stack-missing")
                         SeerStateDescription(text: "This stack is missing or the link is invalid.", id: "seer-stack-missing-description")
                     }
-                    .padding(.horizontal, 20)
                 }
             } else {
                 SeerStateScroll { ProgressView() }
