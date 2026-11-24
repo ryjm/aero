@@ -35,6 +35,14 @@ final class SeerLibraryMutations {
     var requiresReload: Bool { if case .awaitingReload = state { true } else { false } }
     var needsSettings: Bool { if case .receiptLimit = state { true } else { false } }
 
+    var outcomeMessage: String? {
+        switch state {
+        case let .idle(text): text
+        case let .unknown(_, text), let .awaitingReload(text), let .receiptLimit(text): text
+        case .working, .checking, .ended: nil
+        }
+    }
+
     func blocksGrade(of card: CardKey) -> Bool {
         guard case let .working(action, _) = state else { return false }
         switch action {
@@ -49,11 +57,10 @@ final class SeerLibraryMutations {
 
     var message: String? {
         switch state {
-        case let .idle(text): text
         case let .awaitingReload(text): text + " Reload the library before making another change."
-        case let .working(_, text), let .unknown(_, text), let .receiptLimit(text): text
+        case let .working(_, text): text
         case .checking: "Checking the original result…"
-        case .ended: nil
+        case .idle, .unknown, .receiptLimit, .ended: outcomeMessage
         }
     }
 

@@ -79,7 +79,7 @@ struct SeerFormSheet<Fields: View>: View {
                     }
                     .accessibilityIdentifier("seer-stop-waiting")
                 } footer: {
-                    Text("Seer cannot tell whether the request ran. Stopping will not cancel it.")
+                    Text("Stopping does not cancel the request.")
                         .foregroundStyle(Color(uiColor: .label))
                 }
                 .disabled(observing)
@@ -99,10 +99,7 @@ struct SeerFormSheet<Fields: View>: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button(store.mutationPending ? "Close" : "Cancel") {
-                    requestExit(.close)
-                }
-                .keyboardShortcut(.cancelAction)
+                SeerSheetClose(title: store.mutationPending ? "Close" : "Cancel") { requestExit(.close) }
             }
             if !typeSize.isAccessibilitySize {
                 ToolbarItem(placement: .confirmationAction) { submitButton }
