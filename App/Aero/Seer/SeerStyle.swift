@@ -108,6 +108,37 @@ struct SeerChip: View {
     }
 }
 
+/// Seer's capsule buttons: the prominent one is ink on paper, the others a card-coloured capsule with a hairline edge, so a tone label keeps its contrast.
+struct SeerCapsuleStyle: ButtonStyle {
+    var prominent = false
+    var tone: Color = .primary
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.headline)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .foregroundStyle(prominent ? Color(uiColor: .systemBackground) : tone)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .padding(.horizontal, 12)
+            .background {
+                Capsule().fill(prominent ? Color.primary : Color(uiColor: .secondarySystemGroupedBackground))
+            }
+            .overlay {
+                if !prominent {
+                    Capsule().strokeBorder(Color.primary.opacity(contrast == .increased ? 0.6 : 0.14), lineWidth: 1)
+                }
+            }
+            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+            .contentShape(Capsule())
+    }
+}
+
 /// A card's text with Hoon terms set as code, as the review and stack pages show it.
 struct SeerNoteText: View {
     let note: SeerNote

@@ -33,10 +33,6 @@ struct SeerStackScreen: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(stack.title)
-                        .font(.system(.title2, design: .serif).weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
                     Text("\(SeerHome.cards(stack.items.count)) · owned by \(stack.key.owner.name)")
                         .font(.subheadline)
                         .monospacedDigit()

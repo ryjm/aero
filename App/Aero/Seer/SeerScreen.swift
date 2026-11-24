@@ -58,6 +58,7 @@ struct SeerScreen: View {
             level
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .tint(.primary)
         .background(Color(uiColor: .systemGroupedBackground))
         .overlay(alignment: .top) {
             if let notice = store.notice {
@@ -74,7 +75,7 @@ struct SeerScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-screen")
         .navigationTitle(title)
-        .navigationBarTitleDisplayMode(path.isEmpty ? .large : .inline)
+        .navigationBarTitleDisplayMode(path.last == .review ? .inline : .large)
         .navigationBarBackButtonHidden(chrome != nil || !path.isEmpty)
         .toolbar {
             if chrome == nil, !path.isEmpty {

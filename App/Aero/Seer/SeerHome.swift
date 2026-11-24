@@ -61,22 +61,12 @@ struct SeerHome: View {
         }
     }
 
-    @ViewBuilder private func reviewButton(due: Int) -> some View {
-        let label = Label("Review", systemImage: "rectangle.stack")
-            .font(.headline)
-            .frame(maxWidth: .infinity, minHeight: 50)
-        if due > 0 {
-            Button { open(.review) } label: { label }
-                .buttonStyle(.borderedProminent)
-                .tint(.primary)
-                .foregroundStyle(Color(uiColor: .systemBackground))
-                .accessibilityIdentifier("seer-start-review")
-        } else {
-            Button { open(.review) } label: { label }
-                .buttonStyle(.bordered)
-                .tint(.primary)
-                .accessibilityIdentifier("seer-start-review")
+    private func reviewButton(due: Int) -> some View {
+        Button { open(.review) } label: {
+            Label("Review", systemImage: "rectangle.stack")
         }
+        .buttonStyle(SeerCapsuleStyle(prominent: due > 0))
+        .accessibilityIdentifier("seer-start-review")
     }
 
     @ViewBuilder private func stacks(_ library: SeerLibrary) -> some View {
@@ -109,15 +99,19 @@ struct SeerHome: View {
     }
 
     private func section(_ title: String, count: Int, noun: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+        return layout {
             Text(title)
                 .font(.system(.title2, design: .serif).weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
             Text("\(count) \(count == 1 ? noun : noun + "s")")
                 .font(.subheadline)
                 .monospacedDigit()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 8)
     }
 
