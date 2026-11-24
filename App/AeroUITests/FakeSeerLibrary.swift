@@ -10,6 +10,19 @@ struct FakeSeerCard {
     var interval = "~s0"
     var ease = ".2.5"
     var lastReview: Int64?
+
+    func encoded(owner: String) -> [String: Any] {
+        [
+            "name": id,
+            "content": [
+                "note-id": id, "author": author ?? owner, "title": title, "date-created": 1_762_000_000_000,
+                "snippet": String(front.prefix(40)), "front": front, "back": back,
+                "num-comments": 0, "comments": [Any](), "read": true, "pending": false,
+            ] as [String: Any],
+            "learn": ["ease": ease, "interval": interval, "box": String(box)],
+            "last-review": lastReview.map { $0 as Any } ?? NSNull(),
+        ]
+    }
 }
 
 struct FakeSeerDeck {
@@ -17,41 +30,29 @@ struct FakeSeerDeck {
     let name: String
     let title: String
     let cards: [FakeSeerCard]
+    // A subscription can have review snapshots even when it contributes nothing to our queue.
+    var queuedIDs: Set<String> = []
+
+    func encoded(alsoQueued: Set<String> = []) -> [String: Any] {
+        let items = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0.encoded(owner: owner)) })
+        return [
+            "info": [
+                "owner": owner, "title": title, "allow-edit": "none", "date-created": 1_762_000_000_000,
+                "last-modified": 1_763_800_000_000, "filename": name,
+            ] as [String: Any],
+            "items": items, "review-items": items.filter { queuedIDs.contains($0.key) || alsoQueued.contains($0.key) },
+            "contributors": ["mod": "black", "who": [String]()] as [String: Any],
+            "subscribers": [String](), "last-update": 1_763_800_000_000,
+        ]
+    }
 }
 
 /// `/seer/stacks.json` as `state-to-json` writes it (`desk/lib/seer-json.hoon`): every queued card sits in both `items` and `review-items`.
 extension FakeSeerShip {
     static func libraryJSON(own: [FakeSeerDeck], followed: [FakeSeerDeck] = [], queue: [(String, String, String)]) -> String {
-        let queued = Set(queue.map { "\($0.0)|\($0.1)|\($0.2)" })
-        func item(_ card: FakeSeerCard, owner: String) -> [String: Any] {
-            [
-                "name": card.id,
-                "content": [
-                    "note-id": card.id, "author": card.author ?? owner, "title": card.title, "date-created": 1_762_000_000_000,
-                    "snippet": String(card.front.prefix(40)), "front": card.front, "back": card.back,
-                    "num-comments": 0, "comments": [Any](), "read": true, "pending": false,
-                ] as [String: Any],
-                "learn": ["ease": card.ease, "interval": card.interval, "box": String(card.box)],
-                "last-review": card.lastReview.map { $0 as Any } ?? NSNull(),
-            ]
-        }
         func stack(_ deck: FakeSeerDeck) -> [String: Any] {
-            var items: [String: Any] = [:]
-            var review: [String: Any] = [:]
-            for card in deck.cards {
-                let encoded = item(card, owner: deck.owner)
-                items[card.id] = encoded
-                if queued.contains("\(deck.owner)|\(deck.name)|\(card.id)") { review[card.id] = encoded }
-            }
-            return [
-                "info": [
-                    "owner": deck.owner, "title": deck.title, "allow-edit": "none", "date-created": 1_762_000_000_000,
-                    "last-modified": 1_763_800_000_000, "filename": deck.name,
-                ] as [String: Any],
-                "items": items, "review-items": review,
-                "contributors": ["mod": "black", "who": [String]()] as [String: Any],
-                "subscribers": [String](), "last-update": 1_763_800_000_000,
-            ]
+            let queued = queue.compactMap { $0.0 == deck.owner && $0.1 == deck.name ? $0.2 : nil }
+            return deck.encoded(alsoQueued: Set(queued))
         }
         var subs: [String: [String: Any]] = [:]
         for deck in followed {

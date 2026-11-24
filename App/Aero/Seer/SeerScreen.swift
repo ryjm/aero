@@ -26,6 +26,7 @@ struct SeerScreen: View {
     let context: NativeContext
     @State private var store: SeerStore
     @State private var path: [SeerRoute] = []
+    @State private var presentation = UUID()
     @Environment(AppChrome.self) private var chrome: AppChrome?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -61,6 +62,9 @@ struct SeerScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .tint(.primary)
         .background(Color(uiColor: .systemGroupedBackground))
+        .safeAreaInset(edge: .top, spacing: 0) {
+            SeerMutationStatus(store: store)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-screen")
         .navigationTitle(title)
@@ -86,6 +90,7 @@ struct SeerScreen: View {
             chrome?.inner = path.isEmpty ? nil : InnerBack(title: backTitle) { pop() }
         }
         .onDisappear {
+            presentation = UUID()
             chrome?.inner = nil
             store.endScope()
         }
@@ -93,27 +98,38 @@ struct SeerScreen: View {
     }
 
     @ViewBuilder private var level: some View {
+        let instance = presentation
+        let open: (SeerRoute) -> Void = { route in
+            if presentation == instance { push(route) }
+        }
         switch path.last {
         case nil:
-            SeerHome(store: store, open: push)
+            SeerHome(store: store, open: open)
                 .transition(.opacity)
         case .review:
-            SeerReviewScreen(store: store, openLibrary: { withAnimation(motion) { path.removeAll() } },
+            SeerReviewScreen(store: store, openLibrary: {
+                presentation = UUID()
+                withAnimation(motion) { path.removeAll() }
+            },
                              openSettings: { Task { await context.openWebPage(Self.settings) } })
                 .transition(.opacity)
         case let .stack(key):
-            SeerStackScreen(store: store, key: key, open: push)
-                .id(key)
+            SeerStackScreen(store: store, key: key, open: open, close: {
+                if presentation == instance { pop() }
+            })
+                .id(instance)
                 .transition(.opacity)
         }
     }
 
     private func push(_ route: SeerRoute) {
+        presentation = UUID()
         withAnimation(motion) { path.append(route) }
     }
 
     private func pop() {
         guard !path.isEmpty else { return }
+        presentation = UUID()
         withAnimation(motion) { _ = path.removeLast() }
     }
 }

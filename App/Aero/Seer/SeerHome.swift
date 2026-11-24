@@ -5,6 +5,13 @@ import SwiftUI
 struct SeerHome: View {
     let store: SeerStore
     let open: (SeerRoute) -> Void
+    @State private var sheet: Sheet?
+    @Environment(\.scenePhase) private var phase
+
+    private enum Sheet: String, Identifiable {
+        case newStack, follow
+        var id: Self { self }
+    }
     @ScaledMetric(relativeTo: .largeTitle) private var numeralSize = 64.0
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -26,13 +33,16 @@ struct SeerHome: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 28) {
                         hero(library)
-                        if let problem = store.feedProblem ?? store.readProblem {
+                        if let problem = store.feedProblem {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(problem).font(.subheadline)
                                 Button("Try again", action: store.retry)
                                     .buttonStyle(.bordered)
                                     .accessibilityIdentifier("seer-retry")
                             }
+                        }
+                        if let problem = store.readProblem {
+                            SeerLibraryReload(store: store, problem: problem)
                         }
                         stacks(library)
                     }
@@ -42,6 +52,15 @@ struct SeerHome: View {
             }
         }
         .refreshable { await store.refreshLibrary() }
+        .onChange(of: phase) { _, phase in
+            if phase == .active { Task { await store.refreshLibrary() } }
+        }
+        .sheet(item: $sheet) { selected in
+            switch selected {
+            case .newStack: SeerNewStackSheet(store: store) { open(.stack($0)) }
+            case .follow: SeerFollowSheet(store: store)
+            }
+        }
     }
 
     private func hero(_ library: SeerLibrary) -> some View {
@@ -74,50 +93,52 @@ struct SeerHome: View {
             Label("Review", systemImage: "rectangle.stack")
         }
         .buttonStyle(SeerCapsuleStyle(prominent: due > 0))
+        .disabled(store.mutationPending)
         .accessibilityIdentifier("seer-start-review")
     }
 
     @ViewBuilder private func stacks(_ library: SeerLibrary) -> some View {
-        section("Library", count: library.own.count, noun: "stack")
+        section("Library", count: library.own.count, noun: "stack", button: "New stack", id: "seer-new-stack", destination: .newStack)
         let own = library.ownStacks
         if own.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("No stacks").font(.headline)
-                Text("Create a stack on the web, then add cards to start reviewing.")
-                    .font(.subheadline)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .accessibilityElement(children: .combine)
+            Text("No stacks")
         } else {
             VStack(spacing: 10) {
                 ForEach(own, id: \.key) { stack in
-                    pile(stack, facts: [Self.cards(stack.items.count), "\(library.due(in: stack.key)) due"], id: "seer-stack-\(stack.key.name.rawValue)")
+                    pile(stack, facts: [stack.key.address, Self.cards(stack.cards.count), "\(library.due(in: stack.key)) due"], id: "seer-stack-\(stack.key.name.rawValue)")
                 }
             }
         }
         let followed = library.followedStacks
-        if !followed.isEmpty {
-            section("Shared", count: followed.count, noun: "subscription")
+        section("Shared", count: followed.count, noun: "subscription", button: "Follow", id: "seer-follow", destination: .follow)
+        if followed.isEmpty {
+            Text("No subscriptions")
+        } else {
             VStack(spacing: 10) {
                 ForEach(followed, id: \.key) { stack in
-                    pile(stack, facts: [stack.key.owner.name, Self.cards(stack.items.count)], id: "seer-followed-\(stack.key.owner.bare)-\(stack.key.name.rawValue)")
+                    pile(stack, facts: [stack.key.address, Self.cards(stack.cards.count)], id: "seer-followed-\(stack.key.owner.bare)-\(stack.key.name.rawValue)")
                 }
             }
         }
     }
 
-    private func section(_ title: String, count: Int, noun: String) -> some View {
+    private func section(_ title: String, count: Int, noun: String, button: String, id: String, destination: Sheet) -> some View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
         return layout {
-            Text(title)
-                .font(.system(.title2, design: .serif).weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(.title2, design: .serif).weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text("\(count) \(count == 1 ? noun : noun + "s")")
+                    .font(.subheadline.monospacedDigit())
+            }
             if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-            Text("\(count) \(count == 1 ? noun : noun + "s")")
-                .font(.subheadline)
-                .monospacedDigit()
+            Button(button) { sheet = destination }
+                .buttonStyle(.bordered)
+                .disabled(store.libraryActionsDisabled)
+                .accessibilityIdentifier(id)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 8)
@@ -125,7 +146,7 @@ struct SeerHome: View {
 
     private func pile(_ stack: SeerStack, facts: [String], id: String) -> some View {
         Button { open(.stack(stack.key)) } label: {
-            SeerStackPile(name: stack.key.name.rawValue, title: stack.title, facts: facts, depth: stack.items.count)
+            SeerStackPile(name: stack.key.name.rawValue, title: stack.title, facts: facts, depth: stack.cards.count)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(stack.title), \(facts.joined(separator: ", "))")

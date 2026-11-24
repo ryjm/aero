@@ -24,14 +24,26 @@ struct StackName: Hashable, Sendable, Comparable {
 }
 
 struct ItemName: Hashable, Sendable, Comparable {
-    private let term: Term
-    var rawValue: String { term.value }
+    let rawValue: String
+    var isFormAddressable: Bool { rawValue.utf8.first.map { (97...122).contains($0) } == true }
 
     init(_ raw: String, path: String = "$") throws(SeerDecodeError) {
         do {
-            term = try Term(raw)
+            rawValue = try Term(raw).value
         } catch {
             throw SeerDecodeError(path: path, reason: "expected @tas item name")
+        }
+    }
+
+    /// The file importer stores rendered hashes. Form handlers parse `@tas` and cannot address a digit-leading ID.
+    init(stored raw: String, path: String = "$") throws(SeerDecodeError) {
+        if let first = raw.utf8.first, (48...57).contains(first) {
+            guard raw.utf8.dropFirst().allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }) else {
+                throw SeerDecodeError(path: path, reason: "expected stored item ID")
+            }
+            self.rawValue = raw
+        } else {
+            self = try ItemName(raw, path: path)
         }
     }
 
@@ -124,6 +136,6 @@ struct SeerCursor {
     }
 
     func itemName() throws(SeerDecodeError) -> ItemName {
-        try ItemName(string(), path: path)
+        try ItemName(stored: string(), path: path)
     }
 }

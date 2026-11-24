@@ -68,6 +68,32 @@ private struct ReviewDesk {
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
+func seerRevealedGradeWaitsForTheOriginalLibraryMutationResult() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    #expect(desk.review.canGrade)
+
+    await desk.ship.nextReceipt(.wrongOperation)
+    let action = SeerAction.follow(ship: try #require(Ship("~nec")), stack: try StackName("shared"))
+    let sending = try #require(desk.store.submit(action))
+    #expect(!desk.review.canGrade)
+    #expect(desk.grade(.easy) == nil)
+    #expect(await sending.value == .unknown)
+    #expect(desk.store.mutationUnknown)
+    #expect(!desk.review.canGrade)
+    #expect(desk.grade(.easy) == nil)
+
+    let checking = try #require(desk.store.checkMutation())
+    guard case .confirmed(_, refreshed: true) = await checking.value else {
+        Issue.record("Checking the original receipt did not confirm the follow.")
+        return
+    }
+    #expect(desk.review.canGrade)
+    #expect(await desk.ship.posts.map(\.route) == ["import"])
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
 func seerHeldKeyPhasesCannotSubmitAfterTheRevealSettles() async throws {
     let desk = try await ReviewDesk(twoCards: true)
     defer { desk.running.cancel() }

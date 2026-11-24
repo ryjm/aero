@@ -54,7 +54,7 @@ import Testing
 @Test func seerMasterFacesNeverExposeFrontmatterToAccessibility() throws {
     let library = try SeerLibrary(seerFixture("stacks-master.json"), our: try #require(Ship("~master-littel-wolfur")))
     for stack in library.own.values {
-        for item in stack.items.values {
+        for item in stack.cards {
             for face in [item.content.front, item.content.back] {
                 let note = SeerNote(face)
                 #expect(!note.plainText.contains("[%author"))

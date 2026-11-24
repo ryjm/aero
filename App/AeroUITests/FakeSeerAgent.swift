@@ -29,6 +29,7 @@ final class FakeSeerAgent: @unchecked Sendable {
     private var shown: [String: UInt64] = [:]
     private var grades: [Grade] = []
     private var copies: [(stack: String, item: String, source: [String: Any])] = []
+    private var requestedImports: [String: Set<String>] = [:]
     private var queueAfterFailure: [[String: String]]?
     private var lookupIDs: [String] = []
     private var mismatchedReceipt = false
@@ -67,13 +68,36 @@ final class FakeSeerAgent: @unchecked Sendable {
     func expireNextCommand() { locked { retireAfterCommand = true } }
     func exhaustNextCommand() { locked { fillBudgetOnCommand = true } }
 
-    func deleteStack(named name: String) -> String {
+    func deleteStack(named name: String) -> [String] {
         locked {
-            var pubs = root["pubs"] as! [String: Any]
-            pubs.removeValue(forKey: name)
+            var pubs = root["pubs"] as! [String: [String: Any]]
+            reconcileQueue(name, before: pubs.removeValue(forKey: name), after: nil)
             root["pubs"] = pubs
-            queue.removeAll { $0["who"] == our && $0["stack"] == name }
-            return json(["delete-stack": ["who": our, "stack": name]]).body
+            return [json(["delete-stack": ["who": our, "stack": name]]).body, reviewFact()]
+        }
+    }
+
+    /// Install a concurrent writer's destination without advancing the UI's last snapshot.
+    func createLocalDestination(_ deck: FakeSeerDeck) {
+        locked {
+            var pubs = root["pubs"] as! [String: [String: Any]]
+            precondition(deck.owner == our && pubs[deck.name] == nil && deck.queuedIDs.isEmpty)
+            pubs[deck.name] = deck.encoded()
+            root["pubs"] = pubs
+        }
+    }
+
+    /// The import POST only sends a watch. This separate peer fact supplies the publication.
+    func receivePublication(_ deck: FakeSeerDeck) -> String? {
+        locked {
+            guard requestedImports[deck.owner]?.remove(deck.name) != nil else { return nil }
+            var subs = root["subs"] as? [String: [String: [String: Any]]] ?? [:]
+            let peer = String(deck.owner.dropFirst())
+            guard subs[peer]?[deck.name] == nil else { return nil }
+            let stack = deck.encoded()
+            subs[peer, default: [:]][deck.name] = stack
+            root["subs"] = subs
+            return json(["add-stack": [deck.owner: [deck.name: stack]]]).body
         }
     }
 
@@ -192,22 +216,30 @@ final class FakeSeerAgent: @unchecked Sendable {
 
     private func apply(_ route: String, fields: [String: String]) -> Reply {
         posts.append(Post(route: route, fields: fields))
+        guard ["answer", "new-stack", "new-item", "delete-stack", "delete-item", "raise-item",
+               "review-stack", "import", "copy-stack"].contains(route) else {
+            return Reply(status: 404, contentType: "text/plain", body: "Unknown action")
+        }
         if skipNextCommand {
             skipNextCommand = false
             return Reply(status: 200, contentType: "text/html", body: "<p>No operation was applied.</p>")
         }
-        guard let operation = fields["operation-id"], !operation.isEmpty, fields["idempotency-epoch"] == currentEpoch else { return render() }
+        func landingPage() -> Reply {
+            if route == "answer" || route == "review-stack" { return render() }
+            return Reply(status: 200, contentType: "text/html", body: "<!doctype html><title>Seer</title>")
+        }
+        guard let operation = fields["operation-id"], !operation.isEmpty, fields["idempotency-epoch"] == currentEpoch else { return landingPage() }
         let key = currentEpoch + "|" + operation
-        guard receipts[key] == nil else { return render() }
+        guard receipts[key] == nil else { return landingPage() }
         if fillBudgetOnCommand {
             fillBudgetOnCommand = false
             occupiedReceiptSlots = 4_096 - receipts.count
         }
-        guard receipts.count + occupiedReceiptSlots < 4_096 else { return render() }
+        guard receipts.count + occupiedReceiptSlots < 4_096 else { return landingPage() }
         if changeHeadOnMiss {
             changeHeadOnMiss = false
             if !queue.isEmpty { queue.removeFirst() }
-            var reply = render()
+            var reply = landingPage()
             reply.primary = [reviewFact()]
             reply.tile = queue.count
             return reply
@@ -216,6 +248,7 @@ final class FakeSeerAgent: @unchecked Sendable {
         var reason = "ok"
         var effect = "committed"
         var primary: [String] = []
+        var sendsTile = false
         if let refusal = refusals[route] {
             status = refusal.status
             reason = refusal.reason
@@ -223,10 +256,15 @@ final class FakeSeerAgent: @unchecked Sendable {
         } else if route == "answer", let owner = fields["owner"], let stack = fields["stack"], let name = fields["item"],
                   let answer = fields["answer"], ["again", "hard", "good", "easy"].contains(answer),
                   let source = item(owner: owner, stack: stack, name: name) {
+            sendsTile = true
             let card = "\(owner)|\(stack)|\(name)"
             let now = DispatchTime.now().uptimeNanoseconds
             grades.append(Grade(key: card, answer: answer, shownAt: shown.removeValue(forKey: card) ?? now, answeredAt: now))
-            queue.removeAll { $0 == ["who": owner, "stack": stack, "item": name] }
+            let key = ["who": owner, "stack": stack, "item": name]
+            // A remote grade cannot change the remote-authored snapshot inside an owned copy.
+            if owner == our || !queueKeys(stack, in: deck(owner: our, name: stack)).contains(key) {
+                queue.removeAll { $0 == key }
+            }
             if owner == our {
                 var pubs = root["pubs"] as! [String: [String: Any]]
                 var deck = pubs[stack]!
@@ -250,9 +288,12 @@ final class FakeSeerAgent: @unchecked Sendable {
                 primary = [reviewFact()]
             }
         } else {
-            status = "rejected"
-            reason = "invalid-request"
-            effect = "none"
+            let mutation = applyLibrary(route, fields)
+            status = mutation.status
+            reason = mutation.reason
+            effect = mutation.effect
+            primary = mutation.facts
+            sendsTile = mutation.updatesReview
         }
         receipts[key] = [
             "schema_version": 3, "idempotency_epoch": currentEpoch, "operation_id": operation, "payload_digest": "0x1",
@@ -266,10 +307,116 @@ final class FakeSeerAgent: @unchecked Sendable {
             receipts.removeAll()
             occupiedReceiptSlots = 0
         }
-        var reply = render()
+        var reply = landingPage()
         reply.primary = primary
-        if !primary.isEmpty { reply.tile = queue.count }
+        if sendsTile { reply.tile = queue.count }
         return reply
+    }
+
+    private struct LibraryMutation {
+        var status = "ok"
+        var reason = "ok"
+        var effect = "committed"
+        var facts: [String] = []
+        var updatesReview = false
+
+        static func refused(_ reason: String, status: String = "invalid") -> Self {
+            Self(status: status, reason: reason, effect: "none")
+        }
+    }
+
+    private func queueKeys(_ name: String, in stack: [String: Any]?) -> [[String: String]] {
+        guard let snapshots = stack?["review-items"] as? [String: [String: Any]] else { return [] }
+        // sm2-reviews reads authors from review-items, not from items or the stack header.
+        return snapshots.keys.sorted().map { id in
+            let author = (snapshots[id]!["content"] as! [String: Any])["author"] as! String
+            return ["who": author, "stack": name, "item": id]
+        }
+    }
+
+    private func reconcileQueue(_ name: String, before: [String: Any]?, after: [String: Any]?) {
+        let prior = queueKeys(name, in: before)
+        let next = queueKeys(name, in: after)
+        queue.removeAll { prior.contains($0) && !next.contains($0) }
+        for key in next where !queue.contains(key) { queue.append(key) }
+    }
+
+    private func applyLibrary(_ route: String, _ fields: [String: String]) -> LibraryMutation {
+        var pubs = root["pubs"] as? [String: [String: Any]] ?? [:]
+        defer { root["pubs"] = pubs }
+        if route == "new-stack", let name = fields["name"], let title = fields["title"] {
+            guard pubs[name] == nil else { return .refused("stack-id-in-use", status: "conflict") }
+            let stack = FakeSeerDeck(owner: our, name: name, title: title, cards: []).encoded()
+            pubs[name] = stack
+            return LibraryMutation(facts: [json(["add-stack": [our: [name: stack]]]).body])
+        }
+        guard let name = fields["stack"] else { return .refused("invalid-command") }
+        if route == "import", let owner = fields["ship"] {
+            requestedImports[owner, default: []].insert(name)
+            return LibraryMutation(effect: "none")
+        }
+        if route == "copy-stack", let owner = fields["owner"] {
+            guard var copy = deck(owner: owner, name: name), owner != our,
+                  var info = copy["info"] as? [String: Any],
+                  var items = copy["items"] as? [String: [String: Any]] else { return .refused("action-trapped") }
+            info["owner"] = our
+            for (id, item) in items {
+                var content = item["content"] as! [String: Any]
+                content["author"] = our
+                items[id]?["content"] = content
+            }
+            copy["info"] = info
+            copy["items"] = items
+            // update-owner replaces an existing destination before add-stack reads it.
+            let previous = pubs.updateValue(copy, forKey: name)
+            reconcileQueue(name, before: previous, after: copy)
+            let update = stackFact(owner: our, name: name, stack: copy)
+            return LibraryMutation(facts: previous != nil ? [update, update] : [json(["add-stack": [our: [name: copy]]]).body])
+        }
+        guard var stack = pubs[name] else { return .refused("action-trapped") }
+        if route == "delete-stack" {
+            pubs[name] = nil
+            reconcileQueue(name, before: stack, after: nil)
+            return LibraryMutation(facts: [json(["delete-stack": ["who": our, "stack": name]]).body, reviewFact()], updatesReview: true)
+        }
+        var items = stack["items"] as! [String: [String: Any]]
+        var due = stack["review-items"] as! [String: [String: Any]]
+        var facts: [String] = []
+        var changed = true
+        switch route {
+        case "new-item":
+            guard let id = fields["name"], let title = fields["title"], let front = fields["front"], let back = fields["back"]
+            else { return .refused("invalid-command") }
+            guard items[id] == nil else { return .refused("card-id-in-use", status: "conflict") }
+            let item = FakeSeerCard(id: id, title: title, front: front, back: back).encoded(owner: our)
+            items[id] = item
+            stack["items"] = items
+            facts = [json(["add-item": [our: [name: item]]]).body, stackFact(owner: our, name: name, stack: stack)]
+            due[id] = item
+        case "raise-item":
+            guard let id = fields["item"], let item = items[id] else { return .refused("action-trapped") }
+            changed = due[id] == nil
+            due[id] = item
+        case "review-stack":
+            changed = Set(due.keys) != Set(items.keys)
+            due = items
+        case "delete-item":
+            guard let id = fields["item"] else { return .refused("invalid-command") }
+            items[id] = nil
+            due[id] = nil
+            stack["items"] = items
+            stack["review-items"] = due
+            reconcileQueue(name, before: pubs.updateValue(stack, forKey: name), after: stack)
+            // No update-review or tile accompanies delete-item.
+            return LibraryMutation(facts: [json(["delete-item": ["who": our, "stack": name, "item": id]]).body,
+                                            stackFact(owner: our, name: name, stack: stack)])
+        default:
+            return .refused("invalid-command")
+        }
+        stack["review-items"] = due
+        reconcileQueue(name, before: pubs.updateValue(stack, forKey: name), after: stack)
+        facts += [stackFact(owner: our, name: name, stack: stack), reviewFact()]
+        return LibraryMutation(effect: changed ? "committed" : "none", facts: facts, updatesReview: true)
     }
 
     private func lookup(_ query: [String: String]) -> [String: Any] {

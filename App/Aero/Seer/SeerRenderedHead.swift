@@ -101,7 +101,7 @@ enum SeerRenderedHead: Equatable, Sendable {
                       empty == false, head == nil, let key = attrs["data-key-item"] else { throw invalid }
                 let parts = key.split(separator: "|", omittingEmptySubsequences: false)
                 guard parts.count == 4, parts[0] == "review", let owner = Ship(String(parts[1])) else { throw invalid }
-                head = .card(try CardKey(owner: owner, stack: StackName(String(parts[2])), item: ItemName(String(parts[3]))))
+                head = .card(try CardKey(owner: owner, stack: StackName(String(parts[2])), item: ItemName(stored: String(parts[3]))))
             }
             stack.append(tag)
         }

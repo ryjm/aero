@@ -36,14 +36,22 @@ struct SeerClient: Sendable {
         return envelope
     }
 
-    func perform(_ envelope: SeerEnvelope, stillCurrent: @Sendable () async -> Bool = { true }) async -> SeerWriteResult {
+    func perform(_ envelope: SeerEnvelope, isolation: isolated (any Actor)? = #isolation,
+                 stillCurrent: @Sendable () async -> Bool = { true }) async -> SeerWriteResult {
         guard !Task.isCancelled else { return .notSent }
         do {
-            try await post(envelope)
+            let sent = try await post(envelope)
+            guard sent else { return .notSent }
         } catch AeroError.http(status: 0, body: _) {
-            return await lookupAndReplayIfMissing(envelope, stillCurrent: stillCurrent)
+            if envelope.action.isGrade {
+                return await lookupAndReplayIfMissing(envelope, stillCurrent: stillCurrent)
+            }
         } catch {
-            // Auth, cancellation and other errors do not retract a dispatched form.
+            // Grades check their original receipt even on a rejected POST.
+            if !envelope.action.isGrade {
+                let problem = SeerRequestProblem(error)
+                if problem == .permission || problem == .unsupported { return .postRejected(problem) }
+            }
         }
         // A completed HTTP response, including an explanatory HTML page, never triggers an automatic replay.
         return await lookup(envelope)
@@ -61,27 +69,43 @@ struct SeerClient: Sendable {
         guard case let .unknown(receipt) = result, envelope.canReplay(after: receipt),
               !Task.isCancelled, await stillCurrent(), !Task.isCancelled else { return result }
         // A delayed first delivery can race this GET. The ship, not this check, deduplicates the two arrivals.
-        try? await post(envelope)
+        _ = try? await post(envelope)
         return await lookup(envelope)
     }
 
-    private func post(_ envelope: SeerEnvelope) async throws {
-        _ = try await access.request(.post(envelope.body, contentType: "application/x-www-form-urlencoded"), route: envelope.postRoute)
+    /// Return false only before calling the scoped transport. Inherit the caller's actor
+    /// so dispatch follows its final snapshot/lifetime check without another actor hop.
+    private func post(_ envelope: SeerEnvelope, isolation: isolated (any Actor)? = #isolation) async throws -> Bool {
+        guard !Task.isCancelled else { return false }
+        let response = try await access.request(.post(envelope.body, contentType: "application/x-www-form-urlencoded"), route: envelope.postRoute)
+        guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
+        return true
+    }
+
+    /// Keep transport and decode failures distinct from the desk's synthetic lookup results.
+    private func readReceipt(_ envelope: SeerEnvelope) async throws -> SeerWriteResult {
+        try Task.checkCancellation()
+        let response = try await access.request(.get, route: envelope.lookupRoute)
+        try Task.checkCancellation()
+        guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
+        guard let value = try? JSONValue.parse(response.body) else {
+            throw SeerDecodeError(path: "/apps/seer/operation-result", reason: "expected a JSON receipt")
+        }
+        return try SeerReceipt(value).result(for: envelope)
     }
 
     func lookup(_ envelope: SeerEnvelope) async -> SeerWriteResult {
-        guard !Task.isCancelled else { return .unknown(nil) }
+        // Grade recovery retains the envelope on every post-dispatch failure.
         do {
-            let response = try await access.request(.get, route: envelope.lookupRoute)
-            guard !Task.isCancelled else { return .unknown(nil) }
-            if Self.isTransient(response.status) { return .lookupUnavailable }
-            guard (200..<300).contains(response.status) else { return .unknown(nil) }
-            let receipt = try SeerReceipt(JSONValue.parse(response.body))
-            return receipt.result(for: envelope)
-        } catch let AeroError.http(status, _) where Self.isTransient(status) && !Task.isCancelled {
-            return .lookupUnavailable
+            return try await readReceipt(envelope)
         } catch {
-            return .unknown(nil)
+            if envelope.action.isGrade {
+                if case let AeroError.http(status, _) = error, Self.isTransient(status), !Task.isCancelled {
+                    return .lookupUnavailable
+                }
+                return .unknown(nil)
+            }
+            return .lookupFailed(SeerRequestProblem(error))
         }
     }
 

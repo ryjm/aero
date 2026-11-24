@@ -24,6 +24,11 @@ final class SeerStore {
     private(set) var readProblem: String?
     private(set) var feedProblem: String?
     private(set) var retryID = 0
+    private let mutations = SeerLibraryMutations()
+
+    var mutationPending: Bool { mutations.pending }
+    var mutationUnknown: Bool { mutations.unknown }
+    var mutationMessage: String? { mutations.message }
 
     private enum Feed: String { case tile = "/seertile", primary = "/seer-primary" }
     private enum Read { case queue, library }
@@ -37,6 +42,7 @@ final class SeerStore {
     @ObservationIgnored private var needsFullRetry = false
     @ObservationIgnored private var readingFull = false
     @ObservationIgnored private var staged: SeerLibrary?
+    @ObservationIgnored private var tileRevision = 0
     @ObservationIgnored private var primaryGap: Int?
     @ObservationIgnored private var waiters: [CheckedContinuation<Bool, Never>] = []
 
@@ -48,6 +54,26 @@ final class SeerStore {
 
     var our: Ship { client.our }
 
+    var acceptsLibraryWrites: Bool { !ended && handoff == .native && !review.hasPendingIntent }
+
+    @discardableResult
+    func submit(_ action: SeerAction) -> Task<SeerMutationOutcome, Never>? {
+        guard acceptsLibraryWrites else { return nil }
+        return mutations.submit(action, in: self)
+    }
+
+    @discardableResult
+    func checkMutation() -> Task<SeerMutationOutcome, Never>? {
+        guard !ended, handoff != .opened else { return nil }
+        return mutations.check(in: self)
+    }
+
+    /// A known primary change may still be waiting for its ordered read.
+    var settledLibrary: SeerLibrary? {
+        guard !ended, handoff == .native, primaryGap == nil, reader == nil, readProblem == nil else { return nil }
+        return library.value
+    }
+
     func retry() {
         retryID += 1
         if library.value == nil { library = .loading }
@@ -55,6 +81,7 @@ final class SeerStore {
 
     func endScope() {
         ended = true
+        mutations.endScope()
         review.endScope()
         reader?.cancel()
         pending = nil
@@ -151,7 +178,9 @@ final class SeerStore {
                     return false
                 case let .fact(_, json, _):
                     switch feed {
-                    case .tile: due = try SeerTile(json).review
+                    case .tile:
+                        due = try SeerTile(json).review
+                        tileRevision += 1
                     case .primary:
                         receivedPrimary(json)
                     }
@@ -236,6 +265,7 @@ final class SeerStore {
 
     private func readSnapshot(full: Bool) async -> Bool {
         guard !ended, handoff != .opened else { return false }
+        let tileAtStart = tileRevision
         do {
             let loaded: SeerLibrary
             if !full {
@@ -252,6 +282,8 @@ final class SeerStore {
                 staged = nil
                 readProblem = nil
                 library = .loaded(loaded)
+                if full { mutations.libraryReloaded() }
+                if due != nil, tileRevision == tileAtStart { due = loaded.queue.count }
                 review.libraryChanged(loaded)
             } else if full, pending != .library {
                 staged = loaded
@@ -278,29 +310,17 @@ final class SeerStore {
     }
 
     func finishDeferredHandoff() async {
-        guard handoff == .deferred, !review.hasPendingIntent, !ended else { return }
+        guard handoff == .deferred, !review.hasPendingIntent, !mutationPending, !ended else { return }
         handoff = .opened
         await openWeb()
     }
 
     nonisolated private static func incompatible(_ error: any Error) -> Bool {
-        if error is SeerDecodeError { return true }
-        if case AeroError.invalidJSON = error { return true }
-        return false
+        SeerRequestProblem(error) == .format
     }
 
     nonisolated static func describe(_ error: any Error) -> String {
-        if incompatible(error) { return "This ship’s Seer data cannot be read in the app." }
-        switch error {
-        case AeroError.notAuthenticated, AeroError.unauthorized, AeroError.forbidden,
-             AeroError.http(status: 401, body: _), AeroError.http(status: 403, body: _):
-            return "This ship did not accept the saved sign-in. Sign in to the ship again."
-        case let error as AeroError where error.isCredentialRejection:
-            return "This ship did not accept the saved sign-in. Sign in to the ship again."
-        case AeroError.closed:
-            return "Seer closed."
-        default:
-            return "Seer could not be reached. Check your connection, then try again."
-        }
+        if error is SeerFormError { return "The ship’s form cannot address this card ID." }
+        return SeerRequestProblem(error).message
     }
 }

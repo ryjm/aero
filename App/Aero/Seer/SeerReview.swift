@@ -9,7 +9,7 @@ struct SeerReviewFace: Equatable {
     let followedOwner: Ship?
 
     fileprivate init?(_ key: CardKey, in library: SeerLibrary) {
-        guard let stack = library.stack(key.stackKey), let item = stack.items[key.item] else { return nil }
+        guard let stack = library.stack(key.stackKey), let item = stack.item(named: key.item) else { return nil }
         self.key = key
         self.item = item
         stackTitle = stack.title
@@ -74,7 +74,8 @@ final class SeerReviewSession {
     private var visible: Bool { visit != nil }
 
     var canGrade: Bool {
-        guard ordered, case let .card(face, true) = page else { return false }
+        guard ordered, case let .card(face, true) = page, face.key.item.isFormAddressable,
+              store?.mutationPending == false else { return false }
         return proved == face
     }
 
@@ -346,6 +347,11 @@ final class SeerReviewSession {
             await finish(store)
         case let .refused(receipt):
             await finish(store, message: receipt.outcome, revealing: submission.face)
+        case let .postRejected(problem):
+            await finish(store, message: problem.message, revealing: submission.face)
+        case let .lookupFailed(problem):
+            message = problem.message
+            page = .unknown(submission, nil)
         case let .receiptLimit(receipt):
             page = .receiptLimit(receipt)
             await store.finishDeferredHandoff()

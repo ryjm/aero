@@ -6,8 +6,40 @@ enum SeerWriteResult: Equatable, Sendable {
     case confirmed(SeerReceipt)
     case refused(SeerReceipt)
     case receiptLimit(SeerReceipt)
+    case postRejected(SeerRequestProblem)
+    case lookupFailed(SeerRequestProblem)
     case lookupUnavailable
     case unknown(SeerReceipt?)
+}
+
+/// A rejection of the form and a rejection of its receipt GET have different consequences.
+enum SeerRequestProblem: Equatable, Sendable {
+    case permission, unsupported, format, cancelled, closed, unavailable
+
+    init(_ error: any Error) {
+        switch error {
+        case AeroError.notAuthenticated, AeroError.unauthorized, AeroError.forbidden,
+             AeroError.http(status: 401, body: _), AeroError.http(status: 403, body: _):
+            self = .permission
+        case let error as AeroError where error.isCredentialRejection: self = .permission
+        case AeroError.http(status: 404, body: _), AeroError.http(status: 405, body: _): self = .unsupported
+        case is SeerDecodeError, AeroError.invalidJSON: self = .format
+        case is CancellationError: self = .cancelled
+        case AeroError.closed: self = .closed
+        default: self = .unavailable
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .permission: "This ship did not accept the saved sign-in. Sign in to the ship again."
+        case .unsupported: "This ship does not support the requested Seer route."
+        case .format: "This ship’s Seer data cannot be read in the app."
+        case .cancelled: "The request was cancelled."
+        case .closed: "Seer closed."
+        case .unavailable: "Seer could not be reached. Check your connection, then try again."
+        }
+    }
 }
 
 /// `receipt-json` from `GET /apps/seer/operation-result` (`desk/lib/seer-effects.hoon`). The ship returns a receipt for every lookup; a miss is `outcome-unknown` / `receipt-not-found`.

@@ -90,7 +90,7 @@ struct SeerReviewScreen: View {
                     card(face, revealed: revealed, scrolls: true, from: presented)
                     if let message = session.message { problemBar(message) }
                 }
-                controls(revealed: revealed, from: presented)
+                controls(for: face, revealed: revealed, from: presented)
             }
         }
         .padding(.horizontal, 20)
@@ -162,8 +162,13 @@ struct SeerReviewScreen: View {
         }
     }
 
-    @ViewBuilder private func controls(revealed: Bool, from presented: SeerReviewSession.Page) -> some View {
-        if revealed {
+    @ViewBuilder private func controls(for face: SeerReviewFace, revealed: Bool, from presented: SeerReviewSession.Page) -> some View {
+        if revealed, !face.key.item.isFormAddressable {
+            Text("Seer can’t grade this card because its ID starts with a digit.")
+                .font(.subheadline)
+                .foregroundStyle(Color(uiColor: .label))
+                .accessibilityIdentifier("seer-grade-unavailable")
+        } else if revealed {
             SeerGradeRow { grade($0, from: presented) }
                 .disabled(!session.canGrade)
         } else {
