@@ -166,3 +166,75 @@ private func oneCharge(desk: String, href: String, chad: String) throws -> Charg
     let parsed = try charges(in: try JSONValue.parse(Data(raw.utf8)))
     return try #require(parsed.first)
 }
+
+private func groupsRegistry() throws -> NativeRegistry {
+    try NativeRegistry(
+        [
+            StubModule(id: try ModuleID("groups"), version: try ModuleVersion("1.0.0")),
+            StubModule(id: try ModuleID("seer"), version: try ModuleVersion("1.0.0")),
+        ],
+        builtIns: [try BuiltInBinding(desk: "groups", module: "groups", minDocket: "12.2.0")]
+    )
+}
+
+private func groupsCharge(version: String?, chad: String = #"{"glob":null}"#) throws -> Charge {
+    let field = version.map { #","version":"\#($0)""# } ?? ""
+    let raw = """
+    {"initial":{"groups":{"title":"Groups","color":"0x0","href":\(globBody("groups")),"chad":\(chad)\(field)}}}
+    """
+    let parsed = try charges(in: try JSONValue.parse(Data(raw.utf8)))
+    return try #require(parsed.first)
+}
+
+@Test func builtInBindingResolvesAGlobDeskAtOrAboveItsFloor() throws {
+    let registry = try groupsRegistry()
+    #expect(moduleID(registry.resolve(charge: try groupsCharge(version: "12.5.0"), manifest: nil)) == "groups")
+    #expect(moduleID(registry.resolve(charge: try groupsCharge(version: "12.2.0"), manifest: nil)) == "groups")
+    #expect(moduleID(registry.resolve(charge: try groupsCharge(version: "13.0.0"), manifest: nil)) == "groups")
+    #expect(registry.resolve(charge: try groupsCharge(version: "11.4.0"), manifest: nil) == nil)
+    #expect(registry.resolve(charge: try groupsCharge(version: "12.1.9"), manifest: nil) == nil)
+}
+
+@Test func builtInBindingNeedsAReadableDocketVersion() throws {
+    let registry = try groupsRegistry()
+    #expect(registry.resolve(charge: try groupsCharge(version: nil), manifest: nil) == nil)
+    #expect(registry.resolve(charge: try groupsCharge(version: "12.5"), manifest: nil) == nil)
+    #expect(registry.resolve(charge: try groupsCharge(version: "twelve"), manifest: nil) == nil)
+    #expect(registry.resolve(charge: try groupsCharge(version: "99999999999999999999.0.0"), manifest: nil) == nil)
+}
+
+@Test func servedManifestWinsOverABuiltInBinding() throws {
+    let registry = try groupsRegistry()
+    let charge = try groupsCharge(version: "12.5.0")
+    #expect(moduleID(registry.resolve(charge: charge, manifest: try manifest("seer", "1.0.0"))) == "seer")
+    #expect(moduleID(registry.resolve(charge: charge, manifest: try manifest("missing", "1.0.0"))) == "groups")
+}
+
+@Test func builtInBindingNeedsAServedChargeAndARegisteredModule() throws {
+    let registry = try groupsRegistry()
+    let installing = try groupsCharge(version: "12.5.0", chad: #"{"install":null}"#)
+    #expect(registry.resolve(charge: installing, manifest: nil) == nil)
+    let unregistered = try NativeRegistry(
+        [StubModule(id: try ModuleID("seer"), version: try ModuleVersion("1.0.0"))],
+        builtIns: [try BuiltInBinding(desk: "groups", module: "groups", minDocket: "12.2.0")]
+    )
+    #expect(unregistered.resolve(charge: try groupsCharge(version: "12.5.0"), manifest: nil) == nil)
+    let other = try oneCharge(desk: "seer", href: #"{"site":"/apps/seer"}"#, chad: #"{"site":null}"#)
+    #expect(registry.resolve(charge: other, manifest: nil) == nil)
+}
+
+@Test func builtInBindingsRejectDuplicatesAndBadInput() throws {
+    let binding = try BuiltInBinding(desk: "groups", module: "groups", minDocket: "12.2.0")
+    #expect(throws: NativeModuleError.duplicateBinding("groups")) {
+        try NativeRegistry([], builtIns: [binding, binding])
+    }
+    #expect(throws: NativeModuleError.invalidVersion("12.2")) {
+        try BuiltInBinding(desk: "groups", module: "groups", minDocket: "12.2")
+    }
+    #expect(throws: NativeModuleError.invalidID("Groups")) {
+        try BuiltInBinding(desk: "groups", module: "Groups", minDocket: "12.2.0")
+    }
+    #expect(throws: AeroError.invalidTerm("Groups")) {
+        try BuiltInBinding(desk: "Groups", module: "groups", minDocket: "12.2.0")
+    }
+}
