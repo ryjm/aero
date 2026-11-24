@@ -86,11 +86,11 @@ struct SeerReviewScreen: View {
                             .padding(.horizontal, 20)
                         let reading = ReadingFocus.card(face.key, revealed: revealed)
                         SeerCardScroll(progress: cardReading.face == reading ? cardReading.progress : 0,
-                                       settle: { cardReading = (reading, $0) }) {
+                                       settle: { cardReading = (reading, $0) }, problem: session.message) {
                             SeerCardSheet(card: face, revealed: revealed, flip: { flip(from: presented) }) {
                                 noteText($0, of: face, revealed: revealed, from: presented)
                             }
-                            if let message = session.message { problemBar(message) }
+                            if let message = session.message { problemBar(message).id(message) }
                             controls(revealed: revealed, from: presented)
                         }
                         .id(reading)
@@ -505,19 +505,27 @@ private struct SeerCardScroll<Content: View>: View {
     /// Where the reader last stopped scrolling, from 0 (top) to 1 (end).
     let progress: Double
     let settle: (Double) -> Void
+    /// A problem the reader has to see. When one appears, the page scrolls to the view with its id.
+    let problem: String?
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         GeometryReader { viewport in
-            ScrollView {
-                SeerCardPageLayout(viewport: viewport.size.height) {
-                    Group(content: content).modifier(SeerOffscreenWhenHidden())
+            ScrollViewReader { reader in
+                ScrollView {
+                    SeerCardPageLayout(viewport: viewport.size.height) {
+                        Group(content: content).modifier(SeerOffscreenWhenHidden())
+                    }
+                    .padding(.horizontal, 20)
                 }
-                .padding(.horizontal, 20)
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicatorsFlash(onAppear: true)
+                .keepingReadingPosition(Binding(get: { progress }, set: settle))
+                .onChange(of: problem) { _, problem in
+                    guard let problem else { return }
+                    withAnimation { reader.scrollTo(problem, anchor: .top) }
+                }
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollIndicatorsFlash(onAppear: true)
-            .keepingReadingPosition(Binding(get: { progress }, set: settle))
         }
     }
 }
@@ -530,10 +538,10 @@ private struct SeerCardPageRole: LayoutValueKey {
 /// Stacks the card page: the card's sections, inset on their paper, then the blocks after it.
 ///
 /// The system audit measures an element by its whole frame, including any part a scroll edge cuts
-/// off. So when the page scrolls, room opens to keep both edges between elements: the first screen
-/// ends above an element it would cut, unless that leaves more than half of it blank, and once the
-/// page reaches its end, its top edge falls just above a whole element. Room inside the card is
-/// blank paper; room after it is page.
+/// off. So when the page scrolls, room opens to keep both edges between elements, unless that would
+/// leave more than half the screen blank: the first screen ends above an element it would cut, and
+/// once the page reaches its end, its top edge falls just above a section of the card. Room inside
+/// the card is blank paper; room after it is page.
 private struct SeerCardPageLayout: Layout {
     let viewport: CGFloat
     private let spacing: CGFloat = 14
@@ -589,10 +597,11 @@ private struct SeerCardPageLayout: Layout {
                 continue
             }
             let edge = end(top) - viewport
-            guard edge > 0, let j = cut(at: edge), j < items.count - 1 else { break }
-            // Room below the cut element moves the end, and with it the top edge, past it.
-            let after = inCard[j] ? (items.indices.first { $0 > j && !inCard[$0] } ?? j + 1) : j + 1
+            // Room after the card moves the end, and with it the top edge, past the cut section.
+            guard edge > 0, let j = cut(at: edge), inCard[j],
+                  let after = items.indices.first(where: { $0 > j && !inCard[$0] }) else { break }
             let target = j + 1 < after ? top[j + 1] - min(margin, top[j + 1] - bottom[j]) : bottom[j] + 1
+            guard target - edge <= viewport / 2 else { break }
             room[after] += target - edge
         }
         let top = tops()
