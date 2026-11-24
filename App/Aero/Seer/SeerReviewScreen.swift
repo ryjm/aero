@@ -76,18 +76,17 @@ struct SeerReviewScreen: View {
             case .empty:
                 empty
             case let .card(face, revealed):
+                header
                 if typeSize.isAccessibilitySize {
                     ScrollView {
                         VStack(spacing: 14) {
                             if let message = session.message { problemBar(message) }
-                            header
                             card(face, revealed: revealed, scrolls: false, from: presented)
                         }
                     }
                     .id(revealed)
                     .scrollBounceBehavior(.basedOnSize)
                 } else {
-                    header
                     card(face, revealed: revealed, scrolls: true, from: presented)
                     if let message = session.message { problemBar(message) }
                 }
@@ -105,9 +104,6 @@ struct SeerReviewScreen: View {
         .sensoryFeedback(.success, trigger: session.done) { old, new in new > old }
         .sensoryFeedback(.error, trigger: session.message) { _, new in new != nil }
         .sensoryFeedback(.impact(weight: .light), trigger: flips)
-        .focusable(keyboardCard != nil, interactions: .edit)
-        .focused($keyboardFocus)
-        .onKeyPress(phases: [.down, .repeat, .up]) { reviewKey($0, from: presented) }
         .onChange(of: keyboardCard, initial: true) { _, key in keyboardFocus = key != nil }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, keyboardCard != nil { keyboardFocus = true }
@@ -122,31 +118,48 @@ struct SeerReviewScreen: View {
     }
 
     private func card(_ face: SeerReviewFace, revealed: Bool, scrolls: Bool, from presented: SeerReviewSession.Page) -> some View {
-        SeerReviewCard(
-            card: face, revealed: revealed, scrolls: scrolls, position: session.done + 1,
-            total: session.done + session.remaining, canGrade: session.canGrade,
-            flip: { flip(from: presented) }, grade: { grade($0, from: presented) }
-        )
-        .accessibilityFocused($focus, equals: .card(face.key, revealed: revealed))
+        SeerReviewCard(card: face, revealed: revealed, scrolls: scrolls, flip: { flip(from: presented) }) { note in
+            let origin = face.followedOwner.map { "\(face.stackTitle) · \($0.name)" } ?? face.stackTitle
+            SeerNoteText(note: note)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+                .focusable(interactions: .edit)
+                .focused($keyboardFocus)
+                .onKeyPress(phases: [.down, .repeat, .up]) { reviewKey($0, from: presented) }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(note.plainText)
+                .accessibilityValue("\(revealed ? "Answer" : "Question"), \(face.item.content.title), \(origin), Box \(face.item.learn.box), card \(session.done + 1) of \(session.done + session.remaining)")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint(revealed ? "Double tap to show the question." : "Double tap to show the answer.")
+                .accessibilityIdentifier(revealed ? "seer-card-back" : "seer-card-front")
+                .accessibilityFocused($focus, equals: .card(face.key, revealed: revealed))
+                .accessibilityAction { flip(from: presented) }
+                .accessibilityActions {
+                    if revealed, session.canGrade {
+                        ForEach(SeerGrade.allCases, id: \.self) { value in
+                            Button(value.title) { grade(value, from: presented) }
+                        }
+                    }
+                }
+        }
         .id(face.key)
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(session.tally)
-                .font(.subheadline.weight(.semibold))
-                .monospacedDigit()
-                .contentTransition(.numericText())
-                .accessibilityIdentifier("seer-tally")
-            if let progress = session.progress {
-                ProgressView(value: progress)
-                    .tint(.primary)
-                    .accessibilityLabel("Review progress")
-                    .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
-                    .accessibilityIdentifier("seer-progress")
+    @ViewBuilder private var header: some View {
+        if let progress = session.progress {
+            ProgressView(value: progress) {
+                Text(session.tally)
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color(uiColor: .label))
+                    .frame(minHeight: 44, alignment: .leading)
             }
+            .progressViewStyle(.linear)
+            .tint(.primary)
+            .accessibilityLabel(session.tally)
+            .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
+            .accessibilityIdentifier("seer-tally")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private func controls(revealed: Bool, from presented: SeerReviewSession.Page) -> some View {
@@ -167,17 +180,20 @@ struct SeerReviewScreen: View {
         return layout {
             Text(message)
                 .font(.subheadline)
+                .foregroundStyle(Color(uiColor: .label))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityFocused($focus, equals: .problem)
-            Button("Dismiss", action: session.dismissMessage)
-                .buttonStyle(.plain)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .frame(minHeight: 44)
+            Button(action: session.dismissMessage) {
+                Text("Dismiss")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color(uiColor: .label))
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-review-problem")
     }
@@ -268,13 +284,15 @@ struct SeerReviewScreen: View {
 struct SeerGradeRow: View {
     let grade: (SeerGrade) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSize
 
     var body: some View {
-        let layout = typeSize.isAccessibilitySize
+        let needsGrid = typeSize.isAccessibilitySize && verticalSize != .compact
+        let layout = needsGrid
             ? AnyLayout(GridLayout(horizontalSpacing: 10, verticalSpacing: 10))
             : AnyLayout(HStackLayout(spacing: 10))
         layout {
-            if typeSize.isAccessibilitySize {
+            if needsGrid {
                 GridRow { button(.again); button(.hard) }
                 GridRow { button(.good); button(.easy) }
             } else {
@@ -303,19 +321,17 @@ struct SeerGradeRow: View {
 }
 
 /// A resolved, rendered card. Missing or unconfirmed heads never install these actions.
-struct SeerReviewCard: View {
+private struct SeerReviewCard<Note: View>: View {
     let card: SeerReviewFace
     let revealed: Bool
     let scrolls: Bool
-    let position: Int
-    let total: Int
-    let canGrade: Bool
     let flip: () -> Void
-    let grade: (SeerGrade) -> Void
+    @ViewBuilder let note: (SeerNote) -> Note
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let face = SeerCardFace(item: card.item, origin: card.origin, revealed: revealed, scrolls: scrolls, stackName: card.key.stack.rawValue)
+        let face = SeerCardFace(card: card, question: SeerNote(card.item.content.front), answer: SeerNote(card.item.content.back),
+                                back: revealed, scrolls: scrolls, note: note)
         Group {
             if reduceMotion {
                 face.id(revealed).transition(.opacity)
@@ -325,26 +341,13 @@ struct SeerReviewCard: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 20))
         .onTapGesture(perform: flip)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(revealed ? face.answer.plainText : face.question.plainText)
-        .accessibilityValue("\(revealed ? "Answer" : "Question"), \(face.title), \(card.origin), Box \(face.box), card \(position) of \(total)")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityHint(revealed ? "Double tap to show the question." : "Double tap to show the answer.")
-        .accessibilityIdentifier(revealed ? "seer-card-back" : "seer-card-front")
-        .accessibilityAction { flip() }
-        .accessibilityActions {
-            if revealed, canGrade {
-                ForEach(SeerGrade.allCases, id: \.self) { value in
-                    Button(value.title) { grade(value) }
-                }
-            }
-        }
+        .accessibilityElement(children: .contain)
         .frame(maxWidth: .infinity, maxHeight: scrolls ? .infinity : nil)
     }
 }
 
-struct SeerCardFlip: View, Animatable {
-    let face: SeerCardFace
+private struct SeerCardFlip<Note: View>: View, Animatable {
+    let face: SeerCardFace<Note>
     var angle: Double
 
     nonisolated var animatableData: Double {
@@ -360,46 +363,24 @@ struct SeerCardFlip: View, Animatable {
     }
 }
 
-struct SeerCardFace: View {
-    let title: String
-    let origin: String
-    let box: Int
+private struct SeerCardFace<Note: View>: View {
+    let card: SeerReviewFace
     let question: SeerNote
     let answer: SeerNote
-    let back: Bool
+    var back: Bool
     let scrolls: Bool
-    let stackName: String
+    @ViewBuilder let note: (SeerNote) -> Note
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    init(item: SeerItem, origin: String, revealed: Bool, scrolls: Bool, stackName: String) {
-        title = item.content.title
-        self.origin = origin
-        box = item.learn.box
-        question = SeerNote(item.content.front)
-        answer = SeerNote(item.content.back)
-        back = revealed
-        self.scrolls = scrolls
-        self.stackName = stackName
-    }
-
-    private init(copying face: SeerCardFace, back: Bool) {
-        title = face.title
-        origin = face.origin
-        box = face.box
-        question = face.question
-        answer = face.answer
-        self.back = back
-        scrolls = face.scrolls
-        stackName = face.stackName
-    }
-
     func showing(back: Bool) -> SeerCardFace {
-        SeerCardFace(copying: self, back: back)
+        var face = self
+        face.back = back
+        return face
     }
 
     var body: some View {
-        let palette = SeerPalette(name: stackName)
+        let palette = SeerPalette(name: card.key.stack.rawValue)
         Group {
             if scrolls {
                 ScrollView { content(palette) }
@@ -422,9 +403,9 @@ struct SeerCardFace: View {
 
     private func content(_ palette: SeerPalette) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            if !typeSize.isAccessibilitySize { heading }
-            SeerNoteText(note: back ? answer : question)
-            if typeSize.isAccessibilitySize { heading }
+            if !typeSize.isAccessibilitySize { heading; source }
+            note(back ? answer : question)
+            if typeSize.isAccessibilitySize { source; heading }
             if back {
                 Rectangle()
                     .fill(palette.ink(scheme).opacity(0.18))
@@ -435,6 +416,7 @@ struct SeerCardFace: View {
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 4)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel(question.plainText)
             }
         }
     }
@@ -448,15 +430,25 @@ struct SeerCardFace: View {
                 Text(back ? "Answer" : "Question")
                     .font(.subheadline.weight(.semibold))
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                SeerChip(text: "Box \(box)")
+                SeerChip(text: "Box \(card.item.learn.box)")
             }
-            Text(title)
+            Text(card.item.content.title)
                 .font(.title2.weight(.semibold))
-                .fixedSize(horizontal: false, vertical: true)
-            Text(origin)
-                .font(.footnote.weight(.medium))
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var source: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(card.stackTitle)
+                .accessibilityIdentifier("seer-card-origin")
+            if let owner = card.followedOwner {
+                Text("by \(owner.name)")
+                    .accessibilityIdentifier("seer-card-owner")
+            }
+        }
+        .font(.footnote.weight(.medium))
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

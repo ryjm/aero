@@ -55,8 +55,9 @@ final class SeerUITests: XCTestCase {
             for key in ["1", "2", "3", "4"] { app.typeKey(key, modifierFlags: []) }
             assertFace(front, label: "What does |= produce?")
             XCTAssertTrue(ship.seer.formPosts.isEmpty)
-            XCTAssertEqual(element("seer-tally", in: app).label, "8 to go")
-            XCTAssertEqual(app.progressIndicators["seer-progress"].value as? String, "0%")
+            let initialProgress = app.progressIndicators["seer-tally"]
+            XCTAssertEqual(initialProgress.label, "8 to go")
+            XCTAssertEqual(initialProgress.value as? String, "0%")
             app.buttons["Show answer"].tap()
             let back = element("seer-card-back", in: app)
             assertFace(back, label: "A gate: a core with one arm, $, and a sample.\n\n|=  a=@ud  (add a 1) is a function that adds one.")

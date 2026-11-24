@@ -5,13 +5,15 @@ import Observation
 struct SeerReviewFace: Equatable {
     let key: CardKey
     let item: SeerItem
-    let origin: String
+    let stackTitle: String
+    let followedOwner: Ship?
 
     fileprivate init?(_ key: CardKey, in library: SeerLibrary) {
         guard let stack = library.stack(key.stackKey), let item = stack.items[key.item] else { return nil }
         self.key = key
         self.item = item
-        origin = key.owner == library.our ? stack.title : "\(stack.title) · \(key.owner.name)"
+        stackTitle = stack.title
+        followedOwner = key.owner == library.our ? nil : key.owner
     }
 }
 
