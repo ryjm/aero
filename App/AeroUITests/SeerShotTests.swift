@@ -32,6 +32,7 @@ final class SeerShotTests: XCTestCase {
                 @MainActor func audit(_ scene: String, visible target: XCUIElement) throws {
                     XCTAssertTrue(target.isHittable, "\(scene) must be on screen")
                     wait { !app.keyboards.firstMatch.exists }
+                    settle(target)
                     findings += try SeerAuditEvidence.audit(app, scene: "\(scene)-\(suffix)", test: self)
                 }
                 @MainActor func assertVisibleID(_ field: XCUIElement, _ expected: String) throws {

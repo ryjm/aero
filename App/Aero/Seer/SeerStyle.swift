@@ -75,10 +75,7 @@ struct SeerStackPile: View {
                 .font(.title3.weight(.semibold))
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(facts.joined(separator: " · "))
-                .font(.subheadline.weight(.medium))
-                .monospacedDigit()
-                .fixedSize(horizontal: false, vertical: true)
+            SeerReadingLabel(text: facts.joined(separator: " · "), textStyle: .subheadline, alignment: .left)
         }
         .foregroundStyle(palette.ink(scheme))
         .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
@@ -96,10 +93,8 @@ struct SeerChip: View {
     let text: String
 
     var body: some View {
-        Text(text)
-            .font(.caption.weight(.medium))
-            .monospacedDigit()
-            .fixedSize(horizontal: false, vertical: true)
+        SeerReadingLabel(text: text, textStyle: .caption1)
+            .fixedSize()
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .overlay {
@@ -264,7 +259,7 @@ struct SeerStateHeading: View {
     let id: String
 
     var body: some View {
-        SeerStateLabel(text: title, id: id, heading: true)
+        SeerReadingLabel(text: title, id: id, heading: true)
     }
 }
 
@@ -283,29 +278,31 @@ struct SeerStateDescription: View {
 
     var body: some View {
         ForEach(sentences.indices, id: \.self) { index in
-            SeerStateLabel(text: sentences[index], id: index == 0 ? id : "\(id)-\(index + 1)")
+            SeerReadingLabel(text: sentences[index], id: index == 0 ? id : "\(id)-\(index + 1)")
         }
     }
 }
 
 /// Use the same native glyph bounds for self-sizing, scrolling and VoiceOver.
-struct SeerStateLabel: UIViewRepresentable {
+struct SeerReadingLabel: UIViewRepresentable {
     let text: String
-    let id: String
+    var id: String? = nil
     var heading = false
     var textStyle: UIFont.TextStyle = .body
+    var alignment: NSTextAlignment = .center
+    var ink: UIColor = .label
 
     func makeUIView(context: Context) -> UILabel {
         let label = UILabel()
         label.numberOfLines = 0
         label.adjustsFontForContentSizeCategory = true
-        label.textAlignment = .center
-        label.textColor = .label
         return label
     }
 
     func updateUIView(_ label: UILabel, context: Context) {
         label.text = text
+        label.textAlignment = alignment
+        label.textColor = ink
         let font = UIFont.preferredFont(forTextStyle: heading ? .title2 : textStyle, compatibleWith: label.traitCollection)
         if heading, let bold = font.fontDescriptor.withSymbolicTraits(.traitBold) {
             label.font = UIFont(descriptor: bold, size: 0)
@@ -326,6 +323,8 @@ struct SeerStateLabel: UIViewRepresentable {
 struct SeerStateButton: UIViewRepresentable {
     let title: String
     let action: () -> Void
+    var destructive = false
+    var id: String? = nil
 
     final class Coordinator {
         var action: () -> Void
@@ -336,16 +335,20 @@ struct SeerStateButton: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIButton {
         let coordinator = context.coordinator
-        let button = UIButton(configuration: .gray(), primaryAction: UIAction { _ in coordinator.action() })
+        let action = UIAction(attributes: destructive ? .destructive : []) { _ in coordinator.action() }
+        let button = UIButton(configuration: .gray(), primaryAction: action)
+        button.titleLabel?.numberOfLines = 0
         button.titleLabel?.adjustsFontForContentSizeCategory = true
         return button
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
         context.coordinator.action = action
+        button.isEnabled = context.environment.isEnabled
+        if let id { button.accessibilityIdentifier = id }
         var configuration = UIButton.Configuration.gray()
         configuration.title = title
-        configuration.baseForegroundColor = .label
+        configuration.baseForegroundColor = destructive ? UIColor(SeerTone.danger) : .label
         configuration.titleLineBreakMode = .byWordWrapping
         let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: button.traitCollection)
         configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {

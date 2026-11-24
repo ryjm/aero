@@ -28,19 +28,9 @@ struct SeerConfirmation: View {
 
     var body: some View {
         Form {
-            Text(message)
-                .foregroundStyle(Color(uiColor: .label))
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("seer-confirm-consequence")
-            Button(role: .destructive, action: confirm) {
-                Text(action)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(SeerTone.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .disabled(!enabled)
-            .accessibilityIdentifier(identifier)
+            SeerReadingLabel(text: message, id: "seer-confirm-consequence", alignment: .left)
+            SeerStateButton(title: action, action: confirm, destructive: true, id: identifier)
+                .disabled(!enabled)
             if let cancelTitle {
                 Button(cancelTitle, action: cancel)
                     .keyboardShortcut(.cancelAction)

@@ -12,7 +12,6 @@ struct SeerFormSheet<Fields: View>: View {
     @ViewBuilder let fields: Fields
     @Environment(\.dismiss) private var dismiss
     @Environment(\.seerOpenSettings) private var openSettings
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var instance = UUID()
     @State private var observing = false
     private enum Exit { case close, settings }
@@ -90,19 +89,22 @@ struct SeerFormSheet<Fields: View>: View {
                 SeerLibraryReload(store: store, problem: readProblem)
             }
             fields.disabled(observing || store.libraryActionsDisabled)
-            if !store.mutationPending && !observing && typeSize.isAccessibilitySize {
-                submitButton
-            }
         }
         .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !observing && !store.mutationPending {
+                submitButton
+                    .buttonStyle(SeerFormSubmitStyle())
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .background(Color(uiColor: .systemGroupedBackground))
+            }
+        }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 SeerSheetClose(title: store.mutationPending ? "Close" : "Cancel") { requestExit(.close) }
-            }
-            if !typeSize.isAccessibilitySize {
-                ToolbarItem(placement: .confirmationAction) { submitButton }
             }
         }
     }
@@ -160,6 +162,20 @@ struct SeerFormSheet<Fields: View>: View {
     }
 }
 
+private struct SeerFormSubmitStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(Color(uiColor: enabled ? .systemBackground : .label))
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(Color(uiColor: enabled ? .label : .tertiarySystemFill), in: Capsule())
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
 private let idRule = "Start with a lowercase letter. Use only lowercase letters, digits and hyphens."
 
 private struct SeerField<Control: View>: View {
@@ -174,12 +190,29 @@ private struct SeerField<Control: View>: View {
     }
 }
 
+private struct SeerTitleField: View {
+    @Binding var text: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("", text: $text, axis: .vertical)
+            .focused($focused)
+            .submitLabel(.done)
+            .onSubmit { focused = false }
+            .onChange(of: text) { _, value in
+                if value.contains(where: \.isNewline) {
+                    text = value.split(whereSeparator: \.isNewline).joined(separator: " ")
+                    focused = false
+                }
+            }
+    }
+}
+
 struct SeerNewStackSheet: View {
     let store: SeerStore
     let created: (StackKey) -> Void
     @State private var title = ""
     @State private var id = ""
-    @FocusState private var editingTitle: Bool
     @State private var editedID = false
 
     private var name: StackName? { try? StackName(id) }
@@ -196,9 +229,7 @@ struct SeerNewStackSheet: View {
         }) {
             Section {
                 SeerField(label: "Display name") {
-                    TextField("", text: $title)
-                        .focused($editingTitle)
-                        .submitLabel(.done).onSubmit { editingTitle = false }
+                    SeerTitleField(text: $title)
                         .accessibilityIdentifier("seer-new-stack-title")
                         .onChange(of: title) {
                             if !editedID { id = title.isEmpty ? "" : SeerSlug.make(from: title, fallback: "stack") }
@@ -208,7 +239,6 @@ struct SeerNewStackSheet: View {
                     TextField("", text: Binding(get: { id }, set: { id = $0; editedID = true }), axis: .vertical)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .font(.body.monospaced())
-                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("seer-new-stack-id")
                 }
             } footer: {
@@ -254,7 +284,9 @@ struct SeerFollowSheet: View {
                         .submitLabel(.next).onSubmit { focus = .stack }
                         .accessibilityIdentifier("seer-follow-ship")
                 }
-                if let shipError { Text(shipError).foregroundStyle(SeerTone.danger) }
+                if let shipError {
+                    SeerReadingLabel(text: shipError, alignment: .left, ink: UIColor(SeerTone.danger))
+                }
                 SeerField(label: "Stack ID") {
                     TextField("", text: $stack)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -262,9 +294,11 @@ struct SeerFollowSheet: View {
                         .onSubmit { focus = nil }
                         .accessibilityIdentifier("seer-follow-stack")
                 }
-                if let stackError { Text(stackError).foregroundStyle(SeerTone.danger) }
+                if let stackError {
+                    SeerReadingLabel(text: stackError, alignment: .left, ink: UIColor(SeerTone.danger))
+                }
             } footer: {
-                Text("The stack appears under Shared when its ship answers.").foregroundStyle(Color(uiColor: .label))
+                SeerReadingLabel(text: "The stack appears under Shared when its ship answers.", textStyle: .footnote, alignment: .left)
             }
             .onChange(of: focus) { previous, _ in
                 switch previous {
@@ -286,7 +320,6 @@ struct SeerAddCardSheet: View {
     let stack: StackName
     @State private var title = ""
     @State private var id = ""
-    @FocusState private var editingTitle: Bool
     @State private var editedID = false
     @State private var front = ""
     @State private var back = ""
@@ -304,9 +337,7 @@ struct SeerAddCardSheet: View {
                       dirty: !title.isEmpty || !id.isEmpty || !front.isEmpty || !back.isEmpty) {
             Section {
                 SeerField(label: "Title") {
-                    TextField("", text: $title)
-                        .focused($editingTitle)
-                        .submitLabel(.done).onSubmit { editingTitle = false }
+                    SeerTitleField(text: $title)
                         .accessibilityIdentifier("seer-card-title")
                         .onChange(of: title) {
                             if !editedID { id = title.isEmpty ? "" : SeerSlug.make(from: title, fallback: "card") }
@@ -316,25 +347,22 @@ struct SeerAddCardSheet: View {
                     TextField("", text: Binding(get: { id }, set: { id = $0; editedID = true }), axis: .vertical)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .font(.body.monospaced())
-                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("seer-card-id")
                 }
             } footer: {
                 if !id.isEmpty && name == nil { Text(idRule).foregroundStyle(Color(uiColor: .label)) }
             }
             Section {
-                TextField("", text: $front, axis: .vertical).lineLimit(3...10)
-                    .accessibilityLabel("Question")
-                    .accessibilityIdentifier("seer-card-front-field")
-            } header: {
-                Text("Question").foregroundStyle(Color(uiColor: .label))
+                SeerField(label: "Question") {
+                    TextField("", text: $front, axis: .vertical).lineLimit(3...10)
+                        .accessibilityIdentifier("seer-card-front-field")
+                }
             }
             Section {
-                TextField("", text: $back, axis: .vertical).lineLimit(3...12)
-                    .accessibilityLabel("Answer")
-                    .accessibilityIdentifier("seer-card-back-field")
-            } header: {
-                Text("Answer").foregroundStyle(Color(uiColor: .label))
+                SeerField(label: "Answer") {
+                    TextField("", text: $back, axis: .vertical).lineLimit(3...12)
+                        .accessibilityIdentifier("seer-card-back-field")
+                }
             }
         }
     }

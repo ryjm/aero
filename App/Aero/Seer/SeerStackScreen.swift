@@ -8,7 +8,6 @@ struct SeerStackScreen: View {
     let open: (SeerRoute) -> Void
     let close: () -> Void
     @Environment(\.scenePhase) private var phase
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
     @FocusState private var searchFocused: Bool
     @State private var adding = false
@@ -68,7 +67,6 @@ struct SeerStackScreen: View {
         .sensoryFeedback(.error, trigger: errors)
         .sheet(item: $confirmation) { choice in
             NavigationStack { decision(choice) }
-                .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         }
         .accessibilityIdentifier("seer-stack-page")
     }
