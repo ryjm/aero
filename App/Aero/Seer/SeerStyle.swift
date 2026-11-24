@@ -139,26 +139,20 @@ struct SeerCapsuleStyle: ButtonStyle {
     }
 }
 
-/// Keep compact states centered; when they no longer fit, each heading, sentence and action is a native list row.
+/// A stable row for each sentence and action lets VoiceOver scroll to it at any text size.
 struct SeerStateScroll<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            VStack(spacing: 16, content: content)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-            List {
-                content()
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
-            }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
+        List {
+            content()
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
     }
 }
 
