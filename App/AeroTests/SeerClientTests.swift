@@ -359,6 +359,20 @@ func seerRenderChecksStatusAndUsesTheShipsCurrentHeadAndFirstStamp() async throw
 }
 
 @Test(.timeLimit(.minutes(1)))
+func seerReadsCardAndEmptyDocumentsWithTheDeskShell() async throws {
+    let ship = try practiceShip()
+    let seer = try client(ship)
+    let card = SeerReviewDocument.Card(owner: "~nec", stack: "shared", item: "remote", title: "Review <&> \"quoted\"",
+                                       origin: "Shared · ~nec", front: "What is <foo>?", back: "It's an element.", box: "4")
+    let epoch = await ship.epoch
+    let expected = try seerCard("~nec", "shared", "remote")
+    await ship.nextRender(status: 200, html: SeerReviewDocument.render(remaining: 1, card: card, our: "~zod", epoch: epoch, stacks: 1, followed: 1))
+    #expect(try await seer.renderedHead() == expected)
+    await ship.nextRender(status: 200, html: SeerReviewDocument.render(remaining: 0, card: nil, our: "~zod", epoch: epoch, stacks: 1, followed: 1))
+    #expect(try await seer.renderedHead() == nil)
+}
+
+@Test(.timeLimit(.minutes(1)))
 func seerRenderedIdentityIsAnArticleNotPageTextOrAnAttributeSubstring() throws {
     let decoy = "<article data-review-card data-key-item='review|~nec|remote|decoy'></article>"
     let actual = "<article aria-label=\"\u{301}Title > \(decoy)\" data-key-item='review|~zod|practice|new-card' data-review-card=''></article>"

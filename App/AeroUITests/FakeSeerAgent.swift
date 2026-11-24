@@ -129,7 +129,7 @@ final class FakeSeerAgent: @unchecked Sendable {
         }
     }
 
-    private func item(owner: String, stack: String, name: String) -> [String: Any]? {
+    private func deck(owner: String, name: String) -> [String: Any]? {
         let stacks: [String: [String: Any]]?
         if owner == our {
             stacks = root["pubs"] as? [String: [String: Any]]
@@ -137,19 +137,32 @@ final class FakeSeerAgent: @unchecked Sendable {
             let subs = root["subs"] as? [String: [String: [String: Any]]]
             stacks = subs?[String(owner.dropFirst())]
         }
-        return (stacks?[stack]?["items"] as? [String: [String: Any]])?[name]
+        return stacks?[name]
+    }
+
+    private func item(owner: String, stack: String, name: String) -> [String: Any]? {
+        (deck(owner: owner, name: stack)?["items"] as? [String: [String: Any]])?[name]
     }
 
     private func render() -> Reply {
-        var card = "<div class=\"empty\">No card available</div>"
-        if let head = queue.first, let owner = head["who"], let stack = head["stack"], let name = head["item"],
-           item(owner: owner, stack: stack, name: name) != nil {
+        var card: SeerReviewDocument.Card?
+        if let head = queue.first, let owner = head["who"], let stack = head["stack"], let name = head["item"] {
             let key = "\(owner)|\(stack)|\(name)"
             if shown[key] == nil { shown[key] = DispatchTime.now().uptimeNanoseconds }
-            card = #"<article class="review-card" data-review-card="" tabindex="-1" data-key-item="review|\#(key)"></article>"#
+            if let deck = deck(owner: owner, name: stack), let items = deck["items"] as? [String: [String: Any]],
+               let item = items[name], let content = item["content"] as? [String: Any],
+               let title = content["title"] as? String, let front = content["front"] as? String, let back = content["back"] as? String,
+               let box = (item["learn"] as? [String: Any])?["box"] as? String {
+                let stackTitle = (deck["info"] as? [String: Any])?["title"] as? String ?? stack
+                card = .init(owner: owner, stack: stack, item: name, title: title,
+                             origin: owner == our ? stackTitle : "\(stackTitle) · \(owner)", front: front, back: back, box: box)
+            }
         }
-        let section = #"<section class="review-session" data-review="" data-remaining="\#(queue.count)">\#(card)</section>"#
-        return Reply(status: 200, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><body>\(section)</body></html>")
+        let stacks = (root["pubs"] as? [String: Any])?.count ?? 0
+        let followed = (root["subs"] as? [String: [String: Any]])?.values.reduce(0) { $0 + $1.count } ?? 0
+        return Reply(status: 200, contentType: "text/html", body: SeerReviewDocument.render(
+            remaining: queue.count, card: card, our: our, epoch: epoch, stacks: stacks, followed: followed
+        ))
     }
 
     private func apply(_ route: String, fields: [String: String]) -> Reply {
