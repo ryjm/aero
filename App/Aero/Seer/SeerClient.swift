@@ -50,10 +50,9 @@ struct SeerClient: Sendable {
         guard !Task.isCancelled else { return .notSent }
         let status: Int
         do {
-            status = try await post(envelope, whileLive: watch)
-        } catch is ShipRequestNotSent {
             // The transport refused this first send before any request existed: nothing to look up or replay.
-            return .notSent
+            guard let answered = try await post(envelope, whileLive: watch) else { return .notSent }
+            status = answered
         } catch AeroError.http(status: 0, body: _) {
             return await lookupAndReplayIfMissing(envelope, whileLive: watch, stillCurrent: stillCurrent)
         } catch {
@@ -81,11 +80,23 @@ struct SeerClient: Sendable {
         return await lookup(envelope, answered: status)
     }
 
-    /// The transport must not resend the form after signing in again: only the receipt and current-card checks here may.
-    /// Every send uses the envelope's own route and bytes. Returns the ship's HTTP status.
-    private func post(_ envelope: SeerEnvelope, whileLive watch: Subscription.ID) async throws -> Int {
-        try await access.request(.postOnce(envelope.body, contentType: "application/x-www-form-urlencoded", whileLive: watch),
-                                 route: envelope.postRoute).status
+    /// Sends `envelope` once; every Seer form, grade or library, leaves the app here. The transport must not resend it
+    /// after signing in again: only a grade's receipt and current-card checks may send the same bytes again, and a
+    /// library form is never sent again. Every send uses the envelope's own route and bytes.
+    ///
+    /// Returns the ship's HTTP status, or nil when the form was refused before any request existed for it
+    /// (`ShipRequestNotSent`, or this task was cancelled first), so the ship cannot have received it. Any error thrown
+    /// may have followed dispatch: only the form's receipt decides its outcome. The caller's isolation is inherited, so
+    /// a send follows the caller's last check without another actor hop.
+    func post(_ envelope: SeerEnvelope, whileLive watch: Subscription.ID? = nil,
+              isolation: isolated (any Actor)? = #isolation) async throws -> Int? {
+        guard !Task.isCancelled else { return nil }
+        do {
+            return try await access.request(.postOnce(envelope.body, contentType: "application/x-www-form-urlencoded", whileLive: watch),
+                                            route: envelope.postRoute).status
+        } catch is ShipRequestNotSent {
+            return nil
+        }
     }
 
     /// The lookup after a delivery the ship answered with `status`. A desk without the route that checks answers
@@ -99,6 +110,19 @@ struct SeerClient: Sendable {
         case .lookupUnavailable, .unknown: return .checkLost(result)
         default: return result
         }
+    }
+
+    /// A library form's receipt. Transport and decode failures are thrown, distinct from the desk's synthetic lookup
+    /// results; a library form is never sent again, whatever this returns.
+    func readReceipt(_ envelope: SeerEnvelope) async throws -> SeerWriteResult {
+        try Task.checkCancellation()
+        let response = try await access.request(.get, route: envelope.lookupRoute)
+        try Task.checkCancellation()
+        guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
+        guard let value = try? JSONValue.parse(response.body) else {
+            throw SeerDecodeError(path: "/apps/seer/operation-result", reason: "expected a JSON receipt")
+        }
+        return try SeerReceipt(value).result(for: envelope)
     }
 
     func lookup(_ envelope: SeerEnvelope) async -> SeerWriteResult {
