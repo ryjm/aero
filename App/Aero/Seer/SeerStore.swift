@@ -55,6 +55,9 @@ final class SeerStore {
     var mutationPending: Bool { mutations.pending }
     var mutationUnknown: Bool { mutations.unknown }
     var mutationMessage: String? { mutations.message }
+    func mutationBlocksGrade(of card: CardKey) -> Bool { mutations.blocksGrade(of: card) }
+    var mutationNeedsSettings: Bool { mutations.needsSettings }
+    var mutationFormPresented = false
 
     private enum Feed: String { case tile = "/seertile", primary = "/seer-primary" }
     private enum Read { case queue, library }
@@ -80,7 +83,8 @@ final class SeerStore {
 
     var our: Ship { client.our }
 
-    var acceptsLibraryWrites: Bool { !ended && handoff == .native && !review.hasPendingIntent }
+    var libraryWritesInScope: Bool { !ended && handoff == .native }
+    var acceptsLibraryWrites: Bool { libraryWritesInScope && !review.hasPendingIntent && !mutations.requiresReload }
 
     @discardableResult
     func submit(_ action: SeerAction) -> Task<SeerMutationOutcome, Never>? {
@@ -92,6 +96,12 @@ final class SeerStore {
     func checkMutation() -> Task<SeerMutationOutcome, Never>? {
         guard !ended, handoff != .opened else { return nil }
         return mutations.check(in: self)
+    }
+
+    func stopWaitingForMutation() {
+        guard mutations.stopWaiting() else { return }
+        enqueue(.library)
+        if handoff == .deferred { Task { await finishDeferredHandoff() } }
     }
 
     /// A known primary change may still be waiting for its ordered read.
@@ -330,7 +340,7 @@ final class SeerStore {
             return
         }
         if let waiter { waiters.append(waiter) }
-        if pending != .library { pending = read }
+        if pending != .library { pending = mutations.requiresReload ? .library : read }
         if reader == nil, primaryGap == nil { reader = Task { await drainReads() } }
     }
 
@@ -413,7 +423,7 @@ final class SeerStore {
     }
 
     nonisolated static func describe(_ error: any Error) -> String {
-        if error is SeerFormError { return "The ship’s form cannot address this card ID." }
+        if error is SeerFormError { return "The ship’s form cannot address this imported ID." }
         return SeerRequestProblem(error).message
     }
 }

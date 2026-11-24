@@ -8,7 +8,7 @@ import Testing
     let card = try ItemName("what-is-nock")
     let nec = try #require(Ship("~nec"))
     let epoch = try #require(SeerEpoch("~2026.11.23"))
-    // srrs 47720e2, desk/app/seer.hoon:1112–1144,1184–1191,1542–1588.
+    // A = desk/app/seer.hoon at srrs 47720e2. Form fields: A:1112–1144,1184–1191,1542–1588.
     // Each success fixture names the tracked entities that changed, not a client effect.
     // desk/lib/seer.hoon:612–630,1071–1098,1125–1151 tracks content and queue membership.
     let cases: [(SeerAction, String, [String: String], [[String]])] = [
@@ -24,6 +24,7 @@ import Testing
         (.follow(ship: nec, stack: stack), "import", ["ship": "~nec", "stack": "practice"], [[]]),
         (.copyStack(StackKey(owner: nec, name: stack)), "copy-stack", ["owner": "~nec", "stack": "practice"], [["stack"], []]),
     ]
+    let receiptActions = cases.map { $0.1 } + ["answered-item"]
     for (action, tag, fields, changedKeys) in cases {
         let intent = try SeerEnvelope(action: action, epoch: epoch)
         let id = intent.operation.rawValue
@@ -32,7 +33,7 @@ import Testing
         #expect(SeerTestShip.decode(intent.body) == fields.merging(identity) { _, value in value })
         func receipt(_ action: String, _ reason: String, _ effect: String, status: String = "ok",
                      epochText: String? = nil, operation: String? = nil) throws -> SeerReceipt {
-            // The lookup echoes the bound identity; `apply-command` uses the semantic action (A:2569–2575).
+            // receipt-metadata (desk/lib/seer-effects.hoon:609–617); semantic action from A:2569–2575.
             try SeerReceipt(.object([
                 "idempotency_epoch": .string(epochText ?? epoch.rawValue), "operation_id": .string(operation ?? id),
                 "action": .string(action), "status": .string(status), "reason": .string(reason), "effect": .string(effect),
@@ -43,7 +44,7 @@ import Testing
         for effect in ["none", "committed", "staged", "unknown"] {
             let ok = try receipt(tag, "ok", effect)
             #expect(ok.result(for: intent) == (effects.contains(effect) ? .confirmed(ok) : .unknown(nil)))
-            for other in cases.map({ $0.1 }) + ["answered-item"] where other != tag {
+            for other in receiptActions where other != tag {
                 #expect(try receipt(other, "ok", effect).result(for: intent) == .unknown(nil))
             }
             #expect(try receipt(tag, "ok", effect, epochText: "~2026.11.24").result(for: intent) == .unknown(nil))
@@ -98,14 +99,14 @@ func seerLibraryIntentAdmitsOneTapAndDuplicateIDRemainsAShipRefusal() async thro
     #expect(await ship.stacksRequestCount == reads)
 }
 
-@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
-func seerLostDeleteChecksOnlyItsOriginalReceiptAndNeverDeletesAReplacement(_ retired: Bool) async throws {
+@Test(.timeLimit(.minutes(1)), arguments: [false, true], [false, true]) @MainActor
+func seerLostDeleteChecksOnlyItsOriginalReceiptAndNeverDeletesAReplacement(_ retired: Bool, _ lostResponse: Bool) async throws {
     let root = try seerFixture("stacks-synthetic.json")
     let ship = try SeerTestShip(stacks: root)
     let store = try libraryStore(ship)
     let id = try StackName("practice")
     #expect(await store.refreshLibrary())
-    await ship.drop(.afterApply)
+    if lostResponse { await ship.drop(.afterApply) }
     await ship.holdNext(.receipt)
     let task = try #require(store.submit(.deleteStack(id)))
     await ship.waitUntilHeld(.receipt)
@@ -128,6 +129,13 @@ func seerLostDeleteChecksOnlyItsOriginalReceiptAndNeverDeletesAReplacement(_ ret
     if retired {
         #expect(checked == .unknown)
         #expect(store.mutationUnknown)
+        store.stopWaitingForMutation()
+        #expect(!store.mutationUnknown)
+        #expect(store.checkMutation() == nil)
+        #expect(await store.awaitCurrentSnapshot())
+        #expect(store.acceptsLibraryWrites)
+        #expect(store.mutationMessage?.contains("cannot tell whether") == true)
+        #expect(store.library.value?.own[id]?.title == "Replacement")
     } else {
         guard case .confirmed(_, true) = checked else { Issue.record("The original receipt was retained"); return }
         #expect(store.library.value?.own[id]?.title == "Replacement")
@@ -228,7 +236,10 @@ func seerCopyRechecksBothKeysAfterPreparation(_ change: String) async throws {
     }
     await ship.replaceStacks(changed)
     await ship.release(.epoch)
-    guard case .notSent = await submit.value else { Issue.record("Ineligible copy reached dispatch"); return }
+    guard case let .notSent(message) = await submit.value else { Issue.record("Ineligible copy reached dispatch"); return }
+    if change == "queued" {
+        #expect(message.contains("wouldn’t advance") && message.contains("publisher’s queue is empty"))
+    }
     #expect(await ship.posts.isEmpty)
     #expect(await ship.stacksRequestCount == 2)
     #expect(await ship.stacks == changed)
@@ -312,6 +323,7 @@ func seerLibraryReceiptMissNeverReplaysEvenTheSameEnvelope() async throws {
     let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
     let store = try libraryStore(ship)
     let action = SeerAction.deleteStack(try StackName("practice"))
+    #expect(await store.refreshLibrary())
     await ship.drop(.beforeShip)
     let submit = try #require(store.submit(action))
     #expect(await submit.value == .unknown)
@@ -320,6 +332,72 @@ func seerLibraryReceiptMissNeverReplaysEvenTheSameEnvelope() async throws {
     #expect(store.submit(action) == nil)
     #expect(await ship.posts.map(\.route) == ["delete-stack"])
     #expect(await ship.receiptQueries.count == 2)
+    // An older full read is in flight when waiting stops. Only the subsequent full read can release admission.
+    await ship.holdNext(.library)
+    let older = Task { await store.refreshLibrary() }
+    await ship.waitUntilHeld(.library)
+    await ship.holdNext(.library)
+    store.stopWaitingForMutation()
+    #expect(!store.mutationPending)
+    #expect(store.checkMutation() == nil)
+    await ship.release(.library)
+    await ship.waitUntilHeld(.library)
+    #expect(store.submit(action) == nil)
+    await ship.failNext(.library)
+    await ship.release(.library)
+    #expect(await older.value == false)
+    #expect(store.library.value != nil)
+    #expect(store.readProblem != nil)
+    #expect(store.submit(action) == nil)
+    #expect(await store.refreshLibrary())
+    #expect(store.acceptsLibraryWrites)
+    #expect(store.mutationMessage?.contains("cannot tell whether") == true)
+    #expect(await ship.posts.map(\.route) == ["delete-stack"])
+    #expect(await ship.receiptQueries.count == 2)
+    let fresh = try #require(store.submit(.newStack(id: try StackName("another"), title: "Another")))
+    guard case .confirmed(_, true) = await fresh.value else { Issue.record("Fresh intent remained locked"); return }
+    #expect(await ship.posts.map(\.route) == ["delete-stack", "new-stack"])
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func seerCompletedLibraryPostAndExactMissReleaseWithoutReplay(_ failedFirstLookup: Bool) async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let store = try libraryStore(ship)
+    let action = SeerAction.deleteStack(try StackName("practice"))
+    await ship.drop(.htmlWithoutReceipt)
+    if failedFirstLookup { await ship.failNext(.receipt) }
+    let sending = try #require(store.submit(action))
+    var outcome = await sending.value
+    if failedFirstLookup {
+        #expect(outcome == .unknown && store.mutationUnknown)
+        let checking = try #require(store.checkMutation())
+        outcome = await checking.value
+    }
+    guard case let .refused(message) = outcome else { Issue.record("Completed POST and exact miss did not resolve"); return }
+    #expect(message.contains("Not applied"))
+    #expect(!store.mutationPending && !store.mutationNeedsSettings)
+    #expect(store.checkMutation() == nil)
+    #expect(store.acceptsLibraryWrites)
+    #expect(await ship.posts.map(\.route) == ["delete-stack"])
+    let queries = await ship.receiptQueries
+    #expect(queries.count == (failedFirstLookup ? 2 : 1))
+    #expect(queries.first == queries.last)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: ["operation_id", "idempotency_epoch", "action", "status", "reason", "effect"]) @MainActor
+func seerCompletedLibraryPostRequiresAnExactSyntheticMiss(_ field: String) async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let store = try libraryStore(ship)
+    let action = SeerAction.deleteStack(try StackName("practice"))
+    await ship.drop(.htmlWithoutReceipt)
+    await ship.nextReceipt(.fields([field: "different"]))
+    let sending = try #require(store.submit(action))
+    #expect(await sending.value == .unknown)
+    #expect(store.submit(action) == nil)
+    let checking = try #require(store.checkMutation())
+    guard case .refused = await checking.value else { Issue.record("Lost the completed POST after a mismatched lookup"); return }
+    #expect(!store.mutationPending)
+    #expect(await ship.posts.map(\.route) == ["delete-stack"])
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
@@ -337,6 +415,7 @@ func seerLibraryPermissionReceiptLimitAndEpochFailuresAreNotLostAcknowledgements
     guard case let .refused(auth) = await post.value else { Issue.record("POST permission denied"); return }
     #expect(auth.contains("sign-in"))
     #expect(!store.mutationUnknown)
+    #expect(!store.mutationNeedsSettings)
     #expect(await ship.receiptQueries.isEmpty)
     await ship.fillReceiptBudget()
     let limit = try #require(store.submit(action))
@@ -344,6 +423,7 @@ func seerLibraryPermissionReceiptLimitAndEpochFailuresAreNotLostAcknowledgements
     #expect(full.contains("Not applied") && full.contains("history is full"))
     #expect(store.checkMutation() == nil)
     #expect(!store.mutationPending)
+    #expect(store.mutationNeedsSettings)
     #expect(await ship.stacksRequestCount == 0)
 }
 

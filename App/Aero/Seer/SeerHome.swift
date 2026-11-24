@@ -92,7 +92,6 @@ struct SeerHome: View {
             Label("Review", systemImage: "rectangle.stack")
         }
         .buttonStyle(SeerCapsuleStyle(prominent: due > 0))
-        .disabled(store.mutationPending)
         .accessibilityIdentifier("seer-start-review")
     }
 

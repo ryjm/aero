@@ -268,7 +268,8 @@ extension SeerUITests {
             XCTAssertEqual(element("seer-follow-stack", in: app).value as? String, "spanish")
             confirm.tap()
             let notice = element("seer-notice", in: app)
-            waitFor(notice.exists && notice.label.contains("import was requested"), "Import receipt did not acknowledge the request")
+            waitFor(notice.exists && notice.label.contains("requested") && notice.label.contains("Shared"),
+                    "A Follow receipt must direct the learner to Shared without claiming the stack has arrived")
             try assertLastPost(ship, "import", ["stack": "spanish", "ship": "~nec"])
             let shared = element("seer-followed-nec-spanish", in: app)
             XCTAssertFalse(shared.exists, "Acceptance is not a populated subscription")

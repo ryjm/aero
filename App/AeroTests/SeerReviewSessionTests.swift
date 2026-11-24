@@ -86,7 +86,7 @@ struct ReviewDesk {
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
-func seerRevealedGradeWaitsForTheOriginalLibraryMutationResult() async throws {
+func seerUnknownLibraryResultDoesNotBlockAnUnrelatedGrade() async throws {
     let desk = try await ReviewDesk()
     defer { desk.running.cancel() }
     try await desk.openAndReveal()
@@ -95,20 +95,65 @@ func seerRevealedGradeWaitsForTheOriginalLibraryMutationResult() async throws {
     await desk.ship.nextReceipt(.wrongOperation)
     let action = SeerAction.follow(ship: try #require(Ship("~nec")), stack: try StackName("shared"))
     let sending = try #require(desk.store.submit(action))
-    #expect(!desk.review.canGrade)
-    #expect(desk.grade(.easy) == nil)
+    #expect(desk.review.canGrade)
     #expect(await sending.value == .unknown)
     #expect(desk.store.mutationUnknown)
-    #expect(!desk.review.canGrade)
-    #expect(desk.grade(.easy) == nil)
+    #expect(desk.review.canGrade)
+    let grade = try #require(desk.grade(.easy))
+    await grade.value
+    #expect(desk.review.done == 1)
+    #expect(await desk.ship.revlog.map(\.card) == [desk.first])
+    #expect(await desk.ship.revlog.map(\.grade) == [.easy])
+    #expect(desk.store.mutationUnknown)
 
     let checking = try #require(desk.store.checkMutation())
     guard case .confirmed(_, refreshed: true) = await checking.value else {
         Issue.record("Checking the original receipt did not confirm the follow.")
         return
     }
+    #expect(!desk.store.mutationPending)
+    #expect(desk.store.mutationMessage?.contains("Shared") == true)
+    #expect(await desk.ship.posts.map(\.route) == ["import", "answer"])
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [SeerTestShip.Endpoint.epoch, .receipt]) @MainActor
+func seerHeldFollowAndGradeCanBothFinish(_ held: SeerTestShip.Endpoint) async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.holdNext(held)
+    let follow = SeerAction.follow(ship: try #require(Ship("~nec")), stack: try StackName("shared"))
+    let following = try #require(desk.store.submit(follow))
+    await desk.ship.waitUntilHeld(held)
     #expect(desk.review.canGrade)
-    #expect(await desk.ship.posts.map(\.route) == ["import"])
+    await desk.ship.holdNext(.postResponse)
+    let grade = try #require(desk.grade(.good))
+    await desk.ship.waitUntilHeld(.postResponse)
+    await desk.ship.release(held)
+    let followed = await following.value
+    await desk.ship.release(.postResponse)
+    await grade.value
+    guard case .confirmed(_, true) = followed else { Issue.record("Starting a grade cancelled the admitted Follow"); return }
+    #expect(desk.review.done == 1)
+    #expect(await desk.ship.revlog.map(\.grade) == [.good])
+    #expect(await desk.ship.posts.map(\.route).sorted() == ["answer", "import"])
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerPendingDeletionOfPresentedStackPreventsGradeDispatch() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.holdNext(.epoch)
+    let deleting = try #require(desk.store.submit(.deleteStack(desk.first.stack)))
+    await desk.ship.waitUntilHeld(.epoch)
+    #expect(!desk.review.canGrade)
+    #expect(desk.grade(.easy) == nil)
+    await desk.ship.failNext(.epoch)
+    await desk.ship.release(.epoch)
+    guard case .notSent = await deleting.value else { Issue.record("The delete should not have been dispatched"); return }
+    #expect(desk.review.canGrade)
+    #expect(await desk.ship.posts.isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor

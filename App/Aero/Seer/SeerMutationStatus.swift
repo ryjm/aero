@@ -27,6 +27,8 @@ struct SeerMutationStatus: View {
     let store: SeerStore
     @State private var hidden = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.seerOpenSettings) private var openSettings
 
     var body: some View {
         Group {
@@ -45,31 +47,56 @@ struct SeerMutationStatus: View {
         .onChange(of: store.mutationPending) { if store.mutationPending { hidden = false } }
         .onChange(of: store.mutationMessage) {
             hidden = false
-            if let message = store.mutationMessage { AccessibilityNotification.Announcement(message).post() }
+            if !store.mutationFormPresented, let message = outcomeMessage {
+                AccessibilityNotification.Announcement(message).post()
+            }
         }
+    }
+
+    private var outcomeMessage: String? {
+        store.mutationPending && !store.mutationUnknown ? nil : store.mutationMessage
     }
 
     private var notice: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let message = store.mutationMessage, !store.mutationPending || store.mutationUnknown {
+            if typeSize.isAccessibilitySize { actions }
+            if let message = outcomeMessage {
                 Text(message)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("seer-notice")
             }
-            if store.mutationUnknown {
-                Button("Check result") { _ = store.checkMutation() }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("seer-check-mutation")
-            } else if store.mutationPending {
-                ProgressView(store.mutationMessage ?? "Waiting for your ship")
-            } else {
-                Button("Dismiss") { hidden = true }
-            }
+            if !typeSize.isAccessibilitySize { actions }
         }
         .font(.subheadline)
         .foregroundStyle(Color(uiColor: .label))
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+    }
+
+    @ViewBuilder private var actions: some View {
+        if store.mutationUnknown {
+            ViewThatFits(in: .horizontal) {
+                HStack { recoveryButtons }.fixedSize()
+                VStack(alignment: .leading) { recoveryButtons }
+            }
+            .buttonStyle(.bordered)
+        } else if store.mutationPending {
+            ProgressView(store.mutationMessage ?? "Waiting for your ship")
+        } else {
+            if store.mutationNeedsSettings, let openSettings {
+                Button("Open Settings", action: openSettings)
+                    .accessibilityIdentifier("seer-library-settings")
+            }
+            Button("Dismiss") { hidden = true }
+        }
+    }
+
+    @ViewBuilder private var recoveryButtons: some View {
+        Button("Check result") { _ = store.checkMutation() }
+            .accessibilityIdentifier("seer-check-mutation")
+        Button("Stop waiting") { store.stopWaitingForMutation() }
+            .accessibilityHint("Releases this request and reloads the library. Its outcome is still unknown.")
+            .accessibilityIdentifier("seer-stop-waiting")
     }
 }

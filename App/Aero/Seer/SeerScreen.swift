@@ -85,6 +85,17 @@ final class SeerSettingsRequest {
     }
 }
 
+private struct SeerSettingsKey: EnvironmentKey {
+    static let defaultValue: (@MainActor () -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var seerOpenSettings: (@MainActor () -> Void)? {
+        get { self[SeerSettingsKey.self] }
+        set { self[SeerSettingsKey.self] = newValue }
+    }
+}
+
 struct SeerScreen: View {
     let context: NativeContext
     @State private var store: SeerStore
@@ -144,6 +155,7 @@ struct SeerScreen: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             SeerMutationStatus(store: store)
         }
+        .environment(\.seerOpenSettings, openSettings)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-screen")
         .navigationTitle(title)

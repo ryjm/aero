@@ -11,8 +11,14 @@ enum SeerMutationOutcome: Equatable, Sendable {
 /// One intent for this module open. Leaving a sheet or a stack does not release it.
 @MainActor @Observable
 final class SeerLibraryMutations {
+    private struct Submission {
+        let envelope: SeerEnvelope
+        let postCompleted: Bool
+    }
+
     private enum State {
-        case idle(String?), awaitingReload(String), working(String), unknown(SeerEnvelope, String), ended
+        case idle(String?), awaitingReload(String), receiptLimit(String)
+        case working(SeerAction, String), checking, unknown(Submission, String), ended
     }
 
     private var state = State.idle(nil)
@@ -20,38 +26,59 @@ final class SeerLibraryMutations {
 
     var pending: Bool {
         switch state {
-        case .working, .unknown: true
-        case .idle, .awaitingReload, .ended: false
+        case .working, .checking, .unknown: true
+        case .idle, .awaitingReload, .receiptLimit, .ended: false
         }
     }
 
     var unknown: Bool { if case .unknown = state { true } else { false } }
+    var requiresReload: Bool { if case .awaitingReload = state { true } else { false } }
+    var needsSettings: Bool { if case .receiptLimit = state { true } else { false } }
+
+    func blocksGrade(of card: CardKey) -> Bool {
+        guard case let .working(action, _) = state else { return false }
+        switch action {
+        case .answer, .newStack, .follow: return false
+        // These forms can enqueue a new head, even from another stack.
+        case .newItem, .raiseItem, .reviewStack: return true
+        case let .deleteItem(stack, item): return card.stack == stack && card.item == item
+        case let .deleteStack(stack): return card.stack == stack
+        case let .copyStack(source): return card.stack == source.name
+        }
+    }
 
     var message: String? {
         switch state {
         case let .idle(text): text
-        case let .awaitingReload(text): text + " Reload the library to see the change."
-        case let .working(text), let .unknown(_, text): text
+        case let .awaitingReload(text): text + " Reload the library before making another change."
+        case let .working(_, text), let .unknown(_, text), let .receiptLimit(text): text
+        case .checking: "Checking the original result…"
         case .ended: nil
         }
     }
 
     func submit(_ action: SeerAction, in store: SeerStore) -> Task<SeerMutationOutcome, Never>? {
         switch state {
-        case .idle, .awaitingReload: break
-        case .working, .unknown, .ended: return nil
+        case .idle, .receiptLimit: break
+        case .working, .checking, .unknown, .awaitingReload, .ended: return nil
         }
         if case .answer = action { return nil }
-        state = .working("Sending to Seer…")
+        state = .working(action, "Sending to Seer…")
         worker = Task { await send(action, in: store) }
         return worker
     }
 
     func check(in store: SeerStore) -> Task<SeerMutationOutcome, Never>? {
-        guard case let .unknown(envelope, _) = state else { return nil }
-        state = .working("Checking the original result…")
-        worker = Task { await lookup(envelope, in: store) }
+        guard case let .unknown(submission, _) = state else { return nil }
+        state = .checking
+        worker = Task { await lookup(submission, in: store) }
         return worker
+    }
+
+    func stopWaiting() -> Bool {
+        guard case .unknown = state else { return false }
+        state = .awaitingReload("Seer cannot tell whether this action ran. Check the related stack before submitting it again.")
+        return true
     }
 
     func libraryReloaded() {
@@ -88,58 +115,77 @@ final class SeerLibraryMutations {
                 return await finish(.notSent("Copy not sent. Open your existing /\(key.name.rawValue) stack instead."), in: store)
             }
             guard source.queued.isEmpty else {
-                return await finish(.notSent("Copy not sent. This stack has queued cards that Seer cannot safely copy."), in: store)
+                return await finish(.notSent("Copy not sent. The publisher has queued cards. Reviews in a copy wouldn’t advance these cards. Try again when the publisher’s queue is empty."), in: store)
             }
         }
         if case let .follow(ship, _) = action, ship == store.our {
             return await finish(.notSent("You cannot follow your own ship."), in: store)
         }
-        guard !Task.isCancelled, store.acceptsLibraryWrites else {
+        guard !Task.isCancelled, store.libraryWritesInScope else {
             return await finish(.notSent("The request was stopped before sending."), in: store)
         }
 
-        let result = await store.client.perform(envelope)
-        return await receive(result, for: envelope, in: store)
+        let postCompleted: Bool
+        do {
+            guard try await store.client.post(envelope) else {
+                return await finish(.notSent("The request was stopped before sending."), in: store)
+            }
+            postCompleted = true
+        } catch {
+            let problem = SeerRequestProblem(error)
+            if problem == .permission || problem == .unsupported { return await finish(.refused(problem.message), in: store) }
+            postCompleted = false
+        }
+        return await lookup(Submission(envelope: envelope, postCompleted: postCompleted), in: store)
     }
 
-    private func lookup(_ envelope: SeerEnvelope, in store: SeerStore) async -> SeerMutationOutcome {
+    private func lookup(_ submission: Submission, in store: SeerStore) async -> SeerMutationOutcome {
         if case .ended = state { return .unknown }
-        let result = await store.client.lookup(envelope)
-        return await receive(result, for: envelope, in: store)
-    }
-
-    private func receive(_ result: SeerWriteResult, for envelope: SeerEnvelope, in store: SeerStore) async -> SeerMutationOutcome {
+        let result: SeerReceiptResult
+        do {
+            result = try await store.client.readReceipt(submission.envelope)
+        } catch {
+            return retain(submission, message: "Seer cannot tell whether this action ran. " + SeerRequestProblem(error).message)
+        }
         if case .ended = state { return .unknown }
         switch result {
         case let .confirmed(receipt):
-            state = .working("Confirmed. Reloading the library…")
+            state = .working(submission.envelope.action, "Confirmed. Reloading the library…")
             let refreshed = await store.refreshLibrary()
             return await finish(.confirmed(receipt, refreshed: refreshed), in: store)
         case let .refused(receipt): return await finish(.refused(receipt.outcome), in: store)
-        case let .receiptLimit(receipt): return await finish(.refused("Not applied. " + receipt.outcome), in: store)
+        case let .receiptLimit(receipt):
+            return await finish(.refused("Not applied. " + receipt.outcome), in: store, needsSettings: true)
         case let .unknown(receipt):
-            return retain(envelope, message: receipt?.outcome ?? "The result does not match this request. Its outcome is unconfirmed.")
-        case .notSent: return await finish(.notSent("The request was stopped before sending."), in: store)
-        case let .postRejected(problem): return await finish(.refused(problem.message), in: store)
-        case let .lookupFailed(problem): return retain(envelope, message: "Result unconfirmed. " + problem.message)
-        case .lookupUnavailable:
-            return retain(envelope, message: "The original result is unavailable.")
+            // The desk commits receipt and effect in one event. A miss is conclusive only
+            // after the bound POST completed, never after lost delivery or epoch retirement.
+            if receipt?.isLookupMiss == true {
+                if submission.postCompleted {
+                    return await finish(.refused("Not applied. The ship completed the request without recording this action."), in: store)
+                }
+                return retain(submission, message: "No result was found. Seer cannot tell whether this action ran.")
+            }
+            if receipt?.isExpired == true {
+                return retain(submission, message: "This activity history was cleared. Seer cannot tell whether this action ran.")
+            }
+            return retain(submission, message: receipt?.outcome ?? "The result does not match this request. Seer cannot tell whether this action ran.")
         }
     }
 
-    private func retain(_ envelope: SeerEnvelope, message: String) -> SeerMutationOutcome {
+    private func retain(_ submission: Submission, message: String) -> SeerMutationOutcome {
         if case .ended = state { return .unknown }
-        state = .unknown(envelope, message)
+        state = .unknown(submission, message)
         worker = nil
         return .unknown
     }
 
-    private func finish(_ outcome: SeerMutationOutcome, in store: SeerStore) async -> SeerMutationOutcome {
+    private func finish(_ outcome: SeerMutationOutcome, in store: SeerStore, needsSettings: Bool = false) async -> SeerMutationOutcome {
         if case .ended = state { return outcome }
         switch outcome {
         case let .confirmed(receipt, refreshed):
-            state = refreshed ? .idle(receipt.outcome) : .awaitingReload(receipt.outcome)
-        case let .refused(message), let .notSent(message): state = .idle(message)
+            let message = receipt.action == "import" ? "Follow requested. Check Shared for the stack." : receipt.outcome
+            state = refreshed ? .idle(message) : .awaitingReload(message)
+        case let .refused(message), let .notSent(message): state = needsSettings ? .receiptLimit(message) : .idle(message)
         case .unknown: preconditionFailure("An unconfirmed write must retain its envelope")
         }
         worker = nil
