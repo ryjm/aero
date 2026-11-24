@@ -34,6 +34,13 @@ import Testing
             #expect(receipt(nil).result(for: envelope) == .unknown(nil))
             #expect(receipt("0xd").result(for: envelope) == .unknown(nil))
             #expect(receipt(digest, effect: "staged").result(for: envelope) == .unknown(nil))
+            for (status, reason) in [("invalid", "action-trapped"), ("budget-exhausted", "affected-limit")] {
+                let refused = receipt(nil, status: status, reason: reason, effect: "none")
+                #expect(refused.result(for: envelope) == .refused(refused))
+                #expect(receipt("0xd", status: status, reason: reason, effect: "none").result(for: envelope) == .unknown(nil))
+                #expect(receipt(nil, status: status, reason: reason, effect: "committed").result(for: envelope) == .unknown(nil))
+            }
+            #expect(receipt(nil, status: "conflict", reason: "plan-digest-mismatch", effect: "none").result(for: envelope) == .unknown(nil))
         }
     }
 }

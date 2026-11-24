@@ -147,6 +147,11 @@ struct SeerReceipt: Equatable, Sendable {
         }
         guard action == expectedAction else { return .unknown(nil) }
         if let expected = approvalDigest, plan != expected {
+            // The desk retains these two refusals before assigning the plan digest.
+            if plan == nil, effect == "none",
+               (status == "invalid" && reason == "action-trapped") || (status == "budget-exhausted" && reason == "affected-limit") {
+                return .refused(self)
+            }
             return .unknown(nil)
         }
         if status == "ok", acceptsSuccess(reason, effect) { return .confirmed(self) }
