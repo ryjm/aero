@@ -23,6 +23,9 @@ struct SeerReviewScreen: View {
     @State private var visit = UUID()
     @State private var selections = 0
     @State private var flips = 0
+    /// Where the reader stopped on the card face at accessibility sizes, from 0 (top) to 1 (end).
+    /// A text size change below those sizes replaces their layout; this brings the reader back.
+    @State private var cardReading: (face: ReadingFocus?, progress: Double) = (nil, 0)
     @FocusState private var keyboardFocus: Bool
     @AccessibilityFocusState(for: .voiceOver) private var focus: ReadingFocus?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -81,7 +84,7 @@ struct SeerReviewScreen: View {
                     VStack(spacing: 14) {
                         header
                             .padding(.horizontal, 20)
-                        SeerCardScroll {
+                        SeerCardScroll(progress: cardProgress(.card(face.key, revealed: revealed))) {
                             SeerCardSheet(card: face, revealed: revealed, flip: { flip(from: presented) }) {
                                 noteText($0, of: face, revealed: revealed, from: presented)
                             }
@@ -152,6 +155,11 @@ struct SeerReviewScreen: View {
                     }
                 }
             }
+    }
+
+    private func cardProgress(_ face: ReadingFocus) -> Binding<Double> {
+        Binding(get: { cardReading.face == face ? cardReading.progress : 0 },
+                set: { cardReading = (face, $0) })
     }
 
     @ViewBuilder private var header: some View {
@@ -404,7 +412,6 @@ private struct SeerCardFace<Note: View>: View {
 }
 
 /// A card's text in reading order, one view per section. At accessibility sizes the note leads.
-/// Touches on the other sections reach the card behind them, which flips it.
 private struct SeerCardSections<Note: View>: View {
     let card: SeerReviewFace
     let back: Bool
@@ -422,14 +429,12 @@ private struct SeerCardSections<Note: View>: View {
                 .fill(SeerPalette(name: card.key.stack.rawValue).ink(scheme).opacity(0.18))
                 .frame(height: 1)
                 .accessibilityHidden(true)
-                .allowsHitTesting(false)
             Text(question.markdown)
                 .font(.subheadline)
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 4)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(question.plainText)
-                .allowsHitTesting(false)
         }
     }
 
@@ -449,7 +454,6 @@ private struct SeerCardSections<Note: View>: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .allowsHitTesting(false)
     }
 
     private var source: some View {
@@ -463,7 +467,6 @@ private struct SeerCardSections<Note: View>: View {
         }
         .font(.footnote.weight(.medium))
         .fixedSize(horizontal: false, vertical: true)
-        .allowsHitTesting(false)
     }
 }
 
@@ -488,10 +491,12 @@ private struct SeerCardSheet<Note: View>: View {
             .accessibilityHidden(true)
             .layoutValue(key: SeerCardPageRole.self, value: .paper)
         Group {
-            SeerCardSections(card: card, back: revealed) { note($0).onTapGesture(perform: flip) }
+            SeerCardSections(card: card, back: revealed, note: note)
         }
         .foregroundStyle(palette.ink(scheme))
         .tint(palette.ink(scheme))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: flip)
         .layoutValue(key: SeerCardPageRole.self, value: .section)
     }
 }
@@ -500,9 +505,8 @@ private struct SeerCardSheet<Note: View>: View {
 /// scrolling column that stops short of the home indicator. An element scrolled wholly out of view
 /// moves off screen, as on the state pages.
 private struct SeerCardScroll<Content: View>: View {
+    @Binding var progress: Double
     @ViewBuilder let content: () -> Content
-    /// Where the reader last stopped scrolling, from 0 (top) to 1 (end).
-    @State private var progress = 0.0
 
     var body: some View {
         GeometryReader { viewport in
@@ -573,8 +577,9 @@ private struct SeerCardPageLayout: Layout {
                 return y
             }
         }
+        // The page ends a margin below its last element, so no action meets the bottom edge.
         func end(_ tops: [CGFloat]) -> CGFloat {
-            tops[items.count - 1] + heights[items.count - 1] + (inCard[items.count - 1] ? inset : 0)
+            tops[items.count - 1] + heights[items.count - 1] + (inCard[items.count - 1] ? inset : 0) + margin
         }
         for _ in 0..<4 {
             let top = tops()

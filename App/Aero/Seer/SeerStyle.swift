@@ -239,10 +239,12 @@ struct SeerOffscreenWhenHidden: ViewModifier {
 
 extension View {
     /// A text size change otherwise keeps the offset in points, and drops a reader at
-    /// the end back to the top whenever the smaller text fits. Hold the place they chose.
+    /// the end back to the top whenever the smaller text fits. Hold the place they chose,
+    /// also when the change replaces the scroll view and a new one starts at that place.
     @ViewBuilder func keepingReadingPosition(_ progress: Binding<Double>) -> some View {
         if #available(iOS 18, *) {
-            defaultScrollAnchor(UnitPoint(x: 0.5, y: progress.wrappedValue), for: .sizeChanges)
+            defaultScrollAnchor(UnitPoint(x: 0.5, y: progress.wrappedValue), for: .initialOffset)
+                .defaultScrollAnchor(UnitPoint(x: 0.5, y: progress.wrappedValue), for: .sizeChanges)
                 .onScrollPhaseChange { _, phase, context in
                     // Only the reader's own scrolling settles here; a size change does not.
                     guard phase == .idle else { return }
