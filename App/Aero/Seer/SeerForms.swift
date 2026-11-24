@@ -48,7 +48,7 @@ struct SeerFormSheet<Fields: View>: View {
         .sensoryFeedback(.error, trigger: errors)
     }
 
-    private var inputs: some View {
+    private var editor: some View {
         Form {
             if store.mutationUnknown {
                 Section {
@@ -92,21 +92,14 @@ struct SeerFormSheet<Fields: View>: View {
                 SeerLibraryReload(store: store, problem: readProblem)
             }
             fields.disabled(observing || store.libraryActionsDisabled)
-        }
-        .scrollDismissesKeyboard(.interactively)
-    }
-
-    private var editor: some View {
-        VStack(spacing: 0) {
-            inputs
             if !observing && !store.mutationPending {
                 submitButton
                     .buttonStyle(SeerFormSubmitStyle())
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 6)
-                    .background(Color(uiColor: .systemGroupedBackground))
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
