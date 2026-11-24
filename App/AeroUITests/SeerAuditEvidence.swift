@@ -67,12 +67,18 @@ enum SeerAuditEvidence {
     }
 
     static func measuredContrast(for target: XCUIElement, in app: XCUIApplication) throws -> (ScreenPixels.Crop, Location)? {
-        guard target.exists, target.isHittable, target.elementType == .staticText, !target.label.isEmpty else { return nil }
+        guard target.exists, target.isHittable, !target.label.isEmpty else { return nil }
+        guard target.elementType == .staticText ||
+                (target.elementType == .progressIndicator && target.identifier == "seer-tally") else { return nil }
         let snapshot = try target.snapshot()
         let tree = try app.snapshot()
-        guard let location = location(of: snapshot, tree: tree, bounds: app.frame), location.unobstructed else { return nil }
+        guard let location = location(of: snapshot, tree: tree, bounds: app.frame), location.unobstructed else {
+            print("UNMEASURED CONTRAST: ambiguous or occluded target", snapshot.identifier, snapshot.label, snapshot.frame)
+            return nil
+        }
         let screen = try pixels(XCUIScreen.main.screenshot(), in: app)
-        guard let crop = try screen.contrastEvidence(for: snapshot.label, frame: location.frame, viewport: location.viewport),
+        guard let crop = try screen.contrastEvidence(for: snapshot.label, frame: location.frame, viewport: location.viewport,
+                                                     onRejection: { print("UNMEASURED CONTRAST:", $0) }),
               target.exists, target.isHittable, target.frame == snapshot.frame, target.label == snapshot.label,
               target.identifier == snapshot.identifier,
               Self.location(of: try target.snapshot(), tree: try app.snapshot(), bounds: app.frame) == location else { return nil }
@@ -109,7 +115,8 @@ enum SeerAuditEvidence {
                 print("MEASURED CONTRAST OVERRIDE", measurements)
                 return true
             }
-            let description = "\(scene): \(issue.auditType.rawValue) \(issue.detailedDescription): \(issue.element?.label ?? "anonymous")"
+            let identity = issue.element.map { "\($0.elementType) '\($0.label)' [\($0.identifier)] \($0.frame)" } ?? "anonymous"
+            let description = "\(scene): \(issue.auditType.rawValue) \(issue.detailedDescription): \(identity)"
             findings.append(description)
             attach(XCUIScreen.main.screenshot(), as: "\(name)-finding", to: test)
             print("UNRESOLVED AUDIT FINDING", description)

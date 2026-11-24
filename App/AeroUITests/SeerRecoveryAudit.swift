@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 @MainActor
@@ -19,6 +20,8 @@ struct SeerRecoveryAudit {
         var firstHeight: CGFloat?
         var reached = false
         var reports: [String] = []
+        var lastGeometry = ""
+        var lastCrop: ScreenPixels.Crop?
         var finished: Bool { count == expected.count && (!text.action || reached) }
 
         init(_ text: Text) {
@@ -28,6 +31,7 @@ struct SeerRecoveryAudit {
 
         mutating func observe(_ crop: ScreenPixels.Crop, hittable: Bool) {
             let words = crop.words
+            lastCrop = crop
             if text.action && hittable && crop.readsEntire(text.label) { reached = true }
             // Use OCR context, including already-read words, to locate a run.
             // Only newly measured words advance the prefix. An unreadable
@@ -111,8 +115,17 @@ struct SeerRecoveryAudit {
             let pixels = try SeerAuditEvidence.pixels(shot, in: app)
             for i in progress.indices where !progress[i].finished {
                 let target = progress[i].text.element
-                guard target.exists, let place = SeerAuditEvidence.location(of: try target.snapshot(), tree: tree, bounds: app.frame),
-                      !place.readablePart.isEmpty, let crop = try pixels.read(place.readablePart) else { continue }
+                guard target.exists else {
+                    progress[i].lastGeometry = "No matching accessible element at step \(step)"
+                    continue
+                }
+                let node = try target.snapshot()
+                guard let place = SeerAuditEvidence.location(of: node, tree: tree, bounds: app.frame) else {
+                    progress[i].lastGeometry = "No unique live node: \(node.elementType) \(node.identifier) \(node.label) \(node.frame)"
+                    continue
+                }
+                progress[i].lastGeometry = "step \(step), \(node.identifier), frame \(place.frame), viewport \(place.viewport), readable \(place.readablePart)"
+                guard !place.readablePart.isEmpty, let crop = try pixels.read(place.readablePart) else { continue }
                 progress[i].observe(crop, hittable: target.isHittable && place.readablePart.contains(place.frame))
             }
             if step == 0 { findings += try SeerAuditEvidence.audit(app, scene: "\(scene)-first", test: test) }
@@ -132,8 +145,15 @@ struct SeerRecoveryAudit {
         attachment.lifetime = .keepAlways
         test.add(attachment)
         findings += progress.flatMap(\.issues).map { "\(scene): \($0)" }
-        for item in progress where !item.finished {
-            findings.append("\(scene): \(item.text.label), read \(item.count)/\(item.expected.count) words; action reached: \(item.reached)")
+        for (i, item) in progress.enumerated() where !item.finished {
+            let observed = item.lastCrop?.words.map(\.text).joined(separator: " ") ?? "no crop"
+            findings.append("\(scene): \(item.text.label), read \(item.count)/\(item.expected.count) words; action reached: \(item.reached); \(item.lastGeometry); last OCR: \(observed)")
+            if let crop = item.lastCrop {
+                let attachment = XCTAttachment(image: UIImage(cgImage: crop.image))
+                attachment.name = "seer-\(scene)-unread-\(i)"
+                attachment.lifetime = .keepAlways
+                test.add(attachment)
+            }
         }
         return (findings, Dictionary(uniqueKeysWithValues: progress.compactMap { p in p.firstHeight.map { (p.text.label, $0) } }))
     }

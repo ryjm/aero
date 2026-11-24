@@ -51,8 +51,9 @@ enum SeerRecoveryScene: String {
     func inventory(in app: XCUIApplication) -> [SeerRecoveryAudit.Text] {
         typealias Text = SeerRecoveryAudit.Text
         func text(_ label: String, _ id: String? = nil) -> Text {
-            let element = id.map { app.descendants(matching: .any)[$0].firstMatch } ?? app.staticTexts[label].firstMatch
-            return Text(label: label, element: element)
+            let element = app.staticTexts.matching(NSPredicate(format: "label == %@", label))
+            let match = id.map { element.matching(identifier: $0).firstMatch } ?? element.firstMatch
+            return Text(label: label, element: match)
         }
         func button(_ label: String, _ id: String) -> Text { Text(label: label, element: app.buttons[id].firstMatch, action: true) }
         // Spell the expected complete message independently of the app. A

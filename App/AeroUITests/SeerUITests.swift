@@ -649,7 +649,8 @@ final class SeerUITests: XCTestCase {
                         var labels = [SeerRecoveryAudit.Text(label: "1 to go", element: element("seer-tally", in: app))]
                         if large {
                             labels += [.init(label: side == "back" ? "Remote answer" : "Remote prompt", element: card),
-                                       .init(label: "Remote stack · ~nec", element: card)]
+                                       .init(label: "Remote stack", element: app.staticTexts["seer-card-origin"]),
+                                       .init(label: "by ~nec", element: app.staticTexts["seer-card-owner"])]
                         }
                         for label in side == "back" ? ["Again", "Hard", "Good", "Easy"] : ["Show answer"] {
                             labels.append(.init(label: label, element: app.buttons[label], action: true))

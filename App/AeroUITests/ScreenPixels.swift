@@ -55,9 +55,15 @@ struct ScreenPixels {
         text.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
-    func contrastEvidence(for label: String, frame: CGRect, viewport: CGRect) throws -> Crop? {
-        guard viewport.contains(frame), let crop = try read(frame), crop.readsEntire(label),
-              let ratio = crop.minimumContrast, ratio >= 4.5 else { return nil }
+    func contrastEvidence(for label: String, frame: CGRect, viewport: CGRect, onRejection: ((String) -> Void)? = nil) throws -> Crop? {
+        guard viewport.contains(frame), let crop = try read(frame) else {
+            onRejection?("frame \(frame) not fully readable in \(viewport)")
+            return nil
+        }
+        guard crop.readsEntire(label), let ratio = crop.minimumContrast, ratio >= 4.5 else {
+            onRejection?("expected '\(label)' in \(frame); OCR and ink:\n\(crop.report)")
+            return nil
+        }
         return crop
     }
 
@@ -128,9 +134,25 @@ struct ScreenPixels {
                 }
             }
         }
-        guard let fill = edge.max(by: { $0.value < $1.value }), fill.value * 2 > edge.values.reduce(0, +) else { return nil }
-        glyph.removeValue(forKey: fill.key)
+        // Group only shades within four 8-bit levels of the local perimeter
+        // mode. The grouped material under a tally is not a single RGB
+        // value; counting its other shades as competing glyph ink is wrong.
+        guard let mode = edge.max(by: { $0.value < $1.value })?.key else { return nil }
+        func isBacking(_ rgb: UInt32) -> Bool {
+            for shift in stride(from: 0, through: 16, by: 8) {
+                if abs(Int((rgb >> shift) & 255) - Int((mode >> shift) & 255)) > 4 { return false }
+            }
+            return true
+        }
+        let backing = edge.filter { isBacking($0.key) }
+        guard backing.values.reduce(0, +) * 2 > edge.values.reduce(0, +) else { return nil }
+        glyph = glyph.filter { !isBacking($0.key) }
         guard let ink = glyph.max(by: { $0.value < $1.value }) else { return nil }
+        // Report the least favorable of the observed backing shades, not the
+        // most common or highest-contrast shade.
+        let inkLight = relativeLuminance(ink.key)
+        func ratio(_ lhs: Double, _ rhs: Double) -> Double { (max(lhs, rhs) + 0.05) / (min(lhs, rhs) + 0.05) }
+        guard let fill = backing.keys.min(by: { ratio(inkLight, relativeLuminance($0)) < ratio(inkLight, relativeLuminance($1)) }) else { return nil }
         let count = glyph.values.reduce(0, +)
         guard ink.value >= 6, ink.value * 4 >= count else { return nil }
         // Two flat inks inside one supposed word (a rule crossing grey
@@ -139,25 +161,21 @@ struct ScreenPixels {
             var distinct = false
             for shift in stride(from: 0, through: 16, by: 8) {
                 let channel = Int((colour >> shift) & 255)
-                let start = Int((fill.key >> shift) & 255), end = Int((ink.key >> shift) & 255)
-                if channel < min(start, end) - 3 || channel > max(start, end) + 3 { return nil }
+                let start = Int((mode >> shift) & 255), end = Int((ink.key >> shift) & 255)
+                if channel < min(start, end) - 4 || channel > max(start, end) + 4 { return nil }
                 if abs(channel - end) > 12 { distinct = true }
             }
             if distinct && frequency * 5 >= count { return nil }
         }
-        let base = relativeLuminance(fill.key)
-        func ratio(_ rgb: UInt32) -> Double {
-            let luminance = relativeLuminance(rgb)
-            return (max(base, luminance) + 0.05) / (min(base, luminance) + 0.05)
-        }
+        let base = relativeLuminance(fill)
         // A dark rule or noise cannot raise a grey word's score. The most
         // frequent ink AND the median non-backing sample must both pass.
         var accumulated = 0
-        let ordered = glyph.map { (contrast: ratio($0.key), count: $0.value) }.sorted { $0.contrast < $1.contrast }
+        let ordered = glyph.map { (contrast: ratio(base, relativeLuminance($0.key)), count: $0.value) }.sorted { $0.contrast < $1.contrast }
         for sample in ordered {
             accumulated += sample.count
             if accumulated * 2 >= count {
-                return Ink(fill: fill.key, foreground: ink.key, contrast: min(ratio(ink.key), sample.contrast))
+                return Ink(fill: fill, foreground: ink.key, contrast: min(ratio(base, inkLight), sample.contrast))
             }
         }
         return nil

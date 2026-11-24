@@ -25,6 +25,33 @@ final class SeerAuditPixelTests: XCTestCase {
         (string as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [.font: UIFont.systemFont(ofSize: 29, weight: .semibold), .foregroundColor: ink])
     }
 
+    func testTallyOnSubtlyVaryingGroupedFillMeasuresItsOwnInk() throws {
+        let frame = CGRect(x: 8, y: 12, width: 57, height: 23)
+        for lightInk in [false, true] {
+            let pixels = try fixture { context in
+                // The native grouped backing varies by a few 8-bit levels
+                // within each word; no one backing RGB is a majority.
+                for x in 0..<Int(frame.width * 3) {
+                    let level = CGFloat(242 - x % 4)
+                    context.setFillColor(UIColor(red: level / 255, green: level / 255, blue: (level + 5) / 255, alpha: 1).cgColor)
+                    context.fill(CGRect(x: frame.minX + CGFloat(x) / 3, y: frame.minY, width: 1.0 / 3, height: frame.height))
+                }
+                ("1 to go" as NSString).draw(at: CGPoint(x: frame.minX + 1, y: frame.minY + 2), withAttributes: [
+                    .font: UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .semibold),
+                    .foregroundColor: lightInk ? grey : UIColor.black,
+                ])
+            }
+            let crop = try XCTUnwrap(pixels.read(frame))
+            XCTAssertTrue(crop.readsEntire("1 to go"))
+            for word in crop.words {
+                let ratio = try XCTUnwrap(word.ink?.contrast, "\(word.text): \(crop.report)")
+                if lightInk { XCTAssertLessThan(ratio, 4.5) }
+                else { XCTAssertGreaterThan(ratio, 7) }
+            }
+            XCTAssertEqual(try pixels.contrastEvidence(for: "1 to go", frame: frame, viewport: screen) != nil, !lightInk)
+        }
+    }
+
     func testHighContrastRequiresTheWholeLabelInItsOwnViewport() throws {
         let pixels = try fixture { _ in text("Quiet target", x: 20, y: 18, ink: .black) }
         let good = try XCTUnwrap(pixels.contrastEvidence(for: "Quiet target", frame: target, viewport: screen))
