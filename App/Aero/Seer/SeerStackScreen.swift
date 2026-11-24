@@ -64,7 +64,7 @@ struct SeerStackScreen: View {
             }
         }
         .listStyle(.insetGrouped)
-        .refreshable { await store.refreshLibrary() }
+        .refreshable { await store.reload() }
     }
 }
 

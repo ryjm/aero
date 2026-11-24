@@ -39,7 +39,7 @@ struct SeerReviewScreen: View {
 
     private var readingFocus: ReadingFocus? {
         switch session.page {
-        case let .card(face, revealed): session.message == nil ? .card(face.key, revealed: revealed) : .problem
+        case let .card(face, revealed, _): session.message == nil ? .card(face.key, revealed: revealed) : .problem
         case .missing, .unavailable: session.message == nil ? .problem : .notice
         case .unknown, .receiptLimit: .problem
         case .empty: session.message == nil ? .empty : .notice
@@ -48,7 +48,7 @@ struct SeerReviewScreen: View {
     }
 
     private var keyboardCard: ReadingFocus? {
-        guard case let .card(face, revealed) = session.page else { return nil }
+        guard case let .card(face, revealed, _) = session.page else { return nil }
         return .card(face.key, revealed: revealed)
     }
 
@@ -87,7 +87,7 @@ struct SeerReviewScreen: View {
                 unavailable("Review unavailable", message: reason, id: "seer-review-unavailable")
             case .empty:
                 empty
-            case let .card(face, revealed):
+            case let .card(face, revealed, _):
                 if typeSize.isAccessibilitySize {
                     // Nothing is pinned over the card: its problem and controls scroll after it.
                     VStack(spacing: 14) {
@@ -223,7 +223,7 @@ struct SeerReviewScreen: View {
     }
 
     private func reviewKey(_ press: KeyPress, from presented: SeerReviewSession.Page) -> KeyPress.Result {
-        guard press.modifiers.isEmpty, case let .card(_, revealed) = presented else { return .ignored }
+        guard press.modifiers.isEmpty, case let .card(_, revealed, _) = presented else { return .ignored }
         return dispatchSeerReviewKey(press.key, phase: press.phase, revealed: revealed,
                                      flip: { flip(from: presented) }, grade: { grade($0, from: presented) })
     }
@@ -302,9 +302,9 @@ struct SeerReviewScreen: View {
     }
 
     private func flip(from presented: SeerReviewSession.Page) {
-        guard case let .card(_, before) = session.page else { return }
+        guard case let .card(_, before, _) = session.page else { return }
         session.flip(from: presented, visit: visit)
-        if case let .card(_, after) = session.page, after != before { flips += 1 }
+        if case let .card(_, after, _) = session.page, after != before { flips += 1 }
     }
 
     private func grade(_ grade: SeerGrade, from presented: SeerReviewSession.Page) {
@@ -338,7 +338,7 @@ struct SeerGradeRow: View {
     private func button(_ value: SeerGrade) -> some View {
         Button(value.title) { grade(value) }
             .buttonStyle(SeerCapsuleStyle(prominent: value == .good, tone: tone(value)))
-            .accessibilityHint("Grades this card \(value.title) and shows the next one.")
+            .accessibilityHint("Grades this card.")
             .accessibilityIdentifier("seer-grade-\(value.rawValue)")
     }
 

@@ -13,26 +13,25 @@ private func practiceShip() throws -> SeerTestShip {
 
 private func localCard() throws -> CardKey { try seerCard("~zod", "practice", "new-card") }
 
+/// Answering a followed card that is not due is the direct `%answered-item` command (A:2840–2892): the
+/// desk logs it and pokes a later `%new-item` copy; only that copy changes our fork (A:2758–2777).
 @Test(.timeLimit(.minutes(1)))
 func seerRemoteGradePostsOneFormAndOnlyTheLaterCopyChangesTheLocalStack() async throws {
     var stacks = try seerFixture("stacks-synthetic.json")
-    let local = try SeerCursor(stacks).field("pubs").field("practice")
-    var item = try local.field("items").field("reviewed").value
+    var item = try SeerCursor(stacks).field("subs").field("nec").field("remote").field("items").field("reviewed").value
     item = try seerReplacing(item, ["name"], with: .string("remote-card"))
     item = try seerReplacing(item, ["content", "title"], with: .string("Remote card"))
     item = try seerReplacing(item, ["content", "back"], with: .string("Remote answer"))
-    var remote = try SeerCursor(stacks).field("subs").field("nec").field("remote").value
-    remote = try seerReplacing(remote, ["items"], with: .object(["remote-card": item]))
-    stacks = try seerReplacing(stacks, ["subs", "nec", "practice"], with: remote)
+    stacks = try seerReplacing(stacks, ["subs", "nec", "remote", "items", "remote-card"], with: item)
     let ship = try SeerTestShip(stacks: stacks)
     let seer = try client(ship)
-    let card = try seerCard("~nec", "practice", "remote-card")
-    let copy = try seerCard("~zod", "practice", "remote-card")
-    await ship.setQueue([card])
+    let card = try seerCard("~nec", "remote", "remote-card")
+    let copy = try seerCard("~zod", "remote", "remote-card")
     let before = try await seer.library()
     #expect(before.item(card)?.content.back == "Remote answer")
     #expect(before.item(copy) == nil)
-    #expect(try await seer.renderedHead() == .card(card))
+    #expect(!before.queue.contains(card))
+    #expect(try await seer.renderedHead().key == (try seerCard("~zod", "practice", "reviewed")))
     let envelope = try await seer.prepare(.answer(card, .hard))
     let id = envelope.operation.rawValue
     #expect(!id.isEmpty && id.utf8.count <= 128 && id.allSatisfy(\.isASCII))
@@ -42,52 +41,46 @@ func seerRemoteGradePostsOneFormAndOnlyTheLaterCopyChangesTheLocalStack() async 
     #expect(receipt.title == "Record review answer")
     #expect(try await seer.library().item(copy) == nil)
     try await ship.deliverCopies()
+    #expect(await ship.refusedCopies.isEmpty)
     let after = try await seer.library()
     #expect(after.item(copy)?.content.back == "Remote answer")
-    #expect(after.stack(copy.stackKey)?.title == "Practice")
+    #expect(after.item(copy)?.content.author == Ship("~zod"))
+    #expect(after.stack(copy.stackKey)?.title == "Remote")
+    #expect(after.item(try seerCard("~zod", "remote", "reviewed"))?.content.back == "Forked back")
     #expect(after.item(try localCard())?.content.back == "New back")
     let posts = await ship.posts
     #expect(posts.map(\.route) == ["answer"])
     #expect(posts.map(\.form) == [[
-        "owner": "~nec", "stack": "practice", "item": "remote-card", "answer": "hard",
+        "owner": "~nec", "stack": "remote", "item": "remote-card", "answer": "hard",
         "operation-id": id, "idempotency-epoch": "~2026.11.23..21.00.00",
     ]])
-    #expect(await ship.revlog == [.init(card: card, grade: .hard, shownAt: 1, answeredAt: 2)])
+    #expect(await ship.revlog == [.init(card: card, grade: .hard, shownAt: 2, answeredAt: 2)])
 }
 
-/// The queue holds a followed key only when our own stack of that name holds the item, authored by
-/// that ship (A:5602–5608); the review renders the followed copy (W:6647–6652). The desk logs the
-/// answer but updates neither learn nor the queue (A:2851–2892), and the later copy is refused
-/// because our stack already has the id (A:2758–2762).
+/// The queue holds a followed key only through our fork's review snapshot, still authored by that ship
+/// (A:852–865, 2826–2839, 5602–5608); the review renders the followed item (W:6647–6652), not our copy. The
+/// desk logs the answer but updates neither learn nor the queue (A:2851–2892), and the later copy is refused
+/// because our fork already has the id (A:2758–2762).
 @Test(.timeLimit(.minutes(1)))
 func seerFollowedGradeKeepsTheOrderedHeadAndAnExistingLocalIdRefusesTheCopy() async throws {
-    var stacks = try seerFixture("stacks-synthetic.json")
-    var item = try SeerCursor(stacks).field("pubs").field("practice").field("items").field("reviewed").value
-    item = try seerReplacing(item, ["name"], with: .string("remote-card"))
-    item = try seerReplacing(item, ["content", "author"], with: .string("~nec"))
-    let imported = try seerReplacing(item, ["content", "back"], with: .string("Imported answer"))
-    stacks = try seerReplacing(stacks, ["pubs", "practice", "items", "remote-card"], with: imported)
-    stacks = try seerReplacing(stacks, ["pubs", "practice", "review-items", "remote-card"], with: imported)
-    var remote = try SeerCursor(stacks).field("subs").field("nec").field("remote").value
-    remote = try seerReplacing(remote, ["items"], with: .object(["remote-card": try seerReplacing(item, ["content", "back"], with: .string("Remote answer"))]))
-    stacks = try seerReplacing(stacks, ["subs", "nec", "practice"], with: remote)
-    let ship = try SeerTestShip(stacks: stacks)
+    let ship = try practiceShip()
     let seer = try client(ship)
-    let card = try seerCard("~nec", "practice", "remote-card")
-    let local = try seerCard("~zod", "practice", "remote-card")
+    let card = try seerCard("~nec", "remote", "reviewed")
+    let local = try seerCard("~zod", "remote", "reviewed")
     await ship.setQueue([card])
-    #expect(try await seer.library().item(card)?.content.back == "Remote answer")
-    #expect(try await seer.renderedHead() == .card(card))
+    #expect(try await seer.library().item(card)?.content.back == "Remote back")
+    #expect(try await seer.library().item(local)?.content.back == "Forked back")
+    #expect(try await seer.renderedHead().key == card)
     let envelope = try await seer.prepare(.answer(card, .good))
     let facts = await ship.primaryFacts.count
     guard case .confirmed = await seer.perform(envelope) else { Issue.record("Missing grade confirmation"); return }
     #expect(await ship.primaryFacts.count == facts, "the receipt is not a queue change")
     #expect(try await seer.queue() == [card])
-    #expect(try await seer.renderedHead() == .card(card))
+    #expect(try await seer.renderedHead().key == card)
     try await ship.deliverCopies()
     #expect(await ship.refusedCopies == [local])
     #expect(await ship.primaryFacts.count == facts)
-    #expect(try await seer.library().item(local)?.content.back == "Imported answer")
+    #expect(try await seer.library().item(local)?.content.back == "Forked back")
     #expect(await ship.revlog.map(\.card) == [card])
     #expect(await ship.posts.count == 1)
 }
@@ -98,7 +91,7 @@ func seerLostPostResponseUsesLookupWithoutRedispatch() async throws {
     let seer = try client(ship)
     let card = try localCard()
     await ship.setQueue([card])
-    #expect(try await seer.renderedHead() == .card(card))
+    #expect(try await seer.renderedHead().key == card)
     await ship.drop(.afterApply)
     let envelope = try await seer.prepare(.answer(card, .good))
     guard case .confirmed = await seer.perform(envelope) else { Issue.record("Missing retained grade"); return }
@@ -127,7 +120,7 @@ func seerDelayedOriginalAndReplayThatCrossInFlightProduceOneReview() async throw
     let seer = try client(ship)
     let card = try localCard()
     await ship.setQueue([card])
-    #expect(try await seer.renderedHead() == .card(card))
+    #expect(try await seer.renderedHead().key == card)
     let envelope = try await seer.prepare(.answer(card, .again))
     await ship.drop(.delayed, .beforeShip)
     guard case let .unknown(miss?) = await seer.perform(envelope) else { Issue.record("Expected matched miss"); return }
@@ -147,7 +140,7 @@ func seerTransportLossBeforeDeliveryReplaysTheSameBytesAfterOneMatchedMiss() asy
     let seer = try client(ship)
     let card = try localCard()
     await ship.setQueue([card])
-    #expect(try await seer.renderedHead() == .card(card))
+    #expect(try await seer.renderedHead().key == card)
     let envelope = try await seer.prepare(.answer(card, .hard))
     await ship.drop(.beforeShip)
     await ship.holdNext(.receipt)
@@ -168,7 +161,7 @@ func seerDoubleDropCanBeRetriedExplicitlyButNeverRekeyed() async throws {
     let seer = try client(ship)
     let card = try localCard()
     await ship.setQueue([card])
-    #expect(try await seer.renderedHead() == .card(card))
+    #expect(try await seer.renderedHead().key == card)
     let envelope = try await seer.prepare(.answer(card, .easy))
     await ship.drop(.beforeShip, .beforeShip)
     guard case let .unknown(miss?) = await seer.perform(envelope) else { Issue.record("Missing retained miss"); return }
@@ -198,7 +191,7 @@ func seerLateApplyAndRetirementAreRecheckedBeforeManualReplay(_ retire: Bool) as
     let seer = try client(ship)
     let card = try localCard()
     await ship.setQueue([card])
-    #expect(try await seer.renderedHead() == .card(card))
+    #expect(try await seer.renderedHead().key == card)
     let envelope = try await seer.prepare(.answer(card, .good))
     await ship.drop(.delayed, .beforeShip)
     guard case let .unknown(miss?) = await seer.perform(envelope) else { Issue.record("Expected matched miss"); return }
@@ -255,7 +248,7 @@ func seerCancelledBeforeDispatchIsNotSentAndCancellationAfterApplyStartsNoLookup
     let seer = try client(ship)
     let card = try localCard()
     await ship.setQueue([card])
-    #expect(try await seer.renderedHead() == .card(card))
+    #expect(try await seer.renderedHead().key == card)
     let envelope = try await seer.prepare(.answer(card, .hard))
     let cancelled = Task {
         withUnsafeCurrentTask { $0?.cancel() }
@@ -282,7 +275,7 @@ func seerRetirementAfterApplyNeverMovesTheGradeToTheNewEpoch() async throws {
     let seer = try client(ship)
     let card = try localCard()
     await ship.setQueue([card])
-    #expect(try await seer.renderedHead() == .card(card))
+    #expect(try await seer.renderedHead().key == card)
     let envelope = try await seer.prepare(.answer(card, .easy))
     await ship.holdNext(.receipt)
     let dispatch = Task { await seer.perform(envelope) }
@@ -328,7 +321,7 @@ func seerBrokenOrUnmatchedReceiptRecoversByLookupOnly(_ fault: SeerTestShip.Rece
     let seer = try client(ship)
     let card = try localCard()
     await ship.setQueue([card])
-    #expect(try await seer.renderedHead() == .card(card))
+    #expect(try await seer.renderedHead().key == card)
     await ship.nextReceipt(fault)
     let envelope = try await seer.prepare(.answer(card, .again))
     #expect(await seer.perform(envelope) == .unknown(nil))
@@ -384,8 +377,8 @@ func seerRenderChecksStatusAndUsesTheShipsCurrentHeadAndFirstStamp() async throw
     await ship.waitUntilHeld(.render)
     await ship.setQueue([b, a])
     await ship.release(.render)
-    #expect(try await page.value == .card(b))
-    #expect(try await seer.renderedHead() == .card(b))
+    #expect(try await page.value.key == b)
+    #expect(try await seer.renderedHead().key == b)
     #expect(await ship.shownAt == [b: 1])
     let envelope = try await seer.prepare(.answer(b, .good))
     guard case .confirmed = await seer.perform(envelope) else { Issue.record("Expected retained receipt"); return }
@@ -404,7 +397,8 @@ func seerReadsCardAndEmptyDocumentsWithTheDeskShell() async throws {
     let epoch = await ship.epoch
     let expected = try seerCard("~nec", "shared", "remote")
     await ship.nextRender(status: 200, html: SeerReviewDocument.render(remaining: 1, card: card, our: "~zod", epoch: epoch, stacks: 1, followed: 1))
-    #expect(try await seer.renderedHead() == .card(expected))
+    #expect(try await seer.renderedHead() == .card(expected, SeerRenderedText(title: "Review <&> \"quoted\"", front: "What is <foo>?",
+                                                                             back: "It's an element.")))
     await ship.nextRender(status: 200, html: SeerReviewDocument.render(remaining: 0, card: nil, our: "~zod", epoch: epoch, stacks: 1, followed: 1))
     #expect(try await seer.renderedHead() == .empty)
     await ship.nextRender(status: 200, html: SeerReviewDocument.render(remaining: 1, card: nil, our: "~zod", epoch: epoch, stacks: 1, followed: 1))
@@ -414,14 +408,20 @@ func seerReadsCardAndEmptyDocumentsWithTheDeskShell() async throws {
 @Test(.timeLimit(.minutes(1)))
 func seerRenderedIdentityIsAnArticleNotPageTextOrAnAttributeSubstring() throws {
     let decoy = "<article data-review-card data-key-item='review|~nec|remote|decoy'></article>"
-    let actual = "<article aria-label=\"\u{301}Title > \(decoy)\" data-key-item='review|~zod|practice|new-card' data-review-card=''></article>"
+    let prompt = "<div class=\"review-prompt\">Q &amp; A</div>"
+    let answer = "<details class=\"flip\"><summary>Show</summary><div class=\"review-answer\">It&#39;s &lt;b&gt;</div></details>"
+    let actual = "<article aria-label=\"\u{301}Title > \(decoy)\" data-key-item='review|~zod|practice|new-card' data-review-card=''>\(prompt)\(answer)</article>"
     let html = """
         <!DOCTYPE html><html><head><title>\(decoy)</title><style>/* \(decoy) */</style>
         <script>const template = "\(decoy)";</script></head><body><!-- \(decoy) -->
         <section data-review="" data-remaining="1"><div>\(actual)</div></section></body></html>
         """
     let expected = try localCard()
-    #expect(try SeerRenderedHead.read(Data(html.utf8)) == .card(expected))
+    #expect(try SeerRenderedHead.read(Data(html.utf8)) == .card(expected, SeerRenderedText(title: "\u{301}Title > \(decoy)", front: "Q & A",
+                                                                                         back: "It's <b>")))
+    func article(_ inner: String, label: String = " aria-label='T'") -> String {
+        "<article data-review-card=''\(label) data-key-item='review|~zod|practice|new-card'>\(inner)</article>"
+    }
     for fragment in [
         "<title>\(decoy)</title>", "<!-- \(decoy) -->", "<script>\(decoy)</script>",
         "<div aria-label=\"\(decoy)\"></div>", "<textarea>\(decoy)</textarea>",
@@ -430,10 +430,16 @@ func seerRenderedIdentityIsAnArticleNotPageTextOrAnAttributeSubstring() throws {
         "<div class='empty'>Unknown format</div>",
         "<div><div class='empty'>This review points to a card that is no longer available.</div></div>",
         "<div class='empty'>This review points to a card that is no longer available.</div>" + actual,
+        // The card's text must be read, once each, as Sail writes it; otherwise the page proves no face.
+        article(prompt), article(answer), article(prompt + prompt + answer), article(prompt + answer, label: ""),
+        article("<div class=\"review-prompt\">Q <b>bold</b></div>" + answer),
+        article("<div class=\"review-prompt\">Q&nbsp;A</div>" + answer),
     ] {
         let page = "<section data-review data-remaining='1'>\(fragment)</section>"
         #expect(throws: SeerDecodeError.self) { try SeerRenderedHead.read(Data(page.utf8)) }
     }
+    #expect(try SeerRenderedHead.read(Data("<section data-review data-remaining='1'>\(article(prompt + answer))</section>".utf8))
+        == .card(expected, SeerRenderedText(title: "T", front: "Q & A", back: "It's <b>")))
 }
 
 @Test(.timeLimit(.minutes(1)))

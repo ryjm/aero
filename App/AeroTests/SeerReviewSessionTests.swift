@@ -40,7 +40,7 @@ private struct ReviewDesk {
 
     func waitForFace(_ key: CardKey, revealed: Bool = false) async throws {
         try await seerUntil {
-            if case let .card(face, showingAnswer) = review.page { return face.key == key && showingAnswer == revealed }
+            if case let .card(face, showingAnswer, _) = review.page { return face.key == key && showingAnswer == revealed }
             return false
         }
     }
@@ -72,7 +72,7 @@ private struct ReviewDesk {
     func reviewAfterExpiry() { review.reviewAfterExpiry(from: review.page, visit: visit) }
 
     func face() -> SeerReviewFace? {
-        if case let .card(face, _) = review.page { return face }
+        if case let .card(face, _, _) = review.page { return face }
         return nil
     }
 
@@ -93,7 +93,7 @@ func seerHeldKeyPhasesCannotSubmitAfterTheRevealSettles() async throws {
 
     var write: Task<Void, Never>?
     @MainActor func send(_ key: KeyEquivalent, _ phase: KeyPress.Phases) {
-        guard case let .card(_, revealed) = desk.review.page else { return }
+        guard case let .card(_, revealed, _) = desk.review.page else { return }
         _ = dispatchSeerReviewKey(key, phase: phase, revealed: revealed, flip: desk.flip) { write = desk.grade($0) }
     }
     send(.space, .down)
@@ -153,6 +153,10 @@ func seerRechecksTheHeadAfterTheAnswerPageRenders() async throws {
     let write = try #require(desk.grade(.again))
     await desk.ship.waitUntilHeld(.receipt)
     #expect(await desk.ship.shownAt[desk.next] != nil, "answer POST rendered the other card")
+    // The ship schedules the card again through its review snapshot (`add-review-item`, A:801–810).
+    let stacks = await desk.ship.stacks
+    let again = try SeerCursor(stacks).field("pubs").field("practice").field("items").field("reviewed").value
+    await desk.ship.replaceStacks(try seerReplacing(stacks, ["pubs", "practice", "review-items", "reviewed"], with: again))
     await desk.ship.setQueue([desk.first, desk.next])
     await desk.ship.failNext(.render, with: .http(status: 500, body: ""))
     await desk.ship.release(.receipt)
@@ -197,16 +201,19 @@ func seerResolvesANewQueueEntryFromAFreshLibrary() async throws {
     let name = "arrived"
     let card = try seerCard("~zod", "practice", name)
     let root = try seerFixture("stacks-synthetic.json")
-    let items = ["pubs", "practice", "items"]
+    let deck = ["pubs", "practice"]
     let source = try SeerCursor(root).field("pubs").field("practice").field("items").field("new-card").value
     var newItem = try seerReplacing(source, ["content", "front"], with: .string("A newly arrived question"))
     newItem = try seerReplacing(newItem, ["name"], with: .string(name))
-    await desk.ship.replaceStacks(try seerReplacing(root, items + [name], with: newItem))
+    // A new own card is queued through its review snapshot (`add-review-item`, A:801–810).
+    var arrived = try seerReplacing(root, deck + ["items", name], with: newItem)
+    arrived = try seerReplacing(arrived, deck + ["review-items", name], with: newItem)
+    await desk.ship.replaceStacks(arrived)
     await desk.ship.setQueue([card])
     #expect(desk.store.library.value?.item(card) == nil)
     desk.review.enter(desk.store, visit: desk.visit)
     try await desk.waitForFace(card)
-    guard case let .card(face, false) = desk.review.page else { Issue.record("Expected a resolved front"); return }
+    guard case let .card(face, false, _) = desk.review.page else { Issue.record("Expected a resolved front"); return }
     #expect(face.item.content.front == "A newly arrived question")
     #expect(await desk.ship.posts.isEmpty)
 }
@@ -557,7 +564,11 @@ func seerChangedFaceMissCanBeLeftWithoutCountingOrPosting(_ onlyRenderChanged: B
     await write.value
     #expect(!desk.review.canLeaveUnconfirmed)
     if onlyRenderChanged {
-        await desk.ship.nextRender(status: 200, html: "<section data-review data-remaining='1'><article data-review-card data-key-item='review|~zod|practice|new-card'></article></section>")
+        let other = SeerReviewDocument.Card(owner: "~zod", stack: "practice", item: "new-card", title: "Other", origin: "Practice",
+                                            front: "Another prompt", back: "Another answer", box: "0")
+        let epoch = await desk.ship.epoch
+        await desk.ship.nextRender(status: 200, html: SeerReviewDocument.render(remaining: 1, card: other, our: "~zod", epoch: epoch,
+                                                                                stacks: 1, followed: 0))
         let attempt = try #require(desk.resend())
         await attempt.value
     } else {
@@ -684,9 +695,10 @@ func seerCoalescedFactsCannotRestoreAnInvalidatedProof(_ rename: Bool) async thr
     await desk.ship.holdNext(.queue)
     await desk.ship.emitPrimary(away)
     await desk.ship.waitUntilHeld(.queue)
+    let handled = desk.store.primaryFactsHandled
     await desk.ship.emitPrimary(back)
     // The store consumes the second fact while the first fact's ordered read is held.
-    try await Task.sleep(for: .milliseconds(100))
+    try await seerUntil { desk.store.primaryFactsHandled == handled + 1 }
     await desk.ship.release(.queue)
     #expect(await desk.store.awaitCurrentSnapshot())
     #expect(desk.store.library.value?.queue == [desk.first])
@@ -710,8 +722,9 @@ func seerRevealedCardThatLeftAndReturnedToReviewNeedsANewRender() async throws {
     await desk.ship.holdNext(.queue)
     await desk.ship.emitPrimary(.object(["update-review": SeerTestShip.encode([])]))
     await desk.ship.waitUntilHeld(.queue)
+    let handled = desk.store.primaryFactsHandled
     await desk.ship.emitPrimary(.object(["update-review": SeerTestShip.encode([desk.first])]))
-    try await Task.sleep(for: .milliseconds(100))
+    try await seerUntil { desk.store.primaryFactsHandled == handled + 1 }
     await desk.ship.release(.queue)
     try await desk.waitForFace(desk.first)
     #expect(await desk.ship.stamps == renders + 1)
@@ -807,7 +820,7 @@ func seerFollowedCardIsReadFreshWhenPresentedAndBeforeSending() async throws {
     defer { desk.running.cancel() }
     let followed = try seerCard("~nec", "remote", "reviewed")
     let path = ["subs", "nec", "remote", "items", "reviewed"]
-    let item = try SeerCursor(await desk.ship.stacks).field("pubs").field("practice").field("items").field("reviewed").value
+    let item = try SeerCursor(await desk.ship.stacks).field("subs").field("nec").field("remote").field("items").field("reviewed").value
     func answer(_ back: String) async throws {
         let edited = try seerReplacing(item, ["content", "back"], with: .string(back))
         await desk.ship.replaceStacks(try seerReplacing(await desk.ship.stacks, path, with: edited))
@@ -942,4 +955,264 @@ func seerCheckingAResultSendsNothingAndSaysSo() async throws {
         return false
     }
     #expect(await desk.ship.posts.count == 1)
+}
+
+/// A reorder's fact carries the review set, not the order (A:142–159, 867–872). An ordered reply that a later
+/// fact superseded is never published, but a reply showing another card at the head is evidence against the
+/// render: even when the next reply restores the order, the card needs a new render and reveal.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerSupersededReplyShowingAnotherHeadNeedsANewRender() async throws {
+    let desk = try await ReviewDesk(twoCards: true)
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    let renders = await desk.ship.stamps
+    await desk.ship.holdNext(.epoch)
+    let write = try #require(desk.grade(.good))
+    await desk.ship.waitUntilHeld(.epoch)
+    await desk.ship.setQueue([desk.next, desk.first])
+    await desk.ship.holdNext(.queue)
+    await desk.ship.emitPrimary(.object(["update-review": SeerTestShip.encode([desk.next, desk.first])]))
+    // The held read has already captured the reordered queue.
+    await desk.ship.waitUntilHeld(.queue)
+    await desk.ship.setQueue([desk.first, desk.next])
+    let handled = desk.store.primaryFactsHandled
+    await desk.ship.emitPrimary(.object(["update-review": SeerTestShip.encode([desk.first, desk.next])]))
+    try await seerUntil { desk.store.primaryFactsHandled == handled + 1 }
+    await desk.ship.release(.queue)
+    #expect(await desk.store.awaitCurrentSnapshot())
+    #expect(desk.store.library.value?.queue == [desk.first, desk.next])
+    await desk.ship.release(.epoch)
+    await write.value
+    #expect(await desk.ship.posts.isEmpty)
+    #expect(desk.review.message == "The card changed. No answer was sent.")
+    try await desk.waitForFace(desk.first)
+    #expect(await desk.ship.stamps > renders, "the card needs a new render")
+    #expect(desk.grade(.good) == nil, "and a new reveal")
+}
+
+/// A failed first snapshot ends the run and cancels its primary consumer. Nothing watches the feed, so it is
+/// not reported as watched, and pull to refresh restarts both feeds rather than only reading the library.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerFailedFirstSnapshotLeavesNoWatchAndPullToRefreshRestartsBothFeeds() async throws {
+    let first = try seerCard("~zod", "practice", "reviewed")
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    await ship.setQueue([first])
+    await ship.failNext(.library)
+    let store = SeerStore(client: SeerClient(access: ship, our: first.owner), review: SeerReviewSession(),
+                          openWeb: { Issue.record("unexpected web handoff") })
+    await store.run()
+    #expect(store.library.value == nil)
+    #expect(store.primaryFeed == .stopped)
+    #expect(await ship.activeWatches.isEmpty)
+    let retries = store.retryID
+    await store.reload()
+    #expect(store.retryID == retries + 1, "pull to refresh restarts the feeds")
+    // SwiftUI starts `run` again for the new retry ID.
+    let restarted = Task { await store.run() }
+    defer { restarted.cancel() }
+    try await seerUntil { store.primaryFeed == .watched && store.library.value != nil }
+    #expect(await ship.activeWatches.values.contains("/seer-primary"))
+}
+
+/// Only the current run's consumer reports that nothing watches the feed: an old run that ends late does not
+/// stop its replacement.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerOldRunEndingLateDoesNotStopTheReplacementWatch() async throws {
+    let desk = try await ReviewDesk()
+    try await seerUntil { desk.store.primaryFeed == .watched }
+    desk.store.retry()
+    let store = desk.store
+    let replacement = Task { await store.run() }
+    defer { replacement.cancel() }
+    try await seerUntil { desk.store.primaryFeed == .watched }
+    desk.running.cancel()
+    await desk.running.value
+    #expect(desk.store.primaryFeed == .watched)
+}
+
+/// The session reports the retirement of the primary watch's channel before it signs in again and
+/// resubscribes. Answers pause until the replacement is acknowledged and the whole library is read again,
+/// and the card needs a new render and reveal: facts sent in that gap are lost.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerChannelLossPausesAnswersUntilTheReplacementIsAcknowledgedAndReconciled() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    let presented = desk.review.page
+    let renders = await desk.ship.stamps
+    let fullReads = await desk.ship.stacksRequestCount
+    await desk.ship.holdNext(.epoch)
+    let write = try #require(desk.grade(.good))
+    await desk.ship.waitUntilHeld(.epoch)
+    await desk.ship.interruptPrimary()
+    try await seerUntil { desk.store.primaryFeed == .connecting }
+    // Answered on another device before the replacement is acknowledged: its fact is lost with the channel.
+    await desk.ship.replaceStacks(try seerReplacing(await desk.ship.stacks, ["pubs", "practice", "items", "reviewed", "learn", "box"], with: .string("5")))
+    await desk.ship.release(.epoch)
+    await write.value
+    #expect(await desk.ship.posts.isEmpty)
+    #expect(desk.review.message == "Live updates were interrupted. No answer was sent.")
+    #expect(desk.review.grade(.good, from: presented, visit: desk.visit) == nil)
+    await desk.ship.rebindPrimary()
+    try await seerUntil { desk.store.primaryFeed == .watched && desk.face()?.item.learn.box == 5 }
+    try await desk.waitForFace(desk.first)
+    #expect(await desk.ship.stacksRequestCount > fullReads)
+    #expect(await desk.ship.stamps > renders)
+    #expect(desk.grade(.good) == nil, "a new reveal is needed")
+    #expect(await desk.ship.posts.isEmpty)
+}
+
+/// A resend is a send: like the first one it needs the live primary watch. Checking the result does not,
+/// and the original envelope stays on the page.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerResendNeedsALiveWatchButCheckingTheResultDoesNot() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.drop(.htmlWithoutReceipt)
+    let write = try #require(desk.grade(.good))
+    await write.value
+    guard case let .unknown(submission, receipt?) = desk.review.page, submission.envelope.canReplay(after: receipt) else {
+        Issue.record("Expected a missing result that can be resent")
+        return
+    }
+    await desk.ship.finishFeed("/seer-primary")
+    try await seerUntil { desk.store.primaryFeed == .stopped }
+    let attempt = try #require(desk.resend())
+    await attempt.value
+    #expect(await desk.ship.posts.count == 1, "only the original form")
+    guard case let .unknown(kept, _) = desk.review.page else {
+        Issue.record("Expected the unconfirmed answer")
+        return
+    }
+    #expect(kept == submission)
+    #expect(desk.review.message == "Live updates were interrupted, so the answer was not sent again.")
+    desk.checkResult()
+    try await seerUntil {
+        if case .unknown = desk.review.page { return true }
+        return false
+    }
+    #expect(await desk.ship.posts.count == 1)
+}
+
+/// The ship orders the queue when it is read: when an RWKV prediction expires, SM-2 order applies with no
+/// fact (S:871–886, A:5492–5513). A grade reads the order again before sending, even with a live watch.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerOrderChangedWithoutAFactBeforeAGradeSendsNothing() async throws {
+    let desk = try await ReviewDesk(twoCards: true)
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    let renders = await desk.ship.stamps
+    await desk.ship.setQueue([desk.next, desk.first])
+    let write = try #require(desk.grade(.good))
+    await write.value
+    #expect(await desk.ship.posts.isEmpty)
+    #expect(desk.review.message == "The card changed. No answer was sent.")
+    try await desk.waitForFace(desk.next)
+    #expect(await desk.ship.stamps > renders)
+}
+
+/// Equal card values are not the same presentation. A followed answer is logged without popping its head
+/// (A:2851–2892), so the same face returns: a grade kept from the earlier back acts on nothing, and a
+/// deliberate grade on the new back still sends.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerGradeFromAnEarlierPresentationOfAnEqualFaceSendsNothing() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    let followed = try seerCard("~nec", "remote", "reviewed")
+    await desk.ship.setQueue([followed])
+    desk.review.enter(desk.store, visit: desk.visit)
+    try await desk.waitForFace(followed)
+    desk.flip()
+    desk.clock.settle()
+    try await seerUntil { desk.review.canGrade }
+    let earlier = desk.review.page
+    let write = try #require(desk.grade(.good))
+    await write.value
+    #expect(await desk.ship.posts.count == 1)
+    try await desk.waitForFace(followed)
+    desk.flip()
+    desk.clock.settle()
+    try await seerUntil { desk.review.canGrade }
+    guard case let .card(face, true, _) = desk.review.page, case let .card(old, true, _) = earlier else {
+        Issue.record("Expected both backs")
+        return
+    }
+    #expect(face == old)
+    #expect(desk.review.grade(.easy, from: earlier, visit: desk.visit) == nil)
+    #expect(await desk.ship.posts.count == 1)
+    let again = try #require(desk.grade(.hard))
+    await again.value
+    #expect(await desk.ship.posts.count == 2)
+}
+
+/// After an unsent answer the back reopens only under the proof the grade was admitted with: after a watch
+/// interruption and rebind, even an unchanged card needs a new reveal.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerInvalidatedProofDoesNotReopenTheBackAfterAnUnsentAnswer() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.holdNext(.epoch)
+    let write = try #require(desk.grade(.good))
+    await desk.ship.waitUntilHeld(.epoch)
+    await desk.ship.interruptPrimary()
+    try await seerUntil { desk.store.primaryFeed == .connecting }
+    await desk.ship.rebindPrimary()
+    try await seerUntil { desk.store.primaryFeed == .watched }
+    await desk.ship.failNext(.epoch)
+    await desk.ship.release(.epoch)
+    await write.value
+    #expect(desk.review.message?.hasPrefix("Answer not sent.") == true)
+    try await desk.waitForFace(desk.first)
+    #expect(desk.grade(.good) == nil)
+    #expect(await desk.ship.posts.isEmpty)
+}
+
+/// A replay's render must show the card's current text, not only its key: the ship can import an edit to a
+/// followed card between the replay's read and its render with no local fact (A:5354–5364).
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerReplayNeedsARenderShowingTheCardsCurrentText() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    let followed = try seerCard("~nec", "remote", "reviewed")
+    await desk.ship.setQueue([followed])
+    desk.review.enter(desk.store, visit: desk.visit)
+    try await desk.waitForFace(followed)
+    desk.flip()
+    desk.clock.settle()
+    try await seerUntil { desk.review.canGrade }
+    // The first form never reaches the ship, so a replay would be its first application.
+    await desk.ship.drop(.beforeShip)
+    await desk.ship.holdNext(.render)
+    let write = try #require(desk.grade(.good))
+    await desk.ship.waitUntilHeld(.render)
+    let back = ["subs", "nec", "remote", "items", "reviewed", "content", "back"]
+    await desk.ship.replaceStacks(try seerReplacing(await desk.ship.stacks, back, with: .string("Edited after the read")))
+    await desk.ship.release(.render)
+    await write.value
+    #expect(await desk.ship.posts.count == 1, "only the original form")
+    guard case .unknown = desk.review.page else {
+        Issue.record("Expected an unconfirmed answer")
+        return
+    }
+    #expect(desk.review.message == "The card changed. Check the original result.")
+}
+
+/// A form the transport refused before any request existed was not sent: nothing is pending, nothing is
+/// looked up, and the back stays open under the unchanged proof.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerFormRefusedBeforeDispatchIsNotSentAndLeavesNoPendingAnswer() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    let lookups = await desk.ship.reads.filter { $0 == "/apps/seer/operation-result" }.count
+    await desk.ship.drop(.notAdmitted)
+    let write = try #require(desk.grade(.good))
+    await write.value
+    #expect(await desk.ship.posts.isEmpty)
+    #expect(await desk.ship.reads.filter { $0 == "/apps/seer/operation-result" }.count == lookups)
+    #expect(!desk.review.hasPendingIntent)
+    #expect(desk.review.message == "Answer not sent.")
+    try await desk.waitForFace(desk.first, revealed: true)
 }

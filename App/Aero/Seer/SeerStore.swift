@@ -43,6 +43,8 @@ final class SeerStore {
     @ObservationIgnored private var staged: SeerLibrary?
     @ObservationIgnored private var primaryGap: Int?
     @ObservationIgnored private var waiters: [CheckedContinuation<Bool, Never>] = []
+    /// Primary facts handled so far, so a reader can tell that a delivered fact was consumed.
+    @ObservationIgnored private(set) var primaryFactsHandled = 0
 
     init(client: SeerClient, review: SeerReviewSession = SeerReviewSession(), openWeb: @escaping @MainActor () async -> Void) {
         self.review = review
@@ -56,6 +58,16 @@ final class SeerStore {
         retryID += 1
         primaryFeed = .connecting
         if library.value == nil { library = .loading }
+    }
+
+    /// Pull to refresh. Without a live primary consumer a library read alone would show a library that
+    /// nothing watches, so this restarts both feeds instead.
+    func reload() async {
+        if primaryFeed == .stopped {
+            retry()
+            return
+        }
+        await refreshLibrary()
     }
 
     func endScope() {
@@ -111,6 +123,9 @@ final class SeerStore {
     }
 
     private func follow(_ feed: Feed, subscription: Subscription, id: Int) async {
+        // However this consumer ends, including cancellation of the run that owns it, nothing watches the
+        // feed afterwards. Only the current run's consumer may say so: an old one must not stop a replacement.
+        defer { if feed == .primary { primaryConsumerEnded(id) } }
         guard await consume(feed, subscription: subscription, id: id, reconnectOnKick: true), current(id) else {
             try? await client.access.unsubscribe(subscription)
             return
@@ -208,7 +223,15 @@ final class SeerStore {
         review.primaryChanged(nil)
     }
 
+    private func primaryConsumerEnded(_ id: Int) {
+        guard id == retryID, !ended, handoff != .opened, primaryFeed != .stopped else { return }
+        primaryFeed = .stopped
+        if feedProblem == nil { feedProblem = "Live updates stopped. Try again to reconnect." }
+        review.primaryStopped()
+    }
+
     private func receivedPrimary(_ delta: JSONValue) {
+        primaryFactsHandled += 1
         // A full GET in flight may have captured the state before this fact.
         // Don't patch an older base and then overwrite it with that response.
         guard !readingFull, pending != .library, !needsFullRetry, var next = staged ?? library.value else {
@@ -287,8 +310,10 @@ final class SeerStore {
                 readProblem = nil
                 library = .loaded(loaded)
                 review.libraryChanged(loaded)
-            } else if full, pending != .library {
-                staged = loaded
+            } else {
+                // Not the current order, but evidence against a render proved before or during this read.
+                review.orderedReplySuperseded(loaded)
+                if full, pending != .library { staged = loaded }
             }
             return true
         } catch {

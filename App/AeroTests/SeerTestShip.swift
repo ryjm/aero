@@ -21,6 +21,8 @@ actor SeerTestShip: ShipAccess {
         case afterApply
         /// A form validation page which retained no receipt.
         case htmlWithoutReceipt
+        /// The transport refuses the form before any request exists (scope ended, session signed out).
+        case notAdmitted
     }
 
     enum Endpoint: Hashable, Sendable { case epoch, library, queue, render, postResponse, receipt, primaryWatch, tileWatch }
@@ -70,8 +72,12 @@ actor SeerTestShip: ShipAccess {
 
     init(stacks: JSONValue, epoch: String = "~2026.11.23..21.00.00") throws {
         self.stacks = stacks
-        queue = try CardKey.queue(SeerCursor(stacks).field("review").value)
+        let queue = try CardKey.queue(SeerCursor(stacks).field("review").value)
+        self.queue = queue
         self.epoch = epoch
+        for card in queue where !Self.isReviewItem(card, in: stacks) {
+            Issue.record("The snapshot's review queue names \(card), which is not a review item of ours authored by its owner")
+        }
     }
 
     func drop(_ drops: Drop...) { self.drops.append(contentsOf: drops) }
@@ -86,7 +92,27 @@ actor SeerTestShip: ShipAccess {
     func remove(route: String) { missingRoutes.insert(route) }
     func retire(to epoch: String) { self.epoch = epoch; receipts.removeAll(); occupiedReceiptSlots = 0 }
     func fillReceiptBudget(leaving slots: Int = 0) { occupiedReceiptSlots = 4_096 - receipts.count - slots }
-    func setQueue(_ queue: [CardKey]) { self.queue = queue }
+    /// Sets the queue the desk serves next. The desk derives it from our own stacks' `review-items`, keyed by each
+    /// snapshot's author (`sm2-reviews`, A:5602–5608); fresh RWKV predictions may reorder or trim that set
+    /// (`rwkv-queue`), never add to it. Every key must therefore name `pubs[stack].review-items[item]` authored by
+    /// the key's owner: a followed key is due only through our fork's review snapshot.
+    func setQueue(_ queue: [CardKey]) {
+        for card in queue where !Self.isReviewItem(card, in: stacks) {
+            Issue.record("The desk cannot queue \(card): no review item of ours by that author; use injectImpossibleQueue for a deliberate race")
+        }
+        self.queue = queue
+    }
+
+    /// Installs a queue the desk cannot produce, without validation. Only for tests that deliberately model a
+    /// state the desk never reaches, to prove the client survives it.
+    func injectImpossibleQueue(_ queue: [CardKey]) { self.queue = queue }
+
+    private static func isReviewItem(_ card: CardKey, in stacks: JSONValue) -> Bool {
+        let author = try? SeerCursor(stacks).field("pubs").field(card.stack.rawValue).field("review-items")
+            .field(card.item.rawValue).field("content").field("author").string()
+        return author == card.owner.name
+    }
+
     func emitTile(_ count: Int) { tile?.yield(.fact(id: 1, json: .object(["review": .int(Int64(count))]), mark: "json")) }
     func emitPrimary(_ delta: JSONValue? = nil) {
         let fact = delta ?? .object(["update-review": Self.encode(Array(queue.reversed()))])
@@ -161,6 +187,10 @@ actor SeerTestShip: ShipAccess {
         case let (.postOnce(body, contentType), _) where path.hasPrefix("/apps/seer/actions/"):
             guard contentType == "application/x-www-form-urlencoded" else { return ShipResponse(status: 415, contentType: nil, body: Data()) }
             let action = String(path.dropFirst("/apps/seer/actions/".count))
+            if drops.first == .notAdmitted {
+                drops.removeFirst()
+                throw ShipRequestNotSent(reason: .refused(.closed))
+            }
             let post = Post(route: action, body: body)
             posts.append(post)
             if missingRoutes.contains(action) { return ShipResponse(status: 404, contentType: nil, body: Data()) }
@@ -240,6 +270,9 @@ actor SeerTestShip: ShipAccess {
     /// The session replaced a reaped channel and rebound the primary watch; facts sent in between are lost.
     func rebindPrimary() { primary?.yield(.watchAck(id: 3, result: .ok)) }
 
+    /// The session retired the channel carrying the primary watch; the replacement is not acknowledged yet.
+    func interruptPrimary() { primary?.yield(.interrupted(id: 2)) }
+
     private func stackData(_ card: CardKey) -> SeerCursor? {
         let root = SeerCursor(stacks)
         if card.owner.name == "~zod" { return try? root.field("pubs").field(card.stack.rawValue) }
@@ -250,19 +283,27 @@ actor SeerTestShip: ShipAccess {
         try? stackData(card)?.field("items").field(card.item.rawValue).value
     }
 
+    /// The desk's review page for the current head, with the card's current title, prompt and answer.
     private func render() -> ShipResponse {
         stamps += 1
         clock += 1
-        var article = ""
+        var card: SeerReviewDocument.Card?
         if let head = queue.first {
             if shownAt[head] == nil { shownAt[head] = clock }
-            if itemData(head) != nil {
-                article = "<article data-review-card=\"\" data-key-item=\"review|\(head.owner.name)|\(head.stack.rawValue)|\(head.item.rawValue)\"></article>"
-            } else {
-                article = "<div class=\"empty\">This review points to a card that is no longer available.</div>"
+            if let item = itemData(head) {
+                let cursor = SeerCursor(item)
+                func text(_ path: String...) -> String {
+                    var field = cursor
+                    for name in path { guard let next = try? field.field(name) else { return "" }; field = next }
+                    return (try? field.string()) ?? ""
+                }
+                card = SeerReviewDocument.Card(owner: head.owner.name, stack: head.stack.rawValue, item: head.item.rawValue,
+                                               title: text("content", "title"), origin: head.stack.rawValue,
+                                               front: SeerBody.text(text("content", "front")),
+                                               back: SeerBody.text(text("content", "back")), box: text("learn", "box"))
             }
         }
-        let page = "<section data-review=\"\" data-remaining=\"\(queue.count)\">\(article)</section>"
+        let page = SeerReviewDocument.render(remaining: queue.count, card: card, our: "~zod", epoch: epoch, stacks: 1, followed: 1)
         return ShipResponse(status: 200, contentType: "text/html", body: Data(page.utf8))
     }
 

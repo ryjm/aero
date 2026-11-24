@@ -1,10 +1,26 @@
 import Foundation
 import AeroKit
 
+/// The text a review render shows for its card, decoded from the page: the article's label (the card
+/// title), the prompt and the answer, both as the desk's `body-text` (index.hoon:4753–4778).
+struct SeerRenderedText: Equatable, Sendable {
+    let title: String
+    let front: String
+    let back: String
+}
+
 /// Reads the small identity-bearing part of Seer's generated HTML, without executing or fetching anything.
 /// This is deliberately not an HTML recovery parser: an ambiguous page supplies no proof of a render.
 enum SeerRenderedHead: Equatable, Sendable {
-    case empty, missing, card(CardKey)
+    case empty, missing
+    case card(CardKey, SeerRenderedText)
+
+    /// True only when this render is `face` as the learner reads it: the same key, title, prompt and answer.
+    func shows(_ face: SeerReviewFace) -> Bool {
+        let content = face.item.content
+        return self == .card(face.key, SeerRenderedText(title: content.title, front: SeerBody.text(content.front),
+                                                        back: SeerBody.text(content.back)))
+    }
 
     private static let invalid = SeerDecodeError(path: "/apps/seer/review", reason: "unrecognized review page")
     // Markup delimiters are ASCII bytes, not Swift Characters (a quote can precede a combining mark).
@@ -21,6 +37,10 @@ enum SeerRenderedHead: Equatable, Sendable {
         var sectionDepth: Int?
         var empty: Bool?
         var head: Self?
+        var card: (key: CardKey, title: String)?
+        var cardDepth: Int?
+        var front: String?
+        var back: String?
 
         while let open = source.firstIndex(of: UInt8(ascii: "<")) {
             source = source[source.index(after: open)...]
@@ -40,6 +60,7 @@ enum SeerRenderedHead: Equatable, Sendable {
                 if voidTags.contains(tag) { continue }
                 guard stack.last == tag else { throw invalid }
                 if sectionDepth == stack.count { sectionDepth = nil }
+                if cardDepth == stack.count { cardDepth = nil }
                 stack.removeLast()
                 continue
             }
@@ -66,7 +87,8 @@ enum SeerRenderedHead: Equatable, Sendable {
                     }
                 } else { value = source.prefix(0) }
                 if ((tag == "article" || tag == "section") && attr.starts(with: "data-".utf8))
-                    || (tag == "div" && sectionDepth == stack.count && attr.elementsEqual("class".utf8)) {
+                    || (tag == "article" && attr.elementsEqual("aria-label".utf8))
+                    || (tag == "div" && (sectionDepth == stack.count || cardDepth != nil) && attr.elementsEqual("class".utf8)) {
                     guard attrs.updateValue(String(decoding: value, as: UTF8.self), forKey: String(decoding: attr, as: UTF8.self)) == nil else { throw invalid }
                 }
             }
@@ -82,6 +104,19 @@ enum SeerRenderedHead: Equatable, Sendable {
                 guard take(">", from: &source) else { throw invalid }
                 continue
             }
+            if tag == "div", cardDepth != nil, let part = attrs["class"], part == "review-prompt" || part == "review-answer" {
+                // Sail writes each as one escaped text node (index.hoon:4766, 4774); anything else is not this page.
+                let content = source.prefix { $0 != UInt8(ascii: "<") }
+                guard source[content.endIndex...].starts(with: "</div>".utf8) else { throw invalid }
+                let value = try text(content)
+                if part == "review-prompt" {
+                    guard front == nil else { throw invalid }
+                    front = value
+                } else {
+                    guard back == nil else { throw invalid }
+                    back = value
+                }
+            }
             if tag == "section", attrs["data-review"] != nil {
                 guard empty == nil, stack.allSatisfy(containers.contains), let count = attrs["data-remaining"],
                       let first = count.first, count == "0" || ("1"..."9").contains(first),
@@ -90,23 +125,50 @@ enum SeerRenderedHead: Equatable, Sendable {
                 sectionDepth = stack.count + 1
             }
             if tag == "div", sectionDepth == stack.count, attrs["class"] == "empty" {
-                guard empty == false, head == nil,
+                guard empty == false, head == nil, card == nil,
                       source.starts(with: "This review points to a card that is no longer available.</div>".utf8)
                         || source.starts(with: "This review points to a stack that is no longer available.</div>".utf8)
                 else { throw invalid }
                 head = .missing
             }
             if tag == "article", attrs["data-review-card"] != nil {
-                guard let sectionDepth, stack[sectionDepth...].allSatisfy({ $0 == "div" }),
-                      empty == false, head == nil, let key = attrs["data-key-item"] else { throw invalid }
+                guard let sectionDepth, stack[sectionDepth...].allSatisfy({ $0 == "div" }), empty == false, head == nil,
+                      card == nil, let key = attrs["data-key-item"], let label = attrs["aria-label"] else { throw invalid }
                 let parts = key.split(separator: "|", omittingEmptySubsequences: false)
                 guard parts.count == 4, parts[0] == "review", let owner = Ship(String(parts[1])) else { throw invalid }
-                head = .card(try CardKey(owner: owner, stack: StackName(String(parts[2])), item: ItemName(String(parts[3]))))
+                card = (try CardKey(owner: owner, stack: StackName(String(parts[2])), item: ItemName(String(parts[3]))),
+                        try text(label[...].utf8))
+                cardDepth = stack.count + 1
             }
             stack.append(tag)
         }
-        guard stack.isEmpty, let empty, empty == (head == nil) else { throw invalid }
+        guard stack.isEmpty, let empty else { throw invalid }
+        if let card {
+            guard !empty, let front, let back else { throw invalid }
+            return .card(card.key, SeerRenderedText(title: card.title, front: front, back: back))
+        }
+        guard empty == (head == nil) else { throw invalid }
         return head ?? .empty
+    }
+
+    private static let references: [(name: String, byte: UInt8)] = [
+        ("&amp;", UInt8(ascii: "&")), ("&lt;", UInt8(ascii: "<")), ("&gt;", UInt8(ascii: ">")),
+        ("&quot;", UInt8(ascii: "\"")), ("&#39;", UInt8(ascii: "'")),
+    ]
+
+    /// Text as Sail's `en-xml` escapes it: these five references and nothing else.
+    private static func text(_ raw: Bytes) throws -> String {
+        var bytes: [UInt8] = []
+        var rest = raw
+        while let amp = rest.firstIndex(of: UInt8(ascii: "&")) {
+            bytes.append(contentsOf: rest[..<amp])
+            rest = rest[amp...]
+            guard let reference = references.first(where: { rest.starts(with: $0.name.utf8) }) else { throw invalid }
+            bytes.append(reference.byte)
+            rest = rest.dropFirst(reference.name.utf8.count)
+        }
+        bytes.append(contentsOf: rest)
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     private static func name(in source: inout Bytes) -> Bytes {

@@ -40,7 +40,7 @@ struct SeerHome: View {
                 }
             }
         }
-        .refreshable { await store.refreshLibrary() }
+        .refreshable { await store.reload() }
     }
 
     private func hero(_ library: SeerLibrary) -> some View {

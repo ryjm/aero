@@ -40,10 +40,13 @@ struct SeerClient: Sendable {
         guard !Task.isCancelled else { return .notSent }
         do {
             try await post(envelope)
+        } catch is ShipRequestNotSent {
+            // The transport refused this first send before any request existed: nothing to look up or replay.
+            return .notSent
         } catch AeroError.http(status: 0, body: _) {
             return await lookupAndReplayIfMissing(envelope, stillCurrent: stillCurrent)
         } catch {
-            // Auth, cancellation and other errors do not retract a dispatched form.
+            // Auth, network, cancellation after dispatch and other errors do not retract a dispatched form.
         }
         // A completed HTTP response, including an explanatory HTML page, never triggers an automatic replay.
         return await lookup(envelope)
