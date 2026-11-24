@@ -4,20 +4,33 @@ import Testing
 @testable import AeroKit
 
 @MainActor
+private final class GestureClock {
+    var now = ContinuousClock.now
+    func settle() { now += .seconds(1) }
+}
+
+@MainActor
 private struct ReviewDesk {
     let first: CardKey
     let next: CardKey
     let ship: SeerTestShip
     let store: SeerStore
     let running: Task<Void, Never>
+    let clock: GestureClock
+    let visit = UUID()
     var review: SeerReviewSession { store.review }
 
-    init(twoCards: Bool = false, openWeb: @escaping @MainActor () async -> Void = { Issue.record("unexpected web handoff") }) async throws {
+    init(twoCards: Bool = false,
+         pause: @escaping @MainActor (Duration) async throws -> Void = { _ in },
+         openWeb: @escaping @MainActor () async -> Void = { Issue.record("unexpected web handoff") }) async throws {
         first = try seerCard("~zod", "practice", "reviewed")
         next = try seerCard("~zod", "practice", "new-card")
         ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
         await ship.setQueue(twoCards ? [first, next] : [first])
-        let store = SeerStore(client: SeerClient(access: ship, our: first.owner), openWeb: openWeb)
+        let clock = GestureClock()
+        self.clock = clock
+        let review = SeerReviewSession(now: { clock.now }, pause: pause)
+        let store = SeerStore(client: SeerClient(access: ship, our: first.owner), review: review, openWeb: openWeb)
         self.store = store
         running = Task { await store.run() }
         try await seerUntil { store.library.value != nil }
@@ -30,12 +43,19 @@ private struct ReviewDesk {
         }
     }
 
+    func flip() { review.flip(from: review.page, visit: visit) }
+
+    func grade(_ grade: SeerGrade) -> Task<Void, Never>? {
+        review.grade(grade, from: review.page, visit: visit)
+    }
+
     func openAndReveal() async throws {
-        review.enter(store)
+        review.enter(store, visit: visit)
         try await waitForFace(first)
-        #expect(review.grade(.easy) == nil, "numeric and accessibility grades cannot bypass the front")
-        review.flip()
+        #expect(grade(.easy) == nil, "numeric and accessibility grades cannot bypass the front")
+        flip()
         try await waitForFace(first, revealed: true)
+        clock.settle()
     }
 
     func waitForRefreshAction() async throws {
@@ -51,19 +71,20 @@ func seerRejectsAReorderBetweenQueueAndRender() async throws {
     let desk = try await ReviewDesk(twoCards: true)
     defer { desk.running.cancel() }
     await desk.ship.holdNext(.render)
-    desk.review.enter(desk.store)
+    desk.review.enter(desk.store, visit: desk.visit)
     await desk.ship.waitUntilHeld(.render)
     await desk.ship.setQueue([desk.next, desk.first])
     await desk.ship.release(.render)
     try await desk.waitForRefreshAction()
-    desk.review.flip()
-    #expect(desk.review.grade(.hard) == nil)
+    desk.flip()
+    #expect(desk.grade(.hard) == nil)
     #expect(await desk.ship.revlog.isEmpty)
     let shown = try #require(await desk.ship.shownAt[desk.next])
     desk.review.refresh()
     try await desk.waitForFace(desk.next)
-    desk.review.flip()
-    let write = try #require(desk.review.grade(.hard))
+    desk.flip()
+    desk.clock.settle()
+    let write = try #require(desk.grade(.hard))
     await write.value
     try await desk.waitForFace(desk.first)
     let log = await desk.ship.revlog
@@ -80,7 +101,7 @@ func seerRechecksTheHeadAfterTheAnswerPageRenders() async throws {
     defer { desk.running.cancel() }
     try await desk.openAndReveal()
     await desk.ship.holdNext(.receipt)
-    let write = try #require(desk.review.grade(.again))
+    let write = try #require(desk.grade(.again))
     await desk.ship.waitUntilHeld(.receipt)
     #expect(await desk.ship.shownAt[desk.next] != nil, "answer POST rendered the other card")
     await desk.ship.setQueue([desk.first, desk.next])
@@ -88,8 +109,8 @@ func seerRechecksTheHeadAfterTheAnswerPageRenders() async throws {
     await desk.ship.release(.receipt)
     await write.value
     try await desk.waitForRefreshAction()
-    desk.review.flip()
-    #expect(desk.review.grade(.again) == nil)
+    desk.flip()
+    #expect(desk.grade(.again) == nil)
     #expect(desk.review.done == 1)
     desk.review.refresh()
     try await desk.waitForFace(desk.first)
@@ -102,12 +123,18 @@ func seerFailedPostGradeQueueNeverPromotesAPrediction() async throws {
     let desk = try await ReviewDesk(twoCards: true)
     defer { desk.running.cancel() }
     try await desk.openAndReveal()
+    let before = try #require(desk.store.library.value?.item(desk.first))
+    await desk.ship.holdNext(.postResponse)
+    let write = try #require(desk.grade(.good))
+    await desk.ship.waitUntilHeld(.postResponse)
+    try await seerUntil { desk.store.library.value?.item(desk.first)?.lastReview != before.lastReview }
+    #expect(await desk.store.awaitCurrentSnapshot())
     await desk.ship.failNext(.queue)
-    let write = try #require(desk.review.grade(.good))
+    await desk.ship.release(.postResponse)
     await write.value
     try await desk.waitForRefreshAction()
-    desk.review.flip()
-    #expect(desk.review.grade(.good) == nil)
+    desk.flip()
+    #expect(desk.grade(.good) == nil)
     #expect(desk.review.done == 1)
     desk.review.refresh()
     try await desk.waitForFace(desk.next)
@@ -128,7 +155,7 @@ func seerResolvesANewQueueEntryFromAFreshLibrary() async throws {
     await desk.ship.replaceStacks(try seerReplacing(root, items + [name], with: newItem))
     await desk.ship.setQueue([card])
     #expect(desk.store.library.value?.item(card) == nil)
-    desk.review.enter(desk.store)
+    desk.review.enter(desk.store, visit: desk.visit)
     try await desk.waitForFace(card)
     guard case let .card(face, false) = desk.review.page else { Issue.record("Expected a resolved front"); return }
     #expect(face.item.content.front == "A newly arrived question")
@@ -144,11 +171,11 @@ func seerPrimaryInvalidationLocksTheOldFaceEvenWhenTheReadFails() async throws {
     await desk.ship.setQueue([desk.next, desk.first])
     await desk.ship.emitPrimary()
     await desk.ship.waitUntilHeld(.queue)
-    #expect(desk.review.grade(.hard) == nil)
+    #expect(desk.grade(.hard) == nil)
     await desk.ship.failNext(.queue)
     await desk.ship.release(.queue)
     try await desk.waitForRefreshAction()
-    #expect(desk.review.grade(.hard) == nil)
+    #expect(desk.grade(.hard) == nil)
     desk.review.refresh()
     try await desk.waitForFace(desk.next)
     #expect(await desk.ship.revlog.isEmpty)
@@ -160,7 +187,7 @@ func seerInvalidatesARevealedFaceDuringEnvelopePreparation() async throws {
     defer { desk.running.cancel() }
     try await desk.openAndReveal()
     await desk.ship.holdNext(.epoch)
-    let write = try #require(desk.review.grade(.hard))
+    let write = try #require(desk.grade(.hard))
     await desk.ship.waitUntilHeld(.epoch)
     await desk.ship.setQueue([desk.next, desk.first])
     #expect(await desk.store.refreshQueue())
@@ -177,13 +204,13 @@ func seerPreflightFailureIsNotAnUnknownGrade() async throws {
     defer { desk.running.cancel() }
     try await desk.openAndReveal()
     await desk.ship.failNext(.epoch, with: .unauthorized)
-    let firstTry = try #require(desk.review.grade(.easy))
+    let firstTry = try #require(desk.grade(.easy))
     await firstTry.value
     try await desk.waitForFace(desk.first, revealed: true)
     #expect(await desk.ship.posts.isEmpty)
     #expect(!desk.review.hasPendingIntent)
     #expect(desk.review.message?.contains("not sent") == true)
-    let secondTry = try #require(desk.review.grade(.hard))
+    let secondTry = try #require(desk.grade(.hard))
     await secondTry.value
     try await seerUntil { desk.review.page == .empty }
     #expect(await desk.ship.revlog.map(\.grade) == [.hard])
@@ -197,21 +224,22 @@ func seerReentryKeepsAnUncertainEnvelopeAndDefersTheWebHandoff() async throws {
     try await desk.openAndReveal()
     await desk.ship.holdNext(.receipt)
     await desk.ship.nextReceipt(.missingField)
-    let write = try #require(desk.review.grade(.easy))
+    let write = try #require(desk.grade(.easy))
     await desk.ship.waitUntilHeld(.receipt)
     #expect(await desk.ship.revlog.count == 1)
     await desk.store.handleReadError(SeerDecodeError(path: "review", reason: "incompatible"))
-    desk.review.leave()
-    desk.review.enter(desk.store)
+    desk.review.leave(visit: desk.visit)
+    let newVisit = UUID()
+    desk.review.enter(desk.store, visit: newVisit)
     #expect(desk.review.hasPendingIntent)
-    #expect(desk.review.grade(.good) == nil)
+    #expect(desk.review.grade(.good, from: desk.review.page, visit: newVisit) == nil)
     #expect(desk.review.done == 0)
     #expect(handoffs == 0)
     await desk.ship.release(.receipt)
     await write.value
     guard case .unknown = desk.review.page else { Issue.record("Expected unknown after apply"); return }
-    desk.review.flip()
-    #expect(desk.review.grade(.hard) == nil)
+    desk.review.flip(from: desk.review.page, visit: newVisit)
+    #expect(desk.review.grade(.hard, from: desk.review.page, visit: newVisit) == nil)
     #expect(handoffs == 0)
     desk.review.checkResult()
     try await seerUntil { handoffs == 1 }
@@ -226,14 +254,14 @@ func seerRetiredResultRequiresAnExplicitQueueReview() async throws {
     defer { desk.running.cancel() }
     try await desk.openAndReveal()
     await desk.ship.holdNext(.receipt)
-    let write = try #require(desk.review.grade(.easy))
+    let write = try #require(desk.grade(.easy))
     await desk.ship.waitUntilHeld(.receipt)
     await desk.ship.retire(to: "~2026.11.24..08.00.00")
     await desk.ship.release(.receipt)
     await write.value
     guard case let .unknown(_, receipt) = desk.review.page else { Issue.record("Retirement did not preserve uncertainty"); return }
     #expect(receipt?.isExpired == true)
-    #expect(desk.review.grade(.easy) == nil)
+    #expect(desk.grade(.easy) == nil)
     desk.review.reviewAfterExpiry()
     try await seerUntil { desk.review.page == .empty }
     #expect(desk.review.done == 0)
@@ -246,9 +274,12 @@ func seerScopeEndDoesNotUndoAnAdmittedWriteOrPublishItsLateResult() async throws
     let desk = try await ReviewDesk()
     defer { desk.running.cancel() }
     try await desk.openAndReveal()
+    let before = try #require(desk.store.library.value?.item(desk.first))
     await desk.ship.holdNext(.receipt)
-    let write = try #require(desk.review.grade(.again))
+    let write = try #require(desk.grade(.again))
     await desk.ship.waitUntilHeld(.receipt)
+    try await seerUntil { desk.store.library.value?.item(desk.first)?.lastReview != before.lastReview }
+    #expect(await desk.store.awaitCurrentSnapshot())
     let readsBeforeEnd = await desk.ship.reads.filter { $0 == "/seer/update-review.json" }
     desk.store.endScope()
     await desk.ship.release(.receipt)
@@ -264,13 +295,13 @@ func seerMissingGradeCanFinishButNeverResendsAfterItsFaceChanges() async throws 
     defer { desk.running.cancel() }
     try await desk.openAndReveal()
     await desk.ship.drop(.beforeShip, .beforeShip)
-    let grade = try #require(desk.review.grade(.hard))
+    let grade = try #require(desk.grade(.hard))
     await grade.value
     guard case let .unknown(submission, receipt?) = desk.review.page else {
         Issue.record("Two dropped attempts should leave a recoverable missing answer"); return
     }
     #expect(submission.envelope.canReplay(after: receipt))
-    #expect(desk.review.grade(.easy) == nil)
+    #expect(desk.grade(.easy) == nil)
     #expect(await desk.ship.revlog.isEmpty)
 
     await desk.ship.holdNext(.receipt)
@@ -291,4 +322,288 @@ func seerMissingGradeCanFinishButNeverResendsAfterItsFaceChanges() async throws 
     #expect(posts.allSatisfy { $0.form["operation-id"] == submission.envelope.operation.rawValue && $0 == posts.first })
     #expect(await desk.ship.revlog.map(\.grade) == [.hard])
     #expect(desk.review.done == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerEveryGradeRequiresASettledRevealOfThePresentedFace() async throws {
+    let desk = try await ReviewDesk(twoCards: true)
+    defer { desk.running.cancel() }
+    desk.review.enter(desk.store, visit: desk.visit)
+    try await desk.waitForFace(desk.first)
+    let front = desk.review.page
+    desk.flip()
+    for grade in SeerGrade.allCases { #expect(desk.grade(grade) == nil) }
+    desk.clock.now += .milliseconds(399)
+    #expect(desk.grade(.hard) == nil)
+    #expect(await desk.ship.posts.isEmpty)
+    desk.clock.now += .milliseconds(1)
+    #expect(desk.review.grade(.hard, from: front, visit: desk.visit) == nil)
+    let back = desk.review.page
+    let write = try #require(desk.grade(.hard))
+    await write.value
+    try await desk.waitForFace(desk.next)
+    desk.flip()
+    #expect(desk.grade(.good) == nil, "Each repair or new face needs its own deliberate reveal")
+    desk.clock.settle()
+    #expect(desk.review.grade(.good, from: back, visit: desk.visit) == nil)
+    #expect(await desk.ship.revlog.map(\.grade) == [.hard])
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerLateDisappearanceAndCallbacksCannotActOnANewerVisit() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    let visit = UUID()
+    await desk.ship.holdNext(.queue)
+    desk.review.enter(desk.store, visit: visit)
+    await desk.ship.waitUntilHeld(.queue)
+    desk.review.leave(visit: desk.visit)
+    await desk.ship.release(.queue)
+    try await desk.waitForFace(desk.first)
+    let front = desk.review.page
+    desk.review.flip(from: front, visit: desk.visit)
+    #expect(desk.review.page == front)
+    desk.review.flip(from: front, visit: visit)
+    desk.clock.settle()
+    #expect(desk.grade(.easy) == nil, "A popped screen cannot grade the new visit's face")
+    let write = try #require(desk.review.grade(.again, from: desk.review.page, visit: visit))
+    await write.value
+    #expect(await desk.ship.revlog.map(\.grade) == [.again])
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func seerTallySurvivesPopBeforeOrAfterConfirmation(_ popDuringWrite: Bool) async throws {
+    let desk = try await ReviewDesk(twoCards: true)
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.holdNext(.receipt)
+    let write = try #require(desk.grade(.hard))
+    await desk.ship.waitUntilHeld(.receipt)
+    if popDuringWrite { desk.review.leave(visit: desk.visit) }
+    await desk.ship.release(.receipt)
+    await write.value
+    if !popDuringWrite {
+        try await desk.waitForFace(desk.next)
+        desk.review.leave(visit: desk.visit)
+    }
+    desk.review.enter(desk.store, visit: UUID())
+    try await desk.waitForFace(desk.next)
+    #expect(desk.review.tally == "1 down · 1 to go")
+    #expect(desk.review.progress == 0.5)
+    #expect(await desk.ship.posts.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerHarmlessFactKeepsTheRevealedFaceAndSuspendsGradingUntilOrdered() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    let before = desk.review.page
+    let renders = await desk.ship.stamps
+    let fullReads = await desk.ship.reads.filter { $0 == "/seer/stacks.json" }.count
+    let changed = try seerReplacing(await desk.ship.stacks, ["pubs", "practice", "items", "new-card", "content", "back"], with: .string("Edited another answer"))
+    let stack = try SeerCursor(changed).field("pubs").field("practice").value
+    await desk.ship.replaceStacks(changed)
+    await desk.ship.holdNext(.queue)
+    await desk.ship.emitPrimary(.object(["update-stack": .object(["~zod": .object(["practice": stack])])]))
+    await desk.ship.waitUntilHeld(.queue)
+    #expect(desk.review.page == before)
+    #expect(!desk.review.canGrade)
+    #expect(desk.grade(.good) == nil)
+    await desk.ship.release(.queue)
+    try await seerUntil { desk.review.canGrade }
+    #expect(desk.review.page == before)
+    #expect(await desk.ship.stamps == renders)
+    #expect(desk.store.library.value?.item(desk.next)?.content.back == "Edited another answer")
+    let write = try #require(desk.grade(.hard))
+    await write.value
+    try await seerUntil { desk.review.page == .empty }
+    #expect(await desk.ship.reads.filter { $0 == "/seer/stacks.json" }.count == fullReads)
+    #expect(await desk.ship.posts.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func seerPreparationJoinsPendingOrderAndOnlyDispatchesAfterSuccess(_ fail: Bool) async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.holdNext(.epoch)
+    let write = try #require(desk.grade(.good))
+    await desk.ship.waitUntilHeld(.epoch)
+    await desk.ship.holdNext(.queue)
+    await desk.ship.emitPrimary()
+    await desk.ship.waitUntilHeld(.queue)
+    await desk.ship.release(.epoch)
+    if fail { await desk.ship.failNext(.queue) }
+    #expect(await desk.ship.posts.isEmpty)
+    await desk.ship.release(.queue)
+    await write.value
+    #expect(await desk.ship.revlog.map(\.grade) == (fail ? [] : [.good]))
+    #expect(desk.review.done == (fail ? 0 : 1))
+    if fail { try await desk.waitForFace(desk.first) }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerPreparationCannotReuseAProofAfterTheFaceChangesAwayAndBack() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.holdNext(.epoch)
+    let write = try #require(desk.grade(.easy))
+    await desk.ship.waitUntilHeld(.epoch)
+    let old = await desk.ship.stacks
+    let changed = try seerReplacing(old, ["pubs", "practice", "items", "reviewed", "content", "back"], with: .string("Different answer"))
+    await desk.ship.replaceStacks(changed)
+    #expect(await desk.store.refreshLibrary())
+    await desk.ship.replaceStacks(old)
+    #expect(await desk.store.refreshLibrary())
+    await desk.ship.release(.epoch)
+    await write.value
+    try await desk.waitForFace(desk.first)
+    #expect(await desk.ship.posts.isEmpty)
+    #expect(desk.review.done == 0)
+    #expect(desk.grade(.easy) == nil)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerDanglingRenderShowsMissingWithoutHandingOffToWeb() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    let dangling = SeerReviewDocument.render(remaining: 1, card: nil, our: "~zod", epoch: await desk.ship.epoch, stacks: 1, followed: 0)
+    await desk.ship.nextRender(status: 200, html: dangling)
+    desk.review.enter(desk.store, visit: desk.visit)
+    try await seerUntil { desk.review.page == .missing }
+    #expect(desk.grade(.good) == nil)
+    #expect(await desk.ship.posts.isEmpty)
+    desk.review.refresh()
+    try await desk.waitForFace(desk.first)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerReceiptLimitReleasesTheUnappliedGradeWithoutCountingOrReplay() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.fillReceiptBudget()
+    let write = try #require(desk.grade(.good))
+    await write.value
+    guard case let .receiptLimit(receipt) = desk.review.page else { Issue.record("Expected definitive not saved"); return }
+    #expect(receipt.outcome == SeerReceipt.problem("receipt-limit"))
+    #expect(!desk.review.hasPendingIntent)
+    #expect(desk.review.done == 0)
+    #expect(desk.review.resendMissingGrade() == nil)
+    desk.review.checkResult()
+    #expect(await desk.ship.posts.count == 1)
+    #expect(await desk.ship.revlog.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func seerChangedFaceMissCanBeLeftWithoutCountingOrPosting(_ onlyRenderChanged: Bool) async throws {
+    let desk = try await ReviewDesk(twoCards: true)
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.drop(.htmlWithoutReceipt)
+    let write = try #require(desk.grade(.easy))
+    await write.value
+    #expect(!desk.review.canLeaveUnconfirmed)
+    if onlyRenderChanged {
+        await desk.ship.nextRender(status: 200, html: "<section data-review data-remaining='1'><article data-review-card data-key-item='review|~zod|practice|new-card'></article></section>")
+        let attempt = try #require(desk.review.resendMissingGrade())
+        await attempt.value
+    } else {
+        await desk.ship.setQueue([desk.next, desk.first])
+        await desk.ship.emitPrimary()
+    }
+    try await seerUntil { desk.review.canLeaveUnconfirmed }
+    desk.review.leaveUnconfirmed()
+    try await desk.waitForFace(onlyRenderChanged ? desk.first : desk.next)
+    #expect(desk.review.message?.contains("may still be recorded") == true)
+    #expect(!desk.review.hasPendingIntent)
+    #expect(desk.review.done == 0)
+    #expect(await desk.ship.posts.count == 1)
+    #expect(await desk.ship.revlog.isEmpty)
+}
+
+@MainActor
+private final class RetryDelay {
+    var delays: [Duration] = []
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func pause(_ duration: Duration) async {
+        delays.append(duration)
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func advance() {
+        waiting?.resume()
+        waiting = nil
+    }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func seerTransientLookupsBackOffAndNeverPostAgain(_ stayUnavailable: Bool) async throws {
+    let timer = RetryDelay()
+    let desk = try await ReviewDesk(pause: { await timer.pause($0) })
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.failNext(.receipt)
+    let write = try #require(desk.grade(.easy))
+    for step in 1...(stayUnavailable ? 3 : 1) {
+        try await seerUntil { timer.delays.count == step }
+        #expect(await desk.ship.reads.filter { $0 == "/apps/seer/operation-result" }.count == step)
+        if stayUnavailable { await desk.ship.failNext(.receipt, with: .http(status: 503, body: "")) }
+        timer.advance()
+    }
+    await write.value
+    if stayUnavailable {
+        #expect(timer.delays == [.milliseconds(250), .milliseconds(500), .seconds(1)])
+        guard case .unknown(_, nil) = desk.review.page else { Issue.record("Bounded lookup recovery must return control"); return }
+        #expect(desk.review.done == 0)
+        desk.review.checkResult()
+        try await seerUntil { desk.review.done == 1 }
+    } else {
+        #expect(desk.review.done == 1)
+        #expect(timer.delays == [.milliseconds(250)])
+    }
+    #expect(await desk.ship.posts.count == 1)
+    #expect(await desk.ship.revlog.map(\.grade) == [.easy])
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerLeavingDuringLookupBackoffCancelsEvenAcrossRapidReentry() async throws {
+    let timer = RetryDelay()
+    let desk = try await ReviewDesk(pause: { await timer.pause($0) })
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.failNext(.receipt)
+    let write = try #require(desk.grade(.hard))
+    try await seerUntil { timer.delays.count == 1 }
+    desk.review.leave(visit: desk.visit)
+    desk.review.enter(desk.store, visit: UUID())
+    timer.advance()
+    await write.value
+    guard case .unknown(_, nil) = desk.review.page else { Issue.record("Expected the original intent"); return }
+    #expect(await desk.ship.reads.filter { $0 == "/apps/seer/operation-result" }.count == 1)
+    #expect(desk.review.done == 0)
+    desk.review.checkResult()
+    try await seerUntil { desk.review.done == 1 }
+    #expect(await desk.ship.posts.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerMissFoundDuringBackoffNeverAutomaticallyReplaysThePost() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.drop(.beforeShip)
+    await desk.ship.failNext(.receipt)
+    let write = try #require(desk.grade(.again))
+    await write.value
+    guard case let .unknown(submission, receipt?) = desk.review.page else { Issue.record("Expected matched miss"); return }
+    #expect(submission.envelope.canReplay(after: receipt))
+    #expect(await desk.ship.reads.filter { $0 == "/apps/seer/operation-result" }.count == 2)
+    #expect(await desk.ship.posts.count == 1)
+    #expect(await desk.ship.revlog.isEmpty)
+    #expect(desk.review.done == 0)
 }

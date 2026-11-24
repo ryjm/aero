@@ -22,6 +22,7 @@ enum SeerRoute: Hashable {
 }
 
 struct SeerScreen: View {
+    private static let settings = try! Term("settings")
     let context: NativeContext
     @State private var store: SeerStore
     @State private var path: [SeerRoute] = []
@@ -97,7 +98,8 @@ struct SeerScreen: View {
             SeerHome(store: store, open: push)
                 .transition(.opacity)
         case .review:
-            SeerReviewScreen(store: store, openLibrary: { withAnimation(motion) { path.removeAll() } })
+            SeerReviewScreen(store: store, openLibrary: { withAnimation(motion) { path.removeAll() } },
+                             openSettings: { Task { await context.openWebPage(Self.settings) } })
                 .transition(.opacity)
         case let .stack(key):
             SeerStackScreen(store: store, key: key, open: push)
