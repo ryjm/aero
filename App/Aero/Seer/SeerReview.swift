@@ -144,7 +144,7 @@ final class SeerReviewSession {
     /// grades also wait for the current order.
     var canGrade: Bool {
         guard store?.primaryAuthority != nil, store?.mutationPending == false,
-              case let .card(face, true, _) = page, let proved, proved.face == face, face.key.item.isFormAddressable,
+              case let .card(face, true, _) = page, let proved, proved.face == face, face.key.isFormAddressable,
               proved != notGradable, ordered || proved.revision != nil, let gradeAfter else { return false }
         return settled || now() >= gradeAfter
     }

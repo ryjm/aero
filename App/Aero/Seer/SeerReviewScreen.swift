@@ -190,8 +190,10 @@ struct SeerReviewScreen: View {
     }
 
     @ViewBuilder private func controls(for face: SeerReviewFace, revealed: Bool, from presented: SeerReviewSession.Page) -> some View {
-        if revealed, !face.key.item.isFormAddressable {
-            Text("Seer can’t grade this card because its ID starts with a digit.")
+        if revealed, !face.key.isFormAddressable {
+            Text(face.key.stack.isFormAddressable
+                 ? "Seer can’t grade this card because its ID starts with a digit."
+                 : "Seer can’t grade this card because its stack ID “\(face.key.stack.rawValue)” doesn’t start with a lowercase letter.")
                 .font(.subheadline)
                 .foregroundStyle(Color(uiColor: .label))
                 .accessibilityIdentifier("seer-grade-unavailable")

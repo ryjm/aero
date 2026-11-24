@@ -172,14 +172,24 @@ private let zod = Ship("~zod")!
 }
 
 @Test func seerNamesRejectInvalidTerms() throws {
-    for valid in ["a", "stack-2", "z9"] {
+    for valid in ["a", "stack-2", "z9", "a--"] {
         #expect(try StackName(valid).rawValue == valid)
+        #expect(try StackName(stored: valid).isFormAddressable)
         #expect(try ItemName(valid).rawValue == valid)
         #expect(try ItemName(stored: valid).isFormAddressable)
     }
-    for invalid in ["", "2bad", "Bad", "a_b", "a.b", "é", "a/b"] {
+    for invalid in ["", "2bad", "-abc", "Bad", "a_b", "a.b", "é", "a/b"] {
         #expect(throws: SeerDecodeError.self) { try StackName(invalid) }
         #expect(throws: SeerDecodeError.self) { try ItemName(invalid) }
+    }
+    for raw in ["2024-spanish", "0", "-atlas", "--", "-7-"] {
+        let stack = try StackName(stored: raw)
+        #expect(stack.rawValue == raw)
+        #expect(!stack.isFormAddressable)
+        #expect(throws: SeerDecodeError.self) { try StackName(raw) }
+    }
+    for unsafe in ["", "Bad", "1/2", "-..", "a_b", "é", "abc\n", "-\u{0}"] {
+        #expect(throws: SeerDecodeError.self) { try StackName(stored: unsafe) }
     }
     let fixture = try seerFixture("stacks-synthetic.json")
     expectLibraryError(try seerReplacing(fixture, ["pubs", "Bad"], with: .object([:])), path: "pubs.Bad")
@@ -193,20 +203,25 @@ private let zod = Ship("~zod")!
 
 // The file importer names cards with a rendered hash. This is the ID stored in `test-rwkv-predictions-post`.
 private let importedID = "0v5-q3les-klmn1-ljt4k"
+private let importedStackID = "2024-spanish"
 
-private func seerSnapshotWithFollowedImport() throws -> JSONValue {
+private func seerSnapshotWithFollowedImport(stackID: String = importedStackID, itemID: String = importedID) throws -> JSONValue {
     var root = try seerFixture("stacks-synthetic.json")
-    var item = try SeerCursor(root).field("pubs").field("practice").field("items").field("reviewed").value
-    item = try seerReplacing(item, ["name"], with: .string(importedID))
-    for (key, text) in [("note-id", importedID), ("title", "Meridian"), ("front", "Hidden metadata;>\nCafé"),
+    let own = try SeerCursor(root).field("pubs").field("practice").value
+    root = try seerReplacing(root, ["pubs", stackID], with: own)
+    var followed = try SeerCursor(root).field("subs").field("nec").field("remote").value
+    var item = try SeerCursor(own).field("items").field("reviewed").value
+    item = try seerReplacing(item, ["name"], with: .string(itemID))
+    for (key, text) in [("note-id", itemID), ("title", "Meridian"), ("front", "Hidden metadata;>\nCafé"),
                         ("back", "Private header;>\nSextant")] {
         item = try seerReplacing(item, ["content", key], with: .string(text))
     }
     for map in ["items", "review-items"] {
-        root = try seerReplacing(root, ["subs", "nec", "remote", map], with: .object([importedID: item]))
+        followed = try seerReplacing(followed, [map], with: .object([itemID: item]))
     }
+    root = try seerReplacing(root, ["subs", "nec"], with: .object([stackID: followed]))
     return try seerReplacing(root, ["review"], with: .array([
-        .object(["who": .string("~nec"), "stack": .string("remote"), "item": .string(importedID)])
+        .object(["who": .string("~nec"), "stack": .string(stackID), "item": .string(itemID)])
     ]))
 }
 
@@ -214,6 +229,9 @@ private func seerSnapshotWithFollowedImport() throws -> JSONValue {
     let delivered = try seerSnapshotWithFollowedImport()
     let snapshot = try SeerLibrary(delivered, our: zod)
     let key = try #require(snapshot.queue.first)
+    #expect(key.stack.rawValue == importedStackID)
+    #expect(snapshot.own[key.stack]?.title == "Practice")
+    #expect(snapshot.followed[key.stackKey]?.title == "Remote")
     #expect(key.item.rawValue == importedID)
     #expect(!key.item.isFormAddressable)
     #expect(throws: SeerDecodeError.self) { try ItemName(importedID) }
@@ -223,8 +241,8 @@ private func seerSnapshotWithFollowedImport() throws -> JSONValue {
     var library = try SeerLibrary(initial, our: zod)
     #expect(library.followed.isEmpty)
     let root = SeerCursor(delivered)
-    let publication = try root.field("subs").field("nec").field("remote").value
-    try library.apply(.object(["add-stack": .object(["~nec": .object(["remote": publication])])]))
+    let publication = try root.field("subs").field("nec").field(importedStackID).value
+    try library.apply(.object(["add-stack": .object(["~nec": .object([importedStackID: publication])])]))
     let ordered = try root.field("review").value
     try library.apply(.object(["update-review": ordered]))
     #expect(library.queue.isEmpty)
@@ -242,20 +260,25 @@ private func seerSnapshotWithFollowedImport() throws -> JSONValue {
 
     let item = try SeerCursor(publication).field("items").field(importedID).value
     let changed = try seerReplacing(item, ["content", "front"], with: .string("New bearing"))
-    try library.apply(.object(["add-item": .object(["~nec": .object(["remote": changed])])]))
+    try library.apply(.object(["add-item": .object(["~nec": .object([importedStackID: changed])])]))
     let updated = try #require(library.stack(key.stackKey))
     #expect(updated.matchingCards("").map(\.name.rawValue) == [importedID])
     #expect(updated.matchingCards("bearing").map(\.name.rawValue) == [importedID])
     #expect(updated.matchingCards("cafe").isEmpty)
-    try library.apply(.object(["delete-item": .object(["who": .string("~nec"), "stack": .string("remote"), "item": .string(importedID)])]))
+    try library.apply(.object(["delete-item": .object(["who": .string("~nec"), "stack": .string(importedStackID), "item": .string(importedID)])]))
     let deleted = try #require(library.stack(key.stackKey))
     #expect(deleted.matchingCards("bearing").isEmpty)
     #expect(deleted.queued.isEmpty)
+    try library.apply(.object(["update-stack": .object(["~nec": .object([importedStackID: publication])])]))
+    #expect(library.item(key)?.content.title == "Meridian")
+    try library.apply(.object(["delete-stack": .object(["who": .string("~nec"), "stack": .string(importedStackID)])]))
+    #expect(library.stack(key.stackKey) == nil)
+    #expect(library.own[key.stack]?.title == "Practice")
 }
 
-@Test(.timeLimit(.minutes(1))) @MainActor
-func seerImportedReviewHeadCanRevealButCannotGrade() async throws {
-    let ship = try SeerTestShip(stacks: seerSnapshotWithFollowedImport())
+@Test(.timeLimit(.minutes(1)), arguments: [("remote", importedID), (importedStackID, "reviewed"), ("-atlas", "reviewed")]) @MainActor
+func seerImportedReviewHeadCanRevealButCannotGrade(_ stackID: String, _ itemID: String) async throws {
+    let ship = try SeerTestShip(stacks: seerSnapshotWithFollowedImport(stackID: stackID, itemID: itemID))
     var now = ContinuousClock.now
     let review = SeerReviewSession(now: { now })
     let store = SeerStore(client: SeerClient(access: ship, our: zod), review: review) {
@@ -267,7 +290,7 @@ func seerImportedReviewHeadCanRevealButCannotGrade() async throws {
     let visit = UUID()
     review.enter(store, visit: visit)
     try await seerUntil {
-        if case let .card(face, false) = review.page { return face.key.item.rawValue == importedID }
+        if case let .card(face, false) = review.page { return face.key.stack.rawValue == stackID && face.key.item.rawValue == itemID }
         return false
     }
     review.flip(from: review.page, visit: visit)
@@ -279,6 +302,28 @@ func seerImportedReviewHeadCanRevealButCannotGrade() async throws {
     now += .seconds(1)
     #expect(!review.canGrade)
     #expect(review.grade(.good, from: review.page, visit: visit) == nil)
+    #expect(await ship.posts.isEmpty)
+}
+
+@Test(arguments: [importedStackID, "-atlas"])
+func seerImportedStackCannotReachAnyTermOnlyForm(_ raw: String) async throws {
+    let ship = try SeerTestShip(stacks: seerSnapshotWithFollowedImport(stackID: raw, itemID: "card"))
+    let client = SeerClient(access: ship, our: zod)
+    let library = try await client.library()
+    let card = try #require(library.queue.first)
+    let stack = card.stack
+    let actions: [SeerAction] = [
+        .newStack(id: stack, title: "Spanish"), .deleteStack(stack), .reviewStack(stack),
+        .newItem(stack: stack, id: card.item, title: "Card", front: "F", back: "B"),
+        .deleteItem(stack: stack, item: card.item), .raiseItem(stack: stack, item: card.item),
+        .follow(ship: card.owner, stack: stack), .copyStack(card.stackKey), .answer(card, .good),
+    ]
+    for action in actions {
+        await #expect(throws: SeerFormError.self) {
+            let envelope = try await client.prepare(action)
+            _ = try await client.post(envelope)
+        }
+    }
     #expect(await ship.posts.isEmpty)
 }
 

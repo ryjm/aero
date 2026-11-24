@@ -37,7 +37,7 @@ enum SeerAction: Equatable, Sendable {
     case raiseItem(stack: StackName, item: ItemName)
     case reviewStack(StackName)
     case follow(ship: Ship, stack: StackName)
-    case copyStack(allowReplacing: StackKey)
+    case copyStack(StackKey)
 
     /// An answer that cites a revision goes only to the route that checks it. The plain route grades whatever card
     /// a form names and ignores the field, and a desk without the checking route answers it 404 and records nothing
@@ -114,16 +114,19 @@ enum SeerAction: Equatable, Sendable {
         }
     }
 
-    fileprivate var formAddressable: Bool {
+    fileprivate var isFormAddressable: Bool {
         switch self {
-        case let .answer(card, _, _): card.item.isFormAddressable
-        case let .newItem(_, item, _, _, _), let .deleteItem(_, item), let .raiseItem(_, item): item.isFormAddressable
-        case .newStack, .deleteStack, .reviewStack, .follow, .copyStack: true
+        case let .answer(card, _, _): card.isFormAddressable
+        case let .newItem(stack, item, _, _, _), let .deleteItem(stack, item), let .raiseItem(stack, item):
+            stack.isFormAddressable && item.isFormAddressable
+        case let .newStack(stack, _), let .deleteStack(stack), let .reviewStack(stack), let .follow(_, stack):
+            stack.isFormAddressable
+        case let .copyStack(key): key.name.isFormAddressable
         }
     }
 }
 
-enum SeerFormError: Error { case unaddressableItem }
+enum SeerFormError: Error { case unaddressableID }
 
 enum SeerSlug {
     static func make(from title: String, fallback: String) -> String {
@@ -239,7 +242,7 @@ struct SeerEnvelope: Equatable, Sendable {
     let lookupRoute: ShipRoute
 
     init(action: SeerAction, epoch: SeerEpoch) throws {
-        guard action.formAddressable else { throw SeerFormError.unaddressableItem }
+        guard action.isFormAddressable else { throw SeerFormError.unaddressableID }
         self.action = action
         self.epoch = epoch
         postRoute = try ShipRoute(ShipPath("/apps/seer/actions")).appending(action.route)

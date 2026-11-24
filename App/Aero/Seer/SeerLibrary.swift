@@ -12,6 +12,7 @@ struct CardKey: Hashable, Sendable {
     let item: ItemName
 
     var stackKey: StackKey { StackKey(owner: owner, name: stack) }
+    var isFormAddressable: Bool { stack.isFormAddressable && item.isFormAddressable }
 
     init(owner: Ship, stack: StackName, item: ItemName) {
         self.owner = owner
@@ -86,14 +87,14 @@ struct SeerLibrary: Equatable, Sendable {
         self.our = our
         var own: [StackName: SeerStack] = [:]
         for (key, cursor) in try root.field("pubs").entries() {
-            let name = try StackName(key, path: cursor.path)
+            let name = try StackName(stored: key, path: cursor.path)
             own[name] = try SeerStack(cursor, key: StackKey(owner: our, name: name))
         }
         var followed: [StackKey: SeerStack] = [:]
         for (ship, stacks) in try root.field("subs").entries() {
             guard let owner = Ship("~" + ship) else { throw stacks.error("expected a ship name without its sig") }
             for (key, cursor) in try stacks.entries() {
-                let stack = StackKey(owner: owner, name: try StackName(key, path: cursor.path))
+                let stack = StackKey(owner: owner, name: try StackName(stored: key, path: cursor.path))
                 followed[stack] = try SeerStack(cursor, key: stack)
             }
         }
@@ -155,7 +156,7 @@ struct SeerLibrary: Equatable, Sendable {
             let (who, stacks) = try payload.singleEntry()
             guard let owner = Ship(who) else { throw stacks.error("expected stack owner") }
             let (name, value) = try stacks.singleEntry()
-            let key = StackKey(owner: owner, name: try StackName(name, path: value.path))
+            let key = StackKey(owner: owner, name: try StackName(stored: name, path: value.path))
             if tag == "add-item" {
                 guard var stack = stack(key) else { throw value.error("missing parent stack") }
                 let id = try value.field("name").itemName()

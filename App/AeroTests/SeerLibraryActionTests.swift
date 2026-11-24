@@ -8,35 +8,52 @@ import Testing
     let card = try ItemName("what-is-nock")
     let nec = try #require(Ship("~nec"))
     let epoch = try #require(SeerEpoch("~2026.11.23"))
-    // web-post supplies the semantic tag. track-agent-state supplies the changed keys;
-    // apply-command uses those keys, not the HTML notice, to choose the effect.
-    let cases: [(SeerAction, String, [String: String], Set<String>)] = [
-        (.newStack(id: stack, title: "Practice"), "new-stack", ["name": "practice", "title": "Practice"], ["committed"]),
-        (.deleteStack(stack), "delete-stack", ["stack": "practice"], ["committed"]),
+    // srrs 47720e2, desk/app/seer.hoon:1112–1144,1184–1191,1542–1588.
+    // Each success fixture names the tracked entities that changed, not a client effect.
+    // desk/lib/seer.hoon:612–630,1071–1098,1125–1151 tracks content and queue membership.
+    let cases: [(SeerAction, String, [String: String], [[String]])] = [
+        (.newStack(id: stack, title: "Practice"), "new-stack", ["name": "practice", "title": "Practice"], [["stack"]]),
+        (.deleteStack(stack), "delete-stack", ["stack": "practice"], [["stack"]]),
         (.newItem(stack: stack, id: card, title: "What is Nock?", front: "\n;> &+é", back: "Back"), "new-item",
-         ["stack": "practice", "name": "what-is-nock", "title": "What is Nock?", "front": "\n;> &+é", "back": "Back"], ["committed"]),
-        (.deleteItem(stack: stack, item: card), "delete-item", ["stack": "practice", "item": "what-is-nock"], ["committed", "none"]),
-        (.raiseItem(stack: stack, item: card), "raise-item", ["stack": "practice", "item": "what-is-nock"], ["committed", "none"]),
-        (.reviewStack(stack), "review-stack", ["stack": "practice"], ["committed", "none"]),
-        (.follow(ship: nec, stack: stack), "import", ["ship": "~nec", "stack": "practice"], ["none"]),
-        (.copyStack(allowReplacing: StackKey(owner: nec, name: stack)), "copy-stack", ["owner": "~nec", "stack": "practice"], ["committed", "none"]),
+         ["stack": "practice", "name": "what-is-nock", "title": "What is Nock?", "front": "\n;> &+é", "back": "Back"], [["stack", "card"]]),
+        // Deleting an absent card, or queueing one already queued, still emits moves (A:756–775,801–810).
+        (.deleteItem(stack: stack, item: card), "delete-item", ["stack": "practice", "item": "what-is-nock"], [["card", "stack"], []]),
+        (.raiseItem(stack: stack, item: card), "raise-item", ["stack": "practice", "item": "what-is-nock"], [["card", "stack"], []]),
+        (.reviewStack(stack), "review-stack", ["stack": "practice"], [["card", "stack"], []]),
+        // Import emits a watch; copying a new vs identical stack changes different keys (A:2920–2923,2826–2839).
+        (.follow(ship: nec, stack: stack), "import", ["ship": "~nec", "stack": "practice"], [[]]),
+        (.copyStack(StackKey(owner: nec, name: stack)), "copy-stack", ["owner": "~nec", "stack": "practice"], [["stack"], []]),
     ]
-    for (action, tag, fields, effects) in cases {
+    for (action, tag, fields, changedKeys) in cases {
         let intent = try SeerEnvelope(action: action, epoch: epoch)
         let id = intent.operation.rawValue
         let identity = ["operation-id": id, "idempotency-epoch": epoch.rawValue]
         #expect(intent.postRoute.target == "/apps/seer/actions/" + tag)
         #expect(SeerTestShip.decode(intent.body) == fields.merging(identity) { _, value in value })
-        func receipt(_ action: String, _ reason: String, _ effect: String, status: String = "ok") -> SeerReceipt {
-            SeerReceipt(epoch: epoch.rawValue, operation: id, action: action, status: status, reason: reason, effect: effect)
+        func receipt(_ action: String, _ reason: String, _ effect: String, status: String = "ok",
+                     epochText: String? = nil, operation: String? = nil) throws -> SeerReceipt {
+            // The lookup echoes the bound identity; `apply-command` uses the semantic action (A:2569–2575).
+            try SeerReceipt(.object([
+                "idempotency_epoch": .string(epochText ?? epoch.rawValue), "operation_id": .string(operation ?? id),
+                "action": .string(action), "status": .string(status), "reason": .string(reason), "effect": .string(effect),
+            ]))
         }
+        // A:2625–2629: any changed card/stack yields committed; moves alone yield none.
+        let effects = Set(changedKeys.map { $0.contains("card") || $0.contains("stack") ? "committed" : "none" })
         for effect in ["none", "committed", "staged", "unknown"] {
-            let ok = receipt(tag, "ok", effect)
+            let ok = try receipt(tag, "ok", effect)
             #expect(ok.result(for: intent) == (effects.contains(effect) ? .confirmed(ok) : .unknown(nil)))
-            #expect(receipt("answered-item", "ok", effect).result(for: intent) == .unknown(nil))
-            #expect(receipt(tag, "no-change", effect).result(for: intent) == .unknown(nil))
+            for other in cases.map({ $0.1 }) + ["answered-item"] where other != tag {
+                #expect(try receipt(other, "ok", effect).result(for: intent) == .unknown(nil))
+            }
+            #expect(try receipt(tag, "ok", effect, epochText: "~2026.11.24").result(for: intent) == .unknown(nil))
+            #expect(try receipt(tag, "ok", effect, operation: "other").result(for: intent) == .unknown(nil))
+            #expect(try receipt(tag, "no-change", effect).result(for: intent) == .unknown(nil))
         }
-        let miss = receipt("unknown", "receipt-not-found", "unknown", status: "outcome-unknown")
+        // A:2608–2617: no changed key, move or domain state yields this refusal, not ok/no-change.
+        let blocked = try receipt(tag, "action-not-applicable", "none", status: "blocked")
+        #expect(blocked.result(for: intent) == .refused(blocked))
+        let miss = try receipt("unknown", "receipt-not-found", "unknown", status: "outcome-unknown")
         #expect(!intent.canReplay(after: miss))
     }
 }
@@ -197,7 +214,7 @@ func seerCopyRechecksBothKeysAfterPreparation(_ change: String) async throws {
     let key = StackKey(owner: try #require(Ship("~nec")), name: try StackName("remote"))
     #expect(await store.refreshLibrary())
     await ship.holdNext(.epoch)
-    let submit = try #require(store.submit(.copyStack(allowReplacing: key)))
+    let submit = try #require(store.submit(.copyStack(key)))
     await ship.waitUntilHeld(.epoch)
     let practice = try SeerCursor(root).field("pubs").field("practice")
     let changed: JSONValue

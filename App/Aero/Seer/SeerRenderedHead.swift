@@ -170,7 +170,7 @@ enum SeerRenderedHead: Equatable, Sendable {
                       card == nil, let key = attrs["data-key-item"], let label = attrs["aria-label"] else { throw invalid }
                 let parts = key.split(separator: "|", omittingEmptySubsequences: false)
                 guard parts.count == 4, parts[0] == "review", let owner = Ship(String(parts[1])) else { throw invalid }
-                card = (try CardKey(owner: owner, stack: StackName(String(parts[2])), item: ItemName(stored: String(parts[3]))),
+                card = (try CardKey(owner: owner, stack: StackName(stored: String(parts[2])), item: ItemName(stored: String(parts[3]))),
                         try text(label[...].utf8))
                 cardDepth = stack.count + 1
             }

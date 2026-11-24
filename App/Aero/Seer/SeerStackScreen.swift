@@ -78,7 +78,7 @@ struct SeerStackScreen: View {
                              enabled: !store.libraryActionsDisabled && (store.library.value.map(canCopy) ?? false),
                              cancel: cancel) {
                 cancel()
-                run(.copyStack(allowReplacing: key))
+                run(.copyStack(key))
             }
         case .deleteStack:
             SeerConfirmation(title: "Delete stack", message: "Delete \(key.address) and every card in it?",
