@@ -52,6 +52,7 @@ actor SeerTestShip: ShipAccess {
     private(set) var shownAt: [CardKey: Int] = [:]
     private var clock = 0
     private var copies: [(CardKey, JSONValue)] = []
+    private(set) var refusedCopies: [CardKey] = []
     private var holds: Set<Endpoint> = []
     private var held: [Endpoint: CheckedContinuation<Void, Never>] = [:]
     private var failures: [Endpoint: AeroError] = [:]
@@ -154,7 +155,10 @@ actor SeerTestShip: ShipAccess {
                 value = .object(fields)
             }
             return ShipResponse(status: 200, contentType: "application/json", body: value.utf8())
-        case let (.post(body, contentType), _) where path.hasPrefix("/apps/seer/actions/"):
+        case (.post, _) where path.hasPrefix("/apps/seer/actions/"):
+            Issue.record("A Seer form must be sent once: a transport resend after signing in again bypasses the receipt check")
+            return ShipResponse(status: 400, contentType: nil, body: Data())
+        case let (.postOnce(body, contentType), _) where path.hasPrefix("/apps/seer/actions/"):
             guard contentType == "application/x-www-form-urlencoded" else { return ShipResponse(status: 415, contentType: nil, body: Data()) }
             let action = String(path.dropFirst("/apps/seer/actions/".count))
             let post = Post(route: action, body: body)
@@ -272,7 +276,8 @@ actor SeerTestShip: ShipAccess {
                 emitPrimary(.object(["add-stack": .object(["~zod": .object([card.stack.rawValue: base])])]))
             }
             let localKey = CardKey(owner: try #require(Ship("~zod")), stack: card.stack, item: card.item)
-            guard itemData(localKey) == nil else { continue }
+            // `new-item` refuses an id our stack already has (A:2758–2762).
+            guard itemData(localKey) == nil else { refusedCopies.append(localKey); continue }
             var copy = try seerReplacing(source, ["content", "author"], with: .string("~zod"))
             copy = try seerReplacing(copy, ["learn"], with: .object(["ease": .string(".2.5"), "box": .string("0"), "interval": .string("~s0")]))
             copy = try seerReplacing(copy, ["last-review"], with: .null)
@@ -326,15 +331,15 @@ actor SeerTestShip: ShipAccess {
             if let source = itemData(card) {
                 clock += 1
                 revlog.append(ReviewEntry(card: card, grade: grade, shownAt: shownAt.removeValue(forKey: card) ?? clock, answeredAt: clock))
-                queue.removeAll { $0 == card }
                 if owner.name == "~zod" {
+                    queue.removeAll { $0 == card }
                     do { try localGrade(card, grade, source: source) }
                     catch { Issue.record("Invalid grade fixture: \(error)"); return }
                 } else {
+                    // Only the owner branch updates learn, and the queue derives from it; a followed
+                    // answer is logged and pokes a separate local copy (A:2851–2892, 5602–5608).
                     copies.append((card, source))
                     effect = "none"
-                    emitPrimary()
-                    emitTile(queue.count)
                 }
             } else {
                 status = "invalid"

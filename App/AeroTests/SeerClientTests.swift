@@ -55,6 +55,43 @@ func seerRemoteGradePostsOneFormAndOnlyTheLaterCopyChangesTheLocalStack() async 
     #expect(await ship.revlog == [.init(card: card, grade: .hard, shownAt: 1, answeredAt: 2)])
 }
 
+/// The queue holds a followed key only when our own stack of that name holds the item, authored by
+/// that ship (A:5602–5608); the review renders the followed copy (W:6647–6652). The desk logs the
+/// answer but updates neither learn nor the queue (A:2851–2892), and the later copy is refused
+/// because our stack already has the id (A:2758–2762).
+@Test(.timeLimit(.minutes(1)))
+func seerFollowedGradeKeepsTheOrderedHeadAndAnExistingLocalIdRefusesTheCopy() async throws {
+    var stacks = try seerFixture("stacks-synthetic.json")
+    var item = try SeerCursor(stacks).field("pubs").field("practice").field("items").field("reviewed").value
+    item = try seerReplacing(item, ["name"], with: .string("remote-card"))
+    item = try seerReplacing(item, ["content", "author"], with: .string("~nec"))
+    let imported = try seerReplacing(item, ["content", "back"], with: .string("Imported answer"))
+    stacks = try seerReplacing(stacks, ["pubs", "practice", "items", "remote-card"], with: imported)
+    stacks = try seerReplacing(stacks, ["pubs", "practice", "review-items", "remote-card"], with: imported)
+    var remote = try SeerCursor(stacks).field("subs").field("nec").field("remote").value
+    remote = try seerReplacing(remote, ["items"], with: .object(["remote-card": try seerReplacing(item, ["content", "back"], with: .string("Remote answer"))]))
+    stacks = try seerReplacing(stacks, ["subs", "nec", "practice"], with: remote)
+    let ship = try SeerTestShip(stacks: stacks)
+    let seer = try client(ship)
+    let card = try seerCard("~nec", "practice", "remote-card")
+    let local = try seerCard("~zod", "practice", "remote-card")
+    await ship.setQueue([card])
+    #expect(try await seer.library().item(card)?.content.back == "Remote answer")
+    #expect(try await seer.renderedHead() == .card(card))
+    let envelope = try await seer.prepare(.answer(card, .good))
+    let facts = await ship.primaryFacts.count
+    guard case .confirmed = await seer.perform(envelope) else { Issue.record("Missing grade confirmation"); return }
+    #expect(await ship.primaryFacts.count == facts, "the receipt is not a queue change")
+    #expect(try await seer.queue() == [card])
+    #expect(try await seer.renderedHead() == .card(card))
+    try await ship.deliverCopies()
+    #expect(await ship.refusedCopies == [local])
+    #expect(await ship.primaryFacts.count == facts)
+    #expect(try await seer.library().item(local)?.content.back == "Imported answer")
+    #expect(await ship.revlog.map(\.card) == [card])
+    #expect(await ship.posts.count == 1)
+}
+
 @Test(.timeLimit(.minutes(1)))
 func seerLostPostResponseUsesLookupWithoutRedispatch() async throws {
     let ship = try practiceShip()
