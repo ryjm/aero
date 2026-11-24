@@ -221,7 +221,7 @@ struct SeerStackScreen: View {
     @ViewBuilder private func followedActions(_ stack: SeerStack, library: SeerLibrary) -> some View {
         if library.stack(local) != nil {
             Button("Open local stack") { open(.stack(local)) }
-                .buttonStyle(StackRowActionStyle())
+                .buttonStyle(SeerSecondaryButtonStyle())
                 .accessibilityHint(local.address)
                 .accessibilityIdentifier("seer-open-local-stack")
         } else if let problem = copyProblem(stack) {
@@ -237,7 +237,7 @@ struct SeerStackScreen: View {
     private func copyControl(explanation: String, available: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Button("Copy to my library") { confirmation = .copy }
-                .buttonStyle(StackRowActionStyle())
+                .buttonStyle(SeerSecondaryButtonStyle())
                 .disabled(store.libraryActionsDisabled || !available)
                 .accessibilityIdentifier("seer-copy-stack")
             Text(explanation)
@@ -264,7 +264,7 @@ struct SeerStackScreen: View {
                         .foregroundStyle(SeerTone.danger)
                         .accessibilityIdentifier("seer-delete-\(item.name.rawValue)")
                 }
-                .buttonStyle(StackRowActionStyle())
+                .buttonStyle(SeerSecondaryButtonStyle())
                 .disabled(store.libraryActionsDisabled)
             }
         }
@@ -316,23 +316,6 @@ struct SeerStackScreen: View {
             case .unknown: errors += 1
             }
         }
-    }
-}
-
-private struct StackRowActionStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body)
-            .lineLimit(nil)
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .frame(minHeight: 44)
-            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12))
-            .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.65)
     }
 }
 

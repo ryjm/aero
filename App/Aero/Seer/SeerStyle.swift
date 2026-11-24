@@ -265,6 +265,7 @@ struct SeerStateHeading: View {
 }
 
 struct SeerStateDescription: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let sentences: [String]
     let id: String
 
@@ -279,7 +280,8 @@ struct SeerStateDescription: View {
 
     var body: some View {
         ForEach(sentences.indices, id: \.self) { index in
-            SeerReadingLabel(text: sentences[index], id: index == 0 ? id : "\(id)-\(index + 1)")
+            SeerReadingLabel(text: sentences[index], id: index == 0 ? id : "\(id)-\(index + 1)",
+                             alignment: typeSize.isAccessibilitySize ? .left : .center)
         }
     }
 }
@@ -321,47 +323,30 @@ struct SeerReadingLabel: UIViewRepresentable {
     }
 }
 
-struct SeerStateButton: UIViewRepresentable {
+struct SeerStateButton: View {
     let title: String
     let action: () -> Void
 
-    final class Coordinator {
-        var action: () -> Void
-        init(_ action: @escaping () -> Void) { self.action = action }
+    var body: some View {
+        Button(title, action: action)
+            .buttonStyle(SeerSecondaryButtonStyle())
     }
+}
 
-    func makeCoordinator() -> Coordinator { Coordinator(action) }
+struct SeerSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
 
-    func makeUIView(context: Context) -> UIButton {
-        let coordinator = context.coordinator
-        let action = UIAction { _ in coordinator.action() }
-        let button = UIButton(configuration: .gray(), primaryAction: action)
-        button.titleLabel?.numberOfLines = 0
-        button.titleLabel?.adjustsFontForContentSizeCategory = true
-        return button
-    }
-
-    func updateUIView(_ button: UIButton, context: Context) {
-        context.coordinator.action = action
-        button.isEnabled = context.environment.isEnabled
-        var configuration = UIButton.Configuration.gray()
-        configuration.title = title
-        configuration.baseForegroundColor = .label
-        configuration.titleLineBreakMode = .byWordWrapping
-        let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: button.traitCollection)
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
-            var attributes = $0
-            attributes.font = font
-            return attributes
-        }
-        configuration.titleAlignment = .center
-        button.configuration = configuration
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
-        guard let width = proposal.width, width > 0, width.isFinite else { return nil }
-        let size = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: min(width, ceil(size.width)), height: max(44, ceil(size.height)))
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body)
+            .lineLimit(nil)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(minHeight: 44)
+            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+            .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.65)
     }
 }
 
