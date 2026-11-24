@@ -106,6 +106,7 @@ final class SeerLibraryMutations {
         switch action {
         // A prediction batch is the store's, never a learner's change being sent: it holds no checked grade.
         case .assistant, .settings, .answer, .rwkvPredictions, .newStack, .follow: false
+        case let .inbox(form): form.approvalDigest != nil
         // These forms can enqueue a new head, even from another stack.
         case .newItem, .raiseItem, .reviewStack: true
         case let .deleteItem(stack, item): card.stack == stack && card.item == item
@@ -134,7 +135,7 @@ final class SeerLibraryMutations {
         // A grade is the review's, and a prediction batch the store's: neither is a learner's library change.
         switch action {
         case .answer, .rwkvPredictions: return nil
-        case .assistant, .settings, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: break
+        case .inbox, .assistant, .settings, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: break
         }
         let history = store.history
         let retiring = action == .settings(.retireOperationEpoch)
@@ -282,7 +283,7 @@ final class SeerLibraryMutations {
             return nil
         case let .deleteStack(name):
             return library.own[name] == nil ? "This stack is no longer in your library." : nil
-        case .assistant, .settings, .answer, .rwkvPredictions, .newStack, .follow, .copyStack:
+        case .inbox, .assistant, .settings, .answer, .rwkvPredictions, .newStack, .follow, .copyStack:
             return nil
         }
     }
@@ -389,7 +390,7 @@ final class SeerLibraryMutations {
                 contentRevision += 1
                 return await finish(.notSent("Not sent. Check the card, sources and current request before trying again."), in: store)
             }
-        case .answer, .rwkvPredictions, .newStack, .follow:
+        case .inbox, .answer, .rwkvPredictions, .newStack, .follow:
             break
         }
         guard !Task.isCancelled, store.libraryWritesInScope else {
@@ -468,6 +469,10 @@ final class SeerLibraryMutations {
         switch result {
         case let .confirmed(receipt):
             if case let .form(form) = submission.action, form.readback == .library {
+                if case .inbox = form {
+                    store.review.primaryChanged(store.library.value)
+                    contentRevision += 1
+                }
                 state = .working(form, "Confirmed. Reloading the library…")
                 let refreshed = await store.refreshLibrary()
                 let message = Self.outcome(of: receipt, for: form, readBack: refreshed ? store.library.value : nil)
@@ -499,6 +504,9 @@ final class SeerLibraryMutations {
                     }
                     if case .assistant("ask-card", _, _) = submission.action {
                         return await finish(.refused("Request not applied. Refresh the available models before trying again."), in: store)
+                    }
+                    if case .form(.inbox(.requestChange)) = submission.action {
+                        return await finish(.refused("Draft not created. Check the available models before trying again."), in: store)
                     }
                     return await finish(.refused("Not applied. The ship completed the request without recording this action."), in: store)
                 }
@@ -566,7 +574,7 @@ final class SeerLibraryMutations {
             return "\(queued) of \(SeerHome.cards(stack.cards.count)) in this stack \(queued == 1 ? "is" : "are") in your review queue."
         case .copyStack:
             return changed ? receipt.outcome : "Nothing changed. Your library already had this copy."
-        case .assistant, .settings, .answer, .rwkvPredictions, .newStack, .newItem, .deleteStack:
+        case .inbox, .assistant, .settings, .answer, .rwkvPredictions, .newStack, .newItem, .deleteStack:
             return receipt.outcome
         }
     }
