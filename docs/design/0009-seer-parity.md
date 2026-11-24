@@ -241,6 +241,8 @@ Pre-rebase at `8fe45cc`, the Settings bundle had 580 passed, 0 failed and 1 live
 
 At `a48520b`, the Settings simulator log recorded two failures before the test process ended: the AX5 sign-in frame did not settle, and Claude's submit button was not hittable after text entry. The completed light capture does not verify either failed case. `fe771cf` makes Done dismiss the secure keyboard without submitting; the named form button remains the only submit action.
 
+At `fe771cf`, a completed Settings retry passed all four appearance checks and 578 app unit cases (one opt-in skip). Five of eight UI cases passed. The Claude and retirement journeys reached action lookup, then scrolled the keyboard bar instead of the form; the AX5 credential test could not locate the reopened field. Lookup now uses single-line ID fields with a Done key, and the interaction tests scroll the visible form above the keyboard.
+
 ### Settings on the merged main
 
 The eleven Settings commits were replayed from `59ff197` onto `9ece0f8`. The merged answer, library and prediction rules take precedence. Four commits conflicted:
@@ -283,7 +285,7 @@ Pre-rebase at `8991119`, `testAssistantCardNotePermissionSelectionAndAnswerFromS
 
 Pre-rebase at `4cc35a6`, the assistant answer and saved text passed exact-word OCR in light and dark at regular and AX5 size. The lowest word ratio was 13.94:1 for the answer and 12.67:1 for the saved text. Those measurements cover those words, not every control. No real provider usage, hardware VoiceOver or haptic output was tested.
 
-At `4d4d4d5`, the four focused Assistant cases passed with 594 app unit passes and one opt-in skip. Eight appearance PNGs cover the answer and saved text at standard and AX5 sizes in light and dark. The separate package run had the same SDK channel timeout as the RWKV gate.
+Pre-rebase at `4d4d4d5`, the four focused Assistant cases passed with 594 app unit passes and one opt-in skip. Eight appearance PNGs cover the answer and saved text at standard and AX5 sizes in light and dark. The separate package run had the same SDK channel timeout as the RWKV gate.
 
 ### Assistant on the merged main
 
@@ -333,7 +335,7 @@ An approval binds the displayed preview digest to the proposal or change ID. A `
 
 The pre-rebase Inbox invocation at `e392e00` executed zero simulator cases because its destination was unavailable. At pre-rebase `e1036c6`, `testInboxAppearanceShots` passed and produced 12 Inbox captures. The log stopped before any Inbox interaction case finished. The result bundle did not finalize. Neither run verifies the revised composers, named destructive buttons or native Settings navigation.
 
-At `271933d`, 602 app unit cases passed and one opt-in case was skipped. Ten of eleven Inbox UI cases passed, including native Settings and Back, stale-plan rejection at AX5, recovery after closing the composer, and twelve appearance captures. The creation journey failed on the detail container identifier. The captured accessibility hierarchy showed the “Card draft” navigation bar, “Back to Inbox,” the matching title and the unique selected lesson source. The destination was correct; the container did not expose its identifier. The detail heading now carries that identifier. None of these checks records spoken VoiceOver.
+Pre-rebase at `271933d`, 602 app unit cases passed and one opt-in case was skipped. Ten of eleven Inbox UI cases passed, including native Settings and Back, stale-plan rejection at AX5, recovery after closing the composer, and twelve appearance captures. The creation journey failed on the detail container identifier. The captured accessibility hierarchy showed the “Card draft” navigation bar, “Back to Inbox,” the matching title and the unique selected lesson source. The destination was correct; the container did not expose its identifier. The detail heading now carries that identifier. None of these checks records spoken VoiceOver.
 
 ## Historical decision trail
 
