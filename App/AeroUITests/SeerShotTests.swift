@@ -150,6 +150,97 @@ final class SeerShotTests: XCTestCase {
         XCTAssertTrue(findings.isEmpty, findings.joined(separator: "\n"))
     }
 
+    func testLibraryRequestRecoveryAndCardCommandsAtAX5() throws {
+        let deck = FakeSeerShip.libraryJSON(
+            own: [FakeSeerDeck(owner: "~zod", name: "notes", title: "Notes", cards: [
+                FakeSeerCard(id: "moon", title: "Moon", front: "Phase?", back: "Full.")
+            ])],
+            followed: [FakeSeerDeck(owner: "~nec", name: "stars", title: "Stars", cards: [])],
+            queue: [])
+        var findings: [String] = []
+        try appearances { scheme, large, suffix in
+            guard large else { return }
+            try session(scheme, large: true, reviewCount: 0, stacksJSON: deck) { app, ship in
+                typealias Reading = SeerRecoveryAudit.Text
+                @MainActor func reach(_ id: String, up: Bool = true) -> XCUIElement {
+                    let target = element(id, app)
+                    for _ in 0..<14 where !target.exists || !target.isHittable {
+                        guard let viewport = SeerRecoveryAudit.viewport(app) else { break }
+                        SeerRecoveryAudit.drag(viewport, up: up)
+                    }
+                    XCTAssertTrue(target.isHittable, "\(suffix): cannot reach \(id)")
+                    return target
+                }
+                @MainActor func action(_ label: String, _ id: String) -> Reading {
+                    Reading(label: label, element: element(id, app), action: true)
+                }
+                @MainActor func inspect(_ scene: String, _ inventory: [Reading]) throws {
+                    let name = "library-\(scene)-\(suffix)"
+                    let journey = SeerRecoveryAudit(app: app, test: self, scene: name)
+                    findings += try journey.inspect(inventory).findings
+                    shot(name)
+                }
+                @MainActor func notice(_ scene: String, title: String, reason: String, actions: [Reading]) throws {
+                    let details = element("seer-library-status-details", app)
+                    wait { details.isHittable && details.label == title }
+                    settle(details)
+                    findings += try SeerAuditEvidence.audit(app, scene: "library-\(scene)-summary-\(suffix)", test: self)
+                    shot("library-\(scene)-summary-\(suffix)")
+                    details.tap()
+                    let message = element("seer-notice", app)
+                    XCTAssertTrue(message.waitForExistence(timeout: 5))
+                    XCTAssertEqual(message.label, reason)
+                    settle(actions[0].element)
+                    shot("library-\(scene)-actions-\(suffix)")
+                    try inspect(scene, actions + [Reading(label: reason, element: message)])
+                }
+
+                XCTAssertTrue(element("seer-due", app).waitForExistence(timeout: 10))
+                reach("seer-stack-notes").tap()
+                reach("seer-card-moon").tap()
+                let raise = reach("seer-raise-moon")
+                let remove = reach("seer-delete-moon")
+                XCTAssertTrue(raise.label.contains("Moon"))
+                XCTAssertTrue(remove.label.contains("Moon"))
+                try inspect("expanded-commands", [
+                    action("Review next", "seer-raise-moon"), action("Delete", "seer-delete-moon")
+                ])
+                ship.seer.mismatchReceipt(true)
+                reach("seer-raise-moon", up: false).tap()
+                try notice("unknown", title: "Unconfirmed request",
+                           reason: "The result does not match this request. Seer cannot tell whether this action ran.",
+                           actions: [action("Check result", "seer-check-mutation"), action("Stop waiting", "seer-stop-waiting")])
+                let original = try XCTUnwrap(ship.seer.formPosts.first?.fields["operation-id"])
+                let lookups = ship.seer.lookupOperations.count
+                reach("seer-check-mutation", up: false).tap()
+                let stop = element("seer-stop-waiting", app)
+                wait { ship.seer.lookupOperations.count > lookups && stop.exists && stop.isEnabled }
+                reach("seer-stop-waiting", up: false).tap()
+                XCTAssertEqual(Set(ship.seer.lookupOperations), [original])
+                XCTAssertEqual(ship.seer.formPosts.map(\.route), ["raise-item"])
+                reach("seer-library-dismiss", up: false).tap()
+                wait { !stop.exists && !app.buttons["Close"].exists }
+                element("chrome-back", app).tap()
+
+                ship.seer.mismatchReceipt(false)
+                reach("seer-followed-nec-stars").tap()
+                let copy = reach("seer-copy-stack")
+                wait { copy.isEnabled }
+                try inspect("followed-copy", [action("Copy to my library", "seer-copy-stack")])
+                ship.seer.exhaustNextCommand()
+                copy.tap()
+                reach("seer-confirm-copy-stack").tap()
+                try notice("receipt-limit", title: "Receipt limit",
+                           reason: "Not applied. Activity history is full, and no saved result is available for this request. Review outstanding tasks before clearing activity history in Settings.",
+                           actions: [action("Open Settings", "seer-library-settings"), action("Dismiss", "seer-library-dismiss")])
+                reach("seer-library-settings", up: false).tap()
+                XCTAssertTrue(app.webViews.staticTexts["Seer settings"].waitForExistence(timeout: 10))
+                XCTAssertEqual(ship.seer.formPosts.map(\.route), ["raise-item", "copy-stack"])
+            }
+        }
+        XCTAssertTrue(findings.isEmpty, findings.joined(separator: "\n"))
+    }
+
     private func appearances(_ visit: (String, Bool, String) throws -> Void) rethrows {
         let device = XCUIDevice.shared
         let previous = device.appearance
