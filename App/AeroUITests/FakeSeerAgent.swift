@@ -694,7 +694,9 @@ final class FakeSeerAgent: @unchecked Sendable {
             let update = stackFact(owner: our, name: name, stack: copy)
             return LibraryMutation(facts: previous != nil ? [update, update] : [json(["add-stack": [our: [name: copy]]]).body])
         }
-        guard var stack = pubs[name] else { return .refused("action-trapped") }
+        guard var stack = pubs[name] else {
+            return route == "new-item" ? .refused("action-not-applicable", status: "blocked") : .refused("action-trapped")
+        }
         if route == "delete-stack" {
             pubs[name] = nil
             root["pubs"] = pubs
@@ -723,15 +725,15 @@ final class FakeSeerAgent: @unchecked Sendable {
             due = items
         case "delete-item":
             guard let id = fields["item"] else { return .refused("invalid-command") }
-            items[id] = nil
+            let removed = items.removeValue(forKey: id) != nil
             due[id] = nil
             stack["items"] = items
             stack["review-items"] = due
             pubs[name] = stack
             root["pubs"] = pubs
             // No update-review or tile accompanies delete-item.
-            return LibraryMutation(facts: [json(["delete-item": ["who": our, "stack": name, "item": id]]).body,
-                                            stackFact(owner: our, name: name, stack: stack)])
+            let deleted = json(["delete-item": ["who": our, "stack": name, "item": id]]).body
+            return LibraryMutation(effect: removed ? "committed" : "none", facts: [deleted, stackFact(owner: our, name: name, stack: stack)])
         default:
             return .refused("invalid-command")
         }

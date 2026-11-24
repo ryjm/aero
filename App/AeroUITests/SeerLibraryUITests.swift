@@ -50,18 +50,19 @@ extension SeerUITests {
             XCTAssertTrue(element("seer-stack-practice", in: app).label.contains("~zod/practice"))
             pile.tap()
             let removeCard = element("seer-confirm-delete-card", in: app)
-            @MainActor func selectDelete() {
-                reveal(row, in: app)
-                row.swipeLeft()
-                if !removeCard.exists { app.buttons["Delete"].firstMatch.tap() }
-                XCTAssertTrue(removeCard.waitForExistence(timeout: 5))
-            }
-            selectDelete()
+            reveal(row, in: app)
+            row.swipeLeft()
+            if !removeCard.exists { app.buttons["Delete"].firstMatch.tap() }
+            XCTAssertTrue(removeCard.waitForExistence(timeout: 5))
             XCTAssertTrue(labelContaining("~zod/verbs/ser", app: app).exists)
             app.buttons["Cancel"].tap()
             XCTAssertTrue(row.waitForExistence(timeout: 5), "Cancel must restore the same card row")
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["new-stack", "new-stack", "new-item"])
-            selectDelete()
+            row.tap()
+            let delete = element("seer-delete-ser", in: app)
+            reveal(delete, in: app)
+            delete.tap()
+            XCTAssertTrue(removeCard.waitForExistence(timeout: 5))
             removeCard.tap()
             XCTAssertTrue(element("seer-stack-empty", in: app).waitForExistence(timeout: 10))
             XCTAssertFalse(row.exists)
@@ -176,15 +177,18 @@ extension SeerUITests {
         try withShip(reviewCount: 0, stacksJSON: FakeSeerShip.libraryJSON(own: [], followed: [queued], queue: [])) { app, ship in
             openSeer(app, due: 0)
             openPile("seer-followed-nec-shared", app: app)
-            XCTAssertTrue(element("seer-copy-queued", in: app).waitForExistence(timeout: 5))
+            let reason = element("seer-copy-queued", in: app)
+            XCTAssertTrue(reason.waitForExistence(timeout: 5))
+            XCTAssertTrue(reason.label.contains("wouldn’t advance the publisher’s queued cards"))
+            XCTAssertTrue(reason.label.contains("when that queue is empty"))
             XCTAssertFalse(element("seer-copy-stack", in: app).exists)
             XCTAssertFalse(element("seer-open-local-stack", in: app).exists)
             XCTAssertTrue(ship.seer.formPosts.isEmpty)
         }
     }
 
-    // Independent wire oracle: bypass the native guard to pin the desk behavior that requires it.
-    @objc func testLibraryWireFixtureKeepsPublisherQueueIdentityAfterCopyAndGrade() throws {
+    // Checks the fake only. desk/app/seer.hoon:852–864,2826–2839,2888–2892 is the source for this behavior.
+    @objc func testFakeSeerAgentKeepsPublisherQueueIdentityAfterCopyAndGrade() throws {
         var followed = Self.publication
         followed.queuedIDs = ["remote"]
         let agent = FakeSeerAgent(stacksJSON: FakeSeerShip.libraryJSON(own: [], followed: [followed], queue: []), our: "~zod")
@@ -209,6 +213,31 @@ extension SeerUITests {
         XCTAssertEqual(agent.revlog.map(\.key), ["~nec|shared|remote"])
         XCTAssertEqual(try snapshot(agent)["review"] as? [[String: String]], queue)
         XCTAssertEqual(try post("unimplemented", operation: "unknown", fields: "stack=shared").status, 404)
+    }
+
+    @objc func testFakeSeerAgentReceiptsForMissingStackOnAddAndMissingCardOnDelete() throws {
+        let deck = FakeSeerDeck(owner: "~zod", name: "practice", title: "Practice", cards: [Self.localOnly])
+        let library = FakeSeerShip.libraryJSON(own: [deck], queue: [("~zod", "practice", "mine")])
+        let agent = FakeSeerAgent(stacksJSON: library, our: "~zod")
+        let before = try snapshot(agent) as NSDictionary
+        for (route, fields, status, reason) in [
+            ("new-item", "stack=absent&name=first&title=First&front=Question&back=Answer", "blocked", "action-not-applicable"),
+            ("delete-item", "stack=practice&item=absent", "ok", "ok")
+        ] {
+            let identity = "idempotency-epoch=\(agent.epoch)&operation-id=\(route)"
+            let post = try XCTUnwrap(agent.handle(method: "POST", target: "/apps/seer/actions/\(route)", body: Data("\(identity)&\(fields)".utf8)))
+            XCTAssertEqual(post.status, 200)
+            let lookup = try XCTUnwrap(agent.handle(method: "GET", target: "/apps/seer/operation-result?\(identity)", body: Data()))
+            XCTAssertEqual(lookup.status, 200)
+            let receipt = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(lookup.body.utf8)) as? [String: Any])
+            XCTAssertEqual(receipt["idempotency_epoch"] as? String, agent.epoch)
+            XCTAssertEqual(receipt["operation_id"] as? String, route)
+            XCTAssertEqual(receipt["action"] as? String, route)
+            XCTAssertEqual(receipt["status"] as? String, status)
+            XCTAssertEqual(receipt["reason"] as? String, reason)
+            XCTAssertEqual(receipt["effect"] as? String, "none")
+            XCTAssertEqual(try snapshot(agent) as NSDictionary, before, "The existing stack, card and queue must be unchanged")
+        }
     }
 
     @objc func testLibraryRecoveredFollowWaitsForPublisherAndReadsImportedHash() throws {
@@ -252,7 +281,7 @@ extension SeerUITests {
             XCTAssertTrue(element("seer-stack-own", in: app).exists, "The imported ID must not make the owned library unreadable")
             reveal(shared, in: app)
             shared.tap()
-            let search = app.searchFields.firstMatch
+            let search = element("seer-search-cards", in: app)
             search.tap()
             search.typeText("q3les")
             XCTAssertTrue(element("seer-card-\(hash)", in: app).waitForExistence(timeout: 5))
@@ -287,7 +316,7 @@ extension SeerUITests {
             pile.tap()
             let row = element("seer-card-raven", in: app)
             let other = element("seer-card-mine", in: app)
-            let search = app.searchFields.firstMatch
+            let search = element("seer-search-cards", in: app)
             XCTAssertTrue(search.waitForExistence(timeout: 5))
             search.tap()
             let heading = element("seer-cards-heading", in: app)
@@ -297,7 +326,7 @@ extension SeerUITests {
                 waitFor(heading.label == "\(count) of 2 cards", "Incorrect search count for \(term)")
                 XCTAssertEqual(row.exists, count == 1)
                 XCTAssertFalse(other.exists)
-                search.buttons.firstMatch.tap()
+                element("seer-clear-card-search", in: app).tap()
                 waitFor(heading.label == "Cards", "Clear did not restore the full list")
                 XCTAssertTrue(row.exists)
                 XCTAssertTrue(other.exists)
@@ -322,6 +351,84 @@ extension SeerUITests {
             try assertLastPost(ship, "review-stack", ["stack": "words"])
             XCTAssertEqual(try queue(ship), ["~zod/head/first", "~zod/words/raven", "~zod/words/mine"])
             XCTAssertEqual(element("seer-tally", in: app).label, "3 to go")
+        }
+    }
+
+    @objc func testLibraryExpandedCardCanQueueWithoutASwipe() throws {
+        try withShip(reviewCount: 1, stacksJSON: Self.queueLibrary) { app, ship in
+            openSeer(app, due: 1)
+            openPile("seer-stack-words", app: app)
+            let row = element("seer-card-raven", in: app)
+            reveal(row, in: app)
+            row.tap()
+            let raise = element("seer-raise-raven", in: app)
+            reveal(raise, in: app)
+            raise.tap()
+            waitFor(ship.seer.queueCount == 2, "The visible action did not queue the card")
+            try assertLastPost(ship, "raise-item", ["stack": "words", "item": "raven"])
+            XCTAssertEqual(try queue(ship), ["~zod/head/first", "~zod/words/raven"])
+            XCTAssertEqual(ship.seer.formPosts.count, 1)
+        }
+    }
+
+    @objc func testLibraryImportedStackIDsRemainBrowsableWithoutFormActions() throws {
+        let own = FakeSeerDeck(owner: "~zod", name: "2024-spanish", title: "Spanish", cards: [Self.localOnly])
+        let followed = FakeSeerDeck(owner: "~nec", name: "2025-spanish", title: "Spanish", cards: [Self.localOnly])
+        try withShip(reviewCount: 0, stacksJSON: FakeSeerShip.libraryJSON(own: [own], followed: [followed], queue: [])) { app, ship in
+            openSeer(app, due: 0)
+            openPile("seer-stack-2024-spanish", app: app)
+            let menu = element("seer-stack-actions", in: app)
+            XCTAssertTrue(menu.exists)
+            XCTAssertFalse(menu.isEnabled)
+            XCTAssertTrue(element("seer-imported-stack-read-only", in: app).label.contains("read-only"))
+            let card = element("seer-card-mine", in: app)
+            card.swipeLeft()
+            XCTAssertFalse(app.buttons["Delete"].exists)
+            card.swipeRight()
+            XCTAssertFalse(app.buttons["Review next"].exists)
+            card.tap()
+            XCTAssertTrue(labelContaining("Local answer", app: app).waitForExistence(timeout: 5))
+            XCTAssertFalse(element("seer-raise-mine", in: app).exists)
+            XCTAssertFalse(element("seer-delete-mine", in: app).exists)
+            backInSeer(app)
+            openPile("seer-followed-nec-2025-spanish", app: app)
+            let copy = element("seer-copy-stack", in: app)
+            XCTAssertTrue(copy.exists)
+            XCTAssertFalse(copy.isEnabled)
+            XCTAssertEqual(element("seer-copy-explanation", in: app).label, "This imported stack ID cannot be copied.")
+            card.tap()
+            XCTAssertTrue(labelContaining("Local answer", app: app).waitForExistence(timeout: 5))
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+        }
+    }
+
+    @objc func testLibraryCopyExplainsUnverifiedSourceAndRecoversAfterReload() throws {
+        let source = Self.publication.encoded()
+        var failed = source
+        failed["info"] = ["Build failed"]
+        let subscriptions = ["nec": ["shared": source, "failed": failed], "bud": ["wrong-owner": source]]
+        let library: [String: Any] = ["pubs": [String: Any](), "subs": subscriptions, "review": [[String: String]]()]
+        let json = try JSONSerialization.data(withJSONObject: library)
+        try withShip(reviewCount: 0, stacksJSON: String(decoding: json, as: UTF8.self)) { app, ship in
+            openSeer(app, due: 0)
+            let copy = element("seer-copy-stack", in: app)
+            let reason = element("seer-copy-explanation", in: app)
+            for (id, message) in [("seer-followed-nec-failed", "This stack failed to build and cannot be copied."),
+                                  ("seer-followed-bud-wrong-owner", "The stack owner does not match the publisher.")] {
+                openPile(id, app: app)
+                XCTAssertTrue(copy.exists)
+                XCTAssertFalse(copy.isEnabled)
+                XCTAssertEqual(reason.label, message)
+                backInSeer(app)
+            }
+            ship.setPage("/seer/stacks.json", .serverError)
+            openPile("seer-followed-nec-shared", app: app)
+            waitFor(reason.exists && reason.label == "Reload the library before copying.", "Missing read failure explanation")
+            XCTAssertFalse(copy.isEnabled)
+            ship.setPage("/seer/stacks.json", nil)
+            element("seer-reload-library", in: app).tap()
+            waitFor(copy.isEnabled && reason.label == "Copy destination: ~zod/shared", "Reload did not restore Copy")
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
         }
     }
 
@@ -402,6 +509,55 @@ extension SeerUITests {
             XCTAssertTrue(element("seer-stack-header", in: app).label.contains("~zod/flowers"))
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["new-stack"])
         }
+    }
+
+    @objc func testLibraryDeleteFactDoesNotClaimDeletionBeforeReceiptAndFailedReadDoesNotStrandStack() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            openPile("seer-stack-practice", app: app)
+            let lookup = holdStackDelete(app, ship: ship)
+            defer { ship.setPage(lookup, nil) }
+            let unlisted = element("seer-stack-unlisted", in: app)
+            XCTAssertTrue(unlisted.waitForExistence(timeout: 10), "The delete fact must not be presented as a broken link")
+            XCTAssertEqual(unlisted.label, "Stack no longer listed")
+            XCTAssertFalse(element("seer-stack-missing", in: app).exists)
+            XCTAssertFalse(element("seer-due", in: app).exists, "A fact alone must not pop the stack")
+            ship.setPage("/seer/stacks.json", .serverError)
+            ship.setPage(lookup, nil)
+            XCTAssertTrue(element("seer-due", in: app).waitForExistence(timeout: 10))
+            XCTAssertTrue(element("seer-reload-library", in: app).exists)
+            XCTAssertFalse(element("seer-stack-missing", in: app).exists)
+            try assertLastPost(ship, "delete-stack", ["stack": "practice"])
+            XCTAssertEqual(ship.seer.formPosts.count, 1)
+        }
+    }
+
+    @objc func testLibraryHeldDeleteCannotPopAnotherStack() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            openPile("seer-stack-practice", app: app)
+            let lookup = holdStackDelete(app, ship: ship)
+            defer { ship.setPage(lookup, nil) }
+            XCTAssertTrue(element("seer-stack-unlisted", in: app).waitForExistence(timeout: 10))
+            backInSeer(app)
+            openPile("seer-stack-secondary", app: app)
+            let actions = element("seer-stack-actions", in: app)
+            XCTAssertFalse(actions.isEnabled)
+            ship.setPage(lookup, nil)
+            waitFor(actions.exists && actions.isEnabled, "The confirmed delete popped a later stack")
+            XCTAssertTrue(element("seer-stack-header", in: app).label.contains("~zod/secondary"))
+            XCTAssertEqual(ship.seer.formPosts.map(\.route), ["delete-stack"])
+        }
+    }
+
+    private func holdStackDelete(_ app: XCUIApplication, ship: FakeSeerShip) -> String {
+        let lookup = "/apps/seer/operation-result"
+        ship.setPage(lookup, .held)
+        openStackActions(app)
+        app.buttons["Delete stack"].firstMatch.tap()
+        element("seer-confirm-delete-stack", in: app).tap()
+        waitFor(ship.isHolding(lookup), "Delete receipt was not held")
+        return lookup
     }
 
     @objc func testLibraryMissingStackCanReloadAndReturnToLibrary() throws {
