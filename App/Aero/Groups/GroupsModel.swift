@@ -158,10 +158,10 @@ struct GroupList: Sendable {
 }
 
 struct GroupsHome: Sendable {
-    let groups: [GroupSummary]
+    private(set) var groups: [GroupSummary]
     let dms: [DMSummary]
     let heads: GroupsHeads
-    let activity: GroupsActivity
+    private(set) var activity: GroupsActivity
     let skippedGroups: Int
 
     init(list: GroupList, activity: GroupsActivity?, heads: GroupsHeads?, dms: [Ship]) {
@@ -191,6 +191,29 @@ struct GroupsHome: Sendable {
         self.heads = heads
         self.activity = activity
         skippedGroups = list.skipped
+    }
+
+    func markingRead(_ nest: ChannelNest) -> GroupsHome {
+        guard let entry = activity.channels[nest], entry.unread.count > 0 else { return self }
+        var home = self
+        let cleared = entry.unread.count
+        home.activity.channels[nest] = ActivityEntry(unread: .zero, recency: entry.recency)
+        var groups: [GroupSummary] = []
+        for group in home.groups {
+            guard group.channels[nest] != nil else {
+                groups.append(group)
+                continue
+            }
+            var lowered = group
+            let left = max(0, group.unread.count - cleared)
+            lowered.unread = Unread(count: left, notify: left > 0 && group.unread.notify)
+            if let groupEntry = home.activity.groups[group.flag] {
+                home.activity.groups[group.flag] = ActivityEntry(unread: lowered.unread, recency: groupEntry.recency)
+            }
+            groups.append(lowered)
+        }
+        home.groups = groups
+        return home
     }
 
     var isEmpty: Bool { groups.isEmpty && dms.isEmpty }

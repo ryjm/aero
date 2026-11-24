@@ -51,16 +51,194 @@ struct ThreadKey: Hashable, Sendable {
     let post: PostID
 }
 
+enum PendingState: Hashable, Sendable {
+    case sending
+    case failed
+}
+
+struct PendingPost: Hashable, Sendable, Identifiable {
+    let id: UUID
+    let text: String
+    var sent: Date
+    var state: PendingState
+}
+
+enum ComposePlace: Hashable, Sendable {
+    case channel(ChannelNest)
+    case replies(ThreadKey)
+}
+
+struct ReactTarget: Hashable, Sendable {
+    let post: PostID
+    let reply: PostID?
+}
+
+extension Message {
+    func reacting(_ ship: Ship, emoji: String?) -> Message {
+        var list: [Reaction] = []
+        for reaction in reactions {
+            let others = reaction.ships.filter { $0 != ship }
+            if !others.isEmpty {
+                list.append(Reaction(emoji: reaction.emoji, isShortcode: reaction.isShortcode, ships: others))
+            }
+        }
+        if let emoji {
+            if let index = list.firstIndex(where: { $0.emoji == emoji }) {
+                let lit = list[index]
+                list[index] = Reaction(emoji: lit.emoji, isShortcode: lit.isShortcode, ships: lit.ships + [ship])
+            } else {
+                list.append(Reaction(emoji: emoji, isShortcode: false, ships: [ship]))
+            }
+        }
+        return Message(id: id, author: author, sent: sent, content: content, reactions: list)
+    }
+}
+
+extension Post {
+    func with(message: Message, thread: [Reply]) -> Post {
+        Post(message: message, kind: kind, title: title, cover: cover, replies: replies, thread: thread)
+    }
+}
+
 @MainActor @Observable
 final class GroupsThreads {
     private(set) var channels: [ChannelNest: GroupsLoad<ChannelThread>] = [:]
     private(set) var threads: [ThreadKey: GroupsLoad<Post>] = [:]
+    private(set) var outbox: [ComposePlace: [PendingPost]] = [:]
+    @ObservationIgnored private(set) var drafts: [ComposePlace: String] = [:]
+    @ObservationIgnored let me: Ship?
     @ObservationIgnored private let client: GroupsClient
+    @ObservationIgnored private let clock: @MainActor () -> Date
     @ObservationIgnored private var newest: [ChannelNest: Task<Void, Never>] = [:]
     @ObservationIgnored private var replies: [ThreadKey: Task<Void, Never>] = [:]
 
-    init(client: GroupsClient) {
+    init(client: GroupsClient, me: Ship? = nil, clock: @escaping @MainActor () -> Date = { Date() }) {
         self.client = client
+        self.me = me
+        self.clock = clock
+    }
+
+    func pending(_ place: ComposePlace) -> [PendingPost] {
+        outbox[place] ?? []
+    }
+
+    func draft(_ place: ComposePlace) -> String {
+        drafts[place] ?? ""
+    }
+
+    func setDraft(_ text: String, for place: ComposePlace) {
+        drafts[place] = text.isEmpty ? nil : text
+    }
+
+    func hold(_ text: String, state: PendingState, in place: ComposePlace) {
+        outbox[place, default: []].append(PendingPost(id: UUID(), text: text, sent: clock(), state: state))
+    }
+
+    func sendDraft(_ place: ComposePlace) async {
+        let text = draft(place)
+        guard me != nil, GroupsWrites.story(from: text) != nil else { return }
+        drafts[place] = nil
+        await send(text, to: place)
+    }
+
+    func send(_ text: String, to place: ComposePlace) async {
+        guard me != nil, GroupsWrites.story(from: text) != nil else { return }
+        let item = PendingPost(id: UUID(), text: text, sent: clock(), state: .sending)
+        outbox[place, default: []].append(item)
+        await deliver(item.id, in: place)
+    }
+
+    func retry(_ id: UUID, in place: ComposePlace) async {
+        let sent = clock()
+        update(id, in: place) { (item: inout PendingPost) in
+            item.state = .sending
+            item.sent = sent
+        }
+        await deliver(id, in: place)
+    }
+
+    func discard(_ id: UUID, in place: ComposePlace) {
+        let left = pending(place).filter { $0.id != id }
+        outbox[place] = left.isEmpty ? nil : left
+    }
+
+    func toggleReaction(_ emoji: String, on target: ReactTarget, in nest: ChannelNest) async {
+        guard let me, let original = message(nest: nest, target: target) else { return }
+        let current = original.reactions.first { $0.ships.contains(me) }?.emoji
+        let adding = current != emoji
+        if adding && Reaction.display(emoji).shortcode { return }
+        replace(original.reacting(me, emoji: adding ? emoji : nil), nest: nest, target: target)
+        do {
+            if adding {
+                try await client.react(nest: nest, post: target.post, reply: target.reply, emoji: emoji, ship: me)
+            } else {
+                try await client.unreact(nest: nest, post: target.post, reply: target.reply, ship: me)
+            }
+        } catch {
+            replace(original, nest: nest, target: target)
+        }
+    }
+
+    private func deliver(_ id: UUID, in place: ComposePlace) async {
+        guard let me, let item = pending(place).first(where: { $0.id == id }) else { return }
+        do {
+            switch place {
+            case let .channel(nest):
+                try await client.send(nest: nest, text: item.text, author: me, sent: item.sent)
+            case let .replies(key):
+                try await client.reply(nest: key.nest, parent: key.post, text: item.text, author: me, sent: item.sent)
+            }
+        } catch {
+            update(id, in: place) { (item: inout PendingPost) in item.state = .failed }
+            return
+        }
+        switch place {
+        case let .channel(nest):
+            await refresh(nest)
+        case let .replies(key):
+            await refreshReplies(nest: key.nest, id: key.post)
+            if channels[key.nest]?.value != nil { await refresh(key.nest) }
+        }
+    }
+
+    private func update(_ id: UUID, in place: ComposePlace, _ change: (inout PendingPost) -> Void) {
+        guard var items = outbox[place], let index = items.firstIndex(where: { $0.id == id }) else { return }
+        change(&items[index])
+        outbox[place] = items
+    }
+
+    private func reconcile(_ place: ComposePlace, with messages: [Message]) {
+        guard let me, let items = outbox[place], !items.isEmpty else { return }
+        let landed = Set(messages.filter { $0.author.ship == me }.map { GroupsWrites.millis($0.sent) })
+        let left = items.filter { !landed.contains(GroupsWrites.millis($0.sent)) }
+        outbox[place] = left.isEmpty ? nil : left
+    }
+
+    private func message(nest: ChannelNest, target: ReactTarget) -> Message? {
+        if let reply = target.reply {
+            return threads[ThreadKey(nest: nest, post: target.post)]?.value?.thread.first { $0.id == reply }?.message
+        }
+        return post(nest: nest, id: target.post)?.message
+    }
+
+    private func replace(_ message: Message, nest: ChannelNest, target: ReactTarget) {
+        let key = ThreadKey(nest: nest, post: target.post)
+        if let reply = target.reply {
+            guard let full = threads[key]?.value else { return }
+            let thread: [Reply] = full.thread.map { (item: Reply) -> Reply in
+                item.id == reply ? Reply(message: message, parent: item.parent) : item
+            }
+            threads[key] = .loaded(full.with(message: full.message, thread: thread))
+            return
+        }
+        if let full = threads[key]?.value {
+            threads[key] = .loaded(full.with(message: message, thread: full.thread))
+        }
+        if var channel = channels[nest]?.value, let index = channel.posts.firstIndex(where: { $0.id == target.post }) {
+            let old = channel.posts[index]
+            channel.posts[index] = old.with(message: message, thread: old.thread)
+            channels[nest] = .loaded(channel)
+        }
     }
 
     func show(_ page: GroupsPage) async {
@@ -143,6 +321,7 @@ final class GroupsThreads {
         do {
             let page = try await client.posts(nest: nest)
             channels[nest] = .loaded(ChannelThread.merged(page, previous: previous))
+            reconcile(.channel(nest), with: page.posts.map(\.message))
         } catch {
             if previous == nil { channels[nest] = .failed }
         }
@@ -166,7 +345,9 @@ final class GroupsThreads {
         let previous = threads[key]?.value
         if previous == nil { threads[key] = .loading }
         do {
-            threads[key] = .loaded(try await client.post(nest: key.nest, id: key.post))
+            let full = try await client.post(nest: key.nest, id: key.post)
+            threads[key] = .loaded(full)
+            reconcile(.replies(key), with: full.thread.map(\.message))
         } catch {
             if previous == nil { threads[key] = .failed }
         }

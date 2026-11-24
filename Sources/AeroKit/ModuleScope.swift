@@ -28,6 +28,11 @@ public actor ModuleScope: ShipAccess {
         return try await access.fetchJSON(path: path)
     }
 
+    public func poke(app: Term, mark: Term, json: JSONValue) async throws {
+        try admit()
+        try await access.poke(app: app, mark: mark, json: json)
+    }
+
     public func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription {
         try admit()
         let subscription = try await access.subscribe(app: app, path: path, ship: ship)
