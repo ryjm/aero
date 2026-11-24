@@ -296,6 +296,36 @@ final class SeerShotTests: XCTestCase {
         }
     }
 
+    func testSettingsAppearanceShots() throws {
+        try appearances { scheme, large, suffix in
+            try session(scheme, large: large, reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
+                let settings = element("seer-open-settings", app)
+                for _ in 0..<10 where !settings.isHittable { app.swipeUp() }
+                XCTAssertTrue(settings.isHittable)
+                settings.tap()
+                let signIn = element("seer-sign-in-codex", app)
+                XCTAssertTrue(signIn.waitForExistence(timeout: 10))
+                for _ in 0..<8 where !signIn.isHittable { app.swipeUp() }
+                XCTAssertTrue(signIn.isHittable)
+                settle(signIn)
+                let target = try signIn.snapshot()
+                XCTAssertFalse(target.label.isEmpty)
+                let location = try XCTUnwrap(SeerAuditEvidence.location(of: target, tree: try app.snapshot(), bounds: app.frame))
+                XCTAssertTrue(location.unobstructed)
+                let pixels = try SeerAuditEvidence.pixels(XCUIScreen.main.screenshot(), in: app)
+                let crop = try XCTUnwrap(pixels.contrastEvidence(for: target.label, frame: location.frame, viewport: location.viewport,
+                                                                onRejection: { reason in XCTFail(reason) }))
+                XCTAssertEqual(signIn.frame, target.frame)
+                let evidence = XCTAttachment(string: "\(target.label) \(target.frame)\n\(crop.report)")
+                evidence.name = "seer-settings-\(suffix)-contrast"
+                evidence.lifetime = .keepAlways
+                add(evidence)
+                shot("seer-settings-\(suffix)")
+                XCTAssertTrue(ship.seer.formPosts.isEmpty)
+            }
+        }
+    }
+
     func testLibraryAndReviewShots() throws {
         try library("light", large: false)
         try library("dark", large: false)

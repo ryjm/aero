@@ -332,8 +332,9 @@ final class FakeSeerShip: @unchecked Sendable {
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noPipe, socklen_t(MemoryLayout<Int32>.size))
         #endif
         guard let request = readRequest(fd) else { return }
+        let requestPath = String(request.path.prefix { $0 != "?" })
         condition.lock()
-        recordedRequests[request.path, default: 0] += 1
+        recordedRequests[requestPath, default: 0] += 1
         condition.unlock()
         if request.method == "POST", request.path == "/~/login" {
             condition.lock()
@@ -360,8 +361,7 @@ final class FakeSeerShip: @unchecked Sendable {
             return
         }
         if request.method == "GET" || (request.method == "POST" && request.path.hasPrefix("/apps/seer/actions/")) {
-            let path = String(request.path.prefix { $0 != "?" })
-            switch gate(path) {
+            switch gate(requestPath) {
             case .dropped?: return
             case .missing?: respond(fd, status: 404); return
             case .serverError?: respond(fd, status: 500); return
@@ -444,6 +444,8 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Fake Seer web</h1></body></html>")
         case "/apps/seer/settings":
             respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><body><h1>Seer settings</h1></body></html>")
+        case "/apps/seer/activity":
+            respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><body><h1>Seer activity</h1></body></html>")
         case "/apps/cover", "/apps/cover/":
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.page("cover"))
         case "/apps/plain", "/apps/plain/":

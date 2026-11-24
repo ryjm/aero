@@ -69,6 +69,7 @@ final class FakeSeerAgent: @unchecked Sendable {
     private var pageReadsAfterPost = 0
     private var rwkv: FakeRwkv?
     private var servedRwkvConfigs: [Data] = []
+    private var ai = FakeSeerAI()
     private var currentEpoch = "~2026.11.23..21.00.00"
     var epoch: String { locked { currentEpoch } }
     /// The desk that checks answers (9aa0d9d): `/seer/stacks.json` and the review page return the head's
@@ -316,6 +317,7 @@ final class FakeSeerAgent: @unchecked Sendable {
     var rwkvConfigs: [Data] { locked { servedRwkvConfigs } }
 
     func enableRwkv(_ model: FakeRwkv) { locked { rwkv = model } }
+    func assistant(_ change: (inout FakeSeerAI) -> Void) { locked { change(&ai) } }
     var revlog: [Grade] { locked { grades } }
     func shownAt(_ key: String) -> UInt64? { locked { shown[key] } }
     var lookupOperations: [String] { locked { lookupIDs } }
@@ -569,7 +571,12 @@ final class FakeSeerAgent: @unchecked Sendable {
                 pageReadsAfterPost += 1
                 return render()
             case ("GET", "/~/scry/seer/agent-context.json"):
-                return json(["schema_version": 3, "status": "ok", "idempotency_epoch": currentEpoch, "work": [Any]()])
+                return json(["schema_version": 3, "status": "ok", "idempotency_epoch": currentEpoch, "work": [Any](), "providers": ai.providers])
+            case ("GET", "/~/scry/seer/logins.noun"):
+                return Reply(contentType: "application/x-urb-jam", data: ai.loginsJam)
+            case ("GET", _) where path.hasPrefix("/~/scry/seer/agent-read/"):
+                guard let page = ai.read(path, epoch: currentEpoch) else { return json(["status": "invalid-query"]) }
+                return json(page)
             case ("GET", "/~/scry/seer/rwkv.json"):
                 let reply = json(rwkv?.config(epoch: currentEpoch) ?? [
                     "enabled": false, "target_ppm": 900_000, "max_daily": 200, "min_daily": 20,
@@ -665,14 +672,23 @@ final class FakeSeerAgent: @unchecked Sendable {
     }
 
     private func apply(_ route: String, fields: [String: String]) -> Reply {
-        posts.append(Post(route: route, fields: fields))
+        let settings = FakeSeerAI.Form(rawValue: route)
+        let recorded = settings == nil ? fields : fields.filter { $0.key != "credentials" && $0.key != "code" }
+        posts.append(Post(route: route, fields: recorded))
         pageReadsAfterPost = 0
         if route == "answer", fields["head-revision"] != nil {
             XCTFail("A form citing head-revision went to the plain answer route, which grades it whatever its card is now")
         }
-        guard ["answer", "conditional-answer", "new-stack", "new-item", "delete-stack", "delete-item", "raise-item",
-               "review-stack", "import", "copy-stack", "rwkv-predictions"].contains(route) else {
+        guard settings != nil || ["answer", "conditional-answer", "new-stack", "new-item", "delete-stack", "delete-item",
+                                  "raise-item", "review-stack", "import", "copy-stack", "rwkv-predictions"].contains(route) else {
             return Reply(status: 404, contentType: "text/plain", body: "Unknown action")
+        }
+        var importMethod: String?
+        if settings == .importAccount {
+            importMethod = FakeSeerAI.importMethod(fields["credentials"] ?? "", provider: fields["provider"] ?? "codex")
+            guard importMethod != nil else {
+                return Reply(contentType: "text/html", body: "<p>Seer could not read those credentials.</p>")
+            }
         }
         let prediction = route == "rwkv-predictions" ? FakeRwkv.Batch(fields) : nil
         if route == "rwkv-predictions", prediction == nil {
@@ -700,7 +716,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             fillBudgetOnCommand = false
             occupiedReceiptSlots = 4_096 - receipts.count
         }
-        guard receipts.count + occupiedReceiptSlots < 4_096 else { return landingPage() }
+        guard settings == .retire || receipts.count + occupiedReceiptSlots < 4_096 else { return landingPage() }
         if changeHeadOnMiss {
             changeHeadOnMiss = false
             if let head = queue.first { dropReview(head) }
@@ -727,6 +743,9 @@ final class FakeSeerAgent: @unchecked Sendable {
             }
             status = refusal.status
             reason = refusal.reason
+            effect = "none"
+        } else if let settings {
+            (status, reason) = ai.apply(settings, fields, importMethod: importMethod)
             effect = "none"
         } else if let prediction {
             (status, reason) = rwkv?.apply(prediction) ?? ("conflict", "stale-predictions")
@@ -787,7 +806,7 @@ final class FakeSeerAgent: @unchecked Sendable {
         }
         receipts[key] = [
             "schema_version": 3, "idempotency_epoch": currentEpoch, "operation_id": operation, "payload_digest": "0x1",
-            "submission": "0x2", "action": route.hasSuffix("answer") ? "answered-item" : route, "status": status, "reason": reason,
+            "submission": "0x2", "action": settings?.action ?? (route.hasSuffix("answer") ? "answered-item" : route), "status": status, "reason": reason,
             "effect": effect, "authority": "operator", "revision": receipts.count + 1, "observed_at": currentEpoch,
         ]
         if prediction != nil {
@@ -797,11 +816,28 @@ final class FakeSeerAgent: @unchecked Sendable {
                 "legal_next_actions": ["seer/get-operation-result", "seer/agent-context"],
             ]) { _, value in value }
         }
-        if retireAfterCommand {
+        if let settings {
+            let loginID: String? = switch settings {
+            case .start: fields["provider"].map { "login-\($0)" }
+            case .retry, .submit, .cancel: fields["login-id"]
+            default: nil
+            }
+            if let loginID {
+                receipts[key]?["work_ref"] = ["kind": "login", "owner": our, "scope": "root", "id": loginID]
+            } else {
+                receipts[key]?["work_ref"] = NSNull()
+            }
+            receipts[key]?["plan_digest"] = NSNull()
+            receipts[key]?["attempt"] = loginID.flatMap { ai.attempt(for: $0) } as Any? ?? NSNull()
+        }
+        if retireAfterCommand || (settings == .retire && status == "ok") {
             retireAfterCommand = false
             retirements += 1
             currentEpoch = "~\(2026 + retirements).11.23..21.00.00"
+            // Retirement clears the table *before* retaining its own old-epoch receipt.
+            let acknowledgement = settings == .retire && status == "ok" ? receipts[key] : nil
             receipts.removeAll()
+            receipts[key] = acknowledgement
             occupiedReceiptSlots = 0
         }
         var reply = landingPage()
@@ -907,7 +943,15 @@ final class FakeSeerAgent: @unchecked Sendable {
     private func lookup(_ query: [String: String]) -> [String: Any] {
         let asked = query["idempotency-epoch"] ?? ""
         let operation = query["operation-id"] ?? ""
-        if asked == currentEpoch, let receipt = receipts[asked + "|" + operation] { return receipt }
+        if var receipt = receipts[asked + "|" + operation],
+           asked == currentEpoch || receipt["action"] as? String == "retire-operation-epoch" {
+            if let expected = query["digest"], expected != receipt["payload_digest"] as? String {
+                receipt["status"] = "conflict"
+                receipt["reason"] = "operation-digest-conflict"
+                receipt["effect"] = "none"
+            }
+            return receipt
+        }
         let (status, reason, effect): (String, String, String)
         if asked != currentEpoch {
             (status, reason, effect) = ("replay-expired", "operation-epoch-expired", "unknown")
