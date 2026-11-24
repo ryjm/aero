@@ -378,7 +378,7 @@ extension SeerClient {
         }
     }
 
-    static func evidenceReference(_ raw: String) throws -> String {
+    static func evidenceReference(_ raw: String) throws(SeerDecodeError) -> String {
         // `scot %ux` groups a maximum 256-bit evidence ID in fours from the right.
         guard raw.utf8.count <= 81,
               raw.wholeMatch(of: #/0x(?:0|[1-9a-f][0-9a-f]{0,3}(?:\.[0-9a-f]{4}){0,15})/#) != nil else {
@@ -417,5 +417,71 @@ extension SeerClient {
         guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
         guard response.body.count <= maxBytes else { throw SeerDecodeError(path: "projection", reason: "projection exceeded its byte limit") }
         return try JSONValue.parse(response.body)
+    }
+}
+
+extension SeerClient {
+    func captures() async throws -> [SeerCapture] {
+        try await read(SeerReadQuery(kind: .capture, detail: true)).map(SeerCapture.init)
+    }
+
+    func capture(_ id: String) async throws -> SeerCapture? {
+        let rows = try await read(SeerReadQuery(kind: .capture, id: seerInboxID(id), detail: true))
+        guard rows.count <= 1 else { throw SeerDecodeError(path: "captures", reason: "expected one draft") }
+        guard let row = rows.first else { return nil }
+        let result = try SeerCapture(row)
+        guard result.id == id else { throw row.error("wrong draft") }
+        return result
+    }
+
+    func proposals(capture: String) async throws -> [SeerProposal] {
+        let rows = try await read(SeerReadQuery(kind: .proposal, stack: seerInboxID(capture), detail: true))
+        var seen = Set<String>()
+        return try rows.map { row in
+            let proposal = try SeerProposal(row)
+            let ref = try row.field("ref")
+            guard try ref.field("kind").string() == "proposal", try ref.field("owner").ship() == our,
+                  try ref.field("scope").string() == capture, try ref.field("id").string() == proposal.id,
+                  seen.insert(proposal.id).inserted else { throw row.error("wrong or duplicate scoped proposal") }
+            return proposal
+        }
+    }
+
+    func changes() async throws -> [SeerChange] {
+        try await read(SeerReadQuery(kind: .change, detail: true)).map(SeerChange.init)
+            .sorted { ($0.updated ?? .distantPast) > ($1.updated ?? .distantPast) }
+    }
+
+    func change(_ id: String) async throws -> SeerChange? {
+        let rows = try await read(SeerReadQuery(kind: .change, id: seerInboxID(id), detail: true))
+        guard rows.count <= 1 else { throw SeerDecodeError(path: "changes", reason: "expected one change") }
+        guard let row = rows.first else { return nil }
+        let result = try SeerChange(row)
+        guard result.id == id else { throw row.error("wrong change") }
+        return result
+    }
+
+    func previewProposal(capture: String, proposal: String) async throws -> SeerPlanPreview {
+        let path = try ShipPath("/~/scry/seer/preview-proposal/\(seerInboxID(capture))/\(seerInboxID(proposal))/262.144.json")
+        return try SeerPlanPreview(try await projection(path, maxBytes: 262_144), owner: our)
+    }
+
+    func previewChange(_ id: String) async throws -> SeerPlanPreview {
+        let path = try ShipPath("/~/scry/seer/preview-change/\(seerInboxID(id))/262.144.json")
+        return try SeerPlanPreview(try await projection(path, maxBytes: 262_144), owner: our)
+    }
+
+    func inboxCount() async throws -> Int {
+        async let captures = read(SeerReadQuery(kind: .capture))
+        async let changes = read(SeerReadQuery(kind: .change))
+        var count = try await changes.filter {
+            !["applied", "rejected"].contains(try $0.field("status").string())
+        }.count
+        for row in try await captures {
+            let (total, overflow) = count.addingReportingOverflow(try row.field("proposal_count").count())
+            guard !overflow else { throw row.error("proposal count exceeds supported range") }
+            count = total
+        }
+        return count
     }
 }
