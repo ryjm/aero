@@ -362,9 +362,23 @@ extension SeerUITests {
             let row = element("seer-card-raven", in: app)
             reveal(row, in: app)
             row.tap()
-            let raise = element("seer-raise-raven", in: app)
+            let raise = app.buttons["seer-raise-raven"]
+            let delete = app.buttons["seer-delete-raven"]
             reveal(raise, in: app)
+            XCTAssertTrue(raise.isEnabled && delete.isEnabled)
+            let lookup = "/apps/seer/operation-result"
+            ship.setPage(lookup, .held)
+            defer { ship.setPage(lookup, nil) }
             raise.tap()
+            waitFor(ship.isHolding(lookup), "The raise must be waiting for its receipt")
+            for (button, action) in [(raise, "Review next"), (delete, "Delete")] {
+                XCTAssertTrue(button.exists, "The expanded \(action) command disappeared")
+                XCTAssertFalse(button.isEnabled)
+                XCTAssertTrue(button.label.contains(action) && button.label.contains("Bird"), button.label)
+            }
+            ship.setPage(lookup, nil)
+            waitFor(raise.exists && delete.exists && raise.isEnabled && delete.isEnabled,
+                    "The same expanded commands must reopen after the result")
             waitFor(ship.seer.queueCount == 2, "The visible action did not queue the card")
             try assertLastPost(ship, "raise-item", ["stack": "words", "item": "raven"])
             XCTAssertEqual(try queue(ship), ["~zod/head/first", "~zod/words/raven"])

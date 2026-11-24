@@ -274,7 +274,7 @@ struct SeerStackScreen: View {
                 }
                 .contextMenu {
                     Button("Review next", systemImage: "arrow.uturn.up", action: raise)
-                    Button("Delete card", systemImage: "trash", role: .destructive, action: remove)
+                    Button("Delete card", systemImage: "trash", action: remove)
                 }
                 .accessibilityActions {
                     Button("Review next", action: raise)
@@ -285,15 +285,20 @@ struct SeerStackScreen: View {
         }
         // Row gestures and the disclosure's accessibility ID belong to the toggle,
         // not to the two independently tappable controls below the expanded answer.
-        if expanded.contains(item.name), writableID, !store.libraryActionsDisabled {
+        if expanded.contains(item.name), writableID {
+            let title = item.content.title.isEmpty ? item.name.rawValue : item.content.title
             VStack(alignment: .leading, spacing: 8) {
                 Button("Review next", action: raise)
+                    .accessibilityLabel("Review next: \(title)")
                     .accessibilityIdentifier("seer-raise-\(item.name.rawValue)")
                 Button("Delete", action: remove)
                     .foregroundStyle(SeerTone.danger)
+                    .accessibilityLabel("Delete \(title)")
                     .accessibilityIdentifier("seer-delete-\(item.name.rawValue)")
             }
             .buttonStyle(SeerSecondaryButtonStyle())
+            .disabled(store.libraryActionsDisabled)
+            .accessibilityElement(children: .contain)
         }
     }
 
