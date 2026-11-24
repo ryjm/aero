@@ -33,7 +33,10 @@ func seerRemoteGradePostsOneFormAndOnlyTheLaterCopyChangesTheLocalStack() async 
     #expect(before.item(card)?.content.back == "Remote answer")
     #expect(before.item(copy) == nil)
     #expect(try await seer.renderedHead() == card)
-    let envelope = try await seer.prepare(.answer(card, .hard), operation: SeerOperationID(rawValue: "aero-test-1"))
+    let envelope = try await seer.prepare(.answer(card, .hard))
+    let id = envelope.operation.rawValue
+    #expect(!id.isEmpty && id.utf8.count <= 128 && id.allSatisfy(\.isASCII))
+    #expect(id.hasPrefix("aero-") && UUID(uuidString: String(id.dropFirst(5))) != nil)
     guard case let .confirmed(receipt) = await seer.perform(envelope) else { Issue.record("Missing grade confirmation"); return }
     #expect(receipt.outcome == "Your recall rating was saved.")
     #expect(receipt.title == "Record review answer")
@@ -45,7 +48,7 @@ func seerRemoteGradePostsOneFormAndOnlyTheLaterCopyChangesTheLocalStack() async 
     #expect(after.item(try localCard())?.content.back == "New back")
     #expect(await ship.posts == [.init(route: "answer", form: [
         "owner": "~nec", "stack": "practice", "item": "remote-card", "answer": "hard",
-        "operation-id": "aero-test-1", "idempotency-epoch": "~2026.11.23..21.00.00",
+        "operation-id": id, "idempotency-epoch": "~2026.11.23..21.00.00",
     ])])
     #expect(await ship.revlog == [.init(card: card, grade: .hard, shownAt: 1, answeredAt: 2)])
 }

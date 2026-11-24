@@ -16,6 +16,8 @@ struct SeerClient: Sendable {
 
     func renderedHead() async throws -> CardKey? {
         let response = try await access.request(.get, path: ShipPath("/apps/seer/review"))
+        if response.status == 401 { throw AeroError.unauthorized }
+        if response.status == 403 { throw AeroError.forbidden }
         guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
         guard response.contentType?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() == "text/html" else {
             throw SeerDecodeError(path: "/apps/seer/review", reason: "expected HTML")
@@ -24,12 +26,12 @@ struct SeerClient: Sendable {
     }
 
     /// Failure (including cancellation) here means no POST was dispatched.
-    func prepare(_ action: SeerAction, operation: SeerOperationID = .fresh()) async throws -> SeerEnvelope {
+    func prepare(_ action: SeerAction) async throws -> SeerEnvelope {
         try Task.checkCancellation()
         let context = try await json("/~/scry/seer/agent-context.json")
         let raw = try SeerCursor(context).field("idempotency_epoch").string()
         guard let epoch = SeerEpoch(raw) else { throw SeerDecodeError(path: "idempotency_epoch", reason: "expected @da text") }
-        let envelope = try SeerEnvelope(action: action, operation: operation, epoch: epoch)
+        let envelope = try SeerEnvelope(action: action, epoch: epoch)
         try Task.checkCancellation()
         return envelope
     }

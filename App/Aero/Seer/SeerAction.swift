@@ -109,11 +109,7 @@ struct SeerForm: Equatable, Sendable {
 
 /// The idempotency key is the pair of this identifier and the epoch, not this identifier alone.
 struct SeerOperationID: Hashable, Sendable {
-    let rawValue: String
-
-    static func fresh() -> SeerOperationID {
-        SeerOperationID(rawValue: "aero-" + UUID().uuidString.lowercased())
-    }
+    let rawValue = "aero-" + UUID().uuidString.lowercased()
 }
 
 /// The form's `idempotency-epoch`, an `@da` the ship moves when activity history is cleared.
@@ -130,15 +126,14 @@ struct SeerEpoch: Hashable, Sendable {
 
 struct SeerEnvelope: Equatable, Sendable {
     let action: SeerAction
-    let operation: SeerOperationID
+    let operation = SeerOperationID()
     let epoch: SeerEpoch
     let postRoute: ShipRoute
     let body: Data
     let lookupRoute: ShipRoute
 
-    init(action: SeerAction, operation: SeerOperationID, epoch: SeerEpoch) throws {
+    init(action: SeerAction, epoch: SeerEpoch) throws {
         self.action = action
-        self.operation = operation
         self.epoch = epoch
         postRoute = try ShipRoute(ShipPath("/apps/seer/actions")).appending(action.route)
         body = action.fields.adding("operation-id", operation.rawValue).adding("idempotency-epoch", epoch.rawValue).encoded()
