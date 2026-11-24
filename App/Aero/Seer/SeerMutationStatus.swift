@@ -55,7 +55,7 @@ struct SeerMutationStatus: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 4)
                 } else {
-                    notice
+                    notice(inSheet: false)
                 }
             }
         }
@@ -68,7 +68,7 @@ struct SeerMutationStatus: View {
             }
         }) {
             NavigationStack {
-                ScrollView { notice }
+                notice(inSheet: true)
                     .navigationTitle("Library request")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
@@ -100,15 +100,24 @@ struct SeerMutationStatus: View {
         store.mutationPending && !store.mutationUnknown ? nil : store.mutationMessage
     }
 
-    private var notice: some View {
+    @ViewBuilder private var outcomeText: some View {
+        if let message = outcomeMessage {
+            SeerReadingLabel(text: message, id: "seer-notice", textStyle: .subheadline, alignment: .left)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func notice(inSheet: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            if typeSize.isAccessibilitySize { actions }
-            if let message = outcomeMessage {
-                SeerReadingLabel(text: message, id: "seer-notice", textStyle: .subheadline, alignment: .left)
+            if inSheet {
+                actions
+                ScrollView { outcomeText }
+                    .scrollBounceBehavior(.basedOnSize)
                     .accessibilitySortPriority(1)
-                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                outcomeText
+                actions
             }
-            if !typeSize.isAccessibilitySize { actions }
         }
         .font(.subheadline)
         .foregroundStyle(Color(uiColor: .label))
