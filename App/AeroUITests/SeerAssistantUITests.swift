@@ -8,11 +8,16 @@ struct SeerAssistantControls {
 
     @discardableResult
     func show(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        if !target.exists { _ = target.waitForExistence(timeout: 2) }
         if !target.isHittable {
             let downFirst = target.exists && target.frame.midY < app.frame.midY
             for down in [downFirst, !downFirst] {
-                for _ in 0..<10 where !target.isHittable {
-                    if down { app.swipeDown() } else { app.swipeUp() }
+                for _ in 0..<6 {
+                    if target.isHittable { break }
+                    // Drag within the scroll content, not the sheet's grabber.
+                    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: down ? 0.35 : 0.78))
+                    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: down ? 0.76 : 0.35))
+                    start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0)
                 }
                 if target.isHittable { break }
             }
@@ -41,12 +46,6 @@ struct SeerAssistantControls {
         XCTAssertTrue(element("seer-assistant-done").waitForExistence(timeout: 10))
     }
 
-    func choose(_ label: String, in picker: String) {
-        tap(picker)
-        let option = app.buttons[label].firstMatch
-        XCTAssertTrue(option.waitForExistence(timeout: 5), "Missing option \(label)")
-        option.tap()
-    }
 }
 
 extension SeerUITests {
@@ -62,6 +61,7 @@ extension SeerUITests {
             ui.tap("seer-stack-hoon-runes")
             ui.openCard("bartis")
             ui.tap("seer-add-source")
+            XCTAssertTrue(app.navigationBars["Add source"].waitForExistence(timeout: 5), "Add source must open above this card")
             ui.type("Gate notes", into: "seer-source-label")
             let quote = "A gate takes a sample."
             ui.type(quote, into: "seer-source-note")
@@ -82,6 +82,7 @@ extension SeerUITests {
             waitFor(ship.isHolding(oldSnapshot), "The first saved copy was not requested")
             ui.tap("seer-source-done")
             ui.tap("seer-source-" + id)
+            XCTAssertTrue(ui.element("seer-source-done").waitForExistence(timeout: 5))
             let saved = ui.element("seer-source-saved-text")
             assertFace(saved, label: quote)
             ship.setPage(oldSnapshot, nil)
@@ -96,11 +97,11 @@ extension SeerUITests {
             XCTAssertNil(shared.fields["claude"])
             XCTAssertEqual(saved.label, quote, "The departed source replaced this note's saved text")
             ui.tap("seer-source-done")
-            ui.choose("Balanced · Study model · Claude", in: "seer-assistant-model")
+            ui.tap("seer-assistant-model-study-model")
             ui.show(choice)
             XCTAssertFalse(choice.isEnabled)
             XCTAssertEqual(choice.value as? String, "0")
-            ui.choose("Fast · Study mini · Codex", in: "seer-assistant-model")
+            ui.tap("seer-assistant-model-study-mini")
             ui.show(choice)
             XCTAssertTrue(choice.isEnabled)
             XCTAssertEqual(choice.value as? String, "1")
@@ -148,7 +149,8 @@ extension SeerUITests {
             openSeer(app, due: 8)
             ui.tap("seer-stack-hoon-runes")
             ui.openCard("bartis")
-            ui.choose("Edit this card now", in: "seer-assistant-mode")
+            ui.tap("seer-assistant-mode-edit")
+            XCTAssertTrue(ui.element("seer-assistant-mode-edit").isSelected)
             ui.type("Clarify the sample on both sides.", into: "seer-assistant-message")
             ship.seer.mismatchReceipt(true)
             ui.tap("seer-assistant-send")
@@ -195,11 +197,8 @@ extension SeerUITests {
             openSeer(app, due: 1)
             ui.tap("seer-start-review")
             ui.tap("seer-review-assistant")
-            ui.tap("seer-assistant-mode")
-            let ownerOnly = app.buttons["Edit (owner only)"].firstMatch
-            XCTAssertFalse(app.buttons["Edit this card now"].exists)
-            if ownerOnly.exists { XCTAssertFalse(ownerOnly.isEnabled) }
-            app.buttons["Ask a question"].tap()
+            XCTAssertTrue(ui.show(ui.element("seer-assistant-mode-ask")).exists)
+            XCTAssertFalse(ui.element("seer-assistant-mode-edit").exists)
             ui.type("Explain this card.", into: "seer-assistant-message")
             let lookup = "/apps/seer/operation-result"
             ship.setPage(lookup, .held)

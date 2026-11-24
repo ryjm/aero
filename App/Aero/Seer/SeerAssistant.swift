@@ -84,6 +84,7 @@ struct SeerAssistantSheet: View {
                 editor
             }
         }
+        .seerSourceSheets(store: store)
         .tint(Color(uiColor: .label))
         .interactiveDismissDisabled(!message.isEmpty)
         .environment(\.seerOpenSettings, { requestExit(.settings) })
@@ -154,22 +155,25 @@ struct SeerAssistantSheet: View {
                 .accessibilityIdentifier("seer-assistant-connect")
         } else {
             Section {
-                Menu {
-                    Picker("Action", selection: $mode) {
-                        Text(Mode.ask.title).tag(Mode.ask)
-                        Text(owned ? Mode.edit.title : "Edit (owner only)").tag(Mode.edit).disabled(!owned)
-                    }
-                    .pickerStyle(.inline)
-                } label: { choice("Action", value: mode.title) }
-                .accessibilityIdentifier("seer-assistant-mode")
-                Menu {
-                    Picker("Assistant", selection: $modelID) {
-                        if model == nil { Text("Choose an assistant").tag(modelID).disabled(true) }
-                        ForEach(data.models) { Text($0.optionLabel).tag($0.id) }
-                    }
-                    .pickerStyle(.inline)
-                } label: { choice("Assistant", value: model?.optionLabel ?? "Choose an assistant") }
-                .accessibilityIdentifier("seer-assistant-model")
+                if owned {
+                    choice(Mode.ask.title, selected: mode == .ask) { mode = .ask }
+                        .accessibilityIdentifier("seer-assistant-mode-ask")
+                    choice(Mode.edit.title, selected: mode == .edit) { mode = .edit }
+                        .accessibilityIdentifier("seer-assistant-mode-edit")
+                } else {
+                    Text(Mode.ask.title)
+                        .accessibilityIdentifier("seer-assistant-mode-ask")
+                }
+            } header: { heading("Action") } footer: {
+                if !owned { Text("Only the owner can edit this card.") }
+            }
+            Section {
+                ForEach(data.models) { option in
+                    choice(option.optionLabel, selected: modelID == option.id) { modelID = option.id }
+                        .accessibilityIdentifier("seer-assistant-model-\(option.id)")
+                }
+            } header: { heading("Assistant") }
+            Section {
                 VStack(alignment: .leading, spacing: 6) {
                     let label = mode == .edit ? "Edit instruction" : "Question"
                     Text(label).font(.subheadline.weight(.semibold)).accessibilityHidden(true)
@@ -232,13 +236,19 @@ struct SeerAssistantSheet: View {
         Text(title).foregroundStyle(Color(uiColor: .label)).textCase(nil).accessibilityAddTraits(.isHeader)
     }
 
-    private func choice(_ label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.subheadline.weight(.semibold))
-            Label(value, systemImage: "chevron.up.chevron.down")
-                .fixedSize(horizontal: false, vertical: true)
+    private func choice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark").accessibilityHidden(true)
+                }
+            }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func requestExit(_ destination: Exit) {

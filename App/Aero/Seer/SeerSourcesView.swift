@@ -70,6 +70,7 @@ struct SeerStackSourcesSheet: View {
             .safeAreaInset(edge: .top, spacing: 0) { SeerMutationStatus(store: store) }
             .refreshable { retry += 1 }
         }
+        .seerSourceSheets(store: store)
         .tint(Color(uiColor: .label))
         .task(id: readKey) { await load(readKey) }
         .onDisappear { generation = UUID() }
@@ -98,36 +99,83 @@ struct SeerStackSourcesSheet: View {
     }
 }
 
+private enum SeerSourcePage {
+    case add(SeerSource.Scope), detail(SeerSource), remove(SeerSource)
+}
+
+private struct SeerPresentSourceKey: EnvironmentKey {
+    static let defaultValue: @MainActor (SeerSourcePage) -> Void = { _ in
+        preconditionFailure("SeerSourcesSection requires a seerSourceSheets(store:) ancestor")
+    }
+}
+
+private extension EnvironmentValues {
+    var seerPresentSource: @MainActor (SeerSourcePage) -> Void {
+        get { self[SeerPresentSourceKey.self] }
+        set { self[SeerPresentSourceKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// Install once on the presenting screen, outside its Form's lazy sections.
+    func seerSourceSheets(store: SeerStore) -> some View {
+        modifier(SeerSourceSheets(store: store))
+    }
+}
+
+private struct SeerSourceSheets: ViewModifier {
+    let store: SeerStore
+    @State private var sheet: Selection?
+
+    private struct Selection: Identifiable {
+        let id = UUID()
+        let page: SeerSourcePage
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.seerPresentSource, { sheet = Selection(page: $0) })
+            .sheet(item: $sheet) { selection in
+                Group {
+                    switch selection.page {
+                    case let .add(scope):
+                        SeerAddSourceSheet(store: store, scope: scope, isPresented: { sheet?.id == selection.id })
+                    case let .detail(source):
+                        SeerSourceDetail(store: store, original: source, isPresented: { sheet?.id == selection.id })
+                    case let .remove(source):
+                        SeerRemoveSourceSheet(store: store, source: source)
+                    }
+                }
+                .id(selection.id)
+                .tint(Color(uiColor: .label))
+            }
+    }
+}
+
 struct SeerSourcesSection: View {
     let store: SeerStore
     let scope: SeerSource.Scope
     let sources: [SeerSource]
     let reload: () async -> Void
     var writesEnabled = true
-    @State private var sheet: Sheet?
+    @Environment(\.seerPresentSource) private var present
     @State private var refresh = 0
-
-    private struct Sheet: Identifiable {
-        enum Page { case add, detail(SeerSource), remove(SeerSource) }
-        let id = UUID()
-        let page: Page
-    }
 
     var body: some View {
         Section {
             let rows = sources.filter { $0.active && $0.scope == scope }
             if rows.isEmpty { Text("No sources attached.") }
             ForEach(rows) { source in
-                Button { sheet = Sheet(page: .detail(source)) } label: {
+                Button { present(.detail(source)) } label: {
                     SeerSourceRow(source: source)
                 }
                 .accessibilityIdentifier("seer-source-\(source.id)")
                 .swipeActions(allowsFullSwipe: false) {
-                    Button("Remove", role: .destructive) { sheet = Sheet(page: .remove(source)) }
+                    Button("Remove", role: .destructive) { present(.remove(source)) }
                         .disabled(!writesEnabled || store.libraryActionsDisabled)
                 }
             }
-            Button("Add source", systemImage: "plus") { sheet = Sheet(page: .add) }
+            Button("Add source", systemImage: "plus") { present(.add(scope)) }
                 .disabled(!writesEnabled || store.libraryActionsDisabled)
                 .accessibilityIdentifier("seer-add-source")
             switch scope {
@@ -151,20 +199,6 @@ struct SeerSourcesSection: View {
             }
         }
         .task(id: refresh) { if refresh > 0 { await reload() } }
-        .sheet(item: $sheet) { selection in
-            Group {
-                switch selection.page {
-                case .add:
-                    SeerAddSourceSheet(store: store, scope: scope, isPresented: { sheet?.id == selection.id })
-                case let .detail(source):
-                    SeerSourceDetail(store: store, original: source, isPresented: { sheet?.id == selection.id })
-                case let .remove(source):
-                    SeerRemoveSourceSheet(store: store, source: source)
-                }
-            }
-            .id(selection.id)
-            .tint(Color(uiColor: .label))
-        }
     }
 }
 

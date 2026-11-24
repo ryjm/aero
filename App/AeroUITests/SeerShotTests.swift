@@ -387,6 +387,7 @@ final class SeerShotTests: XCTestCase {
                 ui.tap("seer-assistant-done")
                 ui.tap("seer-stack-sources")
                 ui.tap("seer-source-gate-notes")
+                XCTAssertTrue(ui.element("seer-source-done").waitForExistence(timeout: 5), "Opening a saved source must keep the stack's sources underneath")
                 try captureReading("seer-source-saved-text", text: saved, name: "seer-sources-\(suffix)", ui: ui)
                 XCTAssertEqual(ship.seer.formPosts.map(\.route), ["ask-card"])
             }
