@@ -298,6 +298,9 @@ struct SeerStackScreen: View {
         } else {
             disclosure
         }
+        if expanded.contains(item.name) {
+            SeerCardFaces(item: item)
+        }
         // Row gestures and the disclosure's accessibility ID belong to the toggle,
         // not to the two independently tappable controls below the expanded answer.
         if expanded.contains(item.name), writableID {
@@ -345,22 +348,38 @@ private struct SeerCardRow: View {
     @Binding var expanded: Bool
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 14) {
-                face("Front", SeerNote(item.content.front))
-                face("Back", SeerNote(item.content.back))
-                SeerReadingLabel(text: learning, textStyle: .footnote, alignment: .left)
+        let address = queued ? "/\(item.name.rawValue) · due" : "/\(item.name.rawValue)"
+        Button { expanded.toggle() } label: {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    SeerReadingLabel(text: item.content.title, textStyle: .headline, alignment: .left)
+                    SeerReadingLabel(text: address, textStyle: .footnote, alignment: .left, monospaced: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: expanded ? "chevron.down" : "chevron.forward")
+                    .font(.footnote.weight(.semibold))
             }
-            .padding(.vertical, 6)
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                SeerReadingLabel(text: item.content.title, textStyle: .headline, alignment: .left)
-                SeerReadingLabel(text: queued ? "/\(item.name.rawValue) · due" : "/\(item.name.rawValue)",
-                                 textStyle: .footnote, alignment: .left, monospaced: true)
-            }
-            .accessibilityElement(children: .combine)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(item.content.title), \(address)")
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
         .accessibilityIdentifier("seer-card-\(item.name.rawValue)")
+    }
+}
+
+private struct SeerCardFaces: View {
+    let item: SeerItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            face("Front", SeerNote(item.content.front))
+            face("Back", SeerNote(item.content.back))
+            SeerReadingLabel(text: learning, textStyle: .footnote, alignment: .left)
+        }
+        .padding(.leading, 20)
+        .padding(.vertical, 6)
     }
 
     private func face(_ title: String, _ note: SeerNote) -> some View {
