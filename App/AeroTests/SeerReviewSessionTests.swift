@@ -777,6 +777,27 @@ func seerPrimaryGapNeedsANewRenderEvenWhenTheSnapshotStillMatches() async throws
     #expect(await desk.ship.posts.isEmpty)
 }
 
+/// The session can replace a reaped channel and rebind the watch without a kick. Facts sent in
+/// between are lost, so the rebind's acknowledgement needs a full read and a new render.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerReboundPrimaryWatchNeedsAFullReadAndANewRender() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    let presented = desk.review.page
+    let renders = await desk.ship.stamps
+    let fullReads = await desk.ship.stacksRequestCount
+    // Answered on another device while the channel was replaced: its facts never arrive.
+    await desk.ship.replaceStacks(try seerReplacing(await desk.ship.stacks, ["pubs", "practice", "items", "reviewed", "learn", "box"], with: .string("5")))
+    await desk.ship.rebindPrimary()
+    try await seerUntil { desk.face()?.item.learn.box == 5 }
+    try await desk.waitForFace(desk.first)
+    #expect(await desk.ship.stacksRequestCount == fullReads + 1)
+    #expect(await desk.ship.stamps > renders)
+    #expect(desk.review.grade(.good, from: presented, visit: desk.visit) == nil)
+    #expect(await desk.ship.posts.isEmpty)
+}
+
 /// A followed card changes on its owner's ship without any local fact (A:5354–5364): its face is
 /// read fresh when presented and again before an answer is sent.
 @Test(.timeLimit(.minutes(1))) @MainActor

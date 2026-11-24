@@ -212,6 +212,8 @@ actor SeerTestShip: ShipAccess {
         }
     }
 
+    /// Like `AeroSession`, the subscribe call itself carries the first acknowledgement; the stream
+    /// reports an acknowledgement only when the watch is rebound on a new channel.
     func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription {
         subscriptions.append(path.wire)
         let (events, continuation) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
@@ -219,12 +221,10 @@ actor SeerTestShip: ShipAccess {
         case "/seertile":
             try await arrive(.tileWatch)
             tile = continuation
-            continuation.yield(.watchAck(id: 1, result: .ok))
             continuation.yield(.fact(id: 1, json: .object(["review": .int(Int64(queue.count))]), mark: "json"))
         case "/seer-primary":
             try await arrive(.primaryWatch)
             primary = continuation
-            continuation.yield(.watchAck(id: 2, result: .ok))
         default:
             throw AeroError.subscribeRejected(path.wire)
         }
@@ -236,6 +236,9 @@ actor SeerTestShip: ShipAccess {
     func unsubscribe(_ subscription: Subscription) async throws {
         activeWatches.removeValue(forKey: subscription.token)
     }
+
+    /// The session replaced a reaped channel and rebound the primary watch; facts sent in between are lost.
+    func rebindPrimary() { primary?.yield(.watchAck(id: 3, result: .ok)) }
 
     private func stackData(_ card: CardKey) -> SeerCursor? {
         let root = SeerCursor(stacks)

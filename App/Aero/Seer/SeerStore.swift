@@ -158,13 +158,20 @@ final class SeerStore {
                 case .watchAck(_, .err):
                     await lost(feed)
                     return false
+                case .watchAck(_, .ok):
+                    // The session rebound this watch on a new channel: facts sent before this
+                    // acknowledgement can be lost, so no earlier render proves a face.
+                    if feed == .primary {
+                        review.primaryChanged(nil)
+                        enqueue(.library)
+                    }
                 case let .fact(_, json, _):
                     switch feed {
                     case .tile: due = try SeerTile(json).review
                     case .primary:
                         receivedPrimary(json)
                     }
-                case .watchAck, .pokeAck: break
+                case .pokeAck: break
                 }
             }
             if current(id) { await lost(feed) }
