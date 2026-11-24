@@ -41,7 +41,7 @@ extension FakeSeerShip {
             for card in deck.cards {
                 let encoded = item(card, owner: deck.owner)
                 items[card.id] = encoded
-                if queued.contains("\(card.author ?? deck.owner)|\(deck.name)|\(card.id)") { review[card.id] = encoded }
+                if queued.contains("\(deck.owner)|\(deck.name)|\(card.id)") { review[card.id] = encoded }
             }
             return [
                 "info": [
@@ -65,6 +65,16 @@ extension FakeSeerShip {
         let data = (try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])) ?? Data("{}".utf8)
         return String(decoding: data, as: UTF8.self)
     }
+
+    static let sameNamedStacks = libraryJSON(
+        own: [FakeSeerDeck(owner: "~zod", name: "shared", title: "Local stack", cards: [
+            FakeSeerCard(id: "local", title: "Local card", front: "Local prompt", back: "Local answer")
+        ])],
+        followed: [FakeSeerDeck(owner: "~nec", name: "shared", title: "Remote stack", cards: [
+            FakeSeerCard(id: "remote", title: "Remote card", front: "Remote prompt", back: "Remote answer", box: 4)
+        ])],
+        queue: [("~nec", "shared", "remote")]
+    )
 
     static let stacks = libraryJSON(
         own: [

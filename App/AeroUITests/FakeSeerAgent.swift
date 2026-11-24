@@ -7,6 +7,13 @@ final class FakeSeerAgent: @unchecked Sendable {
         let fields: [String: String]
     }
 
+    struct Grade: Sendable {
+        let key: String
+        let answer: String
+        let shownAt: UInt64
+        let answeredAt: UInt64
+    }
+
     struct Reply {
         let status: Int
         let contentType: String
@@ -19,25 +26,67 @@ final class FakeSeerAgent: @unchecked Sendable {
     private var root: [String: Any]
     private var queue: [[String: String]]
     private var receipts: [String: [String: Any]] = [:]
+    private var shown: [String: UInt64] = [:]
+    private var grades: [Grade] = []
+    private var copies: [(stack: String, item: String, source: [String: Any])] = []
+    private var queueAfterFailure: [[String: String]]?
+    private var lookupIDs: [String] = []
+    private var mismatchedReceipt = false
+    private let our: String
     private var posts: [Post] = []
-    private var renders = 0
     private var stacksReads = 0
     private var refusals: [String: (status: String, reason: String)] = [:]
     let epoch = "~2026.11.23..21.00.00"
 
-    init(stacksJSON: String) {
+    init(stacksJSON: String, our: String) {
+        self.our = our
         let parsed = (try? JSONSerialization.jsonObject(with: Data(stacksJSON.utf8))) as? [String: Any] ?? [:]
         root = parsed
         queue = (parsed["review"] as? [[String: String]]) ?? []
     }
 
     var formPosts: [Post] { locked { posts } }
-    var reviewRenders: Int { locked { renders } }
     var stacksRequests: Int { locked { stacksReads } }
     var queueCount: Int { locked { queue.count } }
+    var revlog: [Grade] { locked { grades } }
+    func shownAt(_ key: String) -> UInt64? { locked { shown[key] } }
+    var lookupOperations: [String] { locked { lookupIDs } }
+    func returnAfterFailedPoll(owner: String, stack: String, item: String) {
+        locked { queueAfterFailure = [["who": owner, "stack": stack, "item": item]] }
+    }
+    func mismatchReceipt(_ enabled: Bool) { locked { mismatchedReceipt = enabled } }
+
+    /// Deliver the separate %new-item message to the local stack, then publish its full-change fact.
+    func deliverCopy() -> String? {
+        locked {
+            guard let copy = copies.first, var pubs = root["pubs"] as? [String: [String: Any]],
+                  var stack = pubs[copy.stack], var items = stack["items"] as? [String: Any],
+                  items[copy.item] == nil, var content = copy.source["content"] as? [String: Any] else { return nil }
+            copies.removeFirst()
+            content["author"] = our
+            content["date-created"] = Int64(Date().timeIntervalSince1970 * 1000)
+            let item: [String: Any] = ["name": copy.item, "content": content, "last-review": NSNull(),
+                                       "learn": ["ease": ".2.5", "interval": "~s0", "box": "0"]]
+            items[copy.item] = item
+            stack["items"] = items
+            var due = stack["review-items"] as? [String: Any] ?? [:]
+            due[copy.item] = item
+            stack["review-items"] = due
+            pubs[copy.stack] = stack
+            root["pubs"] = pubs
+            queue.append(["who": our, "stack": copy.stack, "item": copy.item])
+            return json(["add-item": [our: [copy.stack: item]]]).body
+        }
+    }
+
+    var queueDelta: String { locked { json(["update-review": queue]).body } }
 
     func refuse(_ route: String, status: String, reason: String) {
         locked { refusals[route] = (status, reason) }
+    }
+
+    func allow(_ route: String) {
+        locked { refusals[route] = nil }
     }
 
     /// Answers a %seer route, or nil when the path is not one.
@@ -54,14 +103,21 @@ final class FakeSeerAgent: @unchecked Sendable {
                 if library["subs"] == nil { library["subs"] = [String: Any]() }
                 return json(library)
             case ("GET", "/seer/update-review.json"):
+                if let next = queueAfterFailure {
+                    queueAfterFailure = nil
+                    queue = next
+                    return Reply(status: 500, contentType: "text/plain", body: "Queue unavailable")
+                }
                 return json(queue)
             case ("GET", "/apps/seer/review"):
-                renders += 1
-                return Reply(status: 200, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><body><h1>Review</h1></body></html>")
+                return render()
             case ("GET", "/~/scry/seer/agent-context.json"):
                 return json(["schema_version": 3, "status": "ok", "idempotency_epoch": epoch, "work": [Any]()])
             case ("GET", "/apps/seer/operation-result"):
-                return json(lookup(query))
+                lookupIDs.append(query["operation-id"] ?? "")
+                var receipt = lookup(query)
+                if mismatchedReceipt { receipt["operation_id"] = "another-operation" }
+                return json(receipt)
             case ("POST", _) where path.hasPrefix("/apps/seer/actions/"):
                 return apply(String(path.dropFirst("/apps/seer/actions/".count)), fields: Self.form(String(decoding: body, as: UTF8.self)))
             default:
@@ -70,34 +126,64 @@ final class FakeSeerAgent: @unchecked Sendable {
         }
     }
 
+    private func item(owner: String, stack: String, name: String) -> [String: Any]? {
+        let stacks: [String: [String: Any]]?
+        if owner == our {
+            stacks = root["pubs"] as? [String: [String: Any]]
+        } else {
+            let subs = root["subs"] as? [String: [String: [String: Any]]]
+            stacks = subs?[String(owner.dropFirst())]
+        }
+        return (stacks?[stack]?["items"] as? [String: [String: Any]])?[name]
+    }
+
+    private func render() -> Reply {
+        var card = "<div class=\"empty\">No card available</div>"
+        if let head = queue.first, let owner = head["who"], let stack = head["stack"], let name = head["item"],
+           item(owner: owner, stack: stack, name: name) != nil {
+            let key = "\(owner)|\(stack)|\(name)"
+            if shown[key] == nil { shown[key] = DispatchTime.now().uptimeNanoseconds }
+            card = #"<article class="review-card" data-review-card="" tabindex="-1" data-key-item="review|\#(key)"></article>"#
+        }
+        let section = #"<section class="review-session" data-review="" data-remaining="\#(queue.count)">\#(card)</section>"#
+        return Reply(status: 200, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><body>\(section)</body></html>")
+    }
+
     private func apply(_ route: String, fields: [String: String]) -> Reply {
         posts.append(Post(route: route, fields: fields))
-        let page = Reply(status: 200, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><body>Seer</body></html>")
-        guard let operation = fields["operation-id"], !operation.isEmpty, fields["idempotency-epoch"] == epoch else { return page }
+        guard let operation = fields["operation-id"], !operation.isEmpty, fields["idempotency-epoch"] == epoch else { return render() }
         let key = epoch + "|" + operation
-        guard receipts[key] == nil else { return page }
+        guard receipts[key] == nil else { return render() }
         var status = "ok"
         var reason = "ok"
         var effect = "committed"
-        var reply = page
+        var changed = false
         if let refusal = refusals[route] {
             status = refusal.status
             reason = refusal.reason
             effect = "none"
-        } else if route == "answer" {
-            let before = queue.count
-            queue.removeAll { $0["who"] == fields["owner"] && $0["stack"] == fields["stack"] && $0["item"] == fields["item"] }
-            if queue.count != before {
-                reply.tile = queue.count
-                reply.changed = true
-            }
-            renders += 1
+        } else if route == "answer", let owner = fields["owner"], let stack = fields["stack"], let name = fields["item"],
+                  let answer = fields["answer"], ["again", "hard", "good", "easy"].contains(answer),
+                  let source = item(owner: owner, stack: stack, name: name) {
+            let card = "\(owner)|\(stack)|\(name)"
+            let now = DispatchTime.now().uptimeNanoseconds
+            grades.append(Grade(key: card, answer: answer, shownAt: shown.removeValue(forKey: card) ?? now, answeredAt: now))
+            queue.removeAll { $0 == ["who": owner, "stack": stack, "item": name] }
+            if owner != our { copies.append((stack, name, source)) }
+            changed = true
+        } else {
+            status = "rejected"
+            reason = "invalid-request"
+            effect = "none"
         }
         receipts[key] = [
             "schema_version": 3, "idempotency_epoch": epoch, "operation_id": operation, "payload_digest": "0x1",
             "submission": "0x2", "action": route == "answer" ? "answered-item" : route, "status": status, "reason": reason,
             "effect": effect, "authority": "operator", "revision": receipts.count + 1, "observed_at": epoch,
         ]
+        var reply = render()
+        reply.changed = changed
+        if changed { reply.tile = queue.count }
         return reply
     }
 

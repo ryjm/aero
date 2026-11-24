@@ -59,7 +59,7 @@ final class SeerShotTests: XCTestCase {
             start.tap()
             let front = element("seer-card-front", app)
             XCTAssertTrue(front.waitForExistence(timeout: 10))
-            wait { ship.seer.reviewRenders >= 1 }
+            wait { ship.seer.shownAt("~zod|hoon-runes|bartis") != nil }
             settle(front)
             shot("seer-review-front-\(suffix)")
             app.buttons["Show answer"].tap()

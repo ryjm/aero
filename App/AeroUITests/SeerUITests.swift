@@ -1,3 +1,4 @@
+import Vision
 import XCTest
 
 @MainActor
@@ -10,12 +11,22 @@ final class SeerUITests: XCTestCase {
             review.tap()
             let front = element("seer-card-front", in: app)
             assertFace(front, label: "What does |= produce?")
-            XCTAssertEqual(front.value as? String, "Question, Gate, card 1 of 8")
-            waitFor(ship.seer.reviewRenders >= 1, "The ship never rendered the review page for the first card")
+            XCTAssertEqual(front.value as? String, "Question, Gate, Hoon runes, Box 1, card 1 of 8")
+            let firstKey = "~zod|hoon-runes|bartis"
+            waitFor(ship.seer.shownAt(firstKey) != nil, "The ship never stamped the first card")
+            let shown = try XCTUnwrap(ship.seer.shownAt(firstKey))
+            for key in ["1", "2", "3", "4"] { app.typeKey(key, modifierFlags: []) }
+            assertFace(front, label: "What does |= produce?")
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
             XCTAssertEqual(element("seer-tally", in: app).label, "8 to go")
             app.buttons["Show answer"].tap()
             let back = element("seer-card-back", in: app)
             assertFace(back, label: "A gate: a core with one arm, $, and a sample.\n\n|=  a=@ud  (add a 1) is a function that adds one.")
+            back.tap()
+            assertFace(front, label: "What does |= produce?")
+            XCTAssertFalse(element("seer-grade-good", in: app).exists)
+            app.typeKey(" ", modifierFlags: [])
+            XCTAssertTrue(back.waitForExistence(timeout: 5))
             let good = element("seer-grade-good", in: app)
             waitFor(good.isEnabled, "Good never enabled")
             app.typeKey(" ", modifierFlags: [])
@@ -31,6 +42,10 @@ final class SeerUITests: XCTestCase {
             XCTAssertEqual(posts.first?.fields["answer"], "good")
             XCTAssertEqual(posts.first?.fields["idempotency-epoch"], ship.seer.epoch)
             XCTAssertTrue(posts.first?.fields["operation-id"]?.hasPrefix("aero-") == true)
+            let first = try XCTUnwrap(ship.seer.revlog.first)
+            XCTAssertEqual(first.key, firstKey)
+            XCTAssertEqual(first.shownAt, shown)
+            XCTAssertLessThan(first.shownAt, first.answeredAt)
             app.typeKey(" ", modifierFlags: [])
             let again = element("seer-grade-again", in: app)
             waitFor(again.isEnabled, "Again never enabled on the second card")
@@ -38,9 +53,23 @@ final class SeerUITests: XCTestCase {
             assertFace(front, label: "How does ?: branch?")
             XCTAssertEqual(ship.seer.formPosts.last?.fields["answer"], "again")
             XCTAssertEqual(ship.seer.formPosts.last?.fields["item"], "nock")
+            for (key, grade, item, next) in [
+                ("2", "hard", "wutcol", "What does check-ship-alignment.mjs verify?"),
+                ("3", "good", "canary", "What is :-?"),
+                ("4", "easy", "colhep", "How is か read?")
+            ] {
+                app.typeKey(" ", modifierFlags: [])
+                let button = element("seer-grade-\(grade)", in: app)
+                waitFor(button.exists && button.isEnabled, "\(grade) never enabled")
+                app.typeKey(key, modifierFlags: [])
+                assertFace(front, label: next)
+                XCTAssertEqual(ship.seer.formPosts.last?.fields["item"], item)
+                XCTAssertEqual(ship.seer.formPosts.last?.fields["answer"], grade)
+            }
+            XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good", "again", "hard", "good", "easy"])
             backInSeer(app)
             let due = element("seer-due", in: app)
-            waitFor(due.label == "6 due", "The live count did not follow the answers: \(due.label)")
+            waitFor(due.label == "3 due", "The live count did not follow the answers: \(due.label)")
             openOverflow(app)
             app.buttons["Open on web"].tap()
             XCTAssertTrue(element("ship-web", in: app).waitForExistence(timeout: 10))
@@ -73,7 +102,7 @@ final class SeerUITests: XCTestCase {
         }
     }
 
-    func testTheLastCardEndsTheSessionWithTheWebsLine() throws {
+    func testLastCardReceiptSurvivesPopAndReentryBeforeCompletion() throws {
         let single = FakeSeerShip.libraryJSON(
             own: [FakeSeerDeck(owner: "~zod", name: "practice", title: "Practice", cards: [
                 FakeSeerCard(id: "only", title: "Only card", front: "Only front", back: "Only back"),
@@ -87,12 +116,181 @@ final class SeerUITests: XCTestCase {
             app.buttons["Show answer"].tap()
             let easy = element("seer-grade-easy", in: app)
             waitFor(easy.isEnabled, "Easy never enabled")
+            let lookup = "/apps/seer/operation-result"
+            ship.setPage(lookup, .held)
+            defer { ship.setPage(lookup, nil) }
             easy.tap()
+            waitFor(ship.isHolding(lookup), "Expected a lookup after the ship applied the last grade")
+            let saving = element("seer-review-saving", in: app)
+            XCTAssertTrue(saving.waitForExistence(timeout: 5))
+            assertPending(app)
+            backInSeer(app)
+            element("seer-start-review", in: app).tap()
+            XCTAssertTrue(saving.waitForExistence(timeout: 5))
+            for key in [" ", "4"] { app.typeKey(key, modifierFlags: []) }
+            assertPending(app)
+            let envelope = try XCTUnwrap(ship.seer.formPosts.first)
+            XCTAssertNotNil(envelope.fields["operation-id"])
+            XCTAssertEqual(envelope.fields["idempotency-epoch"], ship.seer.epoch)
+            XCTAssertEqual(ship.seer.revlog.count, 1)
+            ship.setPage(lookup, nil)
             XCTAssertTrue(app.staticTexts["Session complete"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.staticTexts["1 card reviewed. Missed cards return here in moments."].exists)
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["answer"])
+            XCTAssertEqual(ship.seer.formPosts, [envelope])
+            XCTAssertEqual(ship.seer.revlog.map(\.key), ["~zod|practice|only"])
             element("seer-open-library", in: app).tap()
             XCTAssertTrue(element("seer-due", in: app).waitForExistence(timeout: 5))
+            returnToApps(app)
+        }
+    }
+
+    func testLibraryRetryRestartsFeedsAndFollowedGradeCopiesOnlyAfterItemFact() throws {
+        try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.sameNamedStacks) { app, ship in
+            connectToFakeShip(app, to: ship)
+            ship.setPage("/seer/stacks.json", .serverError)
+            app.buttons["Seer"].tap()
+            let retry = element("seer-retry", in: app)
+            XCTAssertTrue(retry.waitForExistence(timeout: 10))
+            ship.setPage("/seer/stacks.json", nil)
+            retry.tap()
+            let due = element("seer-due", in: app)
+            XCTAssertTrue(due.waitForExistence(timeout: 10))
+            waitFor(ship.primarySubscriptionCount == 1 && ship.seertileSubscriptionCount == 1, "Seer did not resume both feeds")
+            ship.emitReview(4)
+            waitFor(due.label == "4 due", "Home did not consume the tile after Retry")
+            element("seer-start-review", in: app).tap()
+            let front = element("seer-card-front", in: app)
+            assertFace(front, label: "Remote prompt")
+            XCTAssertEqual(front.value as? String, "Question, Remote card, Remote stack · ~nec, Box 4, card 1 of 1")
+            app.buttons["Show answer"].tap()
+            let back = element("seer-card-back", in: app)
+            assertFace(back, label: "Remote answer")
+            XCTAssertEqual(back.value as? String, "Answer, Remote card, Remote stack · ~nec, Box 4, card 1 of 1")
+            let good = element("seer-grade-good", in: app)
+            waitFor(good.isEnabled, "Remote grade disabled")
+            good.tap()
+            XCTAssertTrue(app.staticTexts["Session complete"].waitForExistence(timeout: 10))
+            XCTAssertEqual(ship.seer.revlog.map(\.key), ["~nec|shared|remote"])
+            element("seer-open-library", in: app).tap()
+            element("seer-stack-shared", in: app).tap()
+            let header = element("seer-stack-header", in: app)
+            waitFor(header.label.contains("1 card · owned by ~zod"), "Not the original local stack")
+            let copy = element("seer-card-remote", in: app)
+            XCTAssertFalse(copy.exists, "Receipt alone must not create a local item")
+            XCTAssertTrue(ship.deliverRemoteCopy())
+            XCTAssertTrue(copy.waitForExistence(timeout: 10))
+            XCTAssertTrue(header.label.contains("2 cards · owned by ~zod"))
+            XCTAssertTrue(element("seer-card-local", in: app).exists)
+            copy.tap()
+            for text in ["Remote prompt", "Remote answer"] {
+                XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.waitForExistence(timeout: 5))
+            }
+            XCTAssertEqual(ship.seer.formPosts.map(\.route), ["answer"])
+            returnToApps(app)
+        }
+    }
+
+    func testDanglingHeadHasNoFlipOrGrade() throws {
+        let dangling = FakeSeerShip.libraryJSON(own: [], queue: [("~zod", "absent", "gone")])
+        try withShip(reviewCount: 1, stacksJSON: dangling) { app, ship in
+            openSeer(app, due: 1)
+            element("seer-start-review", in: app).tap()
+            XCTAssertTrue(element("seer-card-missing", in: app).waitForExistence(timeout: 10))
+            XCTAssertTrue(element("seer-review-retry", in: app).exists)
+            for key in [" ", "1", "2", "3", "4"] { app.typeKey(key, modifierFlags: []) }
+            XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@", Self.reviewControlIDs)).firstMatch.exists)
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+            XCTAssertTrue(ship.seer.revlog.isEmpty)
+            returnToApps(app)
+        }
+    }
+
+    func testFailedRenderRequiresRefreshBeforeGrading() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            let render = "/apps/seer/review"
+            ship.setPage(render, .serverError)
+            element("seer-start-review", in: app).tap()
+            let refresh = element("seer-review-retry", in: app)
+            XCTAssertTrue(refresh.waitForExistence(timeout: 10))
+            XCTAssertEqual(refresh.label, "Refresh")
+            for key in [" ", "3"] { app.typeKey(key, modifierFlags: []) }
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+            XCTAssertNil(ship.seer.shownAt("~zod|practice|first"))
+            ship.setPage(render, nil)
+            refresh.tap()
+            assertFace(element("seer-card-front", in: app), label: "First front")
+            app.buttons["Show answer"].tap()
+            let good = element("seer-grade-good", in: app)
+            waitFor(good.exists && good.isEnabled, "Refreshed card is not gradable")
+            good.tap()
+            assertFace(element("seer-card-front", in: app), label: "Second front")
+            XCTAssertEqual(ship.seer.revlog.map(\.key), ["~zod|practice|first"])
+            returnToApps(app)
+        }
+    }
+
+    func testMalformedThenMismatchedReceiptOnlyRetriesLookup() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            element("seer-start-review", in: app).tap()
+            assertFace(element("seer-card-front", in: app), label: "First front")
+            app.buttons["Show answer"].tap()
+            let good = element("seer-grade-good", in: app)
+            waitFor(good.isEnabled, "No grade available")
+            let lookup = "/apps/seer/operation-result"
+            ship.setPage(lookup, .malformedJSON)
+            good.tap()
+            let check = app.buttons["Check result"]
+            XCTAssertTrue(check.waitForExistence(timeout: 10))
+            assertPending(app)
+            let envelope = try XCTUnwrap(ship.seer.formPosts.first)
+            let operation = try XCTUnwrap(envelope.fields["operation-id"])
+            ship.seer.mismatchReceipt(true)
+            ship.setPage(lookup, nil)
+            check.tap()
+            waitFor(ship.seer.formPosts.count == 1 && ship.seer.lookupOperations.contains(operation), "Original receipt was not requested")
+            waitFor(check.exists && check.isEnabled, "Mismatched success must remain unknown")
+            assertPending(app)
+            ship.seer.mismatchReceipt(false)
+            check.tap()
+            assertFace(element("seer-card-front", in: app), label: "Second front")
+            XCTAssertEqual(ship.seer.formPosts, [envelope])
+            XCTAssertEqual(ship.seer.revlog.map(\.key), ["~zod|practice|first"])
+            XCTAssertEqual(Set(ship.seer.lookupOperations), [operation])
+            returnToApps(app)
+        }
+    }
+
+    func testEmptyQueuePollRecoversFromOneFailureWithoutPush() throws {
+        let empty = FakeSeerShip.libraryJSON(own: [
+            FakeSeerDeck(owner: "~zod", name: "practice", title: "Practice", cards: [
+                FakeSeerCard(id: "missed", title: "Missed", front: "Returned prompt", back: "Returned answer")
+            ])
+        ], queue: [])
+        try withShip(reviewCount: 0, stacksJSON: empty) { app, ship in
+            openSeer(app, due: 0)
+            element("seer-start-review", in: app).tap()
+            XCTAssertTrue(element("seer-review-empty", in: app).waitForExistence(timeout: 10))
+            try audit(app)
+            ship.seer.returnAfterFailedPoll(owner: "~zod", stack: "practice", item: "missed")
+            let front = element("seer-card-front", in: app)
+            XCTAssertTrue(front.waitForExistence(timeout: 20))
+            assertFace(front, label: "Returned prompt")
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+            returnToApps(app)
+        }
+    }
+
+    func testMalformedQueueOpensScopedWebInsteadOfOfflineRetry() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            ship.setPage("/seer/update-review.json", .malformedJSON)
+            element("seer-start-review", in: app).tap()
+            XCTAssertTrue(element("ship-web", in: app).waitForExistence(timeout: 10))
+            XCTAssertTrue(app.webViews.staticTexts["Fake Seer web"].waitForExistence(timeout: 10))
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
             returnToApps(app)
         }
     }
@@ -146,26 +344,50 @@ final class SeerUITests: XCTestCase {
         }
     }
 
-    func testALongAnswerScrollsAndTheGradesStayReachable() throws {
-        let answer = String(repeating: "A long answer needs room to scroll and remains readable. ", count: 60)
-        let long = FakeSeerShip.libraryJSON(
+    func testLargestTextShowsShortAnswerAndScrollsToFinalLongAnswerLine() throws {
+        let answer = String(repeating: "One row of the long answer.\n\n", count: 9) + "Amber finch"
+        let cards = FakeSeerShip.libraryJSON(
             own: [FakeSeerDeck(owner: "~zod", name: "practice", title: "Practice", cards: [
+                FakeSeerCard(id: "short", title: "Short card", front: "Which bird?", back: "Silver swan"),
                 FakeSeerCard(id: "long", title: "Long card", front: "Long front", back: answer),
             ])],
-            queue: [("~zod", "practice", "long")]
+            queue: [("~zod", "practice", "short"), ("~zod", "practice", "long")]
         )
-        try withShip(reviewCount: 1, stacksJSON: long) { app, ship in
-            openSeer(app, due: 1)
-            element("seer-start-review", in: app).tap()
+        try withShip(reviewCount: 2, stacksJSON: cards, arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]) { app, ship in
+            openSeer(app, due: 2)
+            let start = element("seer-start-review", in: app)
+            for _ in 0..<4 where !start.isHittable { app.swipeUp() }
+            start.tap()
+            assertFace(element("seer-card-front", in: app), label: "Which bird?")
+            app.buttons["Show answer"].tap()
+            let good = element("seer-grade-good", in: app)
+            waitFor(good.exists && good.isEnabled, "Short answer controls did not appear")
+            XCTAssertTrue(try screenContains("Silver swan"), "No short answer visible before scrolling at AX5")
+            good.tap()
             assertFace(element("seer-card-front", in: app), label: "Long front")
             app.buttons["Show answer"].tap()
             let back = element("seer-card-back", in: app)
             XCTAssertTrue(back.waitForExistence(timeout: 5))
-            _ = XCTWaiter.wait(for: [XCTestExpectation(description: "indicators settle")], timeout: 1.5)
-            let unscrolled = back.screenshot().pngRepresentation
-            back.swipeUp()
-            XCTAssertNotEqual(back.screenshot().pngRepresentation, unscrolled, "The long answer did not scroll")
-            XCTAssertTrue(element("seer-grade-good", in: app).isHittable)
+            XCTAssertFalse(try screenContains("Amber finch"), "Fixture does not require scrolling")
+            var reachedEnd = false
+            // Swipe inside the content viewport, not the fixed grades or the unbounded AX card frame.
+            let viewport = app.scrollViews.firstMatch
+            XCTAssertTrue(viewport.exists)
+            for _ in 0..<24 {
+                let from = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.78))
+                let to = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32))
+                from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
+                if try screenContains("Amber finch") { reachedEnd = true; break }
+            }
+            XCTAssertTrue(reachedEnd, "The final answer line never entered the viewport at AX5")
+            let evidence = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            evidence.name = "seer-final-answer-line-ax5"
+            evidence.lifetime = .keepAlways
+            add(evidence)
+            XCTAssertTrue(good.isHittable)
+            good.tap()
+            XCTAssertTrue(app.staticTexts["Session complete"].waitForExistence(timeout: 10))
+            XCTAssertEqual(ship.seer.revlog.count, 2)
             returnToApps(app)
         }
     }
@@ -189,9 +411,9 @@ final class SeerUITests: XCTestCase {
             XCUIDevice.shared.appearance = appearance
             defer { XCUIDevice.shared.appearance = .light }
             let scheme = appearance == .dark ? "dark" : "light"
-            try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library, arguments: ["-ryjm.aero.appearance", scheme] + arguments) { app, ship in
+            try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.sameNamedStacks, arguments: ["-ryjm.aero.appearance", scheme] + arguments) { app, ship in
                 waitForAppearance(scheme, in: app)
-                openSeer(app, due: 8)
+                openSeer(app, due: 1)
                 try audit(app)
                 let review = element("seer-start-review", in: app)
                 for _ in 0..<4 where !review.isHittable { app.swipeUp() }
@@ -207,9 +429,44 @@ final class SeerUITests: XCTestCase {
                 waitFor(good.isEnabled, "Good never enabled")
                 XCTAssertTrue(good.isHittable, "The grades are unreachable")
                 try audit(app)
+                ship.seer.refuse("answer", status: "unauthorized", reason: "operator-entrypoint-required")
+                good.tap()
+                XCTAssertTrue(element("seer-review-problem", in: app).waitForExistence(timeout: 10))
+                try audit(app)
+                ship.seer.allow("answer")
+                let dismiss = app.buttons["Dismiss"]
+                if !dismiss.isHittable { app.scrollViews.firstMatch.swipeUp() }
+                dismiss.tap()
+                waitFor(good.exists && good.isEnabled, "Refused card was not restored")
+                good.tap()
+                XCTAssertTrue(element("seer-review-empty", in: app).waitForExistence(timeout: 10))
+                try audit(app)
                 returnToApps(app)
             }
         }
+    }
+
+    private static let reviewControlIDs = ["seer-show-answer", "seer-grade-again", "seer-grade-hard", "seer-grade-good", "seer-grade-easy"]
+
+    private func assertNoControls(_ app: XCUIApplication) {
+        let enabled = NSPredicate(format: "identifier IN %@ AND enabled == YES", Self.reviewControlIDs)
+        XCTAssertFalse(app.descendants(matching: .any).matching(enabled).firstMatch.exists)
+    }
+
+    private func assertPending(_ app: XCUIApplication) {
+        assertNoControls(app)
+        XCTAssertFalse(element("seer-review-empty", in: app).exists)
+        XCTAssertFalse(element("seer-open-library", in: app).exists)
+        XCTAssertFalse(app.staticTexts["Session complete"].exists)
+    }
+
+    private func screenContains(_ phrase: String) throws -> Bool {
+        let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        return text.localizedCaseInsensitiveContains(phrase)
     }
 
     private func openSeer(_ app: XCUIApplication, due: Int) {

@@ -73,7 +73,7 @@ final class FakeSeerShip: @unchecked Sendable {
         self.chargesJSON = chargesJSON
         self.workbenchRoutes = workbenchRoutes
         self.urgitRoutes = urgitRoutes
-        seer = FakeSeerAgent(stacksJSON: stacksJSON)
+        seer = FakeSeerAgent(stacksJSON: stacksJSON, our: shipName)
         #if canImport(Glibc)
         let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
         #else
@@ -155,14 +155,20 @@ final class FakeSeerShip: @unchecked Sendable {
         condition.broadcast()
     }
 
-    /// The agent's `/seer-primary` fact after a library or queue change.
-    func emitPrimary() {
+    func deliverRemoteCopy() -> Bool {
+        guard let delta = seer.deliverCopy() else { return false }
+        emitPrimary(delta)
+        emitReview(seer.queueCount)
+        return true
+    }
+
+    private func emitPrimary(_ delta: String) {
         condition.lock()
         defer { condition.unlock() }
         for uid in Array(channels.keys) {
             guard var channel = channels[uid], !channel.deleted else { continue }
             for id in channel.primarySubscriptions {
-                enqueue(&channel, body: "{\"id\":\(id),\"response\":\"diff\",\"mark\":\"seer-primary-delta\",\"json\":{\"update-review\":[]}}")
+                enqueue(&channel, body: "{\"id\":\(id),\"response\":\"diff\",\"mark\":\"seer-primary-delta\",\"json\":\(delta)}")
             }
             channels[uid] = channel
         }
@@ -176,7 +182,7 @@ final class FakeSeerShip: @unchecked Sendable {
     }
 
     enum PageBehavior: Sendable {
-        case held, dropped, missing
+        case held, dropped, missing, serverError, malformedJSON
     }
 
     func setPage(_ path: String, _ behavior: PageBehavior?) {
@@ -293,10 +299,20 @@ final class FakeSeerShip: @unchecked Sendable {
             channelRequest(request, fd: fd)
             return
         }
+        if request.method == "GET" {
+            let path = String(request.path.prefix { $0 != "?" })
+            switch gate(path) {
+            case .dropped?: return
+            case .missing?: respond(fd, status: 404); return
+            case .serverError?: respond(fd, status: 500); return
+            case .malformedJSON?: respond(fd, contentType: "application/json", body: "{"); return
+            case .held?, nil: break
+            }
+        }
         if let reply = seer.handle(method: request.method, target: request.path, body: request.body) {
             respond(fd, status: reply.status, contentType: reply.contentType, body: reply.body)
             if let tile = reply.tile { emitReview(tile) }
-            if reply.changed { emitPrimary() }
+            if reply.changed { emitPrimary(seer.queueDelta) }
             return
         }
         if workbenchRoutes {
@@ -337,15 +353,6 @@ final class FakeSeerShip: @unchecked Sendable {
         guard request.method == "GET" else {
             respond(fd, status: 404)
             return
-        }
-        switch gate(request.path) {
-        case .dropped?:
-            return
-        case .missing?:
-            respond(fd, status: 404)
-            return
-        case .held?, nil:
-            break
         }
         switch request.path {
         case "/~/scry/docket/charges.json":
@@ -512,6 +519,7 @@ final class FakeSeerShip: @unchecked Sendable {
         case 204: reason = "No Content"
         case 400: reason = "Bad Request"
         case 403: reason = "Forbidden"
+        case 500: reason = "Internal Server Error"
         default: reason = "Not Found"
         }
         _ = sendAll(fd, "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\(headers)\r\n\(body)")
