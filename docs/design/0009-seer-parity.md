@@ -319,13 +319,13 @@ The gate runs on the PR head, including this record. Its exact counts, removed-f
 
 ## Inbox
 
-The native list uses the capture and change projections. The Home count needs only metadata. Creating a capture has no `work_ref` (`desk/lib/seer.hoon:547–571`); the latest ID or a matching title does not identify the draft that this user created. Refresh the list without navigating to another operator's draft. Creating a change request and starting it are separate forms.
+The Home count uses metadata. Inbox rows show titles and status, not hashed IDs. Creating a capture does not return a `work_ref`, but the desk's `form-id` is deterministic (`A:1077,1240,1592–1596`). It hashes the jammed pair of epoch text and operation text, prints the hash as `@uv`, removes the dots and adds the `capture-` or `change-` prefix. Only the composer that receives its matching confirmation can open that item. Identical titles, the newest row and a late receipt from a different visit cannot select a destination. Creating a change request and starting it remain separate forms.
 
-An approval binds the displayed preview digest to the proposal or change ID in `SeerInboxAction`. A `ready` library change also has to name the same plan. The desk checks the digest again at commit (`A:3104–3128,3726–3747`). `SeerReceipt.result(for:)` also matches `plan_digest` on the returned approval receipt. An unreadable or mismatched receipt does not authorize a different plan or another POST. A confirmed approval invalidates the library's head and reads it back; an accepted provider draft does not. A written desk proposal has no Apply action.
+An approval binds the displayed preview digest to the proposal or change ID. A `ready` library change must name that same plan. The desk checks the digest at commit (`A:3104–3128,3726–3747`). Acceptance requires a matching operation, epoch, action and `plan_digest`. Two refusals precede plan assignment: `invalid/action-trapped` and `budget-exhausted/affected-limit`, both with no effect (`A:2596–2606,2635–2636`). A missing digest on any other approval, or a different digest, remains unconfirmed. No recovery resends the form. Confirmed approvals invalidate and reload the library head. A written desk proposal has no Apply action.
 
 `seerInboxBindsEveryBrowserFormAndNeverReplaysAnApproval` asserts the fields of all twelve forms, including an empty or supplied rejection reason. The approval cases distinguish a matched refusal, the wrong or missing receipt digest and a staged receipt from a confirmed commit. The desk and its real provider are not run by these tests.
 
-The first Inbox simulator invocation executed **zero cases**: Xcode could no longer resolve the assigned destination. The focused draft, change, stale-preview, receipt-recovery and appearance tests are assertions, not observed journeys. The earlier Settings and Assistant captures above predate the library rebase; they are not Inbox or final-stack evidence.
+The pre-rebase Inbox invocation at `e392e00` executed **zero simulator cases** because its destination was unavailable. On the replacement destination, `testInboxAppearanceShots` passed at pre-rebase `e1036c6` with the original preview UI. Neither run verifies the revised composers, named destructive buttons or native Settings navigation.
 
 ## Historical decision trail
 
