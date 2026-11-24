@@ -212,7 +212,8 @@ struct SeerInboxScreen: View {
     private func removal(_ visit: Sheet, title: String, id: String, consequence: String, action: SeerInboxAction) -> some View {
         NavigationStack {
             SeerConfirmation(title: title, message: "Delete \(id) from history? \(consequence)", action: "Delete",
-                             identifier: "seer-delete-inbox-item", enabled: canRemove(visit),
+                             identifier: "seer-delete-inbox-item",
+                             disabledReason: canRemove(visit) ? nil : "Check outstanding requests and refresh Inbox before deleting this history.",
                              cancel: { if sheet?.id == visit.id { sheet = nil } }, confirm: {
                 guard canRemove(visit), store.submit(.inbox(action)) != nil else { return }
                 sheet = nil
