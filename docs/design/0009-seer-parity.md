@@ -216,3 +216,29 @@ The review examined `6b4c928`; the second fix started at `c2c931f`. Source citat
 | n1, n2, n3 | Accept. `SeerAction.swift:126–130` accepts `~bogus`; `SeerNote.swift:21–37` supplies no rune line-break constraint. `SeerReviewScreen.swift:94–98` hides a zero-progress bar that web shows (`W:1652–1659`). Parse the ship's date representation, keep rune glyphs together without changing accessible text, and show zero progress when the queue is nonempty. |
 
 The full UI bundle at `0a27c32` reported **34 passed, 10 failed**. Nine failures were accessibility journeys. One was keyboard focus: Easy on the fifth revealed answer did not advance. At `82362a4`, the targeted bundle reported **11 passed, 3 failed**. It passed the double tap, held key, all number keys through five grades, and all eight pixel regressions. The three failures were system accessibility audits. The app unit gate at that revision passed 529 cases with one opt-in live skip. The passing behavioral, OCR and reachability assertions do not clear the audit failures.
+
+## System audit at the largest text size
+
+The third round started at `d3407f3`, whose UI bundle failed nine journeys with 66 Apple findings, all at AX5: 38 contrast and 28 text-clipping. Fifty-six were in a **last** viewport, after the reading journey had scrolled. Ten were in a first viewport: the changed-miss **Check result** and, on the card page, **Remote card**, **Box 4** and **Dismiss**.
+
+**What the audit does to a scrolled page.** A throwaway probe opened the expiry page at AX5 in light appearance and ran each audit type alone, first at the top and then after dragging to the end. At the top, all seven types reported nothing in either orientation. At the end, `.dynamicType` and `.textClipped` each left the page at offset 0: after either audit, every label's frame equaled its top-of-page frame. `.textClipped` then reported **First card** and **This result belongs to activity history that was cleared.** at those top-of-page frames. Both had been entirely above the screen when the audit began. Under `.all`, issues are reported after that return, which is why the bundle's frames, Apple's element crops and the issue's **App Screenshot** show the top of the page. For example, the `d3407f3` changed-miss **last** issue for **Your original answer may still be recorded.** has the same App Screenshot payload as the **first** issue, and its element crop is black text on `#F2F2F7`.
+
+The product cause was `SeerStateScroll` (`SeerStyle.swift:142–157` at `d3407f3`). It kept the scroll offset in points. While the audit's smaller text fit the page, the offset clamped to zero, and it stayed there when the size came back.
+
+| Expiry page, AX5 light, `.all` (issues: top / end) | Portrait | Landscape |
+| --- | --- | --- |
+| `LazyVStack`, offset in points (`d3407f3`) | 0 / 4 | 0 / 2 |
+| Plain `VStack` | 0 / 2 | 0 / 1 |
+| `List` | 0 / 2 | 0 / 0 |
+| `scrollPosition(id:)` on the subviews | 0 / 1 | 0 / 2 |
+| Size-change anchor at the reader's last position | 0 / 1 | 0 / 0 |
+
+**Decision.** Keep the reader's place (`SeerStyle.swift:142–179` at `f7b309c`): anchor size changes to the fraction of the page where the reader's own scrolling last settled. It needs iOS 18; on iOS 17 the old behavior remains. A learner who changes the text size at the end of a long message now stays at the actions. `List` held the position too, but a button row became one accessible element, row-wide with its background. In portrait, **Review current queue** at (20, 554.7, 362 × 273.3) failed contrast while fully visible. `scrollPosition(id:)` restored a different place and added an anonymous **Dynamic Type font sizes are partially unsupported** issue. A plain stack reset like the lazy one.
+
+**What the anchor does not fix.** These are real crops of partly hidden content. The harness's override requires the whole target to be readable in its own frame, so none qualifies, and none was exempted.
+
+- At the end of a long page in portrait, the top edge can cut an element. The probe's remaining issue was **Its outcome cannot be confirmed here.** at (26, −48.3, 350 × 221.3), with the scroll viewport at (20, 124, 362 × 704). The visible glyphs are black on `#F2F2F7`. The rest of its on-screen frame covers the status bar and the glass navigation controls.
+- The top of a page can cut a bordered action at the bottom edge. Changed miss, portrait: **Check result** at (28.7, 805.3, 344.7 × 96.7) against a viewport ending at 828. Apple's element crop is 23 pt of the button's grey fill, the page background, and black for the off-screen part. It contains no label glyphs.
+- The AX5 card page scrolls the card above fixed grade controls. Content below that region still has accessible frames over the controls. **Remote card** at (40, 704, 316.3 × 81) lay entirely under them, **Box 4** at (50, 629, 107 × 61) partly, and the refusal's **Dismiss** at (34, 636.3, 173 × 67.3) partly.
+
+Alignment at rest would remove the first two by construction. That means scroll targets at element edges, or a final viewport that starts at the actions. It was not adopted. The journey drags 40% of the viewport and holds before release. A view-aligned page would settle on the nearest edge, so an AX5 landscape element taller than twice the drag would snap back and stall the reading. The receipt-limit sentence is 221.3 pt against a 113.6 pt drag (not run).
