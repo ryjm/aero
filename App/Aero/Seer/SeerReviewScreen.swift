@@ -87,9 +87,10 @@ struct SeerReviewScreen: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(session.tally)
-                .font(.subheadline.weight(.semibold))
+                .font(.headline)
                 .monospacedDigit()
-                .contentTransition(.numericText())
+                .foregroundStyle(Color(uiColor: .label))
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("seer-tally")
             if session.done > 0, let progress = session.progress {
                 ProgressView(value: progress)
@@ -98,6 +99,8 @@ struct SeerReviewScreen: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
+        .background(Color(uiColor: .systemGroupedBackground))
     }
 
     @ViewBuilder private func controls(revealed: Bool) -> some View {
