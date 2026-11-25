@@ -14,21 +14,30 @@ private func practiceShip() throws -> SeerTestShip {
 private func localCard() throws -> CardKey { try seerCard("~zod", "practice", "new-card") }
 
 /// Answering a followed card that is not due is the direct `%answered-item` command (A:2840–2892): the
-/// desk logs it and pokes a later `%new-item` copy; only that copy changes our fork (A:2758–2777).
+/// desk logs it and pokes a later `%new-item` copy; only that copy changes our fork (A:2758–2777). `create-item`
+/// rebuilds the copy (`desk/lib/seer-effects.hoon:13–35`): our front matter in place of the publisher's, stamped
+/// with the copy's own time, its own note ID and snippet, no comments; the body text stays the publisher's.
 @Test(.timeLimit(.minutes(1)))
 func seerRemoteGradePostsOneFormAndOnlyTheLaterCopyChangesTheLocalStack() async throws {
     var stacks = try seerFixture("stacks-synthetic.json")
     var item = try SeerCursor(stacks).field("subs").field("nec").field("remote").field("items").field("reviewed").value
+    let published = ":-  :~\n  [%author '~nec']\n    ==\n;>\nRemote answer"
     item = try seerReplacing(item, ["name"], with: .string("remote-card"))
+    item = try seerReplacing(item, ["content", "note-id"], with: .string("remote-card"))
     item = try seerReplacing(item, ["content", "title"], with: .string("Remote card"))
-    item = try seerReplacing(item, ["content", "back"], with: .string("Remote answer"))
+    item = try seerReplacing(item, ["content", "back"], with: .string(published))
+    item = try seerReplacing(item, ["content", "read"], with: .bool(false))
+    item = try seerReplacing(item, ["content", "num-comments"], with: .int(1))
+    item = try seerReplacing(item, ["content", "comments"], with: .array([.object(["~2026.11.20..10.00.00": .object([
+        "author": .string("~bud"), "date-created": .int(1_795_168_800_000), "content": .string("Nice"), "pending": .bool(false),
+    ])])]))
     stacks = try seerReplacing(stacks, ["subs", "nec", "remote", "items", "remote-card"], with: item)
     let ship = try SeerTestShip(stacks: stacks)
     let seer = try client(ship)
     let card = try seerCard("~nec", "remote", "remote-card")
     let copy = try seerCard("~zod", "remote", "remote-card")
     let before = try await seer.library()
-    #expect(before.item(card)?.content.back == "Remote answer")
+    #expect(before.item(card)?.content.back == published)
     #expect(before.item(copy) == nil)
     #expect(!before.queue.contains(card))
     #expect(try await seer.renderedHead().key == (try seerCard("~zod", "practice", "reviewed")))
@@ -43,8 +52,22 @@ func seerRemoteGradePostsOneFormAndOnlyTheLaterCopyChangesTheLocalStack() async 
     try await ship.deliverCopies()
     #expect(await ship.refusedCopies.isEmpty)
     let after = try await seer.library()
-    #expect(after.item(copy)?.content.back == "Remote answer")
-    #expect(after.item(copy)?.content.author == Ship("~zod"))
+    let copied = try #require(after.item(copy))
+    let now = "~2026.11.23..21.00.03"
+    let matter = ":-  :~\n  [%author '~zod']\n  [%last-modified '\(now)']\n  [%title 'Remote card']\n  [%date-created '\(now)']\n    ==\n;>\n"
+    #expect(copied.content.front == matter + "Remote front")
+    #expect(copied.content.back == matter + "Remote answer")
+    #expect(SeerBody.text(copied.content.back) == "Remote answer")
+    #expect(copied.content.title == "Remote card")
+    #expect(copied.content.author == Ship("~zod"))
+    #expect(copied.content.created == Date(timeIntervalSince1970: 1_795_467_603))
+    #expect(copied.lastReview == nil)
+    let content = try SeerCursor(await ship.stacks).field("pubs").field("remote").field("items").field("remote-card").field("content")
+    #expect(try content.field("note-id").string() == "remote-card")
+    #expect(try content.field("snippet").string() == "Remote front")
+    #expect(try content.field("num-comments").integer() == 0)
+    #expect(try content.field("comments").array().isEmpty)
+    #expect(try content.field("read").bool())
     #expect(after.stack(copy.stackKey)?.title == "Remote")
     #expect(after.item(try seerCard("~zod", "remote", "reviewed"))?.content.back == "Forked back")
     #expect(after.item(try localCard())?.content.back == "New back")
@@ -83,6 +106,35 @@ func seerFollowedGradeKeepsTheOrderedHeadAndAnExistingLocalIdRefusesTheCopy() as
     #expect(try await seer.library().item(local)?.content.back == "Forked back")
     #expect(await ship.revlog.map(\.card) == [card])
     #expect(await ship.posts.count == 1)
+}
+
+/// With no stack of ours by that name, `%new-item` makes one from the followed stack's info, owned by us and
+/// holding only the copy (A:2764–2777, 699–710). The copy is not a review item: the queue does not change.
+@Test(.timeLimit(.minutes(1)))
+func seerCopyWithNoStackOfOursCreatesTheStackWithoutQueueingTheCopy() async throws {
+    let ship = try SeerTestShip(stacks: seerReplacing(seerFixture("stacks-synthetic.json"), ["pubs", "remote"], with: nil))
+    let seer = try client(ship)
+    let card = try seerCard("~nec", "remote", "reviewed")
+    let copy = try seerCard("~zod", "remote", "reviewed")
+    #expect(try await seer.library().stack(copy.stackKey) == nil)
+    let envelope = try await seer.prepare(.answer(card, .good))
+    guard case .confirmed = await seer.perform(envelope) else { Issue.record("Missing grade confirmation"); return }
+    let queue = try await seer.queue()
+    let facts = await ship.primaryFacts.count
+    try await ship.deliverCopies()
+    #expect(await ship.refusedCopies.isEmpty)
+    #expect(await ship.primaryFacts.dropFirst(facts).map { (try? SeerCursor($0).object())?.keys.sorted() } == [["add-stack"]])
+    let after = try await seer.library()
+    let stack = try #require(after.stack(copy.stackKey))
+    guard case let .built(info) = stack.header else { Issue.record("The created stack has no info"); return }
+    #expect(info.owner == Ship("~zod"))
+    #expect(info.title == "Remote")
+    #expect(stack.items.keys.sorted() == [copy.item])
+    #expect(stack.queued.isEmpty)
+    #expect(after.item(copy)?.content.author == Ship("~zod"))
+    #expect(SeerBody.text(after.item(copy)?.content.back ?? "") == "Remote back")
+    #expect(after.queue == queue)
+    #expect(try await seer.queue() == queue)
 }
 
 @Test(.timeLimit(.minutes(1)))

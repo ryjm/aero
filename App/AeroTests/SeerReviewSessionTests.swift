@@ -1399,3 +1399,65 @@ func seerGradeKeptFromAHiddenBackSendsNothingAfterItIsShownAgain() async throws 
     await write.value
     #expect(await desk.ship.revlog.map(\.grade) == [.hard])
 }
+
+/// While predictions are fresh the order is `rwkv-queue` over every item of our stacks (A:142–159, 5492–5496,
+/// 5558–5564), so a card graded earlier, no longer a review item, can lead. When the predictions expire the order
+/// is SM-2's again without any fact (A:5498–5513): a grade from that card's back sends nothing, because the
+/// admission reads the order again, and the SM-2 head is presented.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerGradeOfAPredictedCardOutsideTheReviewItemsSendsNothingOnceThePredictionExpires() async throws {
+    let desk = try await ReviewDesk(twoCards: true)
+    defer { desk.running.cancel() }
+    let scored = try seerCard("~zod", "practice", "scored")
+    var stacks = await desk.ship.stacks
+    var item = try SeerCursor(stacks).field("pubs").field("practice").field("items").field("reviewed").value
+    for (path, text) in [(["name"], "scored"), (["content", "note-id"], "scored"), (["content", "title"], "Scored card"),
+                         (["content", "snippet"], "Scored front"), (["content", "front"], "Scored front"),
+                         (["content", "back"], "Scored back")] {
+        item = try seerReplacing(item, path, with: .string(text))
+    }
+    stacks = try seerReplacing(stacks, ["pubs", "practice", "items", "scored"], with: item)
+    #expect(try SeerCursor(stacks).field("pubs").field("practice").field("review-items").optional("scored") == nil)
+    await desk.ship.replaceStacks(stacks)
+    let practice = try SeerCursor(stacks).field("pubs").field("practice").value
+    await desk.ship.emitPrimary(.object(["update-stack": .object(["~zod": .object(["practice": practice])])]))
+    try await seerUntil { desk.store.library.value?.item(scored) != nil }
+    await desk.ship.setQueue([scored, desk.first, desk.next])
+    desk.review.enter(desk.store, visit: desk.visit)
+    try await desk.waitForFace(scored)
+    desk.flip()
+    try await desk.waitForFace(scored, revealed: true)
+    #expect(desk.face()?.item.content.back == "Scored back")
+    desk.clock.settle()
+    try await seerUntil { desk.review.canGrade }
+    let renders = await desk.ship.stamps
+    let facts = await desk.ship.primaryFacts.count
+    await desk.ship.setQueue([desk.first, desk.next])
+    let write = try #require(desk.grade(.good))
+    await write.value
+    #expect(await desk.ship.posts.isEmpty)
+    #expect(await desk.ship.revlog.isEmpty)
+    #expect(desk.review.message == "The card changed. No answer was sent.")
+    try await desk.waitForFace(desk.first)
+    #expect(await desk.ship.stamps > renders)
+    #expect(await desk.ship.primaryFacts.count == facts, "the expiry pushes no fact")
+}
+
+/// The fake serves only orders the desk can: an SM-2 key names a review item of ours by its author, a predicted key
+/// an item of ours by its author, and neither order repeats a key (A:142–159, 5558–5564, 5602–5608).
+@Test(.timeLimit(.minutes(1)))
+func seerTestShipRefusesOrdersTheDeskCannotServe() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let reviewed = try seerCard("~zod", "practice", "reviewed")
+    // Due only through our fork's review snapshot, still authored by ~nec.
+    let followed = try seerCard("~nec", "remote", "reviewed")
+    // Our fork's own item, authored by us: not a review item under this key, but a prediction can rank it.
+    let fork = try seerCard("~zod", "remote", "reviewed")
+    await ship.setQueue([fork, reviewed, followed])
+    let absent = try seerCard("~nec", "remote", "absent")
+    let otherAuthor = try seerCard("~nec", "practice", "reviewed")
+    let unfollowed = try seerCard("~bud", "remote", "reviewed")
+    for impossible in [[reviewed, reviewed], [followed, fork, followed], [absent], [otherAuthor], [unfollowed]] {
+        await withKnownIssue { await ship.setQueue(impossible) }
+    }
+}

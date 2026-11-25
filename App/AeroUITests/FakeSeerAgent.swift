@@ -30,12 +30,17 @@ final class FakeSeerAgent: @unchecked Sendable {
 
     private let lock = NSLock()
     private var root: [String: Any]
-    /// Orders the queue as the desk's map order would; membership comes only from our own stacks' review items.
+    /// Orders the SM-2 queue as the desk's map order would; its membership comes only from our own stacks' review items.
     private var order: [[String: String]]
+    /// `rwkv-queue` (`desk/app/seer.hoon:142–159`) while predictions are fresh: the fixture's `review` as given, when it
+    /// ranks an item of ours that is not a review item (`all-cards`, `:5558–5564`). The fake keeps no scores to rank
+    /// again, so the predictions lapse at our first answer or review-item change, as an answer lapses them by moving
+    /// the replay head (`live-predictions`, `:5498–5513`); the order is SM-2's after that.
+    private var predicted: [[String: String]]?
     private var receipts: [String: [String: Any]] = [:]
     private var shown: [String: UInt64] = [:]
     private var grades: [Grade] = []
-    private var copies: [(stack: String, item: String, source: [String: Any])] = []
+    private var copies: [(owner: String, stack: String, source: [String: Any])] = []
     private var queueAfterFailure: [String: String]?
     private var lookupIDs: [String] = []
     private var mismatchedReceipt = false
@@ -59,13 +64,25 @@ final class FakeSeerAgent: @unchecked Sendable {
         let parsed = (try? JSONSerialization.jsonObject(with: Data(stacksJSON.utf8))) as? [String: Any] ?? [:]
         root = parsed
         order = (parsed["review"] as? [[String: String]]) ?? []
-        let due = Set(queue)
-        let unheld = order.filter { !due.contains($0) }
-        if !unheld.isEmpty { XCTFail("The desk cannot hold queue keys outside our own stacks' review items: \(unheld)") }
+        var seen: Set<[String: String]> = []
+        let repeated = order.filter { !seen.insert($0).inserted }
+        if !repeated.isEmpty { XCTFail("The desk never queues a key twice: \(repeated)") }
+        let due = Set(sm2)
+        let scored = order.filter { !due.contains($0) }
+        let unheld = scored.filter { !owns($0) }
+        if !unheld.isEmpty { XCTFail("The desk cannot queue keys that are neither review items nor items of our own stacks by their authors: \(unheld)") }
+        if !scored.isEmpty { predicted = order }
     }
 
-    /// `sm2-reviews` in `desk/app/seer.hoon`: every review item of our own stacks, keyed by its author.
+    /// `all-reviews` (`desk/app/seer.hoon:5492–5496`): the predicted order while it is fresh, less keys no longer held.
     private var queue: [[String: String]] {
+        guard let predicted else { return sm2 }
+        let due = Set(sm2)
+        return predicted.filter { due.contains($0) || owns($0) }
+    }
+
+    /// `sm2-reviews` (`desk/app/seer.hoon:5602–5608`): every review item of our own stacks, keyed by its author.
+    private var sm2: [[String: String]] {
         var due: Set<[String: String]> = []
         for (name, stack) in root["pubs"] as? [String: [String: Any]] ?? [:] {
             for (id, item) in stack["review-items"] as? [String: [String: Any]] ?? [:] {
@@ -76,6 +93,14 @@ final class FakeSeerAgent: @unchecked Sendable {
         var seen: Set<[String: String]> = []
         let ordered = order.filter { due.contains($0) && seen.insert($0).inserted }
         return ordered + due.subtracting(ordered).sorted { Self.id($0) < Self.id($1) }
+    }
+
+    /// An item of our own stack keyed by its author, as `all-cards` keys it (`desk/app/seer.hoon:5558–5564`).
+    private func owns(_ key: [String: String]) -> Bool {
+        guard let stack = key["stack"], let id = key["item"],
+              let item = ((root["pubs"] as? [String: [String: Any]])?[stack]?["items"] as? [String: Any])?[id] as? [String: Any]
+        else { return false }
+        return (item["content"] as? [String: Any])?["author"] as? String == key["who"]
     }
 
     private static func id(_ key: [String: String]) -> String {
@@ -137,7 +162,7 @@ final class FakeSeerAgent: @unchecked Sendable {
         locked {
             guard let copy = copies.first else { return nil }
             copies.removeFirst()
-            return add(copy: copy.item, from: copy.source, into: copy.stack)
+            return add(copyOf: copy.owner, stack: copy.stack, from: copy.source)
         }
     }
 
@@ -147,21 +172,38 @@ final class FakeSeerAgent: @unchecked Sendable {
     func copyFollowed(owner: String, stack: String, item name: String) -> (outcome: CopyOutcome, facts: [String])? {
         locked {
             guard let source = item(owner: owner, stack: stack, name: name) else { return nil }
-            return add(copy: name, from: source, into: stack)
+            return add(copyOf: owner, stack: stack, from: source)
         }
     }
 
-    /// `%new-item` then `add-item` (`desk/app/seer.hoon:2758–2777,777–787`): the new item is authored by the poking
-    /// ship, us (`create-item`, `desk/lib/seer-effects.hoon:13–35`), starts fresh learn, and is added to both `items`
-    /// and `review-items` with that author.
-    private func add(copy name: String, from source: [String: Any], into stackName: String) -> (outcome: CopyOutcome, facts: [String])? {
-        guard var pubs = root["pubs"] as? [String: [String: Any]], var stack = pubs[stackName],
-              var items = stack["items"] as? [String: Any], var content = source["content"] as? [String: Any] else { return nil }
-        guard items[name] == nil else { return (outcome: CopyOutcome.refused("card-id-in-use"), facts: [String]()) }
-        content["author"] = our
-        content["date-created"] = Int64(Date().timeIntervalSince1970 * 1000)
-        let item: [String: Any] = ["name": name, "content": content, "last-review": NSNull(),
-                                   "learn": ["ease": ".2.5", "interval": "~s0", "box": "0"]]
+    /// `%new-item` (`desk/app/seer.hoon:2758–2777`) naming the followed item's `name` (`:2868–2877`): refused with no
+    /// change and no facts when our stack of that name already has the id; otherwise the poking ship, us, gets a rebuilt
+    /// item (`newItem`). Our stack of that name takes it through `add-item` (`:777–787,801–810`): `items`, then
+    /// `review-items`, then the queue. With no such stack, `create-stack` makes one from the followed stack's info,
+    /// owned by us and holding only the copy, and `add-stack` (`:699–710`) neither adds a review item nor rereads the
+    /// queue.
+    private func add(copyOf owner: String, stack stackName: String, from source: [String: Any]) -> (outcome: CopyOutcome, facts: [String])? {
+        guard var pubs = root["pubs"] as? [String: [String: Any]], let name = source["name"] as? String,
+              let content = source["content"] as? [String: Any], let title = content["title"] as? String,
+              let front = content["front"] as? String, let back = content["back"] as? String else { return nil }
+        let held = pubs[stackName]
+        if (held?["items"] as? [String: Any])?[name] != nil { return (outcome: CopyOutcome.refused("card-id-in-use"), facts: [String]()) }
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let item = Self.newItem(name, title: title, front: front, back: back, by: our, at: now)
+        guard var stack = held else {
+            guard var info = deck(owner: owner, name: stackName)?["info"] as? [String: Any] else { return nil }
+            info["owner"] = our
+            let created: [String: Any] = [
+                "info": info, "items": [name: item], "review-items": [String: Any](),
+                // The bunt: `?(%white %black)` defaults to its last member.
+                "contributors": ["mod": "black", "who": [String]()] as [String: Any], "subscribers": [String](),
+                "last-update": info["last-modified"] ?? NSNull(),
+            ]
+            pubs[stackName] = created
+            root["pubs"] = pubs
+            return (outcome: CopyOutcome.added, facts: [json(["add-stack": [our: [stackName: created]]]).body])
+        }
+        var items = stack["items"] as? [String: Any] ?? [:]
         items[name] = item
         stack["items"] = items
         let added = stackFact(owner: our, name: stackName, stack: stack)
@@ -170,11 +212,64 @@ final class FakeSeerAgent: @unchecked Sendable {
         stack["review-items"] = due
         pubs[stackName] = stack
         root["pubs"] = pubs
+        predicted = nil
         order.append(["who": our, "stack": stackName, "item": name])
         return (outcome: CopyOutcome.added, facts: [
             json(["add-item": [our: [stackName: item]]]).body, added,
             stackFact(owner: our, name: stackName, stack: stack), reviewFact()
         ])
+    }
+
+    /// `create-item` (`desk/lib/seer-effects.hoon:13–35`) as `item-to-json` serves it: `%new-item` rebuilds the item
+    /// rather than cloning the publisher's. Both sides get our front matter in place of any they had, both dates are
+    /// `now`, the snippet is the front's first body line, comments are empty and learn starts fresh.
+    private static func newItem(_ name: String, title: String, front: String, back: String, by actor: String, at now: Date) -> [String: Any] {
+        let stamp = da(now)
+        // `front-to-wain` lists the map in `tap:by` order, descending `mug` of each key.
+        let matter = [("author", actor), ("last-modified", stamp), ("title", title), ("date-created", stamp)]
+        let header = ([":-  :~"] + matter.map { "  [%\($0.0) \(cord($0.1))]" } + ["    =="]).joined(separator: "\n")
+        // `add-front-matter`: the text from its first `;>`, else a body opened before all of it.
+        func dressed(_ udon: String) -> String {
+            let bytes = Array(udon.utf8)
+            let marker = bytes.indices.first { bytes[$0] == UInt8(ascii: ";") && $0 + 1 < bytes.count && bytes[$0 + 1] == UInt8(ascii: ">") }
+            return header + "\n" + (marker.map { String(decoding: bytes[$0...], as: UTF8.self) } ?? ";>\n" + udon)
+        }
+        let face = dressed(front)
+        // `form-snippet`: the first line of the front's body.
+        let snippet = String(decoding: bodyText(face).utf8.prefix { $0 != UInt8(ascii: "\n") }, as: UTF8.self)
+        let content: [String: Any] = [
+            "note-id": name, "author": actor, "title": title, "date-created": Int64(now.timeIntervalSince1970 * 1_000),
+            "snippet": snippet, "front": face, "back": dressed(back), "num-comments": 0, "comments": [Any](),
+            "read": true, "pending": false,
+        ]
+        return ["name": name, "content": content, "last-review": NSNull(), "learn": ["ease": ".2.5", "interval": "~s0", "box": "0"]]
+    }
+
+    /// `scot %da` of a whole-second instant: `~2026.11.23..21.00.02`, or the bare date at midnight.
+    private static func da(_ date: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        let day = "~\(parts.year ?? 0).\(parts.month ?? 0).\(parts.day ?? 0)"
+        let (hour, minute, second) = (parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
+        if hour == 0, minute == 0, second == 0 { return day }
+        return day + String(format: "..%02d.%02d.%02d", hour, minute, second)
+    }
+
+    /// A cord as `<…>` prints it (`dash`): quoted, with `'` and `\` escaped and control bytes as `\` and two hex digits.
+    private static func cord(_ text: String) -> String {
+        var bytes = [UInt8(ascii: "'")]
+        for byte in text.utf8 {
+            if byte == UInt8(ascii: "'") || byte == UInt8(ascii: "\\") {
+                bytes += [UInt8(ascii: "\\"), byte]
+            } else if byte >= 0x20 {
+                bytes.append(byte)
+            } else {
+                bytes += [UInt8(ascii: "\\")] + Array(String(format: "%02x", byte).utf8)
+            }
+        }
+        bytes.append(UInt8(ascii: "'"))
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     /// Takes `key` out of our own stack's review items, as an answer from elsewhere would.
@@ -185,6 +280,7 @@ final class FakeSeerAgent: @unchecked Sendable {
         stack["review-items"] = due
         pubs[name] = stack
         root["pubs"] = pubs
+        predicted = nil
     }
 
     /// `add-review-item` on our own stack.
@@ -196,6 +292,7 @@ final class FakeSeerAgent: @unchecked Sendable {
         stack["review-items"] = due
         pubs[name] = stack
         root["pubs"] = pubs
+        predicted = nil
         order.insert(key, at: 0)
     }
 
@@ -344,6 +441,7 @@ final class FakeSeerAgent: @unchecked Sendable {
                 deck["review-items"] = due
                 pubs[stack] = deck
                 root["pubs"] = pubs
+                predicted = nil
                 primary = [stackFact(owner: owner, name: stack, stack: deck), reviewFact()]
                 var updated = source
                 let learn = source["learn"] as! [String: String]
@@ -358,7 +456,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             } else {
                 // Only the owner branch calls `update-learn` (`%answered-item`): a followed grade logs the review,
                 // leaves our review items and queue alone, and later pokes a separate local %new-item copy.
-                copies.append((stack, name, source))
+                copies.append((owner, stack, source))
                 effect = "none"
             }
         } else {

@@ -75,9 +75,7 @@ actor SeerTestShip: ShipAccess {
         let queue = try CardKey.queue(SeerCursor(stacks).field("review").value)
         self.queue = queue
         self.epoch = epoch
-        for card in queue where !Self.isReviewItem(card, in: stacks) {
-            Issue.record("The snapshot's review queue names \(card), which is not a review item of ours authored by its owner")
-        }
+        Self.check(queue, in: stacks, "The snapshot's review queue cannot hold")
     }
 
     func drop(_ drops: Drop...) { self.drops.append(contentsOf: drops) }
@@ -92,25 +90,33 @@ actor SeerTestShip: ShipAccess {
     func remove(route: String) { missingRoutes.insert(route) }
     func retire(to epoch: String) { self.epoch = epoch; receipts.removeAll(); occupiedReceiptSlots = 0 }
     func fillReceiptBudget(leaving slots: Int = 0) { occupiedReceiptSlots = 4_096 - receipts.count - slots }
-    /// Sets the queue the desk serves next. The desk derives it from our own stacks' `review-items`, keyed by each
-    /// snapshot's author (`sm2-reviews`, A:5602–5608); fresh RWKV predictions may reorder or trim that set
-    /// (`rwkv-queue`), never add to it. Every key must therefore name `pubs[stack].review-items[item]` authored by
-    /// the key's owner: a followed key is due only through our fork's review snapshot.
+    /// Sets the order the desk serves next, `all-reviews` (A:5492–5496). `sm2-reviews` keys each review item of our
+    /// stacks by its author (A:5602–5608), so a followed key is due only through our fork's review snapshot. While
+    /// predictions are fresh, `rwkv-queue` (A:142–159) also ranks every item of our stacks by its author (`all-cards`,
+    /// A:5558–5564): a scored card can lead without being a review item. Neither order repeats a key.
     func setQueue(_ queue: [CardKey]) {
-        for card in queue where !Self.isReviewItem(card, in: stacks) {
-            Issue.record("The desk cannot queue \(card): no review item of ours by that author; use injectImpossibleQueue for a deliberate race")
-        }
+        Self.check(queue, in: stacks, "The desk cannot queue")
         self.queue = queue
     }
 
-    /// Installs a queue the desk cannot produce, without validation. Only for tests that deliberately model a
-    /// state the desk never reaches, to prove the client survives it.
-    func injectImpossibleQueue(_ queue: [CardKey]) { self.queue = queue }
+    private static func check(_ queue: [CardKey], in stacks: JSONValue, _ refusal: String) {
+        var seen: Set<CardKey> = []
+        for card in queue {
+            if !seen.insert(card).inserted {
+                Issue.record("\(refusal) \(card) twice")
+            } else if !isQueueable(card, in: stacks) {
+                Issue.record("\(refusal) \(card): neither a review item nor an item of our stack authored by that ship")
+            }
+        }
+    }
 
-    private static func isReviewItem(_ card: CardKey, in stacks: JSONValue) -> Bool {
-        let author = try? SeerCursor(stacks).field("pubs").field(card.stack.rawValue).field("review-items")
-            .field(card.item.rawValue).field("content").field("author").string()
-        return author == card.owner.name
+    /// `pubs[stack].review-items[item]` (SM-2) or `pubs[stack].items[item]` (a prediction), authored by the key's owner.
+    private static func isQueueable(_ card: CardKey, in stacks: JSONValue) -> Bool {
+        ["review-items", "items"].contains { map in
+            let author = try? SeerCursor(stacks).field("pubs").field(card.stack.rawValue).field(map)
+                .field(card.item.rawValue).field("content").field("author").string()
+            return author == card.owner.name
+        }
     }
 
     func emitTile(_ count: Int) { tile?.yield(.fact(id: 1, json: .object(["review": .int(Int64(count))]), mark: "json")) }
@@ -311,34 +317,106 @@ actor SeerTestShip: ShipAccess {
         return ShipResponse(status: 200, contentType: "text/html", body: Data(page.utf8))
     }
 
-    /// Deliver the later local `new-item` message. Its result is not part of the answer receipt.
+    /// The ship's `now`: `clock` whole seconds after ~2026.11.23..21.00.00.
+    private var now: Date { Date(timeIntervalSince1970: 1_795_467_600 + TimeInterval(clock)) }
+
+    /// Deliver the later local `%new-item` pokes (A:2758–2777). Their results are not part of the answer receipt.
     func deliverCopies() throws {
+        let our = try #require(Ship("~zod"))
         for (card, source) in copies {
-            let local = ["pubs", card.stack.rawValue]
-            if (try? SeerCursor(stacks).field("pubs").field(card.stack.rawValue)) == nil {
-                var base = try #require(stackData(card)?.value)
-                base = try seerReplacing(base, ["info", "owner"], with: .string("~zod"))
-                base = try seerReplacing(base, ["items"], with: .object([:]))
-                base = try seerReplacing(base, ["review-items"], with: .object([:]))
-                stacks = try seerReplacing(stacks, local, with: base)
-                emitPrimary(.object(["add-stack": .object(["~zod": .object([card.stack.rawValue: base])])]))
-            }
-            let localKey = CardKey(owner: try #require(Ship("~zod")), stack: card.stack, item: card.item)
+            // The poke names the followed item's `name` (A:2868–2877).
+            let name = try SeerCursor(source).field("name").string()
+            let localKey = CardKey(owner: our, stack: card.stack, item: try ItemName(name))
             // `new-item` refuses an id our stack already has (A:2758–2762).
             guard itemData(localKey) == nil else { refusedCopies.append(localKey); continue }
-            var copy = try seerReplacing(source, ["content", "author"], with: .string("~zod"))
-            copy = try seerReplacing(copy, ["learn"], with: .object(["ease": .string(".2.5"), "box": .string("0"), "interval": .string("~s0")]))
-            copy = try seerReplacing(copy, ["last-review"], with: .null)
-            stacks = try seerReplacing(stacks, local + ["items", card.item.rawValue], with: copy)
-            emitPrimary(.object(["add-item": .object(["~zod": .object([card.stack.rawValue: copy])])]))
+            let content = try SeerCursor(source).field("content")
+            let item = Self.newItem(name, title: try content.field("title").string(), front: try content.field("front").string(),
+                                    back: try content.field("back").string(), by: our.name, at: now)
+            let local = ["pubs", card.stack.rawValue]
+            guard (try? SeerCursor(stacks).field("pubs").field(card.stack.rawValue)) != nil else {
+                // No stack of ours by that name: `create-stack` from the followed stack's info, owned by us and
+                // holding only the copy; `add-stack` neither adds a review item nor rereads the queue (A:699–710).
+                guard let sub = stackData(card) else { continue }
+                let info = try sub.field("info")
+                let stack: JSONValue = .object([
+                    "info": try seerReplacing(info.value, ["owner"], with: .string(our.name)),
+                    "items": .object([name: item]), "review-items": .object([:]),
+                    // The bunt: `?(%white %black)` defaults to its last member.
+                    "contributors": .object(["mod": .string("black"), "who": .array([])]), "subscribers": .array([]),
+                    "last-update": try info.field("last-modified").value,
+                ])
+                stacks = try seerReplacing(stacks, local, with: stack)
+                emitPrimary(.object(["add-stack": .object([our.name: .object([card.stack.rawValue: stack])])]))
+                continue
+            }
+            // `add-item`, then `add-review-item` (A:777–787, 801–810).
+            stacks = try seerReplacing(stacks, local + ["items", name], with: item)
+            emitPrimary(.object(["add-item": .object([our.name: .object([card.stack.rawValue: item])])]))
             emitStack(localKey)
-            stacks = try seerReplacing(stacks, local + ["review-items", card.item.rawValue], with: copy)
+            stacks = try seerReplacing(stacks, local + ["review-items", name], with: item)
             emitStack(localKey)
             if !queue.contains(localKey) { queue.append(localKey) }
             emitPrimary()
             emitTile(queue.count)
         }
         copies.removeAll()
+    }
+
+    /// `create-item` (`desk/lib/seer-effects.hoon:13–35`) as `item-to-json` serves it: `%new-item` rebuilds the item
+    /// rather than cloning the publisher's. Both sides get our front matter in place of any they had, both dates are
+    /// `now`, the snippet is the front's first body line, comments are empty and learn starts fresh.
+    private static func newItem(_ name: String, title: String, front: String, back: String, by actor: String, at now: Date) -> JSONValue {
+        let stamp = da(now)
+        // `front-to-wain` lists the map in `tap:by` order, descending `mug` of each key.
+        let matter = [("author", actor), ("last-modified", stamp), ("title", title), ("date-created", stamp)]
+        let header = ([":-  :~"] + matter.map { "  [%\($0.0) \(cord($0.1))]" } + ["    =="]).joined(separator: "\n")
+        // `add-front-matter`: the text from its first `;>`, else a body opened before all of it.
+        func dressed(_ udon: String) -> String {
+            let bytes = Array(udon.utf8)
+            let marker = bytes.indices.first { bytes[$0] == UInt8(ascii: ";") && $0 + 1 < bytes.count && bytes[$0 + 1] == UInt8(ascii: ">") }
+            return header + "\n" + (marker.map { String(decoding: bytes[$0...], as: UTF8.self) } ?? ";>\n" + udon)
+        }
+        let face = dressed(front)
+        // `form-snippet`: the first line of the front's body.
+        let snippet = String(decoding: SeerBody.text(face).utf8.prefix { $0 != UInt8(ascii: "\n") }, as: UTF8.self)
+        return .object([
+            "name": .string(name),
+            "content": .object([
+                "note-id": .string(name), "author": .string(actor), "title": .string(title),
+                "date-created": .int(Int64(now.timeIntervalSince1970 * 1_000)), "snippet": .string(snippet),
+                "front": .string(face), "back": .string(dressed(back)), "num-comments": .int(0), "comments": .array([]),
+                "read": .bool(true), "pending": .bool(false),
+            ]),
+            "learn": .object(["ease": .string(".2.5"), "interval": .string("~s0"), "box": .string("0")]),
+            "last-review": .null,
+        ])
+    }
+
+    /// `scot %da` of a whole-second instant: `~2026.11.23..21.00.02`, or the bare date at midnight.
+    private static func da(_ date: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        let day = "~\(parts.year ?? 0).\(parts.month ?? 0).\(parts.day ?? 0)"
+        let (hour, minute, second) = (parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
+        if hour == 0, minute == 0, second == 0 { return day }
+        return day + String(format: "..%02d.%02d.%02d", hour, minute, second)
+    }
+
+    /// A cord as `<…>` prints it (`dash`): quoted, with `'` and `\` escaped and control bytes as `\` and two hex digits.
+    private static func cord(_ text: String) -> String {
+        var bytes = [UInt8(ascii: "'")]
+        for byte in text.utf8 {
+            if byte == UInt8(ascii: "'") || byte == UInt8(ascii: "\\") {
+                bytes += [UInt8(ascii: "\\"), byte]
+            } else if byte >= 0x20 {
+                bytes.append(byte)
+            } else {
+                bytes += [UInt8(ascii: "\\")] + Array(String(format: "%02x", byte).utf8)
+            }
+        }
+        bytes.append(UInt8(ascii: "'"))
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     private func emitStack(_ card: CardKey) {
