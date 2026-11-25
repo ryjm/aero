@@ -73,7 +73,8 @@ final class SeerReviewSession {
     @ObservationIgnored private var reader: Task<Void, Never>?
     @ObservationIgnored private var writer: Task<Void, Never>?
     @ObservationIgnored private var settler: Task<Void, Never>?
-    @ObservationIgnored private var visit: UUID?
+    /// The visit of the review screen on display, if one is: an action from another visit has no authority.
+    @ObservationIgnored private(set) var visit: UUID?
     @ObservationIgnored private var recovery: Task<SeerWriteResult, Never>?
     @ObservationIgnored private let now: @MainActor () -> ContinuousClock.Instant
     @ObservationIgnored private let pause: @MainActor (Duration) async throws -> Void

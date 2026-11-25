@@ -202,14 +202,18 @@ enum SettingsWithdrawal: CaseIterable, Sendable {
     case reviewCurrentQueue
     /// The review page moves on before the view has re-rendered; only the page check can see it.
     case pageChanged
+    /// The review screen's visit ended with the page unchanged; only the visit check can see it.
+    case visitEnded
     /// Popping Review or opening the library.
     case routeChanged
 }
 
-/// The page Seer's review shows, as a Settings request reads it.
+/// The page Seer's review shows, and the visit of the review screen showing it, as a Settings request reads them.
 @MainActor final class ShownPage {
     let presented: SeerReviewSession.Page
+    let visit = UUID()
     var page: SeerReviewSession.Page
+    var shownVisit: UUID?
     /// For each read, whether the learner had already withdrawn.
     private(set) var reads: [Bool] = []
     private(set) var withdrawn = false
@@ -220,15 +224,16 @@ enum SettingsWithdrawal: CaseIterable, Sendable {
         presented = .receiptLimit(SeerReceipt(epoch: "1", operation: "0v1.op", action: "answer", status: "refused",
                                               reason: "receipt-limit", effect: "none"))
         page = presented
+        shownVisit = visit
     }
 
-    func read() -> SeerReviewSession.Page {
+    func read() -> SeerSettingsRequest.Shown {
         reads.append(withdrawn)
         if let hook = onNextRead {
             onNextRead = nil
             hook()
         }
-        return page
+        return (page, shownVisit)
     }
 
     func withdraw(_ withdrawal: SettingsWithdrawal, from settings: SeerSettingsRequest, visit: UUID) {
@@ -236,8 +241,33 @@ enum SettingsWithdrawal: CaseIterable, Sendable {
         switch withdrawal {
         case .reviewCurrentQueue: settings.withdraw(from: presented, visit: visit)
         case .pageChanged: page = .loading
+        case .visitEnded: shownVisit = nil
         case .routeChanged: settings.withdraw()
         }
+    }
+}
+
+/// A Settings press from a page or visit no longer shown has no authority: it opens nothing and does not withdraw
+/// the request the shown page made, which goes on to publish Settings. The stale press arrives while that request
+/// is held at auth: an equal page from an ended visit, or another receipt page in this visit.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func staleSettingsPressLeavesTheShownPagesRequest(equalPage: Bool) async throws {
+    let h = try await NativeHarness.ready()
+    try await h.withGates {
+        let context = try await h.openNative()
+        let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+        let shown = ShownPage()
+        let settings = SeerSettingsRequest(context: context, shown: { shown.read() })
+        await h.ship.holdAuth()
+        let request = try #require(settings.open(from: shown.presented, visit: shown.visit))
+        try await h.ship.authEntered.wait()
+        let other = SeerReviewSession.Page.receiptLimit(SeerReceipt(epoch: "1", operation: "0v2.op", action: "answer", status: "refused",
+                                                                    reason: "receipt-limit", effect: "none"))
+        #expect(settings.open(from: equalPage ? shown.presented : other, visit: equalPage ? UUID() : shown.visit) == nil)
+        await h.ship.releaseAuth.open()
+        await request.value
+        #expect(try h.webSeed().url.absoluteString == "https://ship.example/apps/probe/settings")
+        withExtendedLifetime(watch) {}
     }
 }
 
@@ -251,7 +281,7 @@ func withdrawnSettingsKeepsTheNativeScreenAndItsScope(window: SettingsWindow, wi
         let context = try await h.openNative()
         let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
         let shown = ShownPage()
-        let visit = UUID()
+        let visit = shown.visit
         let settings = SeerSettingsRequest(context: context, shown: { shown.read() })
         let request: Task<Void, Never>
         switch window {
@@ -290,7 +320,7 @@ func settingsIsPublishedWithItsScopeDetachedBeforeTeardownEnds(withdrawal: Setti
         let context = try await h.openNative()
         let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
         let shown = ShownPage()
-        let visit = UUID()
+        let visit = shown.visit
         let settings = SeerSettingsRequest(context: context, shown: { shown.read() })
         await h.ship.holdUnsubscribe()
         let request = try #require(settings.open(from: shown.presented, visit: visit))

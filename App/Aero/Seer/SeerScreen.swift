@@ -26,28 +26,38 @@ enum SeerRoute: Hashable {
 /// withdrawn request never replaces the screen the learner stayed on.
 @MainActor
 final class SeerSettingsRequest {
+    /// The page the review shows now, and the visit of the review screen showing it (nil when none is).
+    typealias Shown = (page: SeerReviewSession.Page, visit: UUID?)
+
     private static let section = try! Term("settings")
     private let context: NativeContext
-    private let shown: @MainActor () -> SeerReviewSession.Page
-    private var owner: (page: SeerReviewSession.Page, visit: UUID, task: Task<Void, Never>)?
+    private let shown: @MainActor () -> Shown
+    private var owner: (page: SeerReviewSession.Page, visit: UUID, token: UUID, task: Task<Void, Never>)?
 
-    init(context: NativeContext, shown: @escaping @MainActor () -> SeerReviewSession.Page) {
+    init(context: NativeContext, shown: @escaping @MainActor () -> Shown) {
         self.context = context
         self.shown = shown
     }
 
-    /// Asks for Settings on behalf of `presented`, if it is still the page shown, replacing any earlier
-    /// request. The page is checked again in the turn that would publish Settings.
+    /// Asks for Settings on behalf of `presented` in `visit`, replacing any earlier request. A press from a page or
+    /// visit no longer on screen has no authority: it opens nothing and leaves the shown page's request alone. The
+    /// turn that would publish Settings checks again that the page and visit are shown and that this request is
+    /// still the one asked for.
     @discardableResult func open(from presented: SeerReviewSession.Page, visit: UUID) -> Task<Void, Never>? {
+        guard Self.shows(shown(), presented, visit) else { return nil }
         withdraw()
-        guard shown() == presented else { return nil }
         let context = context
         let shown = shown
-        let task = Task { @MainActor in
-            await context.openWebPage(Self.section, while: { shown() == presented })
+        let token = UUID()
+        let task = Task { @MainActor [weak self] in
+            await context.openWebPage(Self.section, while: { Self.shows(shown(), presented, visit) && self?.owner?.token == token })
         }
-        owner = (presented, visit, task)
+        owner = (presented, visit, token, task)
         return task
+    }
+
+    private static func shows(_ live: Shown, _ presented: SeerReviewSession.Page, _ visit: UUID) -> Bool {
+        live.page == presented && live.visit == visit
     }
 
     /// A later action on the page that asked for Settings, such as Review current queue, supersedes it.
@@ -76,7 +86,7 @@ struct SeerScreen: View {
         self.context = context
         let store = SeerStore(client: SeerClient(access: context.access, our: context.ship), openWeb: context.openWeb)
         _store = State(initialValue: store)
-        _settings = State(initialValue: SeerSettingsRequest(context: context, shown: { [review = store.review] in review.page }))
+        _settings = State(initialValue: SeerSettingsRequest(context: context, shown: { [review = store.review] in (review.page, review.visit) }))
     }
 
     private var motion: Animation {
