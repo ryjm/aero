@@ -5,6 +5,7 @@ struct ShellView: View {
     let shell: ShipShell
     @State private var urlText = ""
     @State private var codeText = ""
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -35,6 +36,11 @@ struct ShellView: View {
         }
         .onChange(of: showForm) { _, shown in
             if !shown { codeText = "" }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await shell.foregrounded() }
+            }
         }
     }
 

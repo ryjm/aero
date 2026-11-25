@@ -14,6 +14,8 @@ enum GroupsScene: String, CaseIterable, Sendable {
     case replies
     case notes
     case gallery
+    case compose
+    case composeFailed = "compose-failed"
 }
 
 struct GroupsStageAccess: ShipAccess {
@@ -23,6 +25,10 @@ struct GroupsStageAccess: ShipAccess {
     func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
     func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription { throw AeroError.closed }
     func unsubscribe(_ subscription: Subscription) async throws {}
+
+    func poke(app: Term, mark: Term, json: JSONValue) async throws {
+        try await Task.sleep(for: .milliseconds(300))
+    }
 
     func scry(app: Term, path: ShipPath) async throws -> JSONValue {
         switch scene {
@@ -307,9 +313,11 @@ struct GroupsStage: View {
         NavigationStack {
             GroupsScreen(
                 access: GroupsStageAccess(scene: scene),
+                ship: Self.ship,
                 openWeb: {},
                 selection: Self.selection(scene),
-                now: { GroupsFixture.now }
+                now: { GroupsFixture.now },
+                seed: Self.seed(scene)
             )
             .modifier(AppToolbar(chrome: chrome, actions: IslandActions(
                 charge: nil, charges: [], kind: .native,
@@ -318,12 +326,32 @@ struct GroupsStage: View {
         }
     }
 
+    static let ship = Ship("~sampel-palnet")
+
+    static func seed(_ scene: GroupsScene) -> @MainActor (GroupsThreads) -> Void {
+        guard let nest = ChannelNest(GroupsFixture.workshop) else { return { _ in } }
+        let place: ComposePlace = .channel(nest)
+        switch scene {
+        case .compose:
+            return { (threads: GroupsThreads) in
+                threads.setDraft("Folded, the composer sits above the toolbar column.\nOpen, it spans the detail column.", for: place)
+                threads.hold("Lanterns are lit in the workshop tonight", state: .sending, in: place)
+            }
+        case .composeFailed:
+            return { (threads: GroupsThreads) in
+                threads.hold("Pushed the fold fix, can someone check it open?", state: .failed, in: place)
+            }
+        default:
+            return { (_: GroupsThreads) in }
+        }
+    }
+
     static func selection(_ scene: GroupsScene) -> GroupsSelection {
         var selection = GroupsSelection()
         switch scene {
         case .group:
             selection.open(GroupFlag(GroupsFixture.tidepool))
-        case .channel:
+        case .channel, .compose, .composeFailed:
             selection.open(GroupFlag(GroupsFixture.tidepool))
             selection.select(ChannelNest(GroupsFixture.workshop))
         case .quiet:

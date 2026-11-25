@@ -1,11 +1,25 @@
 import AeroKit
 import Foundation
 
+enum GroupsWriteError: Error, Equatable {
+    case empty
+}
+
+actor GroupsReadMark {
+    private(set) var known: String?
+
+    func remember(_ mark: String) {
+        known = mark
+    }
+}
+
 struct GroupsClient: Sendable {
     let access: any ShipAccess
+    let readMark: GroupsReadMark
 
     init(_ access: any ShipAccess) {
         self.access = access
+        readMark = GroupsReadMark()
     }
 
     func home() async throws -> GroupsHome {
@@ -37,6 +51,49 @@ struct GroupsClient: Sendable {
 
     func post(nest: ChannelNest, id: PostID) async throws -> Post {
         try GroupsPostsWire.single(try await scry("channels", "/v5/\(nest.wire)/posts/post/\(id.dotted)"))
+    }
+
+    func send(nest: ChannelNest, text: String, author: Ship, sent: Date) async throws {
+        guard let write = GroupsWrites.post(nest: nest, text: text, author: author, sent: sent) else { throw GroupsWriteError.empty }
+        try await poke(write)
+    }
+
+    func reply(nest: ChannelNest, parent: PostID, text: String, author: Ship, sent: Date) async throws {
+        guard let write = GroupsWrites.reply(nest: nest, parent: parent, text: text, author: author, sent: sent) else { throw GroupsWriteError.empty }
+        try await poke(write)
+    }
+
+    func react(nest: ChannelNest, post: PostID, reply: PostID?, emoji: String, ship: Ship) async throws {
+        try await poke(GroupsWrites.react(nest: nest, post: post, reply: reply, emoji: emoji, ship: ship))
+    }
+
+    func unreact(nest: ChannelNest, post: PostID, reply: PostID?, ship: Ship) async throws {
+        try await poke(GroupsWrites.unreact(nest: nest, post: post, reply: reply, ship: ship))
+    }
+
+    func markRead(nest: ChannelNest, group: GroupFlag) async throws {
+        let write = GroupsWrites.readChannel(nest: nest, group: group)
+        if let known = await readMark.known {
+            try await poke(write.marked(known))
+            return
+        }
+        var failure: any Error = GroupsWriteError.empty
+        for mark in GroupsWrites.readMarks {
+            do {
+                try await poke(write.marked(mark))
+                await readMark.remember(mark)
+                return
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                failure = error
+            }
+        }
+        throw failure
+    }
+
+    private func poke(_ write: GroupsWrite) async throws {
+        try await access.poke(app: try Term(write.app), mark: try Term(write.mark), json: write.json)
     }
 
     private func scry(_ app: String, _ path: String) async throws -> JSONValue {

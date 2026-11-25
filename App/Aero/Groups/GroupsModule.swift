@@ -16,6 +16,6 @@ struct GroupsModule: NativeScreen {
     }
 
     @MainActor func makeView(_ context: NativeContext) -> AnyView {
-        AnyView(GroupsScreen(access: context.access, openWeb: context.openWeb).id(context.id))
+        AnyView(GroupsScreen(access: context.access, ship: context.ship, openWeb: context.openWeb).id(context.id))
     }
 }

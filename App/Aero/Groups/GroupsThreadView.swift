@@ -32,10 +32,30 @@ struct ThreadView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemGroupedBackground))
-        .safeAreaInset(edge: .bottom) { ReadOnlyBar(openWeb: openWeb) }
+        .safeAreaInset(edge: .bottom) { bottomBar }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("groups-thread")
     }
+
+    @ViewBuilder private var bottomBar: some View {
+        if nest.kind == .chat, threads.me != nil {
+            GroupsComposer(placeholder: "Message \(room.channel.meta.title)", place: .channel(nest), threads: threads)
+        } else {
+            ReadOnlyBar(openWeb: openWeb)
+        }
+    }
+
+    private var reacting: PostReacting? {
+        guard nest.kind == .chat, let me = threads.me else { return nil }
+        let store = threads
+        let channel = nest
+        return PostReacting(me: me) { (message: Message, emoji: String) in
+            let target = ReactTarget(post: message.id, reply: nil)
+            Task { await store.toggleReaction(emoji, on: target, in: channel) }
+        }
+    }
+
+    private var place: ComposePlace { .channel(nest) }
 
     @ViewBuilder private func loaded(_ thread: ChannelThread) -> some View {
         if thread.posts.isEmpty && thread.older == nil {
@@ -53,12 +73,18 @@ struct ThreadView: View {
         } else {
             switch nest.kind {
             case .chat:
+                let store = threads
+                let target = place
                 ChatScroll(
                     room: room,
                     thread: thread,
                     now: now,
+                    pending: threads.pending(place),
+                    reacting: reacting,
                     loadOlder: { await threads.loadOlder(nest) },
-                    openReplies: openReplies
+                    openReplies: openReplies,
+                    retry: { (id: UUID) in Task { await store.retry(id, in: target) } },
+                    discard: { (id: UUID) in store.discard(id, in: target) }
                 )
                 .refreshable { await threads.refresh(nest) }
             case .diary:
@@ -104,9 +130,30 @@ struct ReplyView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color(.systemGroupedBackground))
-        .safeAreaInset(edge: .bottom) { ReadOnlyBar(openWeb: openWeb) }
+        .safeAreaInset(edge: .bottom) { bottomBar }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("groups-replies")
+    }
+
+    private var key: ThreadKey { ThreadKey(nest: nest, post: id) }
+
+    @ViewBuilder private var bottomBar: some View {
+        if nest.kind == .chat, threads.me != nil {
+            GroupsComposer(placeholder: "Reply", place: .replies(key), threads: threads)
+        } else {
+            ReadOnlyBar(openWeb: openWeb)
+        }
+    }
+
+    private var reacting: PostReacting? {
+        guard nest.kind == .chat, let me = threads.me else { return nil }
+        let store = threads
+        let channel = nest
+        let parent = id
+        return PostReacting(me: me) { (message: Message, emoji: String) in
+            let target = ReactTarget(post: parent, reply: message.id == parent ? nil : message.id)
+            Task { await store.toggleReaction(emoji, on: target, in: channel) }
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -119,9 +166,11 @@ struct ReplyView: View {
                         heading: post.title,
                         summaries: [:],
                         now: now,
-                        openReplies: nil
+                        openReplies: nil,
+                        reacting: reacting
                     )
                     replies(state)
+                    pending
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 12)
@@ -141,6 +190,16 @@ struct ReplyView: View {
         }
     }
 
+    @ViewBuilder private var pending: some View {
+        let store = threads
+        let target: ComposePlace = .replies(key)
+        PendingRows(
+            items: threads.pending(target),
+            retry: { (id: UUID) in Task { await store.retry(id, in: target) } },
+            discard: { (id: UUID) in store.discard(id, in: target) }
+        )
+    }
+
     @ViewBuilder private func replies(_ state: GroupsLoad<Post>?) -> some View {
         switch state {
         case let .loaded(full)?:
@@ -154,7 +213,8 @@ struct ReplyView: View {
                 items: ThreadLayout.items(full.thread.map(\.message), now: now, calendar: .current),
                 summaries: [:],
                 now: now,
-                openReplies: nil
+                openReplies: nil,
+                reacting: reacting
             )
         case .failed?:
             Button("Couldn't load replies. Try again.") {
@@ -330,26 +390,62 @@ private struct ChatScroll: View {
     let room: RoomChannel
     let thread: ChannelThread
     let now: Date
+    let pending: [PendingPost]
+    let reacting: PostReacting?
     let loadOlder: @MainActor () async -> Void
     let openReplies: (PostID) -> Void
+    let retry: @MainActor (UUID) -> Void
+    let discard: @MainActor (UUID) -> Void
     @State private var anchor: String?
 
     var body: some View {
         let items = ThreadLayout.items(thread.posts.map(\.message), now: now, calendar: .current)
         let summaries = Dictionary(thread.posts.map { ($0.id, $0.replies) }, uniquingKeysWith: { first, _ in first })
-        ScrollView(.vertical) {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                OlderEdge(thread: thread, loadOlder: loadOlder) {
-                    ChannelThreshold(room: room)
+        let tail = ChatTail.target(items: items, pending: pending)
+        ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    OlderEdge(thread: thread, loadOlder: loadOlder) {
+                        ChannelThreshold(room: room)
+                    }
+                    ThreadItems(items: items, summaries: summaries, now: now, openReplies: openReplies, reacting: reacting)
+                    PendingRows(items: pending, retry: retry, discard: discard)
                 }
-                ThreadItems(items: items, summaries: summaries, now: now, openReplies: openReplies)
+                .scrollTargetLayout()
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
             }
-            .scrollTargetLayout()
-            .padding(.horizontal, 12)
-            .padding(.vertical, 12)
+            .scrollPosition(id: $anchor, anchor: .top)
+            .defaultScrollAnchor(.bottom)
+            .onAppear {
+                Self.scroll(proxy, to: tail)
+            }
+            .onGeometryChange(for: Viewport.self) { geometry in
+                Viewport(size: geometry.size, bottom: geometry.safeAreaInsets.bottom)
+            } action: { _ in
+                Self.scroll(proxy, to: tail)
+            }
+            .onChange(of: pending.count) { old, new in
+                guard new > old else { return }
+                withAnimation { Self.scroll(proxy, to: tail) }
+            }
         }
-        .scrollPosition(id: $anchor, anchor: .top)
-        .defaultScrollAnchor(.bottom)
+    }
+
+    private struct Viewport: Equatable {
+        let size: CGSize
+        let bottom: CGFloat
+    }
+
+    private static func scroll(_ proxy: ScrollViewProxy, to tail: ChatTail?) {
+        switch tail {
+        case let .pending(id)?:
+            proxy.scrollTo(id, anchor: .bottom)
+        case let .item(id)?:
+            proxy.scrollTo(id, anchor: .bottom)
+        case nil:
+            break
+        }
     }
 }
 
@@ -382,6 +478,7 @@ private struct ThreadItems: View {
     let summaries: [PostID: ReplySummary]
     let now: Date
     let openReplies: ((PostID) -> Void)?
+    var reacting: PostReacting?
 
     var body: some View {
         ForEach(items) { item in
@@ -389,7 +486,7 @@ private struct ThreadItems: View {
             case let .day(day):
                 DayDivider(day: day)
             case let .run(run):
-                RunCard(run: run, heading: nil, summaries: summaries, now: now, openReplies: openReplies)
+                RunCard(run: run, heading: nil, summaries: summaries, now: now, openReplies: openReplies, reacting: reacting)
             }
         }
     }
@@ -428,6 +525,7 @@ struct RunCard: View {
     let summaries: [PostID: ReplySummary]
     let now: Date
     let openReplies: ((PostID) -> Void)?
+    var reacting: PostReacting?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -448,7 +546,8 @@ struct RunCard: View {
                         message: message,
                         replies: summaries[message.id],
                         now: now,
-                        openReplies: openReplies
+                        openReplies: openReplies,
+                        reacting: reacting
                     )
                 }
             }
@@ -515,7 +614,14 @@ private struct MessageBody: View {
     let replies: ReplySummary?
     let now: Date
     let openReplies: ((PostID) -> Void)?
+    let reacting: PostReacting?
     @Environment(\.openURL) private var openURL
+
+    private var toggle: (@MainActor (String) -> Void)? {
+        guard let reacting else { return nil }
+        let shown = self.message
+        return { (emoji: String) in reacting.toggle(shown, emoji) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -524,15 +630,22 @@ private struct MessageBody: View {
                     VerseView(verse: verse)
                 }
                 if !message.reactions.isEmpty {
-                    ReactionPills(reactions: message.reactions)
+                    ReactionPills(reactions: message.reactions, me: reacting?.me, toggle: toggle)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .contextMenu { ReactMenu(toggle: toggle) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(PostSpeech.label(message, replies: replies, now: now))
             .accessibilityActions {
                 ForEach(RichInline.links(message.content), id: \.self) { url in
                     Button("Open \(url.host() ?? "link")") { openURL(url) }
+                }
+                if let toggle {
+                    ForEach(QuickReaction.all) { quick in
+                        Button("React with \(quick.name)") { toggle(quick.emoji) }
+                    }
                 }
             }
             .accessibilityIdentifier("groups-post-\(message.id.digits)")
@@ -584,26 +697,67 @@ private struct ReplySummaryRow: View {
     }
 }
 
+private struct ReactMenu: View {
+    let toggle: (@MainActor (String) -> Void)?
+
+    var body: some View {
+        if let toggle {
+            ForEach(QuickReaction.all) { quick in
+                Button { toggle(quick.emoji) } label: { Text(quick.emoji) }
+                    .accessibilityLabel("React with \(quick.name)")
+            }
+        }
+    }
+}
+
 private struct ReactionPills: View {
     let reactions: [Reaction]
+    let me: Ship?
+    let toggle: (@MainActor (String) -> Void)?
 
     var body: some View {
         PillFlow(spacing: 6) {
             ForEach(reactions) { reaction in
-                HStack(spacing: 4) {
-                    Text(reaction.emoji)
-                        .font(reaction.isShortcode ? .caption : .callout)
-                        .lineLimit(1)
-                    Text(reaction.count, format: .number)
-                        .font(.footnote.weight(.medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(Color(.tertiarySystemFill)))
+                ReactionPill(reaction: reaction, lit: lit(reaction), toggle: toggle)
             }
         }
+    }
+
+    private func lit(_ reaction: Reaction) -> Bool {
+        guard let me else { return false }
+        return reaction.ships.contains(me)
+    }
+}
+
+private struct ReactionPill: View {
+    let reaction: Reaction
+    let lit: Bool
+    let toggle: (@MainActor (String) -> Void)?
+
+    var body: some View {
+        if let toggle, lit || !reaction.isShortcode {
+            Button { toggle(reaction.emoji) } label: { face }
+                .buttonStyle(.plain)
+        } else {
+            face
+        }
+    }
+
+    private var face: some View {
+        HStack(spacing: 4) {
+            Text(reaction.emoji)
+                .font(reaction.isShortcode ? .caption : .callout)
+                .lineLimit(1)
+            Text(reaction.count, format: .number)
+                .font(.footnote.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(lit ? Lantern.color : Color.secondary)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(lit ? Lantern.color.opacity(0.2) : Color(.tertiarySystemFill)))
+        .overlay(Capsule().strokeBorder(lit ? Lantern.color : Color.clear, lineWidth: 1))
+        .contentShape(Capsule())
     }
 }
 

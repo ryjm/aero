@@ -163,6 +163,8 @@ final class ShipShell {
     @ObservationIgnored private(set) var discovery: (token: UUID, task: Task<Void, Never>)?
     private var disconnecting = false
     private var connectToken: UUID?
+    private var lastListed: Date?
+    private var refreshing = false
 
     init(
         registry: NativeRegistry,
@@ -203,7 +205,10 @@ final class ShipShell {
 
     func board(_ key: ShipKey) async {
         guard !disconnecting, let entry = fleet.ship(key) else { return }
-        if fleet.active == key, case .ready = connection { return }
+        if fleet.active == key, case .ready = connection {
+            await refreshCharges()
+            return
+        }
         disconnecting = true
         await Trace.span("Leave") { await leave() }
         fleet.board(entry.address)
@@ -392,6 +397,7 @@ final class ShipShell {
         openedCharge = nil
         displayedToken = nil
         seerDue = nil
+        lastListed = nil
         connection = .signedOut
     }
 
@@ -471,6 +477,7 @@ final class ShipShell {
             let rows = registry.labeled(try await session.charges())
             guard self.session === session else { return false }
             connection = transition(connection, .listed(rows))
+            lastListed = now()
             recordGlance()
             return true
         } catch {
@@ -478,6 +485,26 @@ final class ShipShell {
             connection = transition(connection, .listFailed)
             return false
         }
+    }
+
+    func foregrounded() async {
+        if let lastListed, now().timeIntervalSince(lastListed) < 30 { return }
+        await refreshCharges()
+    }
+
+    func refreshCharges() async {
+        guard !refreshing, !disconnecting, opened == nil, openToken == nil, let session,
+              case let .ready(address, ship, list) = connection, list != .loading else { return }
+        let token = connectToken
+        refreshing = true
+        defer { refreshing = false }
+        guard let fetched = try? await session.charges() else { return }
+        guard self.session === session, !disconnecting, connectToken == token, opened == nil, openToken == nil,
+              case let .ready(currentAddress, currentShip, current) = connection,
+              currentAddress == address, currentShip == ship, current != .loading else { return }
+        connection = .ready(address, ship, .loaded(registry.labeled(fetched)))
+        lastListed = now()
+        recordGlance()
     }
 
     private func endHomeScope() async {

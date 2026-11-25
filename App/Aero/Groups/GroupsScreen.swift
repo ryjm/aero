@@ -107,15 +107,19 @@ struct GroupsScreen: View {
 
     init(
         access: any ShipAccess,
+        ship: Ship? = nil,
         openWeb: @escaping @MainActor () async -> Void,
         selection: GroupsSelection = GroupsSelection(),
-        now: @escaping @MainActor () -> Date = { Date() }
+        now: @escaping @MainActor () -> Date = { Date() },
+        seed: @MainActor (GroupsThreads) -> Void = { _ in }
     ) {
         self.openWeb = openWeb
         self.now = now
         let client = GroupsClient(access)
+        let threads = GroupsThreads(client: client, me: ship)
+        seed(threads)
         _state = State(initialValue: GroupsState(client: client))
-        _threads = State(initialValue: GroupsThreads(client: client))
+        _threads = State(initialValue: threads)
         _selection = State(initialValue: selection)
     }
 
@@ -314,6 +318,7 @@ struct GroupsScreen: View {
                 openReplies: openReplies
             )
             .id(nest)
+            .task(id: nest) { await state.markRead(nest, group: flag) }
         }
     }
 

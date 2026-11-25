@@ -242,6 +242,23 @@ private func createAndDropScopedWatch(_ scope: ModuleScope) async throws {
     withExtendedLifetime(watch) {}
 }
 
+@Test func scopeForwardsPokesAndRefusesThemOnceEnded() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let session = try await scopeSession(fake)
+    let scope = ModuleScope(session)
+    try await scope.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("aero"))
+    #expect(fake.pokeExecutions() == ["aero"])
+    await scope.end()
+    let before = fake.requests()
+    await #expect(throws: AeroError.closed) {
+        try await scope.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("late"))
+    }
+    #expect(fake.requests() == before)
+    #expect(fake.pokeExecutions() == ["aero"])
+    try await session.close()
+}
+
 private func scopeSession(_ fake: FakeEyre) async throws -> AeroSession {
     let session = AeroSession(shipURL: fake.url, ackTimeout: .seconds(10), reconnectBaseMS: 30, ackEvery: 100)
     try await fake.login(session)
