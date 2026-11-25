@@ -56,7 +56,6 @@ struct SeerStackScreen: View {
                             SeerStateButton(title: "Reload") { Task { await store.refreshLibrary() } }
                                 .accessibilityIdentifier("seer-reload-library")
                         }
-                        SeerStateButton(title: "Back", action: close)
                     }
                 }
             } else {
