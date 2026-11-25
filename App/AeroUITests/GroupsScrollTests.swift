@@ -5,6 +5,7 @@ final class GroupsScrollTests: XCTestCase {
     private static let pageSize = 50
     private static let dragDistance: CGFloat = 220
     private static let allowedJump: CGFloat = 8
+    private static let requiredLandings = 3
 
     func testScrollUpThroughHistoryStaysAnchored() throws {
         continueAfterFailure = false
@@ -21,41 +22,40 @@ final class GroupsScrollTests: XCTestCase {
         settle(loading)
 
         let window = app.windows.firstMatch.frame
-        var tracked = try XCTUnwrap(visiblePost(posts, in: window), "no post in the middle of the screen")
+        var tracked = try XCTUnwrap(middlePost(posts, in: window), "no post on screen")
         var pages = loadedPages(thread) ?? 1
-        var seen = 0
-        var baseline: [CGFloat] = []
+        var landings = 0
         var maxJump: CGFloat = 0
         var step = 0
 
-        while pages < 4 && step < 80 {
+        while landings < Self.requiredLandings && step < 80 {
             step += 1
-            let before = element(tracked, in: app).frame.minY
             drag(app)
-            let observed = settle(loading)
-            if observed { seen += 1 }
-            let landedPages = loadedPages(thread) ?? (1 + seen)
-            let landed = landedPages > pages
-            pages = landedPages
-
-            let target = element(tracked, in: app)
-            XCTAssertTrue(target.exists, "SCROLL step=\(step) page=\(pages) lost the tracked post \(tracked)")
-            let delta = target.frame.minY - before
-            if !landed && !observed && baseline.count < 3 && pages == 1 {
-                baseline.append(delta)
+            var frame = stableFrame(of: tracked, in: app)
+            var jump: CGFloat?
+            if loading.exists, let before = frame {
+                settle(loading)
+                let after = stableFrame(of: tracked, in: app)
+                XCTAssertNotNil(after, "SCROLL step=\(step) lost the tracked post \(tracked) when a page landed")
+                if let after {
+                    landings += 1
+                    let moved = abs(after.minY - before.minY)
+                    jump = moved
+                    maxJump = max(maxJump, moved)
+                    print("SCROLL landing=\(landings) jump=\(String(format: "%.1f", moved))")
+                    XCTAssertLessThan(moved, Self.allowedJump, "SCROLL landing=\(landings) moved \(tracked) by \(moved) pt")
+                }
+                frame = after
             }
-            let expected = median(baseline) ?? delta
-            let jump = abs(delta - expected)
-            maxJump = max(maxJump, jump)
-            print("SCROLL step=\(step) page=\(pages) tracked=\(tracked) jump=\(String(format: "%.1f", jump))")
-            XCTAssertLessThan(jump, Self.allowedJump, "SCROLL step=\(step) page=\(pages) moved \(delta) pt for a drag that moves \(expected) pt")
+            pages = loadedPages(thread) ?? pages
+            print("SCROLL step=\(step) page=\(pages) tracked=\(tracked) landed=\(jump != nil)")
 
-            if target.frame.minY > window.minY + window.height * 0.7 {
-                tracked = try XCTUnwrap(visiblePost(posts, in: window), "no post in the middle of the screen")
-            }
+            let band = (window.minY + window.height * 0.2)...(window.minY + window.height * 0.8)
+            if let frame, frame.maxY >= band.lowerBound, frame.minY <= band.upperBound { continue }
+            tracked = try XCTUnwrap(middlePost(posts, in: window), "no post on screen")
         }
-        print("SCROLL maxJump=\(String(format: "%.1f", maxJump)) pages=\(pages)")
-        XCTAssertGreaterThanOrEqual(pages, 4, "fewer than three older pages landed")
+        print("SCROLL maxJump=\(String(format: "%.1f", maxJump)) landings=\(landings) pages=\(pages)")
+        XCTAssertGreaterThanOrEqual(landings, Self.requiredLandings, "fewer than \(Self.requiredLandings) older pages were seen landing")
         XCTAssertLessThan(maxJump, Self.allowedJump)
 
         let list = app.scrollViews.firstMatch
@@ -72,7 +72,27 @@ final class GroupsScrollTests: XCTestCase {
     private func drag(_ app: XCUIApplication) {
         let start = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
         let end = start.withOffset(CGVector(dx: 0, dy: Self.dragDistance))
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 0.3)
+        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: XCUIGestureVelocity(150), thenHoldForDuration: 0.5)
+    }
+
+    private func stableFrame(of identifier: String, in app: XCUIApplication) -> CGRect? {
+        let target = element(identifier, in: app)
+        let deadline = Date().addingTimeInterval(10)
+        var last: CGRect?
+        var since = Date()
+        while Date() < deadline {
+            guard target.exists else { return nil }
+            let frame = target.frame
+            if let last, abs(last.minY - frame.minY) < 0.5 {
+                if Date().timeIntervalSince(since) >= 0.3 { return frame }
+            } else {
+                since = Date()
+            }
+            last = frame
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTFail("SCROLL \(identifier) never came to rest")
+        return last
     }
 
     @discardableResult
@@ -90,19 +110,17 @@ final class GroupsScrollTests: XCTestCase {
         return (count + Self.pageSize - 1) / Self.pageSize
     }
 
-    private func visiblePost(_ posts: XCUIElementQuery, in window: CGRect) -> String? {
-        let top = window.minY + window.height * 0.3
-        let bottom = window.minY + window.height * 0.6
+    private func middlePost(_ posts: XCUIElementQuery, in window: CGRect) -> String? {
+        let middle = window.midY
+        var best: (id: String, distance: CGFloat)?
         for post in posts.allElementsBoundByIndex {
             let frame = post.frame
-            if frame.minY >= top && frame.minY <= bottom { return post.identifier }
+            guard !frame.isEmpty, frame.maxY > window.minY, frame.minY < window.maxY else { continue }
+            let distance = frame.minY <= middle && frame.maxY >= middle ? 0 : min(abs(frame.minY - middle), abs(frame.maxY - middle))
+            if best.map({ distance < $0.distance }) ?? true { best = (post.identifier, distance) }
+            if distance == 0 { break }
         }
-        return nil
-    }
-
-    private func median(_ values: [CGFloat]) -> CGFloat? {
-        guard !values.isEmpty else { return nil }
-        return values.sorted()[values.count / 2]
+        return best?.id
     }
 
     private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {

@@ -37,7 +37,7 @@ struct GroupsStageAccess: ShipAccess {
         case .slow:
             try await Task.sleep(for: .seconds(4))
         case .history where path.wire.contains("/posts/older/"):
-            try await Task.sleep(for: .milliseconds(400))
+            try await Task.sleep(for: .milliseconds(1_500))
         case .history where path.wire.contains("/posts/post/"):
             try await Task.sleep(for: .milliseconds(300))
         default:

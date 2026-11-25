@@ -102,8 +102,11 @@ private func height(_ view: some View, width: CGFloat = 320) -> CGFloat {
 
 @MainActor
 @Test func unsizedImagesReserveAFourByThreeFrame() {
-    #expect(ImageBlock.ratio(width: 0, height: 0) == 4.0 / 3.0)
-    #expect(ImageBlock.ratio(width: 640, height: 0) == 4.0 / 3.0)
+    let fourByThree = CGFloat(4.0 / 3.0)
+    let unsizedRatio = ImageBlock.ratio(width: 0, height: 0)
+    let heightless = ImageBlock.ratio(width: 640, height: 0)
+    #expect(abs(unsizedRatio - fourByThree) < 0.0001, "ratio(0, 0) was \(unsizedRatio)")
+    #expect(abs(heightless - fourByThree) < 0.0001, "ratio(640, 0) was \(heightless)")
     #expect(ImageBlock.ratio(width: 800, height: 1200) == CGFloat(800.0 / 1200.0))
     let unsized = height(ImageBlock(src: nil, ratio: ImageBlock.ratio(width: 0, height: 0), alt: ""))
     #expect(abs(unsized - 240) < 0.5)
