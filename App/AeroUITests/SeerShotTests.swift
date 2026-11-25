@@ -187,10 +187,14 @@ final class SeerShotTests: XCTestCase {
             guard large else { return }
             try session(scheme, large: true, reviewCount: 0, stacksJSON: deck) { app, ship in
                 typealias Reading = SeerRecoveryAudit.Text
+                // Scrolls toward `id` the way given first and then the other way, as a reader looks for a command:
+                // where it lies depends on how far an audit scrolled the page.
                 @MainActor func reach(_ id: String, up: Bool = true) -> XCUIElement {
                     let target = element(id, app)
-                    for _ in 0..<14 where !target.exists || !target.isHittable {
-                        if up { app.swipeUp(velocity: .slow) } else { app.swipeDown(velocity: .slow) }
+                    for toward in [up, !up] {
+                        for _ in 0..<14 where !target.exists || !target.isHittable {
+                            if toward { app.swipeUp(velocity: .slow) } else { app.swipeDown(velocity: .slow) }
+                        }
                     }
                     XCTAssertTrue(target.isHittable, "\(suffix): cannot reach \(id)")
                     return target
