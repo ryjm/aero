@@ -413,3 +413,39 @@ private func homeAnswer(_ app: String, _ path: String) async throws -> JSONValue
     #expect(GroupsScene(rawValue: "compose-failed") == .composeFailed)
 }
 #endif
+
+@MainActor
+@Test func sendingWithAStagedQuotePostsTheCiteAndClearsTheQuote() async throws {
+    let nest = try #require(writeNest)
+    let me = try ship("~sampel-palnet")
+    let author = try ship("~palfun-foslup")
+    let post = try #require(PostID(longID))
+    let cite: Cite = .post(nest: nest, post: post, reply: nil)
+    let log = PokeLog()
+    let access = PokingAccess(log: log) { _, _ in pageJSON([:]) }
+    let threads = GroupsThreads(client: GroupsClient(access), me: me, clock: { sentAt })
+    threads.stageQuote(StagedQuote(cite: cite, author: author, text: "the thread view"), for: .channel(nest))
+    let model = ComposerModel(place: .channel(nest), threads: threads)
+    model.text = "agreed"
+    await model.submit()?.value
+    let expected = try #require(GroupsWrites.quote(nest: nest, cite: cite, text: "agreed", author: me, sent: sentAt))
+    #expect(await log.pokes == [SentPoke(app: expected.app, mark: expected.mark, json: expected.json)])
+    #expect(threads.quote(.channel(nest)) == nil)
+    #expect(model.text == "")
+    #expect(threads.draft(.channel(nest)) == "")
+}
+
+@MainActor
+@Test func sendingWithoutAQuotePostsPlainText() async throws {
+    let nest = try #require(writeNest)
+    let me = try ship("~sampel-palnet")
+    let log = PokeLog()
+    let access = PokingAccess(log: log) { _, _ in pageJSON([:]) }
+    let threads = GroupsThreads(client: GroupsClient(access), me: me, clock: { sentAt })
+    let model = ComposerModel(place: .channel(nest), threads: threads)
+    model.text = "hello"
+    await model.submit()?.value
+    let expected = try #require(GroupsWrites.post(nest: nest, text: "hello", author: me, sent: sentAt))
+    #expect(await log.pokes == [SentPoke(app: expected.app, mark: expected.mark, json: expected.json)])
+    #expect(model.text == "")
+}

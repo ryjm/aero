@@ -3,9 +3,9 @@ import XCTest
 @MainActor
 final class GroupsComposerTests: XCTestCase {
     private static let queryTimeout: TimeInterval = 30
-    private static let restCap: CGFloat = 50
-    private static let longCap: CGFloat = 170
-    private static let keyboardGap: ClosedRange<CGFloat> = 0...8
+    private static let restCap: CGFloat = 46
+    private static let longCap: CGFloat = 140
+    private static let largeRestCap: CGFloat = 110
 
     private struct Look {
         let scene: String
@@ -17,13 +17,14 @@ final class GroupsComposerTests: XCTestCase {
 
     private static let looks: [Look] = [
         Look(scene: "thread", name: "light", arguments: ["-ryjm.aero.appearance", "light"], measuresTyping: true, defaultSize: true),
+        Look(scene: "replies", name: "light", arguments: ["-ryjm.aero.appearance", "light"], measuresTyping: false, defaultSize: true),
         Look(scene: "thread", name: "dark", arguments: ["-ryjm.aero.appearance", "dark"], measuresTyping: false, defaultSize: true),
         Look(scene: "compose-quote", name: "light", arguments: ["-ryjm.aero.appearance", "light"], measuresTyping: false, defaultSize: true),
         Look(scene: "thread", name: "ax5", arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], measuresTyping: false, defaultSize: false),
     ]
 
     private var variants: [String] {
-        let raw = ProcessInfo.processInfo.environment["COMPOSER_VARIANTS"] ?? "current a b c"
+        let raw = ProcessInfo.processInfo.environment["COMPOSER_VARIANTS"] ?? ""
         let list = raw.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         return list.isEmpty ? [""] : list
     }
@@ -34,6 +35,8 @@ final class GroupsComposerTests: XCTestCase {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
+
+    private var threadRest: [String: CGFloat] = [:]
 
     func testComposerFootprint() {
         continueAfterFailure = true
@@ -53,7 +56,6 @@ final class GroupsComposerTests: XCTestCase {
         defer { app.terminate() }
 
         let name = variant.isEmpty ? "default" : variant
-        let checked = name != "current"
         let label = "\(look.scene)-\(look.name)"
         let composer = app.descendants(matching: .any)["groups-composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: Self.queryTimeout), "COMPOSER \(name) \(label) never showed a composer")
@@ -67,29 +69,56 @@ final class GroupsComposerTests: XCTestCase {
         let sendShown = visible(send)
         print("COMPOSER variant=\(name) case=\(label) rest=\(points(rest.height)) field=\(points(field.frame.height)) send=\(sendShown ? "visible" : "hidden") window=\(points(window.height))")
         shoot("\(name)-\(label)-rest")
-        if checked {
-            if look.defaultSize {
-                XCTAssertLessThanOrEqual(rest.height, Self.restCap, "COMPOSER \(name) \(label) is \(rest.height) pt at rest")
-            }
-            XCTAssertFalse(sendShown, "COMPOSER \(name) \(label) shows send with an empty draft")
-            XCTAssertGreaterThan(field.frame.width, 44, "COMPOSER \(name) \(label) squeezed the field")
+        let cap: CGFloat = look.defaultSize ? Self.restCap : Self.largeRestCap
+        XCTAssertLessThanOrEqual(rest.height, cap, "COMPOSER \(name) \(label) is \(rest.height) pt at rest")
+        XCTAssertFalse(sendShown, "COMPOSER \(name) \(label) shows send with an empty draft")
+        XCTAssertGreaterThan(field.frame.width, 44, "COMPOSER \(name) \(label) squeezed the field")
+        if look.scene == "thread" && look.name == "light" {
+            threadRest[name] = rest.height
+        }
+        switch look.scene {
+        case "compose-quote":
+            checkQuote(app: app, variant: name)
+        case "replies":
+            checkReplies(variant: name, rest: rest, field: field)
+        default:
+            break
         }
         guard look.measuresTyping else { return }
-        typeLines(app: app, variant: name, checked: checked, rest: rest, field: field, composer: composer, send: send)
+        typeLines(app: app, variant: name, rest: rest, field: field, composer: composer, send: send)
     }
 
-    private func typeLines(app: XCUIApplication, variant: String, checked: Bool, rest: CGRect, field: XCUIElement, composer: XCUIElement, send: XCUIElement) {
+    private func checkQuote(app: XCUIApplication, variant: String) {
+        let chip = app.descendants(matching: .any)["groups-composer-quote"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 5), "COMPOSER \(variant) compose-quote shows no quote chip")
+        let clear = app.buttons["groups-composer-quote-clear"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 5), "COMPOSER \(variant) quote chip has no clear button")
+        guard clear.exists else { return }
+        clear.tap()
+        let gone = NSPredicate(format: "exists == false")
+        let wait = XCTWaiter().wait(for: [expectation(for: gone, evaluatedWith: chip)], timeout: 5)
+        XCTAssertEqual(wait, .completed, "COMPOSER \(variant) clearing the quote left the chip")
+    }
+
+    private func checkReplies(variant: String, rest: CGRect, field: XCUIElement) {
+        let placeholder = field.placeholderValue ?? ""
+        print("COMPOSER variant=\(variant) replies placeholder=\(placeholder)")
+        XCTAssertTrue(placeholder.hasPrefix("Reply to ~"), "COMPOSER \(variant) replies placeholder is \(placeholder)")
+        guard let thread = threadRest[variant] else { return }
+        XCTAssertEqual(rest.height, thread, accuracy: 1, "COMPOSER \(variant) replies composer differs from the thread one")
+    }
+
+    private func typeLines(app: XCUIApplication, variant: String, rest: CGRect, field: XCUIElement, composer: XCUIElement, send: XCUIElement) {
         field.tap()
         let keyboard = app.keyboards.firstMatch
         if keyboard.waitForExistence(timeout: 5) {
             let focused = settledFrame(composer)
             let top = keyboard.frame.minY
             let gap = top - focused.maxY
+            print("COMPOSER note: XCUI's keyboard frame excludes the predictive row, so gap and above are information only")
             print("COMPOSER variant=\(variant) focused=\(points(focused.height)) gap=\(points(gap)) above=\(points(top - focused.minY))")
             shoot("\(variant)-thread-light-focused")
-            if checked {
-                XCTAssertTrue(Self.keyboardGap.contains(gap), "COMPOSER \(variant) sits \(gap) pt above the keyboard")
-            }
+            XCTAssertEqual(focused.height, rest.height, accuracy: 1, "COMPOSER \(variant) changed height on focus")
         } else {
             print("COMPOSER variant=\(variant) keyboard=none")
         }
@@ -98,7 +127,6 @@ final class GroupsComposerTests: XCTestCase {
         let long = settledFrame(composer)
         print("COMPOSER variant=\(variant) long=\(points(long.height)) send=\(sendShown ? "visible" : "hidden")")
         shoot("\(variant)-thread-light-long")
-        guard checked else { return }
         XCTAssertTrue(sendShown, "COMPOSER \(variant) hides send with text in the draft")
         XCTAssertGreaterThan(long.height, rest.height, "COMPOSER \(variant) did not grow with eight lines")
         XCTAssertLessThanOrEqual(long.height, Self.longCap, "COMPOSER \(variant) grew to \(long.height) pt")

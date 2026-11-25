@@ -32,8 +32,8 @@ private func composerShip(_ raw: String) throws -> Ship {
 }
 
 @Test func theComposerGrowsFewerLinesAtAccessibilitySizes() {
-    #expect(ComposerRules.lineCap(.large) == 6)
-    #expect(ComposerRules.lineCap(.xxxLarge) == 6)
+    #expect(ComposerRules.lineCap(.large) == 5)
+    #expect(ComposerRules.lineCap(.xxxLarge) == 5)
     #expect(ComposerRules.lineCap(.accessibility1) == 3)
     #expect(ComposerRules.lineCap(.accessibility5) == 3)
 }
