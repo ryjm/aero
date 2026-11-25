@@ -116,3 +116,73 @@ private func retry<Value>(_ attempt: @MainActor () async throws -> Value?) async
     }
     return nil
 }
+
+private enum GroupsLiveQuoteConfig {
+    static var configured: Bool {
+        GroupsLiveConfig.configured && !(ProcessInfo.processInfo.environment["LIVE_QUOTE_POST"] ?? "").isEmpty
+    }
+
+    static func post() throws -> PostID {
+        guard let id = ProcessInfo.processInfo.environment["LIVE_QUOTE_POST"].flatMap(PostID.init) else {
+            throw GroupsLiveFailure.config("LIVE_QUOTE_POST")
+        }
+        return id
+    }
+}
+
+@MainActor
+@Test(.enabled(if: GroupsLiveQuoteConfig.configured, "Set the live Groups variables and LIVE_QUOTE_POST to run the live quote check."))
+func groupsLiveQuote() async throws {
+    let config = try GroupsLiveConfig.load()
+    let quoted = try GroupsLiveQuoteConfig.post()
+    let session = AeroSession(shipURL: config.url)
+    do {
+        try await session.login(code: try config.code())
+    } catch {
+        try? await session.close()
+        throw GroupsLiveFailure.login
+    }
+    do {
+        let line = try await liveQuote(session, config: config, quoted: quoted)
+        print(line)
+    } catch {
+        try? await session.close()
+        throw error
+    }
+    try await session.close()
+}
+
+@MainActor
+private func liveQuote(_ session: AeroSession, config: GroupsLiveConfig, quoted: PostID) async throws -> String {
+    guard let me = await session.ship else { throw GroupsLiveFailure.missing("ship") }
+    let client = GroupsClient(session)
+    let nest = config.nest
+    let original = try await client.post(nest: nest, id: quoted)
+    let sent = Date()
+    let text = "aero quote check \(ISO8601DateFormatter().string(from: sent))"
+    let citation = Cite.post(nest: nest, post: quoted, reply: nil)
+    guard let write = GroupsWrites.quote(nest: nest, cite: citation, text: text, author: me, sent: sent) else {
+        throw GroupsLiveFailure.missing("quote write")
+    }
+    guard case let .object(channel) = write.json,
+          case let .object(body)? = channel["channel"],
+          body["nest"] == .string(nest.wire)
+    else { throw GroupsLiveFailure.missing("quote write targets \(nest.wire)") }
+    try await client.quote(nest: nest, cite: citation, text: text, author: me, sent: sent)
+    let millis = GroupsWrites.millis(sent)
+    let found: Post? = try await retry {
+        let page = try await client.posts(nest: nest)
+        return page.posts.first { $0.author.ship == me && GroupsWrites.millis($0.sent) == millis }
+    }
+    guard let post = found else { throw GroupsLiveFailure.missing("post") }
+    let fresh = try await client.post(nest: nest, id: post.id)
+    guard case let .block(.cite(cite))? = fresh.content.first else { throw GroupsLiveFailure.missing("cite block") }
+    guard cite == citation else { throw GroupsLiveFailure.missing("cite parsed as \(cite)") }
+    let quotes = GroupsQuotes(client: client)
+    await quotes.load(cite)
+    guard let loaded = quotes.state(cite)?.quoted else { throw GroupsLiveFailure.missing("quote state \(String(describing: quotes.state(cite)))") }
+    let expected = QuotedPost(original, reply: nil, channel: nil)
+    guard loaded.author.ship == original.author.ship else { throw GroupsLiveFailure.missing("quoted author") }
+    guard loaded.snippet == expected.snippet else { throw GroupsLiveFailure.missing("quoted snippet") }
+    return "LIVE quote nest=\(nest.wire) post=\(post.id.dotted) quoted=\(quoted.dotted) snippet=\(String(loaded.snippet.prefix(40)))"
+}

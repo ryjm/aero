@@ -16,6 +16,7 @@ enum GroupsScene: String, CaseIterable, Sendable {
     case gallery
     case compose
     case composeFailed = "compose-failed"
+    case quotes
 }
 
 struct GroupsStageAccess: ShipAccess {
@@ -54,8 +55,11 @@ struct GroupsStageAccess: ShipAccess {
             return GroupsFixture.heads
         case (_, "chat", "/dm"):
             return .array(GroupsFixture.dms.map { JSONValue.string($0.ship) })
+        case (.quotes, "channels", let wire) where wire.hasPrefix("/v5/\(GroupsThreadFixture.porch)/posts/post/"):
+            try await Task.sleep(for: .seconds(86_400))
+            throw AeroError.closed
         case (_, "channels", _):
-            return try GroupsThreadFixture.respond(path)
+            return try GroupsThreadFixture.respond(path, quoting: scene == .quotes)
         default:
             throw AeroError.closed
         }
@@ -351,7 +355,7 @@ struct GroupsStage: View {
         switch scene {
         case .group:
             selection.open(GroupFlag(GroupsFixture.tidepool))
-        case .channel, .compose, .composeFailed:
+        case .channel, .compose, .composeFailed, .quotes:
             selection.open(GroupFlag(GroupsFixture.tidepool))
             selection.select(ChannelNest(GroupsFixture.workshop))
         case .quiet:

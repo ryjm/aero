@@ -100,7 +100,7 @@ struct LinkPreview: Hashable, Sendable {
 
 enum Block: Hashable, Sendable {
     case image(src: URL?, width: Double, height: Double, alt: String)
-    case cite(String)
+    case cite(Cite)
     case listing(Listing)
     case header(level: Int, content: [Inline])
     case rule
@@ -538,7 +538,7 @@ enum GroupsPostsWire {
                 alt: string(image["alt"]) ?? ""
             )
         case "cite":
-            return .cite(cite(payload))
+            return .cite(GroupsCite.parse(payload))
         case "listing":
             return listing(payload).map(Block.listing) ?? .unsupported(tag)
         case "header":
@@ -565,21 +565,6 @@ enum GroupsPostsWire {
         default:
             return .unsupported(tag)
         }
-    }
-
-    private static func cite(_ json: JSONValue) -> String {
-        guard case let .object(fields) = json, let (kind, payload) = fields.first else { return "" }
-        switch kind {
-        case "chan":
-            if case let .object(chan) = payload, let nest = string(chan["nest"]) { return nest }
-        case "group":
-            if let flag = string(payload) { return flag }
-        case "desk":
-            if case let .object(desk) = payload, let flag = string(desk["flag"]) { return flag }
-        default:
-            break
-        }
-        return ""
     }
 
     static func listing(_ json: JSONValue) -> Listing? {

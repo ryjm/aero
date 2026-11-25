@@ -36,6 +36,16 @@ enum GroupsWrites {
 
     static func post(nest: ChannelNest, text: String, author: Ship, sent: Date) -> GroupsWrite? {
         guard let content = story(from: text) else { return nil }
+        return add(nest, content: content, author: author, sent: sent)
+    }
+
+    static func quote(nest: ChannelNest, cite: Cite, text: String, author: Ship, sent: Date) -> GroupsWrite? {
+        guard let citation = GroupsCite.json(cite), case let .array(verses)? = story(from: text) else { return nil }
+        let block: JSONValue = .object(["block": .object(["cite": citation])])
+        return add(nest, content: .array([block] + verses), author: author, sent: sent)
+    }
+
+    private static func add(_ nest: ChannelNest, content: JSONValue, author: Ship, sent: Date) -> GroupsWrite {
         let essay: JSONValue = .object([
             "content": content,
             "author": .string(author.name),
