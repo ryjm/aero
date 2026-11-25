@@ -388,9 +388,11 @@ final class SeerUITests: XCTestCase {
             good.tap()
             let leave = element("seer-leave-unconfirmed", in: app)
             XCTAssertTrue(leave.waitForExistence(timeout: 10))
-            let problem = element("seer-review-problem", in: app)
-            let lost = "Your ship no longer checks answers, so this one can't be confirmed. Its Seer may be an older version."
-            waitFor(problem.exists && (problem.label == lost || problem.staticTexts[lost].exists), "The page never said the ship lost the check")
+            // The page's description is one text per sentence.
+            let first = element("seer-review-problem", in: app)
+            let second = element("seer-review-problem-2", in: app)
+            waitFor(first.exists && first.label == "Your ship no longer checks answers, so this one can't be confirmed."
+                    && second.exists && second.label == "Its Seer may be an older version.", "The page never said the ship lost the check")
             XCTAssertFalse(element("seer-resend-original", in: app).exists, "A route the ship lacks is not offered again")
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = "seer-check-lost-light"
