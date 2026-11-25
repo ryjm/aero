@@ -195,9 +195,9 @@ final class SeerAuditPixelTests: XCTestCase {
         return try crop(words)
     }
 
-    private func progress(_ label: String, action: Bool = false, combined: Bool = false) -> SeerRecoveryAudit.Progress {
+    private func progress(_ label: String, action: Bool = false, parts: [String] = []) -> SeerRecoveryAudit.Progress {
         let element = action ? XCUIApplication().buttons[label] : XCUIApplication().staticTexts[label]
-        return SeerRecoveryAudit.Progress(SeerRecoveryAudit.Text(label: label, element: element, action: action, combined: combined))
+        return SeerRecoveryAudit.Progress(SeerRecoveryAudit.Text(label: label, element: element, action: action, parts: parts))
     }
 
     func testOnlyTheLabelInItsOrderCertifiesIt() throws {
@@ -514,8 +514,8 @@ final class SeerAuditPixelTests: XCTestCase {
     func testACombinedLabelBreaksOnlyWhereItsLinesBreak() throws {
         let spoken = "First card, /first · due"
         let whole = CGRect(x: 0, y: 0, width: 400, height: 120)
-        func finishes(_ lines: [String], combined: Bool = true) throws -> Bool {
-            var item = progress(spoken, combined: combined)
+        func finishes(_ lines: [String], parts: [String] = ["First card", "/first · due"]) throws -> Bool {
+            var item = progress(spoken, parts: parts)
             item.observe([try reading(lines)], frame: whole, readable: whole, scale: 1)
             return item.finished
         }
@@ -524,10 +524,30 @@ final class SeerAuditPixelTests: XCTestCase {
         }
         XCTAssertTrue(try finishes(["First card, /first · due"]), "A drawn comma reads exactly")
         XCTAssertFalse(try finishes(["First card /first · due"]), "The comma is missing inside a line")
-        XCTAssertFalse(try finishes(["First card", "/first · due"], combined: false), "An expected label is spelled exactly")
+        XCTAssertFalse(try finishes(["First card", "/first · due"], parts: []), "A node not known to be combined is spelled exactly")
+        XCTAssertFalse(try finishes(["First card", "/first · due"], parts: ["First card", "/first", "due"]), "Parts that do not spell the label")
         for other in ["/first . due", "/first - due", "/first due"] {
             XCTAssertFalse(try finishes(["First card", other]), other)
         }
+    }
+
+    /// `First card,` / `due`, its printed comma missing.
+    func testAMissingCommaAtALineBreakPassesOnlyForAKnownCombinedComponent() throws {
+        let label = "First card, due", whole = CGRect(x: 0, y: 0, width: 400, height: 80)
+        let enabled = SeerRecoveryAudit.Control(label: label, enabled: true, hittable: true)
+        func finishes(_ lines: [String], action: Bool = false, parts: [String] = []) throws -> Bool {
+            var item = progress(label, action: action, parts: parts)
+            item.observe([try reading(lines)], frame: whole, readable: whole, scale: 1, control: action ? enabled : nil)
+            return item.finished
+        }
+        let missing = ["First card", "due"]
+        XCTAssertFalse(try finishes(missing), "A plain text")
+        XCTAssertFalse(try finishes(missing, action: true), "An action title")
+        XCTAssertFalse(try finishes(missing, parts: ["First card, due"]), "One part, whose comma is drawn")
+        XCTAssertTrue(try finishes(missing, parts: ["First card", "due"]), "A known combined component breaks there")
+        XCTAssertTrue(try finishes(missing, action: true, parts: ["First card", "due"]), "A known combined row that is a button")
+        XCTAssertTrue(try finishes(["First card,", "due"]), "A printed comma reads in a plain text")
+        XCTAssertTrue(try finishes(["First card,", "due"], action: true), "and in an action title")
     }
 
     func testAnActionCountsOnlyUnderItsNameWhileEnabled() throws {

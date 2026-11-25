@@ -7,15 +7,18 @@ struct SeerRecoveryAudit {
         let label: String
         let element: XCUIElement
         var action = false
-        /// Discovered on the page: its spoken label may be several displayed parts combined with ", ".
-        var combined = false
+        /// The displayed parts of a node the scene knows to be combined, known independently of the
+        /// app: its spoken label is them joined with ", ". Empty for every other node, read literally.
+        var parts: [String] = []
     }
 
-    /// The independently expected labels, and the identifier of the page root inside which every
-    /// other text and button is discovered as it appears.
+    /// The independently expected labels, the identifier of the page root inside which every
+    /// other text and button is discovered as it appears, and the displayed parts of each
+    /// combined node the page is known to show.
     struct Inventory {
         let expected: [Text]
         let page: String
+        var combined: [[String]] = []
     }
 
     /// What the live node offered when its pixels were read.
@@ -60,18 +63,30 @@ struct SeerRecoveryAudit {
         return !both.isNull && both.width >= min(a.width, b.width) / 2 && both.height >= min(a.height, b.height) / 2
     }
 
+    /// Token indices of `label` at which one of a combined node's displayed `parts` ends, but not
+    /// the last part: none unless the label is exactly those parts joined with ", ".
+    nonisolated static func breaks(_ parts: [String], label: String) -> Set<Int> {
+        guard parts.count > 1, parts.joined(separator: ", ") == label else { return [] }
+        var end = -1
+        return Set(parts.dropLast().map { part in
+            end += ScreenPixels.tokens(part).count
+            return end
+        })
+    }
+
     /// Whether recognized word `j` (boxes in label points) reads as expected token `i`.
-    nonisolated static func reads(_ texts: [String], _ boxes: [CGRect], _ j: Int, as i: Int, expected: [String], combined: Bool) -> Bool {
+    nonisolated static func reads(_ texts: [String], _ boxes: [CGRect], _ j: Int, as i: Int, expected: [String], breaks: Set<Int>) -> Bool {
         if texts[j] == expected[i] { return true }
-        // A combined node speaks ", " where its parts break lines; that comma is never drawn, so it must end an OCR line.
-        guard combined, i + 1 < expected.count, expected[i].hasSuffix(","), texts[j] == String(expected[i].dropLast()) else { return false }
+        // A known combined node speaks ", " where one of its parts ends. That comma is never drawn,
+        // so it must end an OCR line; everywhere else, and in every other node, a comma is read.
+        guard breaks.contains(i), expected[i].hasSuffix(","), texts[j] == String(expected[i].dropLast()) else { return false }
         return j + 1 == texts.count || !sameLine(boxes[j], boxes[j + 1])
     }
 
     /// One fully visible reading that is the whole label, in order.
-    nonisolated static func spells(_ texts: [String], boxes: [CGRect], expected: [String], combined: Bool) -> Bool {
+    nonisolated static func spells(_ texts: [String], boxes: [CGRect], expected: [String], breaks: Set<Int>) -> Bool {
         !texts.isEmpty && texts.count == expected.count
-            && texts.indices.allSatisfy { reads(texts, boxes, $0, as: $0, expected: expected, combined: combined) }
+            && texts.indices.allSatisfy { reads(texts, boxes, $0, as: $0, expected: expected, breaks: breaks) }
     }
 
     /// The part of a label one crop shows, in points from the label frame's top.
@@ -97,11 +112,11 @@ struct SeerRecoveryAudit {
     /// the label only in newly exposed content: below `through`, in a crop that
     /// reaches up to `through`, never another reading of ink already seen.
     /// Ambiguous placements are no evidence.
-    nonisolated static func match(_ texts: [String], boxes: [CGRect], expected: [String], combined: Bool,
+    nonisolated static func match(_ texts: [String], boxes: [CGRect], expected: [String], breaks: Set<Int>,
                                   seen: [CGRect], through: CGFloat, exposure: Exposure) -> Match? {
         guard let firstBox = boxes.first, let lastBox = boxes.last else { return nil }
         func same(_ j: Int, _ i: Int) -> Bool {
-            reads(texts, boxes, j, as: i, expected: expected, combined: combined)
+            reads(texts, boxes, j, as: i, expected: expected, breaks: breaks)
         }
         func cutAbove(_ box: CGRect) -> Bool { !exposure.showsTop && !box.isNull && box.minY <= exposure.top + edge }
         func cutBelow(_ box: CGRect) -> Bool { !exposure.showsBottom && !box.isNull && box.maxY >= exposure.bottom - edge }
@@ -187,6 +202,8 @@ struct SeerRecoveryAudit {
         var issues: Set<String> = []
         let text: Text
         let expected: [String]
+        /// Tokens at which a known combined node's parts end: its only undrawn commas.
+        let breaks: Set<Int>
         /// Each word read, measured or not, in label order, in points from the label frame's top.
         private(set) var seen: [CGRect] = []
         /// How far down the label, in points from its top, nothing but the words in `seen` has been seen:
@@ -212,6 +229,7 @@ struct SeerRecoveryAudit {
         init(_ text: Text) {
             self.text = text
             expected = ScreenPixels.tokens(text.label).map(SeerRecoveryAudit.canonical)
+            breaks = SeerRecoveryAudit.breaks(text.parts, label: text.label)
         }
 
         /// `readings` are alternate recognizers of the same pixels, cropped to
@@ -247,10 +265,10 @@ struct SeerRecoveryAudit {
                 let texts = crop.words.map { SeerRecoveryAudit.canonical($0.text) }
                 let boxes = crop.words.map { local($0.box) }
                 if text.action, lastAction == nil, control?.hittable == true, readable.contains(frame),
-                   SeerRecoveryAudit.spells(texts, boxes: boxes, expected: expected, combined: text.combined) {
+                   SeerRecoveryAudit.spells(texts, boxes: boxes, expected: expected, breaks: breaks) {
                     reached = true
                 }
-                guard covers, let match = SeerRecoveryAudit.match(texts, boxes: boxes, expected: expected, combined: text.combined,
+                guard covers, let match = SeerRecoveryAudit.match(texts, boxes: boxes, expected: expected, breaks: breaks,
                                                                    seen: seen, through: through, exposure: exposure) else { continue }
                 reports.append(crop.report)
                 // The measured prefix grows only through this reading's own measured words.
@@ -359,13 +377,14 @@ struct SeerRecoveryAudit {
     let scene: String
 
     func inspect(_ inventory: Inventory) throws -> (findings: [String], heights: [String: [[CGFloat]]]) {
-        try inspect(inventory.expected, page: inventory.page)
+        try inspect(inventory.expected, page: inventory.page, combined: inventory.combined)
     }
 
     /// Read each label as the page scrolls. With `page`, every other text and
     /// button inside that page root is read too, added as it appears alongside
-    /// the independently expected labels.
-    func inspect(_ labels: [Text], page: String? = nil) throws -> (findings: [String], heights: [String: [[CGFloat]]]) {
+    /// the independently expected labels. Only a discovered node whose label is
+    /// exactly one of the `combined` parts lists joined is read as those parts.
+    func inspect(_ labels: [Text], page: String? = nil, combined: [[String]] = []) throws -> (findings: [String], heights: [String: [[CGFloat]]]) {
         var progress = labels.map(Progress.init)
         var findings: [String] = []
         // Shown nodes no single live element is: never tracked by another node's element.
@@ -421,7 +440,8 @@ struct SeerRecoveryAudit {
                         unresolved.insert("\(scene): shown \(node.elementType) '\(node.label)' \(node.identifier) at \(node.frame) is no single live element")
                         continue
                     }
-                    progress.append(Progress(Text(label: node.label, element: element, action: node.elementType == .button, combined: true)))
+                    let parts = combined.first { $0.joined(separator: ", ") == node.label } ?? []
+                    progress.append(Progress(Text(label: node.label, element: element, action: node.elementType == .button, parts: parts)))
                     nodes.append(node)
                 }
             }
