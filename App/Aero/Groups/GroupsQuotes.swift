@@ -122,7 +122,7 @@ struct QuotedPost: Hashable, Sendable {
     private static func label(_ verse: Verse) -> String {
         switch verse {
         case let .inline(inlines):
-            return Story.plain(inlines)
+            return inlines.map(spaced).joined()
         case let .block(block):
             switch block {
             case .image: return "Image"
@@ -134,6 +134,14 @@ struct QuotedPost: Hashable, Sendable {
             case let .link(preview): return preview.title ?? "Link"
             case .unsupported: return "Attachment"
             }
+        }
+    }
+
+    private static func spaced(_ inline: Inline) -> String {
+        switch inline {
+        case .lineBreak: return " "
+        case let .blockquote(content): return " " + content.map(spaced).joined() + " "
+        default: return Story.plain(inline)
         }
     }
 }

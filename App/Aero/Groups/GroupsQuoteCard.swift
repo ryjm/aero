@@ -148,7 +148,7 @@ private struct QuoteCard: View {
     }
 
     private func author(_ quoted: QuotedPost) -> some View {
-        Text(QuoteSpeech.ship(quoted.author))
+        Text(quoted.author.name)
             .font(.footnote.weight(.semibold))
             .lineLimit(1)
             .truncationMode(.middle)
