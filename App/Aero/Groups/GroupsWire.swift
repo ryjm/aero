@@ -93,6 +93,20 @@ enum GroupsWire {
         return activity
     }
 
+    static func threads(_ json: JSONValue, in nest: ChannelNest) throws -> [PostID: Unread] {
+        guard case let .object(entries) = json else { throw GroupsWireError.unexpectedShape("threads") }
+        var threads: [PostID: Unread] = [:]
+        for (key, value) in entries {
+            guard let rest = key.dropping(prefix: "thread/\(nest.wire)/"),
+                  let last = rest.split(separator: "/").last,
+                  let post = PostID(String(last)),
+                  let entry = activityEntry(value)
+            else { continue }
+            threads[post] = entry.unread
+        }
+        return threads
+    }
+
     private static func activityEntry(_ json: JSONValue) -> ActivityEntry? {
         guard case let .object(fields) = json else { return nil }
         let count = max(0, integer(fields["count"]) ?? 0)
@@ -103,7 +117,20 @@ enum GroupsWire {
         } else {
             notify = notifyCount > 0
         }
-        return ActivityEntry(unread: Unread(count: count, notify: notify), recency: date(fields["recency"]))
+        return ActivityEntry(
+            unread: Unread(count: count, notify: notify),
+            recency: date(fields["recency"]),
+            oldestUnread: unreadPoint(fields["unread"])
+        )
+    }
+
+    private static func unreadPoint(_ json: JSONValue?) -> PostID? {
+        guard case let .object(point) = json else { return nil }
+        for key in ["id", "time"] {
+            guard case let .string(raw) = point[key], let last = raw.split(separator: "/").last else { continue }
+            if let id = PostID(String(last)) { return id }
+        }
+        return nil
     }
 
     static func heads(_ json: JSONValue) throws -> GroupsHeads {

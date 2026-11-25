@@ -216,12 +216,45 @@ enum GroupsThreadFixture {
             text("Be kind, keep threads on topic, and ask before you post screenshots of other people."),
         ], replies: [
             Line(minutes: 10_000, author: palfun, content: [text("thanks for writing this down")]),
+            Line(minutes: 9_000, author: hastuc, content: [text("seconded, especially the screenshot rule")]),
         ], title: "House rules"),
         Line(minutes: 20_160, author: palfun, content: [
             text("Notes from reading A Pattern Language with the circle."),
             list("unordered", [item("Intimacy gradient"), item("Light on two sides"), item("Window place")]),
         ], title: "Reading list"),
+        Line(minutes: 43_200, author: ritpub, content: [
+            text("Fog over the harbour most mornings this month. The lamps stay lit until ten."),
+        ], title: "Winter windows", image: "https://picsum.photos/id/1036/1600/900"),
     ]
+
+    static var newNote: String { dotted(notes[0]) }
+
+    static let draftBody = """
+    The lanterns are lit from **dusk** until the last guest leaves. Ask ~sampel-palnet if you need a key.
+
+    ## Which rooms
+    - The front porch, for arriving
+    - The reading room, for *staying*
+
+    > A room should have light on two sides.
+
+    More in [pattern 159](https://www.patternlanguage.com/apl/aplsample/apl159/apl159.htm).
+    """
+
+    static func threadActivity(_ path: ShipPath) -> JSONValue {
+        guard path.wire == "/v6/activity/threads/\(GroupsFixture.tidepool)/\(notices)" else { return .object([:]) }
+        var entries: [String: JSONValue] = [:]
+        for line in notes where !line.replies.isEmpty {
+            entries["thread/\(notices)/\(dotted(line))"] = .object([
+                "count": .int(Int64(line.replies.count)),
+                "notify-count": .int(0),
+                "notify": .bool(false),
+                "recency": .int(millis(line.replies.last?.minutes ?? line.minutes)),
+                "unread": .null,
+            ])
+        }
+        return .object(entries)
+    }
 
     static let gallery: [Line] = [
         Line(minutes: 240, author: ritpub, content: [image(1015, width: 1200, height: 800, alt: "The Duo folded on a desk")], title: "Folded"),

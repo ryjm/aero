@@ -18,6 +18,11 @@ enum GroupsScene: String, CaseIterable, Sendable {
     case composeFailed = "compose-failed"
     case quotes
     case history
+    case notebook
+    case note
+    case noteCompose = "note-compose"
+    case notePreview = "note-preview"
+    case noteFailed = "note-failed"
 }
 
 struct GroupsStageAccess: ShipAccess {
@@ -30,6 +35,7 @@ struct GroupsStageAccess: ShipAccess {
 
     func poke(app: Term, mark: Term, json: JSONValue) async throws {
         try await Task.sleep(for: .milliseconds(300))
+        if scene == .noteFailed && app.value == "channels" { throw AeroError.pokeRejected("nack") }
     }
 
     func scry(app: Term, path: ShipPath) async throws -> JSONValue {
@@ -54,6 +60,8 @@ struct GroupsStageAccess: ShipAccess {
             throw AeroError.closed
         case (_, "groups", "/v3/groups"):
             return GroupsFixture.groups
+        case (_, "activity", let wire) where wire.hasPrefix("/v6/activity/threads/"):
+            return GroupsThreadFixture.threadActivity(path)
         case (_, "activity", "/v6/activity"):
             return GroupsFixture.activity
         case (_, "groups-ui", "/v4/heads"):
@@ -122,7 +130,7 @@ enum GroupsFixture {
                         nest: "diary/~dister-littel-wolfur/notices", title: "Notices",
                         description: "Announcements from the stewards",
                         author: "~dister-littel-wolfur", preview: "Channels now sit in rooms: an entrance, the commons, and quiet rooms further in.",
-                        minutes: 2_880, unread: 1
+                        minutes: 2_880, unread: 3
                     ),
                     Door(
                         nest: "chat/~dister-littel-wolfur/porch", title: "Front Porch",
@@ -224,13 +232,15 @@ enum GroupsFixture {
         .object(["title": .string(title), "description": .string(description), "image": .string(""), "cover": .string("")])
     }
 
-    static func summary(unread: Int, notify: Bool, minutes: Double) -> JSONValue {
+    static func summary(unread: Int, notify: Bool, minutes: Double, oldest: String? = nil) -> JSONValue {
         .object([
             "count": .int(Int64(unread)),
             "notify-count": .int(Int64(notify ? unread : 0)),
             "notify": .bool(notify),
             "recency": millis(minutes),
-            "unread": .null,
+            "unread": oldest.map { (id: String) -> JSONValue in
+                .object(["id": .string(id), "count": .int(1), "notify": .bool(false)])
+            } ?? JSONValue.null,
         ])
     }
 
@@ -279,7 +289,8 @@ enum GroupsFixture {
             entries["group/\(room.flag)"] = summary(unread: room.unread, notify: room.notify, minutes: room.minutes)
             for door in doors(room) {
                 guard let minutes = door.minutes else { continue }
-                entries["channel/\(door.nest)"] = summary(unread: door.unread, notify: door.notify, minutes: minutes)
+                let oldest: String? = door.nest == GroupsThreadFixture.notices ? GroupsThreadFixture.newNote : nil
+                entries["channel/\(door.nest)"] = summary(unread: door.unread, notify: door.notify, minutes: minutes, oldest: oldest)
             }
         }
         for chat in dms {
@@ -328,7 +339,8 @@ struct GroupsStage: View {
                 openWeb: {},
                 selection: Self.selection(scene),
                 now: { GroupsFixture.now },
-                seed: Self.seed(scene)
+                seed: Self.seed(scene),
+                seedNotes: Self.seedNotes(scene)
             )
             .modifier(AppToolbar(chrome: chrome, actions: IslandActions(
                 charge: nil, charges: [], kind: .native,
@@ -357,6 +369,28 @@ struct GroupsStage: View {
         }
     }
 
+    static func seedNotes(_ scene: GroupsScene) -> @MainActor (GroupsNoteDesk) -> Void {
+        guard let nest = ChannelNest(GroupsThreadFixture.notices) else { return { _ in } }
+        let draft = NoteDraft(
+            title: "Lantern hours",
+            cover: "https://picsum.photos/id/1039/1600/900",
+            body: GroupsThreadFixture.draftBody
+        )
+        let sheet = NoteSheet(nest: nest, title: "Notices")
+        switch scene {
+        case .noteCompose:
+            return { (desk: GroupsNoteDesk) in desk.stage(draft, in: sheet, failed: false) }
+        case .notePreview:
+            var preview = sheet
+            preview.mode = .preview
+            return { (desk: GroupsNoteDesk) in desk.stage(draft, in: preview, failed: false) }
+        case .noteFailed:
+            return { (desk: GroupsNoteDesk) in desk.stage(draft, in: sheet, failed: true) }
+        default:
+            return { (_: GroupsNoteDesk) in }
+        }
+    }
+
     static func selection(_ scene: GroupsScene) -> GroupsSelection {
         var selection = GroupsSelection()
         switch scene {
@@ -374,9 +408,13 @@ struct GroupsStage: View {
             selection.open(GroupFlag(GroupsFixture.tidepool))
             selection.select(ChannelNest(GroupsFixture.workshop))
             selection.openThread(GroupsThreadFixture.firstWithReplies(GroupsFixture.workshop))
-        case .notes:
+        case .notes, .notebook, .noteCompose, .notePreview, .noteFailed:
             selection.open(GroupFlag(GroupsFixture.tidepool))
             selection.select(ChannelNest(GroupsThreadFixture.notices))
+        case .note:
+            selection.open(GroupFlag(GroupsFixture.tidepool))
+            selection.select(ChannelNest(GroupsThreadFixture.notices))
+            selection.openThread(GroupsThreadFixture.firstWithReplies(GroupsThreadFixture.notices))
         case .gallery:
             selection.open(GroupFlag(GroupsFixture.tidepool))
             selection.select(ChannelNest(GroupsThreadFixture.screens))
