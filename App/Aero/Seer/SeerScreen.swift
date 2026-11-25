@@ -131,9 +131,14 @@ struct SeerScreen: View {
         .tint(.primary)
         .background(Color(uiColor: .systemGroupedBackground))
         .background {
-            Color.clear
-                .ignoresSafeArea()
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { windowBottom = $0 }
+            // The first value on appear, then each change, such as a rotation.
+            GeometryReader { proxy in
+                let bottom = proxy.frame(in: .global).maxY
+                Color.clear
+                    .onAppear { windowBottom = bottom }
+                    .onChange(of: bottom) { _, bottom in windowBottom = bottom }
+            }
+            .ignoresSafeArea()
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-screen")

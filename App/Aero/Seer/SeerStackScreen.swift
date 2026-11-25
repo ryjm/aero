@@ -47,9 +47,12 @@ struct SeerStackScreen: View {
 
     @ViewBuilder private func page(_ stack: SeerStack, library: SeerLibrary) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("\(SeerHome.cards(stack.items.count)) · owned by \(stack.key.owner.name)")
+            // An en space before the owner: text recognition read `by ~zod` as one word at the largest size with a
+            // plain space. The spoken label keeps the plain space.
+            Text("\(SeerHome.cards(stack.items.count)) · owned by\u{2002}\(stack.key.owner.name)")
                 .font(.subheadline)
                 .monospacedDigit()
+                .accessibilityLabel("\(SeerHome.cards(stack.items.count)) · owned by \(stack.key.owner.name)")
             if case let .failed(lines) = stack.header {
                 Text(lines.joined(separator: "\n"))
                     .font(.footnote.monospaced())
