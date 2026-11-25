@@ -499,6 +499,24 @@ private func loadedState(_ log: NotePokes) async -> GroupsState {
 }
 
 @MainActor
+@Test func leavingANotebookEndsItsVisit() async throws {
+    let nest = try #require(noteNest)
+    let flag = try #require(noteFlag)
+    let note = try #require(PostID(noteID))
+    let log = NotePokes()
+    let state = await loadedState(log)
+    await state.enter(nest, group: flag)
+    #expect(state.visit?.mark(note) == .new)
+    state.leave(try #require(chatNest))
+    #expect(state.visit?.nest == nest)
+    state.leave(nest)
+    #expect(state.visit == nil)
+    await state.enter(nest, group: flag)
+    #expect(state.visit?.mark(note) == NoteMark.none)
+    #expect(await log.pokes.count == 1)
+}
+
+@MainActor
 @Test func knownReadThreadsSendNothing() async throws {
     let nest = try #require(noteNest)
     let flag = try #require(noteFlag)
