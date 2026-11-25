@@ -91,36 +91,61 @@ struct SeerStackScreen: View {
     }
 }
 
+/// A card on the stack page: its title over `/name` (with `· due` when queued), a button that shows or hides the card's
+/// front, back and schedule below it. The button carries the row's identifier, speaks the two lines as one label and
+/// spans only them; the chevron beside it is decoration, and a tap anywhere on the row toggles too.
 struct SeerCardRow: View {
     let item: SeerItem
     let stackName: String
     let queued: Bool
     @Binding var expanded: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var path: String { queued ? "/\(item.name.rawValue) · due" : "/\(item.name.rawValue)" }
+
+    private func toggle() {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { expanded.toggle() }
+    }
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 14) {
-                face("Front", SeerNote(item.content.front))
-                face("Back", SeerNote(item.content.back))
-                Text(learning)
-                    .font(.footnote)
-                    .monospacedDigit()
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Button(action: toggle) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.content.title)
+                            .font(.body.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        // Proportional: in the monospaced face, text recognition read the slash of `/second` as an `i`.
+                        Text(path)
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .multilineTextAlignment(.leading)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(item.content.title), \(path)")
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("seer-card-\(item.name.rawValue)")
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .accessibilityHidden(true)
             }
-            .padding(.vertical, 6)
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(item.content.title)
-                    .font(.body.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                // Proportional: in the monospaced face, text recognition read the slash of `/second` as an `i`.
-                Text(queued ? "/\(item.name.rawValue) · due" : "/\(item.name.rawValue)")
-                    .font(.subheadline)
-                    .fixedSize(horizontal: false, vertical: true)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: toggle)
+            if expanded {
+                VStack(alignment: .leading, spacing: 14) {
+                    face("Front", SeerNote(item.content.front))
+                    face("Back", SeerNote(item.content.back))
+                    Text(learning)
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 6)
             }
-            .accessibilityElement(children: .combine)
         }
-        .accessibilityIdentifier("seer-card-\(item.name.rawValue)")
     }
 
     private func face(_ title: String, _ note: SeerNote) -> some View {
