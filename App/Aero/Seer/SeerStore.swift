@@ -29,8 +29,26 @@ final class SeerStore {
     /// The primary subscription the current consumer follows, while one does. A form names it so the session
     /// refuses it unsent once that watch is not live: `primaryFeed` learns of a loss only when its event is consumed.
     @ObservationIgnored private(set) var primaryWatch: Subscription.ID?
+    /// Advances with every change to the primary watch as this store follows it: established, rebound, interrupted,
+    /// withdrawn or ended. A rebound watch keeps its subscription but is a new generation of it.
+    @ObservationIgnored private var primaryGeneration = 0
+    /// The generation whose own full read has been published: facts lost before that watch was established are in it.
+    @ObservationIgnored private var reconciledGeneration: Int?
 
     enum PrimaryFeed { case connecting, watched, stopped }
+
+    /// One generation of the primary watch, live as this store follows it and reconciled by a full read made under it.
+    /// A send is admitted under one and goes out only while it is still the store's current one: the transport's own
+    /// fence says only that the subscription is live, not that this store has heard so.
+    struct PrimaryAuthority: Equatable, Sendable {
+        let watch: Subscription.ID
+        fileprivate let generation: Int
+    }
+
+    var primaryAuthority: PrimaryAuthority? {
+        guard primaryFeed == .watched, let primaryWatch, reconciledGeneration == primaryGeneration else { return nil }
+        return PrimaryAuthority(watch: primaryWatch, generation: primaryGeneration)
+    }
 
     private enum Feed: String { case tile = "/seertile", primary = "/seer-primary" }
     private enum Read { case queue, library }
@@ -57,8 +75,7 @@ final class SeerStore {
 
     func retry() {
         retryID += 1
-        primaryFeed = .connecting
-        primaryWatch = nil
+        setPrimary(.connecting, watch: nil)
         if library.value == nil { library = .loading }
     }
 
@@ -75,6 +92,7 @@ final class SeerStore {
     func endScope() {
         ended = true
         primaryWatch = nil
+        primaryGeneration += 1
         review.endScope()
         reader?.cancel()
         pending = nil
@@ -88,8 +106,7 @@ final class SeerStore {
         due = nil
         feedProblem = nil
         primaryGap = nil
-        primaryFeed = .connecting
-        primaryWatch = nil
+        setPrimary(.connecting, watch: nil)
         // Subscribe before the snapshot and consume primary facts during it:
         // a GET superseded in flight must not establish an ordered head.
         async let tile = subscribe(.tile, id: id)
@@ -168,8 +185,7 @@ final class SeerStore {
                 switch event {
                 case .kick:
                     if feed == .primary {
-                        primaryFeed = .connecting
-                        primaryWatch = nil
+                        setPrimary(.connecting, watch: nil)
                         review.primaryChanged(nil)
                         if reconnectOnKick { primaryGap = id }
                         enqueue(.library)
@@ -185,7 +201,7 @@ final class SeerStore {
                     // The session retired the channel carrying this watch: facts can be lost from now until
                     // the replacement is acknowledged, so answers pause and no earlier render proves a face.
                     if feed == .primary {
-                        primaryFeed = .connecting
+                        setPrimary(.connecting, watch: primaryWatch)
                         review.primaryChanged(nil)
                     }
                 case .watchAck(_, .ok):
@@ -215,8 +231,7 @@ final class SeerStore {
         if feed == .tile { due = nil }
         feedProblem = "Live updates stopped. " + (error.map(Self.describe) ?? "Try again to reconnect.")
         if feed == .primary {
-            primaryFeed = .stopped
-            primaryWatch = nil
+            setPrimary(.stopped, watch: nil)
             review.primaryStopped()
         }
         if let error, Self.incompatible(error) {
@@ -228,15 +243,19 @@ final class SeerStore {
 
     /// Facts sent before a new watch was established can be missing, so no earlier render proves a face.
     private func watchedPrimary(_ watch: Subscription.ID) {
-        primaryFeed = .watched
-        primaryWatch = watch
+        setPrimary(.watched, watch: watch)
         review.primaryChanged(nil)
+    }
+
+    private func setPrimary(_ feed: PrimaryFeed, watch: Subscription.ID?) {
+        primaryFeed = feed
+        primaryWatch = watch
+        primaryGeneration += 1
     }
 
     private func primaryConsumerEnded(_ id: Int) {
         guard id == retryID, !ended, handoff != .opened, primaryFeed != .stopped else { return }
-        primaryFeed = .stopped
-        primaryWatch = nil
+        setPrimary(.stopped, watch: nil)
         if feedProblem == nil { feedProblem = "Live updates stopped. Try again to reconnect." }
         review.primaryStopped()
     }
@@ -303,6 +322,7 @@ final class SeerStore {
 
     private func readSnapshot(full: Bool) async -> Bool {
         guard !ended, handoff != .opened else { return false }
+        let generation = primaryGeneration
         do {
             let loaded: SeerLibrary
             if !full {
@@ -319,6 +339,8 @@ final class SeerStore {
                 staged = nil
                 readProblem = nil
                 library = .loaded(loaded)
+                // A full read made wholly under the current watch has what facts that watch missed before it existed.
+                if full, generation == primaryGeneration { reconciledGeneration = generation }
                 review.libraryChanged(loaded)
             } else {
                 // Not the current order, but evidence against a render proved before or during this read.
