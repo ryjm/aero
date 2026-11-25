@@ -345,6 +345,7 @@ final class SeerUITests: XCTestCase {
             }
             let cited = try XCTUnwrap(refused.fields["head-revision"], "The form must cite the revision its card was shown with")
             XCTAssertFalse(cited.isEmpty)
+            XCTAssertEqual(refused.route, "conditional-answer", "A form citing a revision goes only to the route that checks it")
             XCTAssertTrue(ship.seer.revlog.isEmpty, "A refused grade reached the revlog")
             XCTAssertEqual(element("seer-tally", in: app).label, "1 to go")
             app.buttons["Dismiss"].tap()
@@ -360,8 +361,68 @@ final class SeerUITests: XCTestCase {
             XCTAssertEqual(posts.count, 2)
             XCTAssertNotEqual(posts[1].fields["operation-id"], refused.fields["operation-id"], "The grade after a refusal is a fresh operation")
             XCTAssertNotEqual(posts[1].fields["head-revision"], cited, "The second grade cites the changed card's revision")
+            XCTAssertEqual(posts[1].route, "conditional-answer")
             XCTAssertEqual(ship.seer.revlog.map(\.key), ["~zod|practice|only"])
             XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good"])
+            returnToApps(app)
+        }
+    }
+
+    /// The ship goes back to a desk without the answer check between the card and its grade: the grade's route
+    /// answers 404 and records nothing. The answer stays unconfirmed under its own operation and is sent nowhere
+    /// else; the page says why and offers to leave it. The card's next read, without a revision, grades it as the
+    /// older desk does, once.
+    func testShipThatLostTheCheckKeepsTheAnswerUnconfirmed() throws {
+        try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.single) { app, ship in
+            ship.seer.checkAnswers()
+            openSeer(app, due: 1)
+            let start = element("seer-start-review", in: app)
+            for _ in 0..<4 where !start.isHittable { app.swipeUp() }
+            start.tap()
+            assertFace(element("seer-card-front", in: app), label: "Only front")
+            element("seer-show-answer", in: app).tap()
+            assertFace(element("seer-card-back", in: app), label: "Only back")
+            ship.seer.downgrade()
+            let good = element("seer-grade-good", in: app)
+            waitFor(good.exists && good.isEnabled, "Good never became ready")
+            good.tap()
+            let leave = element("seer-leave-unconfirmed", in: app)
+            XCTAssertTrue(leave.waitForExistence(timeout: 10))
+            let problem = element("seer-review-problem", in: app)
+            let lost = "Your ship no longer checks answers, so this one can't be confirmed. Its Seer may be an older version."
+            waitFor(problem.exists && (problem.label == lost || problem.staticTexts[lost].exists), "The page never said the ship lost the check")
+            XCTAssertFalse(element("seer-resend-original", in: app).exists, "A route the ship lacks is not offered again")
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "seer-check-lost-light"
+            shot.lifetime = .keepAlways
+            add(shot)
+            let sent = try XCTUnwrap(ship.seer.formPosts.first)
+            XCTAssertEqual(ship.seer.formPosts, [sent])
+            XCTAssertEqual(sent.route, "conditional-answer")
+            XCTAssertNotNil(sent.fields["head-revision"])
+            XCTAssertTrue(ship.seer.revlog.isEmpty)
+            element("seer-check-result", in: app).tap()
+            XCTAssertTrue(leave.waitForExistence(timeout: 10))
+            XCTAssertEqual(ship.seer.formPosts, [sent], "Checking the result sends nothing")
+            leave.tap()
+            let notice = "The original answer may still be recorded. It was not counted here."
+            XCTAssertTrue(app.staticTexts[notice].waitForExistence(timeout: 10))
+            assertFace(element("seer-card-front", in: app), label: "Only front")
+            XCTAssertEqual(element("seer-tally", in: app).label, "1 to go")
+            XCTAssertEqual(ship.seer.formPosts, [sent], "Leaving unconfirmed sends nothing")
+            app.buttons["Dismiss"].tap()
+            element("seer-show-answer", in: app).tap()
+            assertFace(element("seer-card-back", in: app), label: "Only back")
+            waitFor(good.exists && good.isEnabled, "The card is not gradable on the older desk")
+            good.tap()
+            XCTAssertTrue(app.staticTexts["Session complete"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts["1 card reviewed."].exists)
+            let posts = ship.seer.formPosts
+            XCTAssertEqual(posts.count, 2)
+            XCTAssertEqual(posts[1].route, "answer")
+            XCTAssertNil(posts[1].fields["head-revision"])
+            XCTAssertNotEqual(posts[1].fields["operation-id"], sent.fields["operation-id"])
+            XCTAssertEqual(ship.seer.revlog.map(\.key), ["~zod|practice|only"])
             returnToApps(app)
         }
     }
