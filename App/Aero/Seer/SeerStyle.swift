@@ -215,7 +215,8 @@ private struct SeerStateActionKey: LayoutValueKey {
 }
 
 /// Stacks a state page. When it scrolls, room opens above the actions so that the end of the page
-/// starts on a whole paragraph, and no action straddles the edge of the first screen.
+/// starts on a whole paragraph, or on the first action when the paragraph before it and the actions
+/// are more than a screen, and no action straddles the edge of the first screen.
 private struct SeerStateLayout: Layout {
     let viewport: CGFloat
     private let spacing: CGFloat = 16
@@ -262,6 +263,12 @@ private struct SeerStateLayout: Layout {
             room = ([tops[k] - margin - end] + ([lowest] + pushes).sorted()).first {
                 $0 >= lowest && $0 <= highest && !straddles($0)
             }
+        }
+        // The end starts on the first action, a little below the bottom of the paragraph above it,
+        // when the actions fit on a screen but no paragraph boundary above them can be the end's top.
+        if room == nil, first < tops.count, end <= tops[first] - margin {
+            let lowest = max(0, tops[first] - spacing - end) + spacing / 2
+            room = ([lowest] + pushes).sorted().first { $0 >= lowest && !straddles($0) }
         }
         let gap = room ?? (straddles(0) ? viewport - tops[first] : 0)
         return (tops.indices.map { tops[$0] + ($0 >= first ? gap : 0) }, natural + gap)
