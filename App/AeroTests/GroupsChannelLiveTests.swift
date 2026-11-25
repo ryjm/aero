@@ -169,7 +169,9 @@ private struct WatchAccess: ShipAccess {
     let threads = GroupsThreads(client: GroupsClient(access))
     feed.yield(.watchAck(id: 1, result: .ok))
     let task = Task { await threads.listen(nest) }
-    for _ in 0..<1000 where await log.subscribed.isEmpty {
+    var spins = 0
+    while await log.subscribed.isEmpty, spins < 1000 {
+        spins += 1
         await Task.yield()
     }
     #expect(await log.subscribed.count == 1)
