@@ -1,0 +1,20 @@
+{
+  "nest": "chat/~master-littel-wolfur/aero-post-test",
+  "response": {
+    "post": {
+      "id": "170141184508151640521238865797726601216",
+      "r-post": {
+        "reply": {
+          "id": "170141184508170000000000000000000000000",
+          "meta": {"replyCount": 1, "lastReply": 1795545700000, "lastRepliers": ["~master-littel-wolfur"]},
+          "r-reply": {
+            "set": {
+              "seal": {"id": "170141184508170000000000000000000000000", "parent-id": "170141184508151640521238865797726601216", "reacts": {}},
+              "memo": {"author": "~master-littel-wolfur", "sent": 1795545700000, "content": [{"inline": ["live reply"]}]}
+            }
+          }
+        }
+      }
+    }
+  }
+}
