@@ -3,8 +3,9 @@ import Foundation
 /// Source-derived test document, not a live capture. Seer 47720e2 uses
 /// manx-response:gen from its pinned base (5a187fed). Keep the shell outside
 /// the article: the page also contains scripts, other data-key items and forms.
-/// A ship that checks answers (desk c89679c) also gives each grade form the
-/// head's `head-revision` (index.hoon:5256–5260 there).
+/// A ship that checks answers (desk aa14b17) also gives each grade form the
+/// head's `head-revision`, posts it to the route that checks it, and keys the
+/// revealed back by that revision (index.hoon:4781, 5245–5262 there).
 enum SeerReviewDocument {
     struct Card {
         let owner: String
@@ -68,9 +69,12 @@ enum SeerReviewDocument {
     private static func appendCard(_ card: Card, epoch: String, headRevision: String?, to html: inout String) {
         let key = escape("\(card.owner)|\(card.stack)|\(card.item)")
         let title = escape(card.title)
-        html += #"<div><article class="review-card" data-review-card="" tabindex="-1" data-key-item="review|\#(key)" aria-label="\#(title)"><header class="review-top"><div class="review-origin"><strong class="review-title">\#(title)</strong><span class="review-stack">\#(escape(card.origin))</span></div><span class="pill">box \#(escape(card.box))</span></header><div class="review-prompt">\#(escape(card.front))</div><details class="flip" data-persist="reveal|\#(key)"><summary class="flip-bar"><span class="flip-show">Show answer</span><span class="flip-hide">Hide answer</span><kbd class="key-hint">space</kbd></summary><div class="review-answer">\#(escape(card.back))</div><div class="grade-row">"#
+        // Only the desk that checks answers has the route that reads the field.
+        let route = headRevision == nil ? "answer" : "conditional-answer"
+        let persist = escape(headRevision.map { "\(card.owner)|\(card.stack)|\(card.item)|\($0)" } ?? "\(card.owner)|\(card.stack)|\(card.item)")
+        html += #"<div><article class="review-card" data-review-card="" tabindex="-1" data-key-item="review|\#(key)" aria-label="\#(title)"><header class="review-top"><div class="review-origin"><strong class="review-title">\#(title)</strong><span class="review-stack">\#(escape(card.origin))</span></div><span class="pill">box \#(escape(card.box))</span></header><div class="review-prompt">\#(escape(card.front))</div><details class="flip" data-persist="reveal|\#(persist)"><summary class="flip-bar"><span class="flip-show">Show answer</span><span class="flip-hide">Hide answer</span><kbd class="key-hint">space</kbd></summary><div class="review-answer">\#(escape(card.back))</div><div class="grade-row">"#
         for (i, grade) in ["again", "hard", "good", "easy"].enumerated() {
-            html += ##"<form class="grade" method="post" action="/apps/seer/actions/answer" hx-post="/apps/seer/actions/answer" hx-target="#seer-app" hx-select="#seer-app" hx-swap="outerHTML show:top" hx-disabled-elt=".grade-row button" data-grade="\##(grade)">"##
+            html += ##"<form class="grade" method="post" action="/apps/seer/actions/\##(route)" hx-post="/apps/seer/actions/\##(route)" hx-target="#seer-app" hx-select="#seer-app" hx-swap="outerHTML show:top" hx-disabled-elt=".grade-row button" data-grade="\##(grade)">"##
             let revision = headRevision.map { [("head-revision", $0)] } ?? []
             for (name, value) in [("owner", card.owner), ("stack", card.stack), ("item", card.item)] + revision + [("answer", grade)] {
                 html += #"<input type="hidden" name="\#(name)" value="\#(escape(value))" />"#

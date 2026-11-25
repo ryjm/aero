@@ -11,6 +11,10 @@ enum SeerWriteResult: Equatable, Sendable {
     case receiptLimit(SeerReceipt)
     case lookupUnavailable
     case unknown(SeerReceipt?)
+    /// The ship answered 404 to the route that checks answers, as a desk without it does (after a downgrade, say),
+    /// and the lookup then found no receipt. That delivery recorded nothing, but a miss proves nothing about another
+    /// delivery of the same envelope, so the outcome is unknown, like `.unknown` with this miss.
+    case checkLost(SeerReceipt)
 }
 
 /// `receipt-json` from `GET /apps/seer/operation-result` (`desk/lib/seer-effects.hoon`). The ship returns a receipt for every lookup; a miss is `outcome-unknown` / `receipt-not-found`.
@@ -77,8 +81,10 @@ struct SeerReceipt: Equatable, Sendable {
         guard action == envelope.action.receiptAction else { return .unknown(nil) }
         if status == "ok", envelope.action.acceptsSuccess(reason: reason, effect: effect) { return .confirmed(self) }
         if status == "outcome-unknown", effect == "unknown", !isMissing { return .unknown(self) }
-        // `+answer-refusal` (desk c89679c, `app/seer.hoon:1762–1770,2867–2871`): the first statement of
-        // `%answered-item`, before anything is logged.
+        // `+answer-refusal` (desk aa14b17, `app/seer.hoon:1769–1780,2889–2893`): the first statement of
+        // `%answered-item`, before anything is logged. A stale card is shown again as the ship has it now. Its third
+        // reason, `review-card-misfiled` (the head's row names another card), is no stale card: showing the card again
+        // changes nothing, so it is an ordinary refusal below, in the ship's words.
         if action == "answered-item", status == "conflict", effect == "none",
            reason == "review-head-moved" || reason == "review-card-changed" { return .cardChanged(self) }
         switch status {

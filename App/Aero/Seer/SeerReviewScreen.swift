@@ -250,9 +250,9 @@ struct SeerReviewScreen: View {
 
     private func unknownResult(for submission: SeerReviewSession.Submission, receipt: SeerReceipt?,
                                from presented: SeerReviewSession.Page) -> some View {
-        let message = session.canLeaveUnconfirmed
-            ? "The card changed. Your original answer may still be recorded."
-            : session.message ?? receipt?.outcome ?? "This answer may already be saved. Check its result before grading again."
+        let message = !session.canLeaveUnconfirmed
+            ? session.message ?? receipt?.outcome ?? "This answer may already be saved. Check its result before grading again."
+            : session.shipLostCheck ? SeerReviewSession.checkLost : "The card changed. Your original answer may still be recorded."
         return SeerStateScroll {
             SeerStateHeading(title: "Answer not confirmed", id: "seer-review-unknown")
                 .accessibilityFocused($focus, equals: .problem)

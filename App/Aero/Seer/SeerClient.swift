@@ -48,8 +48,9 @@ struct SeerClient: Sendable {
     func perform(_ envelope: SeerEnvelope, whileLive watch: Subscription.ID,
                  stillCurrent: @Sendable () async -> Bool = { true }) async -> SeerWriteResult {
         guard !Task.isCancelled else { return .notSent }
+        let status: Int
         do {
-            try await post(envelope, whileLive: watch)
+            status = try await post(envelope, whileLive: watch)
         } catch is ShipRequestNotSent {
             // The transport refused this first send before any request existed: nothing to look up or replay.
             return .notSent
@@ -57,9 +58,10 @@ struct SeerClient: Sendable {
             return await lookupAndReplayIfMissing(envelope, whileLive: watch, stillCurrent: stillCurrent)
         } catch {
             // Auth, network, cancellation after dispatch and other errors do not retract a dispatched form.
+            return await lookup(envelope)
         }
         // A completed HTTP response, including an explanatory HTML page, never triggers an automatic replay.
-        return await lookup(envelope)
+        return await lookup(envelope, answered: status)
     }
 
     func retryMissing(_ envelope: SeerEnvelope, after receipt: SeerReceipt, whileLive watch: Subscription.ID,
@@ -75,14 +77,26 @@ struct SeerClient: Sendable {
               !Task.isCancelled, await stillCurrent(), !Task.isCancelled else { return result }
         // A delayed first delivery can race this GET. The ship, not this check, deduplicates the two arrivals.
         // A replay refused unsent settles nothing: the lookup below still decides.
-        try? await post(envelope, whileLive: watch)
-        return await lookup(envelope)
+        let status = try? await post(envelope, whileLive: watch)
+        return await lookup(envelope, answered: status)
     }
 
     /// The transport must not resend the form after signing in again: only the receipt and current-card checks here may.
-    private func post(_ envelope: SeerEnvelope, whileLive watch: Subscription.ID) async throws {
-        _ = try await access.request(.postOnce(envelope.body, contentType: "application/x-www-form-urlencoded", whileLive: watch),
-                                     route: envelope.postRoute)
+    /// Every send uses the envelope's own route and bytes. Returns the ship's HTTP status.
+    private func post(_ envelope: SeerEnvelope, whileLive watch: Subscription.ID) async throws -> Int {
+        try await access.request(.postOnce(envelope.body, contentType: "application/x-www-form-urlencoded", whileLive: watch),
+                                 route: envelope.postRoute).status
+    }
+
+    /// The lookup after a delivery the ship answered with `status`. A desk without the route that checks answers
+    /// answers it 404 and records nothing for that delivery (desk aa14b17, `app/seer.hoon:1198–1211`). Only the
+    /// receipt decides the outcome: a match is that operation's result whatever the 404 said, and a miss keeps it
+    /// unknown, since another delivery of the same bytes may have reached a desk that had the route.
+    private func lookup(_ envelope: SeerEnvelope, answered status: Int?) async -> SeerWriteResult {
+        let result = await lookup(envelope)
+        guard status == 404, envelope.action.headRevision != nil, case let .unknown(receipt?) = result, receipt.isLookupMiss
+        else { return result }
+        return .checkLost(receipt)
     }
 
     func lookup(_ envelope: SeerEnvelope) async -> SeerWriteResult {

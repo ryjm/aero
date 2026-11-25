@@ -27,13 +27,17 @@ enum SeerGrade: String, CaseIterable, Sendable {
 /// One browser action of the %seer web app. Each case is a form the web renders under `/apps/seer/actions/<route>`, with the fields `web-post` reads (`desk/app/seer.hoon`). The envelope fields are added by `SeerClient`.
 enum SeerAction: Equatable, Sendable {
     /// `headRevision` is the `head-revision` the card was presented with, on a ship that checks answers: that ship
-    /// grades the form only while the card is its review head at that revision. Nil for an older ship, which would
-    /// ignore the field, so the form omits it there and never sends it empty.
+    /// grades the form only while the card is its review head at that revision. Nil for an older ship, which has no
+    /// route that checks the field, so the form omits it there and never sends it empty.
     case answer(CardKey, SeerGrade, headRevision: SeerReviewRevision? = nil)
 
+    /// An answer that cites a revision goes only to the route that checks it. The plain route grades whatever card
+    /// a form names and ignores the field, and a desk without the checking route answers it 404 and records nothing
+    /// (desk aa14b17, `app/seer.hoon:1196–1210`). The route is part of the envelope, so every send of one answer,
+    /// first or replay, goes to the same route.
     var route: String {
         switch self {
-        case .answer: "answer"
+        case let .answer(_, _, revision): revision == nil ? "answer" : "conditional-answer"
         }
     }
 

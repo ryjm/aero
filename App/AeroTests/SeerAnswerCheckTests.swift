@@ -3,9 +3,10 @@ import Testing
 @testable import Aero
 @testable import AeroKit
 
-// The desk that checks answers (c89679c): `/seer/stacks.json` returns `head-revision` with the head, an answer form
-// may cite it, and the ship grades that form only while its card is the head at that revision, in the event that
-// would record it. Otherwise it stores an `answered-item` / `conflict` receipt that changed nothing, and answers 409.
+// The desk that checks answers (aa14b17): `/seer/stacks.json` returns `head-revision` with the head, and an answer
+// that cites it goes to `conditional-answer`, which grades it only while its card is the head at that revision, in the
+// event that would record it. Otherwise it stores an `answered-item` / `conflict` receipt that changed nothing, and
+// answers 409. An older desk has no such key and no such route: it answers that route 404 and records nothing.
 
 @Test(.timeLimit(.minutes(1)))
 func seerLibraryReadsTheHeadRevisionAsTheShipsAnswerCheck() throws {
@@ -35,6 +36,8 @@ func seerLibraryReadsTheHeadRevisionAsTheShipsAnswerCheck() throws {
     #expect(older.headRevision == .unsupported)
 }
 
+/// The answer that cites a revision goes to the route that checks it, the web form's route; one without goes to the
+/// plain route an older desk has. The route is fixed in the envelope with the bytes.
 @Test(.timeLimit(.minutes(1)))
 func seerAnswerFormCitesItsRevisionWhereTheWebFormDoes() throws {
     let card = try seerCard("~zod", "practice", "reviewed")
@@ -44,6 +47,10 @@ func seerAnswerFormCitesItsRevisionWhereTheWebFormDoes() throws {
     let plain = SeerAction.answer(card, .good).fields.encoded()
     #expect(String(decoding: plain, as: UTF8.self) == "owner=~zod&stack=practice&item=reviewed&answer=good")
     #expect(SeerReviewRevision("") == nil, "an empty revision is a present one that never matches, so none is ever sent")
+    let epoch = try #require(SeerEpoch("~2026.11.23..21.00.00"))
+    #expect(try SeerEnvelope(action: .answer(card, .good, headRevision: revision), epoch: epoch).postRoute.segments
+            == ["apps", "seer", "actions", "conditional-answer"])
+    #expect(try SeerEnvelope(action: .answer(card, .good), epoch: epoch).postRoute.segments == ["apps", "seer", "actions", "answer"])
 }
 
 @Test(.timeLimit(.minutes(1)))
@@ -65,6 +72,11 @@ func seerCardChangedConflictIsItsOwnRefusal() throws {
             "another submission's digest says nothing about this one")
     let other = receipt("conflict", "stack-id-in-use", "none")
     #expect(other.result(for: envelope) == .refused(other))
+    // A head whose row names another card is refused whatever the learner does, so it is the ship's own refusal, in
+    // its words, not a card to show again.
+    let misfiled = receipt("conflict", "review-card-misfiled", "none")
+    #expect(misfiled.result(for: envelope) == .refused(misfiled))
+    #expect(misfiled.outcome == "This card is stored under the name of another card, so this answer was not recorded. Recording it would have changed the other card.")
 }
 
 /// A ship that checks answers takes the grade with the revision its `/seer/stacks.json` returned with the presented
@@ -85,6 +97,7 @@ func seerAnswerCitesThePresentedRevisionOnlyWhereTheShipChecksIt(_ checksAnswers
     #expect(reads[epoch..<lookup].filter { $0 == "/seer/stacks.json" }.count == (checksAnswers ? 0 : 1))
     let posts = await desk.ship.posts
     #expect(posts.count == 1)
+    #expect(posts.first?.route == (checksAnswers ? "conditional-answer" : "answer"))
     #expect(posts.first?.form["head-revision"] == (checksAnswers ? presented : nil))
     #expect(await desk.ship.revlog.map(\.card) == [desk.first])
     #expect(desk.review.done == 1)
@@ -293,9 +306,10 @@ func seerCheckingShipRendersTheReviewPageOnlyForItsStamp() async throws {
     #expect(desk.review.done == 1)
 }
 
-/// The test ship's `head-revision` moves as the desk's does (desk c89679c, `+review-revision`): with the head card's
-/// content or learning, the title of the stack it is read from, and every answer logged anywhere. Reordering other
-/// cards and rendering leave it alone. The older desk serves no such key.
+/// The test ship's `head-revision` moves as the desk's does (desk aa14b17, `+review-revision`): with the idempotency
+/// epoch, which a reinstall or an activity-history clear renews; anything in the head card's row, shown or not; the
+/// title of the stack it is read from; and every answer logged anywhere. Reordering other cards and rendering leave it
+/// alone. The older desk, and a ship gone back to it, serves no such key.
 @Test(.timeLimit(.minutes(1)))
 func seerTestShipHeadRevisionMovesAsTheDesksDoes() async throws {
     let first = try seerCard("~zod", "practice", "reviewed")
@@ -309,18 +323,184 @@ func seerTestShipHeadRevisionMovesAsTheDesksDoes() async throws {
     _ = try await ship.request(.get, path: ShipPath("/apps/seer/review"))
     #expect(await ship.headRevision == start)
     let stacks = await ship.stacks
+    let row = ["pubs", "practice", "items", "reviewed"]
     for (path, value) in [
-        (["pubs", "practice", "items", "reviewed", "content", "back"], "Edited"),
-        (["pubs", "practice", "items", "reviewed", "learn", "box"], "7"),
-        (["pubs", "practice", "info", "title"], "Renamed"),
+        (row + ["content", "back"], JSONValue.string("Edited")),
+        (row + ["learn", "box"], .string("7")),
+        (["pubs", "practice", "info", "title"], .string("Renamed")),
+        // The review page shows none of these.
+        (row + ["last-review"], .int(1_700_000_000_124)),
+        (row + ["content", "comments"], .array([.string("A comment")])),
+        (row + ["name"], .string("new-card")),
     ] {
-        await ship.replaceStacks(try seerReplacing(stacks, path, with: .string(value)))
-        #expect(await ship.headRevision != start, "\(path.last ?? "")")
+        await ship.replaceStacks(try seerReplacing(stacks, path, with: value))
+        #expect(await ship.headRevision != start, "\(path.suffix(2))")
     }
     await ship.replaceStacks(stacks)
     #expect(await ship.headRevision == start)
+    await ship.retire(to: "~2026.11.24..08.00.00")
+    let renewed = try #require(await ship.headRevision)
+    #expect(renewed != start, "a new epoch, as after a reinstall or an activity-history clear")
     await ship.logAnswerElsewhere(try seerCard("~nec", "remote", "reviewed"))
-    #expect(await ship.headRevision != start)
+    #expect(await ship.headRevision != renewed)
+    await ship.downgrade()
+    #expect(try SeerCursor(await ship.fetchJSON(path: ShipPath("/seer/stacks.json"))).object()["head-revision"] == nil)
     let older = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
     #expect(try SeerCursor(await older.fetchJSON(path: ShipPath("/seer/stacks.json"))).object()["head-revision"] == nil)
+}
+
+/// A desk without the route that checks answers answers it 404 and records nothing for that delivery. That proves
+/// nothing about another delivery of the same envelope, so the outcome stays unknown on the lookup's miss. Every send,
+/// first, automatic replay after a lost response, or manual retry, is the same bytes to the same route: never the plain
+/// route, which would grade the card whatever it is now.
+@Test(.timeLimit(.minutes(1)))
+func seerAnswerToADeskWithoutTheCheckingRouteStaysUnknownAndIsSentNowhereElse() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let seer = SeerClient(access: ship, our: try #require(Ship("~zod")))
+    let watch = try await ship.watchPrimary()
+    let card = try seerCard("~zod", "practice", "reviewed")
+    await ship.setQueue([card])
+    let envelope = try await seer.prepare(.answer(card, .good, headRevision: SeerReviewRevision("0v1.k2a")))
+    guard case let .checkLost(miss) = await seer.perform(envelope, whileLive: watch) else { Issue.record("Expected the lost check"); return }
+    #expect(miss.isLookupMiss)
+    #expect(envelope.canReplay(after: miss), "the miss is this operation's, and its outcome is unknown")
+    #expect(await seer.lookup(envelope) == .unknown(miss), "the lookup alone knows nothing of the 404")
+    #expect(await seer.retryMissing(envelope, after: miss, whileLive: watch) == .checkLost(miss))
+    await ship.drop(.beforeShip)
+    #expect(await seer.perform(envelope, whileLive: watch) == .checkLost(miss))
+    #expect(await ship.posts == Array(repeating: .init(route: "conditional-answer", body: envelope.body), count: 4))
+    #expect(await ship.revlog.isEmpty)
+    #expect(await ship.receiptCount == 0)
+}
+
+/// A 404 says only that one delivery reached a desk without the route. A first delivery that reached the desk while it
+/// had the route can still have been graded, and its receipt kept through the downgrade: the receipt decides.
+@Test(.timeLimit(.minutes(1)))
+func seerReceiptDecidesWhenTheCheckingRouteAnswers404() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"), checksAnswers: true)
+    let seer = SeerClient(access: ship, our: try #require(Ship("~zod")))
+    let watch = try await ship.watchPrimary()
+    let card = try seerCard("~zod", "practice", "reviewed")
+    await ship.setQueue([card])
+    let presented = try #require(await ship.headRevision.flatMap(SeerReviewRevision.init))
+    let envelope = try await seer.prepare(.answer(card, .good, headRevision: presented))
+    await ship.drop(.delayed)
+    let result = await seer.perform(envelope, whileLive: watch) {
+        // The first packet arrives after the miss and before the replay, which finds the desk gone back.
+        await ship.deliverDelayedPost()
+        await ship.downgrade()
+        return true
+    }
+    guard case .confirmed = result else { Issue.record("Expected the kept receipt, got \(result)"); return }
+    #expect(await ship.posts == Array(repeating: .init(route: "conditional-answer", body: envelope.body), count: 2))
+    #expect(await ship.revlog.map(\.card) == [card])
+}
+
+/// A checked answer whose response was lost is replayed after a matched miss as the same bytes to the same route.
+@Test(.timeLimit(.minutes(1)))
+func seerReplayOfACheckedAnswerResendsItsBytesToItsRoute() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"), checksAnswers: true)
+    let seer = SeerClient(access: ship, our: try #require(Ship("~zod")))
+    let watch = try await ship.watchPrimary()
+    let card = try seerCard("~zod", "practice", "reviewed")
+    await ship.setQueue([card])
+    let presented = try #require(await ship.headRevision.flatMap(SeerReviewRevision.init))
+    let envelope = try await seer.prepare(.answer(card, .hard, headRevision: presented))
+    await ship.drop(.beforeShip)
+    guard case .confirmed = await seer.perform(envelope, whileLive: watch) else { Issue.record("Expected the replayed grade"); return }
+    #expect(await ship.posts == Array(repeating: .init(route: "conditional-answer", body: envelope.body), count: 2))
+    #expect(await ship.revlog.map(\.grade) == [.hard])
+}
+
+/// The ship goes back to a desk without the check between the card and its grade. The grade's route answers 404 and
+/// records nothing, and no receipt is found: the answer stays unconfirmed under its operation, is sent nowhere else
+/// and never again in other bytes, and nothing is counted. The page says why and offers to leave it, not to resend it.
+/// After leaving it, the card's next read has no revision, so the card is proved and graded as an older desk's.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerDowngradeBetweenPresentationAndSendKeepsTheAnswerUnconfirmed() async throws {
+    let desk = try await ReviewDesk(checksAnswers: true)
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    let presented = await desk.ship.headRevision
+    await desk.ship.downgrade()
+    let write = try #require(desk.grade(.good))
+    await write.value
+    let sent = try #require(await desk.ship.posts.first)
+    #expect(await desk.ship.posts == [sent])
+    #expect(sent.route == "conditional-answer")
+    #expect(sent.form["head-revision"] == presented)
+    guard case let .unknown(submission, miss?) = desk.review.page else { Issue.record("Expected an unconfirmed answer"); return }
+    #expect(miss.isLookupMiss)
+    #expect(submission.envelope.body == sent.body)
+    #expect(desk.review.shipLostCheck)
+    #expect(desk.review.canLeaveUnconfirmed)
+    #expect(desk.resend() == nil, "the route the ship lacks is not offered again")
+    #expect(desk.review.done == 0)
+    #expect(await desk.ship.revlog.isEmpty)
+    desk.checkResult()
+    try await seerUntil { if case .unknown = desk.review.page { return true } else { return false } }
+    #expect(desk.review.canLeaveUnconfirmed, "checking again keeps the lost check")
+    #expect(await desk.ship.posts == [sent])
+    desk.leaveUnconfirmed()
+    try await desk.waitForFace(desk.first)
+    #expect(desk.review.message == "The original answer may still be recorded. It was not counted here.")
+    #expect(await desk.ship.posts == [sent])
+    desk.flip()
+    desk.clock.settle()
+    try await seerUntil { desk.review.canGrade }
+    let again = try #require(desk.grade(.good))
+    await again.value
+    let posts = await desk.ship.posts
+    #expect(posts.count == 2)
+    #expect(posts.last?.route == "answer")
+    #expect(posts.last?.form["head-revision"] == nil)
+    #expect(posts.last?.form["operation-id"] != sent.form["operation-id"])
+    #expect(await desk.ship.revlog.map(\.card) == [desk.first])
+    #expect(desk.review.done == 1)
+}
+
+/// An activity-history clear (or a reinstall) after the card was shown renews the epoch the revision covers. The grade
+/// goes in the new epoch, citing the revision the learner saw, and the ship refuses it as a changed card: nothing is
+/// recorded, and the card is shown again as the ship has it now.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerNewEpochAfterPresentationIsRefusedAsACardChange() async throws {
+    let desk = try await ReviewDesk(checksAnswers: true)
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    let presented = await desk.ship.headRevision
+    await desk.ship.retire(to: "~2026.11.24..08.00.00")
+    let write = try #require(desk.grade(.good))
+    await write.value
+    let refused = try #require(await desk.ship.posts.first)
+    #expect(refused.form["idempotency-epoch"] == "~2026.11.24..08.00.00")
+    #expect(refused.form["head-revision"] == presented)
+    let operation = try #require(refused.form["operation-id"])
+    #expect(await desk.ship.storedReceipt(operation) == ["conflict", "review-card-changed", "none"])
+    #expect(await desk.ship.revlog.isEmpty)
+    #expect(desk.review.message == SeerReviewSession.cardChanged)
+    try await desk.waitForFace(desk.first)
+    #expect(desk.review.done == 0)
+    #expect(await desk.ship.posts.count == 1)
+}
+
+/// A head whose row names another card is refused on every grade (desk aa14b17, `review-card-misfiled`): grading it
+/// would write the other card. The review shows the ship's reason with the card; nothing is recorded or counted.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerMisfiledHeadIsRefusedInTheShipsWords() async throws {
+    let desk = try await ReviewDesk(checksAnswers: true)
+    defer { desk.running.cancel() }
+    let path = ["pubs", "practice", "items", "reviewed", "name"]
+    await desk.ship.replaceStacks(try seerReplacing(await desk.ship.stacks, path, with: .string("new-card")))
+    try await desk.openAndReveal()
+    let write = try #require(desk.grade(.good))
+    await write.value
+    let refused = try #require(await desk.ship.posts.first)
+    let operation = try #require(refused.form["operation-id"])
+    #expect(await desk.ship.storedReceipt(operation) == ["conflict", "review-card-misfiled", "none"])
+    #expect(desk.review.message == SeerReceipt.problem("review-card-misfiled"))
+    #expect(desk.review.message != SeerOutcomeText.problemDefault)
+    try await seerUntil { desk.face()?.key == desk.first }
+    #expect(await desk.ship.revlog.isEmpty)
+    #expect(desk.review.done == 0)
+    #expect(await desk.ship.posts.count == 1)
 }

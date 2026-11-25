@@ -518,6 +518,7 @@ func seerHeadChangeAfterTheReplayCheckKeepsTheAnswerUntilItsResult() async throw
     let posts = await desk.ship.posts
     #expect(posts.count == 2, "the delayed original and one replay")
     #expect(posts.allSatisfy { $0.body == submission.envelope.body })
+    #expect(posts.allSatisfy { $0.route == "conditional-answer" }, "a replay goes to the route of the first send")
     #expect(posts.allSatisfy { $0.form["head-revision"] == presented })
     let operation = submission.envelope.operation.rawValue
     #expect(await desk.ship.storedReceipt(operation) == ["conflict", "review-head-moved", "none"])

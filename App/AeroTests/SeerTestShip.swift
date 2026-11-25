@@ -3,10 +3,11 @@ import Testing
 @testable import Aero
 @testable import AeroKit
 
-/// An in-memory model of the answer route, its separate copy message, and `[epoch operation]` receipts. With
-/// `checksAnswers`, it is the desk that checks answers (c89679c): `/seer/stacks.json` and the review page return the
-/// head's `head-revision`, and an answer that cites one grades only the head at that revision; otherwise it is the
-/// older desk, which has no such key and grades whatever card a form names.
+/// An in-memory model of the answer routes, their separate copy message, and `[epoch operation]` receipts. With
+/// `checksAnswers`, it is the desk that checks answers (aa14b17): `/seer/stacks.json` and the review page return the
+/// head's `head-revision`, and `conditional-answer` grades only the head at that revision; otherwise it is the older
+/// desk, which has no such key and no such route (404, nothing recorded). On both, `answer` grades whatever card a
+/// form names and ignores the field.
 actor SeerTestShip: ShipAccess {
     struct Post: Equatable, Sendable {
         let route: String
@@ -84,7 +85,7 @@ actor SeerTestShip: ShipAccess {
     private var primaryLive = false
     /// Forms the session refused unsent because the watch they named was not live.
     private(set) var unsentForms = 0
-    let checksAnswers: Bool
+    private(set) var checksAnswers: Bool
 
     init(stacks: JSONValue, epoch: String = "~2026.11.23..21.00.00", checksAnswers: Bool = false) throws {
         self.stacks = stacks
@@ -95,13 +96,19 @@ actor SeerTestShip: ShipAccess {
         _ = Self.check(queue, in: stacks, maps: ["review-items"], "The snapshot's review queue cannot hold")
     }
 
-    /// `+review-revision` of the head (desk c89679c, `app/seer.hoon:5539–5562`), nil when nothing is due: opaque, and
-    /// changed by the card's content or learning, the title of the stack it is read from, and every answer logged,
-    /// a followed one included. Reorders, stamps and receipts leave it alone.
+    /// The ship goes back to the older desk, receipts and all: `/seer/stacks.json` loses `head-revision`, and the route
+    /// that checks answers answers 404 and records nothing.
+    func downgrade() { checksAnswers = false }
+
+    /// `+review-revision` of the head (desk aa14b17, `app/seer.hoon:5567–5591`), nil when nothing is due: opaque, and
+    /// changed by the idempotency epoch (a reinstall or an activity-history clear renews it), anything in the card's
+    /// row where it is read, the title of the stack it is read from, and every answer logged, a followed one
+    /// included. Reorders, stamps and receipts leave it alone.
     var headRevision: String? { queue.first.map { revision(of: $0) } }
 
     private func revision(of card: CardKey) -> String {
         var hasher = Hasher()
+        hasher.combine(epoch)
         hasher.combine(card)
         hasher.combine(itemData(card))
         hasher.combine(try? stackData(card)?.field("info").field("title").string())
@@ -127,14 +134,21 @@ actor SeerTestShip: ShipAccess {
 
     func drop(_ drops: Drop...) { self.drops.append(contentsOf: drops) }
 
+    /// The delayed packet reaches the ship as it is now: a desk without its route records nothing.
     func deliverDelayedPost() {
         guard let delayed else { Issue.record("No delayed POST"); return }
         self.delayed = nil
+        guard serves(delayed.route) else { return }
         apply(delayed.route, form: delayed.form)
         _ = render()
     }
     func refuse(_ route: String, status: String, reason: String) { refusals[route] = (status, reason) }
     func remove(route: String) { missingRoutes.insert(route) }
+
+    /// Only the desk that checks answers has `conditional-answer` (desk aa14b17, `app/seer.hoon:1196–1211`).
+    private func serves(_ route: String) -> Bool {
+        !missingRoutes.contains(route) && (route != "conditional-answer" || checksAnswers)
+    }
     func retire(to epoch: String) { self.epoch = epoch; receipts.removeAll(); occupiedReceiptSlots = 0 }
     func fillReceiptBudget(leaving slots: Int = 0) { occupiedReceiptSlots = 4_096 - receipts.count - slots }
     /// Sets the SM-2 order (A:5602–5608): each review item of our stacks keyed by its author, so a followed key is
@@ -266,17 +280,18 @@ actor SeerTestShip: ShipAccess {
             }
             let post = Post(route: action, body: body)
             posts.append(post)
-            if missingRoutes.contains(action) { return ShipResponse(status: 404, contentType: nil, body: Data()) }
             let drop = drops.isEmpty ? nil : drops.removeFirst()
             if drop == .beforeShip { throw AeroError.http(status: 0, body: "") }
             if drop == .delayed { delayed = post; throw AeroError.http(status: 0, body: "") }
             if drop == .unauthorized { throw AeroError.unauthorized }
+            // Eyre's answer for a route the agent lacks (`not-found:gen`): nothing is recorded.
+            guard serves(action) else { return ShipResponse(status: 404, contentType: nil, body: Data()) }
             if drop == .htmlWithoutReceipt {
                 return ShipResponse(status: 200, contentType: "text/html", body: Data("<p>Check the form.</p>".utf8))
             }
             apply(action, form: post.form)
             var page = render()
-            if refusedConditionally(post.form) { page = ShipResponse(status: 409, contentType: page.contentType, body: page.body) }
+            if refusedConditionally(action, post.form) { page = ShipResponse(status: 409, contentType: page.contentType, body: page.body) }
             try await arrive(.postResponse)
             if drop == .afterApply { throw AeroError.http(status: 0, body: "") }
             return page
@@ -539,11 +554,16 @@ actor SeerTestShip: ShipAccess {
             status = refusal.status
             reason = refusal.reason
             effect = "none"
-        } else if action == "answer", let owner = form["owner"].flatMap(Ship.init), let stack = try? StackName(form["stack"] ?? ""),
-                  let item = try? ItemName(form["item"] ?? ""), let grade = form["answer"].flatMap(SeerGrade.init(rawValue:)) {
+        } else if action == "answer" || action == "conditional-answer", let owner = form["owner"].flatMap(Ship.init),
+                  let stack = try? StackName(form["stack"] ?? ""), let item = try? ItemName(form["item"] ?? ""),
+                  let grade = form["answer"].flatMap(SeerGrade.init(rawValue:)) {
             let card = CardKey(owner: owner, stack: stack, item: item)
-            if let refused = refusal(of: card, citing: form["head-revision"]) {
-                // The first statement of `%answered-item` (desk c89679c, `app/seer.hoon:2867–2871`): nothing is
+            if action == "answer", form["head-revision"] != nil {
+                Issue.record("A form citing head-revision went to the plain answer route, which grades it whatever its card is now")
+            }
+            // The conditional route reads a missing field as an empty one, which matches no revision.
+            if action == "conditional-answer", let refused = refusal(of: card, citing: form["head-revision"] ?? "") {
+                // The first statement of `%answered-item` (desk aa14b17, `app/seer.hoon:2889–2893`): nothing is
                 // logged, no shown time is consumed, no learning changes and no copy is sent.
                 status = "conflict"
                 reason = refused
@@ -579,19 +599,20 @@ actor SeerTestShip: ShipAccess {
         ])
     }
 
-    /// `+answer-refusal` (desk c89679c, `app/seer.hoon:1762–1770`): why an answer citing `cited` may not grade
-    /// `card`. Only a form that cites a revision is checked; an empty one is present and never matches.
-    private func refusal(of card: CardKey, citing cited: String?) -> String? {
-        guard checksAnswers, let cited else { return nil }
+    /// `+answer-refusal` (desk aa14b17, `app/seer.hoon:1769–1780`): why a conditional answer citing `cited` may not grade
+    /// `card`, in the desk's order. A grade writes the row under the name the row holds, so a head whose row is missing
+    /// or names another card is refused too.
+    private func refusal(of card: CardKey, citing cited: String) -> String? {
         if queue.first != card { return "review-head-moved" }
         if cited != revision(of: card) { return "review-card-changed" }
+        if itemData(card).flatMap({ try? SeerCursor($0).field("name").string() }) != card.item.rawValue { return "review-card-misfiled" }
         return nil
     }
 
-    /// A form that cited a revision gets a 409 whenever its operation's receipt is a conflict: the first delivery and
-    /// every replay alike (desk c89679c, `app/seer.hoon:1654–1662`).
-    private func refusedConditionally(_ form: [String: String]) -> Bool {
-        guard checksAnswers, form["head-revision"] != nil, let operation = form["operation-id"], let sent = form["idempotency-epoch"],
+    /// A conditional answer gets a 409 whenever its operation's receipt is a conflict: the first delivery and every
+    /// replay alike (desk aa14b17, `app/seer.hoon:1657–1661`).
+    private func refusedConditionally(_ action: String, _ form: [String: String]) -> Bool {
+        guard action == "conditional-answer", let operation = form["operation-id"], let sent = form["idempotency-epoch"],
               case let .object(receipt)? = receipts[sent + "|" + operation] else { return false }
         return receipt["status"] == .string("conflict")
     }
@@ -614,7 +635,7 @@ actor SeerTestShip: ShipAccess {
 
     private static func semantic(_ route: String) -> String {
         switch route {
-        case "answer": "answered-item"
+        case "answer", "conditional-answer": "answered-item"
         case "import": "import"
         default: route
         }

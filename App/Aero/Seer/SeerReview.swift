@@ -71,6 +71,7 @@ final class SeerReviewSession {
     static let revealInterval = Duration.milliseconds(400)
     static let stopped = "Live updates stopped, so answers are paused. Refresh to reconnect."
     static let cardChanged = "This card changed on your ship. Showing the current card."
+    static let checkLost = "Your ship no longer checks answers, so this one can't be confirmed. Its Seer may be an older version."
 
     private(set) var page = Page.loading
     private(set) var message: String?
@@ -99,6 +100,9 @@ final class SeerReviewSession {
     /// A replay check found the head under this answer's key showing other text: the original answer is not
     /// resent here, so the page offers to leave it unconfirmed even once the order is uncertain again.
     private var replayMismatch = false
+    /// The ship answered this answer's route that checks it with 404, as a desk without that route does (after a
+    /// downgrade, say), and no receipt was found: the answer stays unconfirmed, and the learner may leave it so.
+    private(set) var shipLostCheck = false
     @ObservationIgnored private var proved: Proof?
     @ObservationIgnored private var faceGeneration = 0
     /// Advances each time the primary feed reports a fact or a change in what it can see, so a reader can tell
@@ -133,7 +137,7 @@ final class SeerReviewSession {
 
     var canLeaveUnconfirmed: Bool {
         guard case let .unknown(submission, receipt?) = page, submission.envelope.canReplay(after: receipt) else { return false }
-        return replayMismatch || (ordered && head != .face(submission.face))
+        return replayMismatch || shipLostCheck || (ordered && head != .face(submission.face))
     }
 
     /// A missing result can be resent only while the primary watch is live: a replay is a send. Without the
@@ -434,6 +438,7 @@ final class SeerReviewSession {
         guard self.visit == visit, page == presented, canGrade, case let .card(face, true, _) = page,
               let gradeAfter, now() >= gradeAfter, let store, let shown = proved else { return nil }
         replayMismatch = false
+        shipLostCheck = false
         let generation = faceGeneration
         page = .preparing
         message = nil
@@ -586,6 +591,11 @@ final class SeerReviewSession {
         case let .unknown(receipt):
             page = .unknown(submission, receipt)
             if receipt?.isExpired == true { _ = await store.refreshLibrary() }
+        case let .checkLost(receipt):
+            // The answer stays unconfirmed under its own operation: it is never sent to another route, nor again in
+            // other bytes. The learner may leave it, and the next card's own read decides how that card is graded.
+            shipLostCheck = true
+            page = .unknown(submission, receipt)
         }
     }
 
