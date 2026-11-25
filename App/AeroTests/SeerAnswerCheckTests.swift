@@ -618,12 +618,16 @@ func seerShipThatGainsTheCheckBeforeAPlainAnswerIsSentGetsNone() async throws {
     #expect(desk.review.done == 1)
 }
 
-/// An older desk's plain answer is lost on the way, and the ship gains the check before the replay's read. That read
-/// finds `head-revision`: the plain form is not sent again, nor rewritten into a checked one. Its outcome stays unknown
-/// under its own operation, the page offers to leave it, not to resend it, and Check result only looks it up. Once it is
-/// left, the card is shown with its revision and its grade cites that.
-@Test(.timeLimit(.minutes(1))) @MainActor
-func seerShipThatGainsTheCheckBeforeAPlainReplayGetsNone() async throws {
+/// An older desk's plain answer is lost on the way, and the ship gains the check before the answer is sent again. A read
+/// finds `head-revision` while the answer is pending: the replay's own read (`replay`); that read and the read of the
+/// watch the store heard interrupted and rebound while it was out, which leaves the replay unsent (`rebound`); that read
+/// alone, the ship losing the check before the rebound watch's read (`superseded`); or a read the store took in before
+/// the replay, the ship losing the check before the replay's own read (`earlier`). The plain form is not sent again, nor
+/// rewritten into a checked one, even once the ship's reads show no check: its outcome stays unknown under its own
+/// operation, the page offers to leave it, not to resend it, and Check result only looks it up. Once it is left, the card
+/// is shown with its revision and its grade cites that.
+@Test(.timeLimit(.minutes(1)), arguments: ["replay", "rebound", "superseded", "earlier"]) @MainActor
+func seerShipThatGainsTheCheckBeforeAPlainReplayGetsNone(_ read: String) async throws {
     let desk = try await ReviewDesk()
     defer { desk.running.cancel() }
     try await desk.openAndReveal()
@@ -632,8 +636,31 @@ func seerShipThatGainsTheCheckBeforeAPlainReplayGetsNone() async throws {
     let write = try #require(desk.grade(.good))
     await desk.ship.waitUntilHeld(.receipt)
     await desk.ship.upgrade()
-    await desk.ship.release(.receipt)
-    await write.value
+    switch read {
+    case "rebound", "superseded":
+        let admitted = try #require(desk.store.primaryAuthority)
+        await desk.ship.holdNext(.library)
+        await desk.ship.release(.receipt)
+        await desk.ship.waitUntilHeld(.library)
+        await desk.ship.interruptPrimary()
+        try await seerUntil { desk.store.primaryFeed == .connecting }
+        await desk.ship.rebindPrimary()
+        try await seerUntil { desk.store.primaryFeed == .watched }
+        if read == "superseded" { await desk.ship.downgrade() }
+        await desk.ship.release(.library)
+        await write.value
+        let rebound = try #require(desk.store.primaryAuthority, "the rebound watch's own read was published")
+        #expect(rebound != admitted)
+        #expect(desk.store.library.value?.headRevision.checksAnswers == (read == "rebound"))
+    case "earlier":
+        #expect(await desk.store.refreshLibrary())
+        await desk.ship.downgrade()
+        await desk.ship.release(.receipt)
+        await write.value
+    default:
+        await desk.ship.release(.receipt)
+        await write.value
+    }
     let lost = try #require(await desk.ship.posts.first)
     #expect(lost.route == "answer")
     #expect(await desk.ship.posts == [lost])
@@ -649,6 +676,18 @@ func seerShipThatGainsTheCheckBeforeAPlainReplayGetsNone() async throws {
     try await seerUntil { if case .unknown = desk.review.page { return true } else { return false } }
     #expect(desk.review.canLeaveUnconfirmed, "checking again keeps it")
     #expect(await desk.ship.posts == [lost])
+    // Reads without the check change nothing for it: it was pending while the ship checked answers.
+    await desk.ship.downgrade()
+    #expect(await desk.store.refreshLibrary())
+    #expect(desk.store.library.value?.headRevision == .unsupported)
+    #expect(desk.review.canLeaveUnconfirmed)
+    #expect(desk.resend() == nil)
+    #expect(await desk.ship.posts == [lost])
+    #expect(await desk.ship.revlog.isEmpty)
+    #expect(desk.review.done == 0)
+    // The ship gains the check again, so the card is shown with its revision once the answer is left.
+    await desk.ship.upgrade()
+    #expect(await desk.store.refreshLibrary())
     desk.leaveUnconfirmed()
     try await desk.waitForFace(desk.first)
     let presented = await desk.ship.headRevision

@@ -106,8 +106,9 @@ final class SeerReviewSession {
     /// downgrade, say). Kept with the pending answer whatever its later lookups find, until a matched result settles
     /// it: the answer stays unconfirmed, is never offered to be sent again, and the learner may leave it so.
     private(set) var shipLostCheck = false
-    /// The read before a replay of a form without a revision found that the ship now checks answers: the plain route
-    /// would grade that form without the check, so it is not sent again, nor rewritten, and the learner may leave it.
+    /// A read taken in while a form without a revision was pending showed that the ship now checks answers: the plain
+    /// route would grade that form without the check, so it is not sent again, nor rewritten, and the learner may leave
+    /// it. Kept with the pending answer whatever later reads find, until a new grade.
     private(set) var shipGainedCheck = false
     @ObservationIgnored private var proved: Proof?
     /// A presentation whose answer the ship refused because grading it would change another card: the head's row is
@@ -279,6 +280,7 @@ final class SeerReviewSession {
 
     func libraryChanged(_ library: SeerLibrary) {
         guard !ended else { return }
+        noteCheck(library)
         remaining = library.queue.count
         ordered = true
         let next = Head(library)
@@ -299,11 +301,24 @@ final class SeerReviewSession {
     /// proves the face, even when the next reply restores the same order. Nor may a pending render reopen
     /// a back it shows changed or gone.
     func orderedReplySuperseded(_ library: SeerLibrary) {
+        noteCheck(library)
         let shown = Head(library)
         if let reopening, shown != .face(reopening.proof.face) { self.reopening = nil }
         guard let proved, shown != .face(proved.face) else { return }
         self.proved = nil
         faceGeneration += 1
+    }
+
+    /// A read taken in while a form without a revision is pending (being sent, looked up or unconfirmed) that shows the
+    /// ship checks answers vetoes that form's replay, whatever watch the read was made under: a replay's own read counts
+    /// even when a rebound watch's read superseded it and the replay's watch check then refuses it unsent.
+    private func noteCheck(_ library: SeerLibrary) {
+        guard library.headRevision.checksAnswers else { return }
+        switch page {
+        case let .saving(submission), let .checking(submission), let .unknown(submission, _):
+            if submission.envelope.action.headRevision == nil { shipGainedCheck = true }
+        default: break
+        }
     }
 
     /// An ordered read failed while a newer read was already due. The newer read owns what is published, but
@@ -559,7 +574,8 @@ final class SeerReviewSession {
     /// answer pending: only its result, or Leave unconfirmed, takes the page away from it. A replay that cites a
     /// revision resends the original bytes, so a ship that checks answers either returns the first delivery's receipt
     /// or judges the card the learner saw. A plain one goes only to a ship the check's read still shows without the
-    /// check: the plain route would grade it whatever the card is now.
+    /// check, and never once a read taken in while it was pending showed the check (`noteCheck`): the plain route would
+    /// grade it whatever the card is now.
     private func proveReplay(_ submission: Submission, under admitted: SeerStore.PrimaryAuthority, in store: SeerStore) async -> Bool {
         guard !Task.isCancelled, !ended else { return false }
         guard store.primaryAuthority == admitted else {
@@ -576,7 +592,7 @@ final class SeerReviewSession {
             message = "Live updates were interrupted, so the answer was not sent again."
             return false
         }
-        guard store.library.value?.headRevision == .unsupported else {
+        guard !shipGainedCheck, store.library.value?.headRevision == .unsupported else {
             shipGainedCheck = true
             return false
         }
