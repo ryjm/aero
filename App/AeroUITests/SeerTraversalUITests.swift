@@ -77,20 +77,23 @@ final class SeerTraversalUITests: XCTestCase {
     /// The page's leaves in accessibility order: (a) each starts below or beside the one before, as
     /// displayed, and the expected identifiers appear once each, in this order; (b) no leaf sits far
     /// outside the window or a window's height past its neighbour, as a frame moved 10,000 pt would;
-    /// (c) no label is exposed twice at overlapping frames.
+    /// (c) no label is exposed twice at overlapping frames. A leaf without an identifier of its own is
+    /// named by its nearest identified ancestor below the page: the card's answer is one text leaf
+    /// inside the element that carries `seer-card-back`.
     private func assertTraversal(_ app: XCUIApplication, root page: XCUIElement, scene: String, expect: [String] = []) throws {
         XCTAssertTrue(page.exists, "\(scene): no page")
         var leaves: [(type: XCUIElement.ElementType, id: String, label: String, frame: CGRect)] = []
-        func visit(_ node: XCUIElementSnapshot) {
+        func visit(_ node: XCUIElementSnapshot, _ named: String) {
+            let id = node.identifier.isEmpty ? named : node.identifier
             if node.children.isEmpty {
                 if !node.label.isEmpty || node.elementType == .button {
-                    leaves.append((node.elementType, node.identifier, node.label, node.frame))
+                    leaves.append((node.elementType, id, node.label, node.frame))
                 }
             } else {
-                node.children.forEach(visit)
+                node.children.forEach { visit($0, id) }
             }
         }
-        visit(try page.snapshot())
+        try page.snapshot().children.forEach { visit($0, "") }
         let window = app.frame
         let names = leaves.map { "\($0.id.isEmpty ? $0.label : $0.id) \($0.frame)" }.joined(separator: "\n")
         XCTAssertGreaterThan(leaves.count, 2, "\(scene): no elements exposed\n\(names)")
