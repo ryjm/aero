@@ -12,7 +12,7 @@ func seerLibraryReadsTheHeadRevisionAsTheShipsAnswerCheck() throws {
     let zod = try #require(Ship("~zod"))
     let fixture = try seerFixture("stacks-synthetic.json")
     #expect(try SeerLibrary(fixture, our: zod).headRevision == .read(SeerReviewRevision("0v3.f8kd4.ab17r.6vlt2.0pc5b.mu1qe")))
-    #expect(try SeerLibrary(seerFixture("stacks-master.json"), our: try #require(Ship("~master-littel-wolfur"))).headRevision == .unsupported)
+    #expect(try SeerLibrary(seerFixture("stacks-master.json"), our: zod).headRevision == .unsupported, "an older desk's capture")
     func library(_ revision: JSONValue?, due: Bool = true) throws -> SeerLibrary {
         var source = try seerReplacing(fixture, ["head-revision"], with: revision)
         if !due { source = try seerReplacing(source, ["review"], with: .array([])) }
