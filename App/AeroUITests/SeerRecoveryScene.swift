@@ -51,8 +51,9 @@ enum SeerRecoveryScene: String {
 
     /// The fixed inventory and the page in which every other text and button is
     /// discovered as it appears: an unexpected string is read and measured too,
-    /// never skipped. Only a stack row, whose displayed parts the fixture fixes,
-    /// is read as its parts; every other node is spelled exactly.
+    /// never skipped. Only a stack row, whose identifier and displayed parts the
+    /// fixture fixes, is read as its parts, and each such row must be shown;
+    /// every other node is spelled exactly.
     func inventory(in app: XCUIApplication) -> SeerRecoveryAudit.Inventory {
         let page = app.descendants(matching: .any)["seer-screen"].firstMatch
         XCTAssertTrue(page.exists, "\(rawValue): no page to discover text in")
@@ -60,8 +61,10 @@ enum SeerRecoveryScene: String {
     }
 
     /// The card rows of `FakeSeerShip.stacks`' practice stack, both queued: a title over `/name · due`.
-    private var combined: [[String]] {
-        self == .stack ? [["First card", "/first · due"], ["Second card", "/second · due"]] : []
+    private var combined: [SeerRecoveryAudit.Combined] {
+        guard self == .stack else { return [] }
+        return [.init(id: "seer-card-first", parts: ["First card", "/first · due"]),
+                .init(id: "seer-card-second", parts: ["Second card", "/second · due"])]
     }
 
     private func expected(in app: XCUIApplication) -> [SeerRecoveryAudit.Text] {
