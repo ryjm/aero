@@ -316,7 +316,10 @@ final class SeerUITests: XCTestCase {
 
     /// On a ship that checks answers, a grade for a card that changed after it was shown (its answer, edited with no
     /// fact reaching the app) is refused by the ship: nothing is recorded, the app says the card changed and shows the
-    /// card the ship has now, front first, and that card's own grade, citing its own revision, is recorded once.
+    /// card the ship has now, front first. Then another ship's card of the same name takes that card's review slot, again
+    /// with no fact: the ship refuses its grade, since recording it would take the other card out of the queue. The card
+    /// stays in view in the ship's words, front first, and is not offered for grading again at that revision. An edit on
+    /// the ship puts it back in its slot with a new revision, and that card's own grade is recorded once.
     func testCardChangedOnTheShipIsRefusedAndTheCurrentCardShown() throws {
         try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.single) { app, ship in
             ship.seer.checkAnswers()
@@ -351,17 +354,47 @@ final class SeerUITests: XCTestCase {
             app.buttons["Dismiss"].tap()
             waitFor(!message.exists, "The notice was not dismissed")
             XCTAssertEqual(ship.seer.formPosts, [refused], "The refused answer is never sent again")
+            ship.seer.takeReviewSlot(stack: "practice", item: "only", by: "~nec")
             element("seer-show-answer", in: app).tap()
             assertFace(element("seer-card-back", in: app), label: "Edited back")
             waitFor(good.exists && good.isEnabled, "The current card is not gradable")
             good.tap()
+            let taken = app.staticTexts["Another card of the same name is due for review, so this answer was not recorded. Recording it would have taken that card out of the review queue."]
+            XCTAssertTrue(taken.waitForExistence(timeout: 10))
+            assertFace(element("seer-card-front", in: app), label: "Only front")
+            let takenShot = XCTAttachment(screenshot: app.screenshot())
+            takenShot.name = "seer-slot-taken-light"
+            takenShot.lifetime = .keepAlways
+            add(takenShot)
+            XCTAssertEqual(ship.seer.formPosts.count, 2)
+            let held = try XCTUnwrap(ship.seer.formPosts.last)
+            XCTAssertEqual(held.route, "conditional-answer")
+            XCTAssertNotEqual(held.fields["operation-id"], refused.fields["operation-id"], "The grade after a refusal is a fresh operation")
+            let current = try XCTUnwrap(held.fields["head-revision"], "The form must cite the revision its card was shown with")
+            XCTAssertNotEqual(current, cited, "The grade cites the changed card's revision")
+            XCTAssertTrue(ship.seer.revlog.isEmpty, "A refused grade reached the revlog")
+            waitFor(element("seer-tally", in: app).label == "2 to go", "The card in the slot is not still due")
+            app.buttons["Dismiss"].tap()
+            waitFor(!taken.exists, "The notice was not dismissed")
+            element("seer-show-answer", in: app).tap()
+            assertFace(element("seer-card-back", in: app), label: "Edited back")
+            Thread.sleep(forTimeInterval: 1.5)
+            XCTAssertTrue(good.exists)
+            XCTAssertFalse(good.isEnabled, "A card the ship refuses at this revision is offered for grading again")
+            XCTAssertEqual(ship.seer.formPosts.count, 2, "The refused answer is never sent again")
+            ship.editBack(stack: "practice", item: "only", back: "Final back")
+            assertFace(element("seer-card-front", in: app), label: "Only front")
+            element("seer-show-answer", in: app).tap()
+            assertFace(element("seer-card-back", in: app), label: "Final back")
+            waitFor(good.exists && good.isEnabled, "The edited card is not gradable")
+            good.tap()
             XCTAssertTrue(app.staticTexts["Session complete"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.staticTexts["1 card reviewed."].exists, "The accepted grade was not counted exactly once")
             let posts = ship.seer.formPosts
-            XCTAssertEqual(posts.count, 2)
-            XCTAssertNotEqual(posts[1].fields["operation-id"], refused.fields["operation-id"], "The grade after a refusal is a fresh operation")
-            XCTAssertNotEqual(posts[1].fields["head-revision"], cited, "The second grade cites the changed card's revision")
-            XCTAssertEqual(posts[1].route, "conditional-answer")
+            XCTAssertEqual(posts.count, 3)
+            XCTAssertEqual(Set(posts.compactMap { $0.fields["operation-id"] }).count, 3, "Each grade after a refusal is a fresh operation")
+            XCTAssertNotEqual(posts[2].fields["head-revision"], current, "The last grade cites the edited card's revision")
+            XCTAssertEqual(posts[2].route, "conditional-answer")
             XCTAssertEqual(ship.seer.revlog.map(\.key), ["~zod|practice|only"])
             XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good"])
             returnToApps(app)

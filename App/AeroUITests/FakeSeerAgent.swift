@@ -86,15 +86,21 @@ final class FakeSeerAgent: @unchecked Sendable {
 
     private var headRevision: String? { queue.first.map { revision(of: $0) } }
 
-    /// `+answer-refusal` (desk 9aa0d9d, `app/seer.hoon:1769–1780`): why a conditional answer citing `cited` may not grade
-    /// the card it names, in the desk's order. An empty revision never matches; a row filed under another card's key
-    /// is refused, since a grade writes the row under the name it holds.
+    /// `+answer-refusal` and its last check, `+misaddressed-grade` (desk 44815e8, `app/seer.hoon:1762–1776`,
+    /// `lib/seer.hoon:442–466`): why a conditional answer citing `cited` may not grade the card it names, in the desk's
+    /// order. An empty revision never matches; a row filed under another card's key is refused, since a grade writes
+    /// the row under the name it holds; and so is one of our cards whose review slot, which its grade clears, the queue
+    /// reads (`[author stack name]`) as another card.
     private func refusal(of fields: [String: String], citing cited: String) -> String? {
         let named = ["who": fields["owner"] ?? "", "stack": fields["stack"] ?? "", "item": fields["item"] ?? ""]
         guard queue.first == named else { return "review-head-moved" }
         guard cited == revision(of: named) else { return "review-card-changed" }
         let row = item(owner: named["who"] ?? "", stack: named["stack"] ?? "", name: named["item"] ?? "")
-        return row?["name"] as? String == named["item"] ? nil : "review-card-misfiled"
+        guard row?["name"] as? String == named["item"] else { return "review-card-misfiled" }
+        let slots = (root["pubs"] as? [String: [String: Any]])?[named["stack"] ?? ""]?["review-items"] as? [String: [String: Any]]
+        guard named["who"] == our, let slot = slots?[named["item"] ?? ""] else { return nil }
+        let occupant = [(slot["content"] as? [String: Any])?["author"] as? String, slot["name"] as? String]
+        return occupant == [named["who"], named["item"]] ? nil : "review-slot-taken"
     }
 
     /// A conditional answer gets a 409 whenever its operation's receipt is a conflict: the first delivery and every
@@ -122,6 +128,51 @@ final class FakeSeerAgent: @unchecked Sendable {
             }
             pubs[name] = stack
             root["pubs"] = pubs
+        }
+    }
+
+    /// Another ship's card of the same name takes the review slot of one of our cards, as a second copy of a followed
+    /// stack puts it there (desk 44815e8, `test-conditional-answer-refuses-a-taken-review-slot`), with no fact pushed.
+    /// Fresh predictions still rank our card first, so it stays the head at its revision, and theirs is due behind it.
+    func takeReviewSlot(stack name: String, item id: String, by author: String) {
+        locked {
+            guard var pubs = root["pubs"] as? [String: [String: Any]], var stack = pubs[name],
+                  var due = stack["review-items"] as? [String: Any], var card = due[id] as? [String: Any],
+                  var content = card["content"] as? [String: Any] else {
+                XCTFail("No review item \(id) in our \(name)"); return
+            }
+            content["author"] = author
+            card["content"] = content
+            due[id] = card
+            stack["review-items"] = due
+            pubs[name] = stack
+            root["pubs"] = pubs
+            let theirs = ["who": author, "stack": name, "item": id]
+            order.append(theirs)
+            predicted = [["who": our, "stack": name, "item": id], theirs]
+        }
+    }
+
+    /// An edit of one of our cards' answers on the ship: its row takes the new answer, and its review slot takes the
+    /// row, which puts the card back in that slot whoever held it. Returns the facts the edit pushes.
+    func editBack(stack name: String, item id: String, back: String) -> [String] {
+        locked {
+            guard var pubs = root["pubs"] as? [String: [String: Any]], var stack = pubs[name],
+                  var items = stack["items"] as? [String: Any], var card = items[id] as? [String: Any],
+                  var content = card["content"] as? [String: Any] else {
+                XCTFail("No card \(id) in our \(name)"); return []
+            }
+            content["back"] = back
+            card["content"] = content
+            items[id] = card
+            stack["items"] = items
+            var due = stack["review-items"] as? [String: Any] ?? [:]
+            due[id] = card
+            stack["review-items"] = due
+            pubs[name] = stack
+            root["pubs"] = pubs
+            predicted = nil
+            return [stackFact(owner: our, name: name, stack: stack), reviewFact()]
         }
     }
 

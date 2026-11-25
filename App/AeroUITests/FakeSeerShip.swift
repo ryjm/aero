@@ -169,6 +169,11 @@ final class FakeSeerShip: @unchecked Sendable {
         return copy.outcome
     }
 
+    /// Applies and publishes an edit of one of our cards' answers; see `FakeSeerAgent.editBack`.
+    func editBack(stack: String, item: String, back: String) {
+        publish(seer.editBack(stack: stack, item: item, back: back))
+    }
+
     private func publish(_ facts: [String]) {
         guard !facts.isEmpty else { return }
         emitPrimary(facts)
