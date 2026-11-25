@@ -89,14 +89,16 @@ struct SeerClient: Sendable {
     }
 
     /// The lookup after a delivery the ship answered with `status`. A desk without the route that checks answers
-    /// answers it 404 and records nothing for that delivery (desk 9aa0d9d, `app/seer.hoon:1198–1211`). Only the
-    /// receipt decides the outcome: a match is that operation's result whatever the 404 said, and a miss keeps it
-    /// unknown, since another delivery of the same bytes may have reached a desk that had the route.
+    /// answers it 404 and records nothing for that delivery (desk 9aa0d9d, `app/seer.hoon:1198–1211`). Only a matched
+    /// receipt decides the outcome, whatever the 404 said. Anything else keeps it unknown and carries the 404 with it:
+    /// another delivery of the same bytes may have reached a desk that had the route, and the route is gone now.
     private func lookup(_ envelope: SeerEnvelope, answered status: Int?) async -> SeerWriteResult {
         let result = await lookup(envelope)
-        guard status == 404, envelope.action.headRevision != nil, case let .unknown(receipt?) = result, receipt.isLookupMiss
-        else { return result }
-        return .checkLost(receipt)
+        guard status == 404, envelope.action.headRevision != nil else { return result }
+        switch result {
+        case .lookupUnavailable, .unknown: return .checkLost(result)
+        default: return result
+        }
     }
 
     func lookup(_ envelope: SeerEnvelope) async -> SeerWriteResult {

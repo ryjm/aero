@@ -99,6 +99,9 @@ actor SeerTestShip: ShipAccess {
     /// The ship goes back to the older desk, receipts and all: `/seer/stacks.json` loses `head-revision`, and the route
     /// that checks answers answers 404 and records nothing.
     func downgrade() { checksAnswers = false }
+    /// The ship gains the desk that checks answers, receipts and all: `/seer/stacks.json` serves `head-revision`, and
+    /// `conditional-answer` grades only the head at that revision. The plain route still grades whatever card a form names.
+    func upgrade() { checksAnswers = true }
 
     /// `+review-revision` of the head (desk 9aa0d9d, `app/seer.hoon:5567–5591`), nil when nothing is due: opaque, and
     /// changed by the idempotency epoch (a reinstall or an activity-history clear renews it), anything in the card's

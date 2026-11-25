@@ -16,10 +16,11 @@ enum SeerWriteResult: Equatable, Sendable {
     case receiptLimit(SeerReceipt)
     case lookupUnavailable
     case unknown(SeerReceipt?)
-    /// The ship answered 404 to the route that checks answers, as a desk without it does (after a downgrade, say),
-    /// and the lookup then found no receipt. That delivery recorded nothing, but a miss proves nothing about another
-    /// delivery of the same envelope, so the outcome is unknown, like `.unknown` with this miss.
-    case checkLost(SeerReceipt)
+    /// The ship answered 404 to the route that checks answers, as a desk without it does (after a downgrade, say), and
+    /// the lookup after it settled nothing: this is that lookup's result, a miss, no reply yet or an unreadable one. That
+    /// delivery recorded nothing, but a miss proves nothing about another delivery of the same envelope, so the outcome
+    /// is unknown. The 404 stays with the pending answer whatever later lookups find, until a matched result.
+    indirect case checkLost(SeerWriteResult)
 }
 
 /// `receipt-json` from `GET /apps/seer/operation-result` (`desk/lib/seer-effects.hoon`). The ship returns a receipt for every lookup; a miss is `outcome-unknown` / `receipt-not-found`.

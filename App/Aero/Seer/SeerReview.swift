@@ -72,6 +72,8 @@ final class SeerReviewSession {
     static let stopped = "Live updates stopped, so answers are paused. Refresh to reconnect."
     static let cardChanged = "This card changed on your ship. Showing the current card."
     static let checkLost = "Your ship no longer checks answers, so this one can't be confirmed. Its Seer may be an older version."
+    static let checkGained = "Your ship now checks answers, so this one won't be sent again. It may still have been recorded."
+    static let checkGainedBeforeSend = "Your ship now checks answers. No answer was sent."
 
     private(set) var page = Page.loading
     private(set) var message: String?
@@ -101,8 +103,12 @@ final class SeerReviewSession {
     /// resent here, so the page offers to leave it unconfirmed even once the order is uncertain again.
     private var replayMismatch = false
     /// The ship answered this answer's route that checks it with 404, as a desk without that route does (after a
-    /// downgrade, say), and no receipt was found: the answer stays unconfirmed, and the learner may leave it so.
+    /// downgrade, say). Kept with the pending answer whatever its later lookups find, until a matched result settles
+    /// it: the answer stays unconfirmed, is never offered to be sent again, and the learner may leave it so.
     private(set) var shipLostCheck = false
+    /// The read before a replay of a form without a revision found that the ship now checks answers: the plain route
+    /// would grade that form without the check, so it is not sent again, nor rewritten, and the learner may leave it.
+    private(set) var shipGainedCheck = false
     @ObservationIgnored private var proved: Proof?
     /// A presentation whose answer the ship refused because grading it would change another card: the head's row is
     /// missing or names another card, or its review slot holds another card. Every answer to it is refused the same way
@@ -117,9 +123,10 @@ final class SeerReviewSession {
     /// A ship render showed something other than the library's face for its card: the library is stale (a fact
     /// can be lost, or late while the event stream reconnects), so the next render first reads all of it.
     @ObservationIgnored private var renderDisagreed = false
-    /// The back a pending render may reopen after an unsent or refused answer. Any evidence that the head was
-    /// another card or other text since then withdraws it, even while no render proves a face.
-    @ObservationIgnored private var reopening: (face: SeerReviewFace, proof: Int)?
+    /// The proof whose back a pending render may reopen after an unsent or refused answer, with the generation the
+    /// answer was admitted under. Any evidence that the head was another card or other text since then withdraws it,
+    /// even while no render proves a face, and only a presentation of the same face at the same revision reopens it.
+    @ObservationIgnored private var reopening: (proof: Proof, generation: Int)?
 
     init(now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
          pause: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
@@ -135,26 +142,27 @@ final class SeerReviewSession {
     /// answers refuses one for a card that is no longer its head at the cited revision, so only an older ship's
     /// grades also wait for the current order.
     var canGrade: Bool {
-        guard store?.primaryFeed == .watched, case let .card(face, true, _) = page, let proved, proved.face == face,
+        guard store?.primaryAuthority != nil, case let .card(face, true, _) = page, let proved, proved.face == face,
               proved != notGradable, ordered || proved.revision != nil, let gradeAfter else { return false }
         return settled || now() >= gradeAfter
     }
 
     var canLeaveUnconfirmed: Bool {
         guard case let .unknown(submission, receipt?) = page, submission.envelope.canReplay(after: receipt) else { return false }
-        return replayMismatch || shipLostCheck || (ordered && head != .face(submission.face))
+        return replayMismatch || shipLostCheck || shipGainedCheck || (ordered && head != .face(submission.face))
     }
 
-    /// A missing result can be resent only while the primary watch is live: a replay is a send. Without the
-    /// watch the page offers to reconnect instead, and Check result stays available.
+    /// A missing result can be resent only while the store follows the primary watch live and has read the library
+    /// since that watch was established: a replay is a send. Otherwise the page offers to reconnect instead, and
+    /// Check result stays available.
     var canResend: Bool {
         guard case let .unknown(submission, receipt?) = page, submission.envelope.canReplay(after: receipt) else { return false }
-        return store?.primaryFeed == .watched
+        return store?.primaryAuthority != nil
     }
 
     /// Restarts the feeds from the page showing an unconfirmed answer. The original envelope stays pending.
     func reconnect(from presented: Page, visit: UUID) {
-        guard self.visit == visit, page == presented, !ended, case .unknown = page, let store, store.primaryFeed != .watched else { return }
+        guard self.visit == visit, page == presented, !ended, case .unknown = page, let store, store.primaryAuthority == nil else { return }
         store.retry()
     }
 
@@ -225,7 +233,7 @@ final class SeerReviewSession {
         func unchanged(_ face: SeerReviewFace) -> Bool {
             staged.flatMap({ SeerReviewFace(face.key, in: $0) }) == face && members?.contains(face.key) != false
         }
-        if let reopening, !unchanged(reopening.face) { self.reopening = nil }
+        if let reopening, !unchanged(reopening.proof.face) { self.reopening = nil }
         if let proved, !unchanged(proved.face) {
             self.proved = nil
             faceGeneration += 1
@@ -292,7 +300,7 @@ final class SeerReviewSession {
     /// a back it shows changed or gone.
     func orderedReplySuperseded(_ library: SeerLibrary) {
         let shown = Head(library)
-        if let reopening, shown != .face(reopening.face) { self.reopening = nil }
+        if let reopening, shown != .face(reopening.proof.face) { self.reopening = nil }
         guard let proved, shown != .face(proved.face) else { return }
         self.proved = nil
         faceGeneration += 1
@@ -319,9 +327,9 @@ final class SeerReviewSession {
         refresh()
     }
 
-    /// `previous` reopens the back only for the face whose grade was admitted under the current proof
-    /// generation, and only while no evidence withdrew it: otherwise the learner reveals the card again.
-    private func readHead(refreshQueue: Bool, revealing previous: (face: SeerReviewFace, proof: Int)? = nil) {
+    /// `previous` reopens the back only for the proof (face and revision) whose grade was admitted under the current
+    /// proof generation, and only while no evidence withdrew it: otherwise the learner reveals the card again.
+    private func readHead(refreshQueue: Bool, revealing previous: (proof: Proof, generation: Int)? = nil) {
         guard visible, !ended, let store else { return }
         reader?.cancel()
         page = .loading
@@ -369,6 +377,13 @@ final class SeerReviewSession {
                         // proves nothing here: the ship checks the card and its revision when the answer arrives.
                         try await store.client.renderReview()
                         guard !Task.isCancelled else { return }
+                        // A read published while the page rendered (a reconnected tile's, say) can have put another
+                        // card at the head, or this one at another revision: this face is not the head as read now.
+                        // The current head is presented instead, from its own full read, front first.
+                        guard faceGeneration == generation, head == .face(face), store.library.value?.headRevision == .read(revision) else {
+                            readHead(refreshQueue: false)
+                            return
+                        }
                         present(Proof(face: face, revision: revision), generation: generation)
                     case .unsupported:
                         let rendered = try await store.client.renderedHead()
@@ -402,7 +417,8 @@ final class SeerReviewSession {
     private func present(_ proof: Proof, generation: Int) {
         proved = proof
         presentations += 1
-        let reopen = reopening.map { $0.face == proof.face && $0.proof == generation } ?? false
+        // An answer admitted under another revision of this face was to another card, as far as the ship is concerned.
+        let reopen = reopening.map { $0.proof == proof && $0.generation == generation } ?? false
         reopening = nil
         page = .card(proof.face, revealed: reopen, presentation: presentations)
     }
@@ -441,9 +457,10 @@ final class SeerReviewSession {
     @discardableResult
     func grade(_ grade: SeerGrade, from presented: Page, visit: UUID) -> Task<Void, Never>? {
         guard self.visit == visit, page == presented, canGrade, case let .card(face, true, _) = page,
-              let gradeAfter, now() >= gradeAfter, let store, let shown = proved else { return nil }
+              let gradeAfter, now() >= gradeAfter, let store, let shown = proved, let admitted = store.primaryAuthority else { return nil }
         replayMismatch = false
         shipLostCheck = false
+        shipGainedCheck = false
         let generation = faceGeneration
         page = .preparing
         message = nil
@@ -470,26 +487,39 @@ final class SeerReviewSession {
                         return
                     }
                 }
-                // The form names the primary watch, so the session refuses it unsent once that watch is not live,
-                // even before this store hears of the loss.
-                guard store.primaryFeed == .watched, let watch = store.primaryWatch else {
+                // The form is sent under the primary watch it was admitted under, as this store follows it: refused
+                // unsent once that watch is not live here, or was interrupted, rebound or replaced since, even while the
+                // transport holds a live watch of that name. The transport's own fence still refuses it once it knows
+                // the watch is not live, even before this store hears of the loss.
+                guard store.primaryAuthority == admitted else {
                     await finish(store, message: "Live updates were interrupted. No answer was sent.")
                     return
                 }
-                guard shown.revision != nil || (ordered && generation == faceGeneration && proved?.face == face && head == .face(face)) else {
-                    await finish(store, message: "The card changed. No answer was sent.")
-                    return
+                if shown.revision == nil {
+                    // The plain form grades whatever card it names, so it goes only to a ship the read just made still
+                    // shows without the check. One that has it since gets no plain form: the card is presented again
+                    // as that read has it, with its revision, front first.
+                    guard store.library.value?.headRevision == .unsupported else {
+                        await finish(store, message: Self.checkGainedBeforeSend)
+                        return
+                    }
+                    guard ordered, generation == faceGeneration, proved?.face == face, head == .face(face) else {
+                        await finish(store, message: "The card changed. No answer was sent.")
+                        return
+                    }
                 }
                 let submission = Submission(face: face, envelope: envelope, proof: generation)
                 page = .saving(submission)
-                let result = await store.client.perform(envelope, whileLive: watch) { await self.proveReplay(submission, in: store) }
+                let result = await store.client.perform(envelope, whileLive: admitted.watch) {
+                    await self.proveReplay(submission, under: admitted, in: store)
+                }
                 await receive(result, for: submission, in: store)
             } catch {
                 guard !Task.isCancelled else { return }
                 page = .loading
                 await store.handleReadError(error)
                 guard !Task.isCancelled else { return }
-                await finish(store, message: "Answer not sent. \(SeerStore.describe(error))", revealing: (face, generation))
+                await finish(store, message: "Answer not sent. \(SeerStore.describe(error))", revealing: (shown, generation))
             }
         }
         return writer
@@ -510,12 +540,12 @@ final class SeerReviewSession {
     func resendMissingGrade(from presented: Page, visit: UUID) -> Task<Void, Never>? {
         guard self.visit == visit, page == presented, !ended, canResend, !canLeaveUnconfirmed,
               case let .unknown(submission, receipt?) = page,
-              let store, let watch = store.primaryWatch else { return nil }
+              let store, let admitted = store.primaryAuthority else { return nil }
         page = .saving(submission)
         message = nil
         writer = Task {
-            let result = await store.client.retryMissing(submission.envelope, after: receipt, whileLive: watch) {
-                await self.proveReplay(submission, in: store)
+            let result = await store.client.retryMissing(submission.envelope, after: receipt, whileLive: admitted.watch) {
+                await self.proveReplay(submission, under: admitted, in: store)
             }
             await receive(result, for: submission, in: store)
         }
@@ -524,24 +554,30 @@ final class SeerReviewSession {
 
     /// A miss proves nothing about the current card. On an older ship, check the resolved face *after* the receipt
     /// GET, for both kinds of replay, with the same stamp-free full read as admission. A replay is a send: like the
-    /// first one it needs the live primary watch. Checking the result does not. A failed check leaves the answer
-    /// pending: only its result, or Leave unconfirmed, takes the page away from it. A replay that cites a revision
-    /// resends the original bytes, so a ship that checks answers either returns the first delivery's receipt or
-    /// judges the card the learner saw; the session still fences its dispatch on the live watch.
-    private func proveReplay(_ submission: Submission, in store: SeerStore) async -> Bool {
+    /// first one it goes out only under the primary watch it was admitted under, still current as this store follows
+    /// it, whatever the transport's own fence says. Checking the result needs no watch. A failed check leaves the
+    /// answer pending: only its result, or Leave unconfirmed, takes the page away from it. A replay that cites a
+    /// revision resends the original bytes, so a ship that checks answers either returns the first delivery's receipt
+    /// or judges the card the learner saw. A plain one goes only to a ship the check's read still shows without the
+    /// check: the plain route would grade it whatever the card is now.
+    private func proveReplay(_ submission: Submission, under admitted: SeerStore.PrimaryAuthority, in store: SeerStore) async -> Bool {
         guard !Task.isCancelled, !ended else { return false }
-        if submission.envelope.action.headRevision != nil { return true }
-        guard store.primaryFeed == .watched else {
+        guard store.primaryAuthority == admitted else {
             message = "Live updates were interrupted, so the answer was not sent again."
             return false
         }
+        if submission.envelope.action.headRevision != nil { return true }
         guard await store.refreshLibrary() else {
             if !Task.isCancelled, !ended { message = store.readProblem }
             return false
         }
         guard !Task.isCancelled, !ended else { return false }
-        guard store.primaryFeed == .watched else {
+        guard store.primaryAuthority == admitted else {
             message = "Live updates were interrupted, so the answer was not sent again."
+            return false
+        }
+        guard store.library.value?.headRevision == .unsupported else {
+            shipGainedCheck = true
             return false
         }
         guard ordered, head == .face(submission.face) else {
@@ -561,6 +597,12 @@ final class SeerReviewSession {
     private func receive(_ initial: SeerWriteResult, for submission: Submission, in store: SeerStore) async {
         guard !Task.isCancelled, !ended, awaiting(submission) else { return }
         var result = initial
+        if case let .checkLost(lookup) = result {
+            // The answer stays unconfirmed under its own operation: it is never sent to another route, nor again in
+            // other bytes. The learner may leave it, and the next card's own read decides how that card is graded.
+            shipLostCheck = true
+            result = lookup
+        }
         if result == .lookupUnavailable, let visit {
             let retry = Task<SeerWriteResult, Never> {
                 for delay in [Duration.milliseconds(250), .milliseconds(500), .seconds(1)] {
@@ -578,12 +620,12 @@ final class SeerReviewSession {
         }
         switch result {
         case .notSent:
-            await finish(store, message: "Answer not sent.", revealing: (submission.face, submission.proof))
+            await finish(store, message: "Answer not sent.", revealing: (admittedProof(submission), submission.proof))
         case .confirmed:
             done += 1
             await finish(store)
         case let .refused(receipt):
-            await finish(store, message: receipt.outcome, revealing: (submission.face, submission.proof))
+            await finish(store, message: receipt.outcome, revealing: (admittedProof(submission), submission.proof))
         case .cardChanged:
             // Nothing was recorded and the operation stays refused: show the ship's current card. The back is not
             // reopened, since the revision it was shown with is stale.
@@ -595,17 +637,17 @@ final class SeerReviewSession {
         case let .receiptLimit(receipt):
             page = .receiptLimit(receipt)
             await store.finishDeferredHandoff()
-        case .lookupUnavailable:
+        case .lookupUnavailable, .checkLost:
             page = .unknown(submission, nil)
         case let .unknown(receipt):
             page = .unknown(submission, receipt)
             if receipt?.isExpired == true { _ = await store.refreshLibrary() }
-        case let .checkLost(receipt):
-            // The answer stays unconfirmed under its own operation: it is never sent to another route, nor again in
-            // other bytes. The learner may leave it, and the next card's own read decides how that card is graded.
-            shipLostCheck = true
-            page = .unknown(submission, receipt)
         }
+    }
+
+    /// The proof the answer was admitted under: its face, and the revision its form cites.
+    private func admittedProof(_ submission: Submission) -> Proof {
+        Proof(face: submission.face, revision: submission.envelope.action.headRevision)
     }
 
     /// A retired receipt cannot reappear. The learner reviews the ship's current state;
@@ -623,7 +665,7 @@ final class SeerReviewSession {
         writer = Task { await finish(store, message: "The original answer may still be recorded. It was not counted here.") }
     }
 
-    private func finish(_ store: SeerStore, message: String? = nil, revealing face: (face: SeerReviewFace, proof: Int)? = nil) async {
+    private func finish(_ store: SeerStore, message: String? = nil, revealing face: (proof: Proof, generation: Int)? = nil) async {
         guard !ended, !Task.isCancelled else { return }
         self.message = message
         page = .loading
