@@ -419,6 +419,7 @@ private struct ChatScroll: View {
                 .padding(.vertical, 12)
             }
             .scrollPosition(id: $anchor, anchor: .top)
+            .accessibilityIdentifier("groups-chat")
             .modifier(InitialBottom())
             .background {
                 OlderProbe(
@@ -520,6 +521,7 @@ private struct OlderLoading: View {
             .background(.regularMaterial, in: Capsule())
             .padding(.top, 8)
             .accessibilityLabel("Loading earlier posts")
+            .accessibilityIdentifier("groups-loading-older")
     }
 }
 
