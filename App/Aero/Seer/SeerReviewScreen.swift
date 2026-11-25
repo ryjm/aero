@@ -561,7 +561,7 @@ private struct SeerCardScroll<Content: View>: View {
             ScrollViewReader { reader in
                 ScrollView {
                     SeerCardPageLayout(viewport: viewport.size.height) {
-                        Group(content: content)
+                        Group(content: content).modifier(SeerAboveTheWindowWhenHidden())
                     }
                     .padding(.horizontal, 20)
                     .modifier(SeerKeepsReadingPlace(places, page: side, lead: problem, reader: reader))

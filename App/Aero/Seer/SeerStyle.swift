@@ -144,7 +144,8 @@ struct SeerCapsuleStyle: ButtonStyle {
 /// The page stops short of the navigation bar and the home indicator instead of scrolling under
 /// them: under the indicator, a text size change returned a reader at the end about one inset
 /// short of it. A text size change brings the reader back to the paragraph or action they last
-/// scrolled to, on every supported iOS.
+/// scrolled to, on every supported iOS. A paragraph scrolled wholly above the page moves above the
+/// window (`SeerAboveTheWindowWhenHidden`).
 struct SeerStateScroll<Content: View>: View {
     @ViewBuilder let content: () -> Content
     /// Where the reader last scrolled to on this page.
@@ -155,7 +156,7 @@ struct SeerStateScroll<Content: View>: View {
             ScrollViewReader { reader in
                 ScrollView {
                     SeerStateLayout(viewport: viewport.size.height) {
-                        Group(content: content)
+                        Group(content: content).modifier(SeerAboveTheWindowWhenHidden())
                     }
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 20)
@@ -166,6 +167,26 @@ struct SeerStateScroll<Content: View>: View {
             }
         }
         .padding(.vertical, 8)
+    }
+}
+
+/// Clipping hides a child scrolled wholly above its page but leaves its frame on screen, between the
+/// window's top and the page's: under the navigation bar, and on the card page under the tally too.
+/// The system audit then measures whatever is drawn there as that child's text. Such a child moves
+/// up by that distance and one point more, which takes its frame just above the window and nothing
+/// else: every child above the page moves by the same distance, so their order holds, and a frame
+/// stays within that distance of where the page would scroll it into view, which is what VoiceOver
+/// does when it moves there. A child the page shows in part, or not yet, keeps its frame.
+struct SeerAboveTheWindowWhenHidden: ViewModifier {
+    func body(content: Content) -> some View {
+        content.visualEffect { content, proxy in
+            guard let visible = proxy.bounds(of: .scrollView), visible.minY >= proxy.size.height else {
+                return content.offset(y: 0)
+            }
+            // The page's top in window coordinates.
+            let page = proxy.frame(in: .global).minY + visible.minY
+            return content.offset(y: -(max(0, page) + 1))
+        }
     }
 }
 
