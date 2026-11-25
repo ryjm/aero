@@ -861,9 +861,12 @@ final class SeerUITests: XCTestCase {
                         }
                         if !large { regular[scheme] = result.heights }
                         else if scene == .empty || scene == .complete {
-                            let before = (regular[scheme] ?? [:]).filter { $0.key != "Review" }
+                            // The navigation bar's "Review" title does not scale; growth now keys a node by its label and
+                            // any identifier, so exclude that title under either key.
+                            let title = { (key: String) in key == "Review" || key.hasPrefix("Review #") }
+                            let before = (regular[scheme] ?? [:]).filter { !title($0.key) }
                             if before.isEmpty { findings.append("\(name): no regular-size text to compare") }
-                            for text in SeerRecoveryAudit.ungrown(regular: before, large: result.heights.filter { $0.key != "Review" }) {
+                            for text in SeerRecoveryAudit.ungrown(regular: before, large: result.heights.filter { !title($0.key) }) {
                                 findings.append("\(name): \(text) did not grow at AX5")
                             }
                         }

@@ -113,8 +113,9 @@ struct SeerCardRow: View {
                 Text(item.content.title)
                     .font(.body.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
+                // Proportional: in the monospaced face, text recognition read the slash of `/second` as an `i`.
                 Text(queued ? "/\(item.name.rawValue) · due" : "/\(item.name.rawValue)")
-                    .font(.subheadline.monospaced())
+                    .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
