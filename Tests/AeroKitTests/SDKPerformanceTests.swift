@@ -151,8 +151,12 @@ final class SDKPerformanceTests: XCTestCase, @unchecked Sendable {
             for index in 0..<5 {
                 fake.dropStreams()
                 fake.pushFact(.int(Int64(index)))
-                let received = try await receive(1, from: subscription)
-                XCTAssertEqual(received, [.fact(id: 1, json: .int(Int64(index)), mark: nil)])
+                let received = try await receive(3, from: subscription)
+                XCTAssertEqual(received, [
+                    .interrupted(id: 1),
+                    .watchAck(id: 1, result: .ok),
+                    .fact(id: 1, json: .int(Int64(index)), mark: nil),
+                ])
             }
             record("reconnect_5", start: start, iteration: iteration, samples: &samples)
             let requests = fake.requests()

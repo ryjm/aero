@@ -14,7 +14,9 @@ import Testing
         try await waitFor {
             fake.requests().filter { $0.method == "GET" && $0.path == path }.count == reconnect + 1
         }
+        #expect(try await firstEvent(subscription) == .interrupted(id: 1))
         fake.pushFact(.int(Int64(reconnect)))
+        #expect(try await firstEvent(subscription) == .watchAck(id: 1, result: .ok))
         #expect(try await firstEvent(subscription) == .fact(id: 1, json: .int(Int64(reconnect)), mark: nil))
         try await waitFor { await session.invalidatedEventSessions == reconnect }
     }

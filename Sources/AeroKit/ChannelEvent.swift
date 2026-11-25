@@ -1,9 +1,14 @@
 public enum ChannelEvent: Hashable, Sendable {
     case pokeAck(id: Int, result: Ack)
+    /// The first `.ok` establishes the watch. A later `.ok` ends an `.interrupted`: after the session
+    /// rebound the watch on a replacement channel (with that channel's id), or after the same channel's
+    /// event stream reopened and resumes from the last event it delivered.
     case watchAck(id: Int, result: Ack)
     case fact(id: Int, json: JSONValue, mark: String?)
     case kick(id: Int)
-    /// The session lost this established watch's channel, so facts may be missing until a later `.watchAck(id:result: .ok)`.
+    /// The session stopped hearing this established watch's channel: the channel was lost and is being
+    /// replaced, or its event stream dropped and is reconnecting. Facts may be missing or late, so treat
+    /// state as possibly stale until a later `.watchAck(id:result: .ok)`.
     case interrupted(id: Int)
 
     public enum Ack: Hashable, Sendable {

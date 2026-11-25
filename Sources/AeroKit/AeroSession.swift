@@ -877,12 +877,49 @@ public actor AeroSession {
     }
 
     /// Reports channel loss once per outage to an established watch its owner still keeps.
-    private func interrupt(_ watch: Watch) {
-        guard watch.acknowledged, !watch.interrupted, !watch.finished, !watch.dropping,
+    /// `resuming` names the channel whose reopened stream ends this outage; without it, only an ack on
+    /// a replacement channel does. An outage that escalates from a pause to a loss keeps only the latter.
+    private func interrupt(_ watch: Watch, resuming channel: Incarnation? = nil) {
+        guard watch.acknowledged, !watch.finished, !watch.dropping,
               let (_, id) = watch.bound
         else { return }
+        if watch.interrupted {
+            if watch.resumeOn !== channel { watch.resumeOn = nil }
+            return
+        }
         watch.interrupted = true
+        watch.resumeOn = channel
         watch.events.yield(.interrupted(id: id))
+    }
+
+    /// The stream of a channel that stays in use stopped; it resumes on the same channel from `Last-Event-ID`.
+    private func streamPaused(_ channel: Incarnation) {
+        for watch in watches.values where watch.bound?.0 === channel {
+            interrupt(watch, resuming: channel)
+        }
+    }
+
+    /// Only a replacement channel repairs this failure. Its watches hear it now, even when the replacement
+    /// has to queue behind a recovery that is still running, and nothing read from it can end the outage.
+    private func channelLost(_ channel: Incarnation) {
+        channel.lost = true
+        for watch in watches.values where watch.bound?.0 === channel {
+            interrupt(watch)
+        }
+    }
+
+    /// The same channel's stream is open again and the ship replays from `Last-Event-ID`, so each watch
+    /// that the pause interrupted is live again before any event this stream carries.
+    private func streamReopened(_ channel: Incarnation) {
+        guard !channel.retired, !channel.lost, live === channel else { return }
+        for watch in watches.values where watch.interrupted && watch.resumeOn === channel {
+            guard let (bound, id) = watch.bound, bound === channel,
+                  !watch.awaiting, !watch.finished, !watch.dropping
+            else { continue }
+            watch.interrupted = false
+            watch.resumeOn = nil
+            watch.events.yield(.watchAck(id: id, result: .ok))
+        }
     }
 
     private func failEveryone(_ error: Error, ambiguousPokes: Bool = false) {
@@ -989,7 +1026,9 @@ public actor AeroSession {
 
     private func startStream(_ channel: Incarnation) {
         // A GET before the first successful PUT is a 404, and that 404 looks like a reap.
-        guard channel.creation == .confirmed, channel.streamTask == nil, !channel.retired, live === channel else { return }
+        guard channel.creation == .confirmed, channel.streamTask == nil, !channel.retired, !channel.lost,
+              live === channel
+        else { return }
         guard case .ready = phase else { return }
         channel.streamTask = Task { await self.streamLoop(channel) }
     }
@@ -1007,7 +1046,9 @@ public actor AeroSession {
             case let .dropped(received):
                 attempt = received ? 1 : attempt + 1
                 if received { retriesRemaining = Self.retryLimit }
+                streamPaused(channel)
             case .idle:
+                channelLost(channel)
                 await recover(auth: nil, failure: .channelReset)
                 return
             case let .malformed(error):
@@ -1021,13 +1062,18 @@ public actor AeroSession {
                 }
                 malformedRetriesRemaining -= 1
                 attempt = Self.retryLimit - malformedRetriesRemaining
+                // The recovery waits for the backoff, but the stream is already gone.
+                channelLost(channel)
             case let .status(code) where code == 404 || code == 500:
+                channelLost(channel)
                 await recover(auth: nil, failure: .channelReset)
                 return
             case let .status(code) where code == 401:
+                channelLost(channel)
                 await recover(auth: channel.auth, failure: .unauthorized)
                 return
             case let .status(code) where code == 403:
+                channelLost(channel)
                 await recover(auth: channel.auth, failure: .forbidden)
                 return
             case .cancelled:
@@ -1040,6 +1086,7 @@ public actor AeroSession {
                 }
                 retriesRemaining -= 1
                 attempt += 1
+                streamPaused(channel)
             case let .status(code):
                 failEveryone(AeroError.http(status: code, body: ""))
                 retire(channel, cancelTask: false)
@@ -1116,6 +1163,7 @@ public actor AeroSession {
                 if code != 200 {
                     return .status(code)
                 }
+                streamReopened(channel)
             case let .signal(.data(chunk)):
                 streamBytes += chunk.count
                 if !chunk.isEmpty { received = true }
@@ -1132,7 +1180,7 @@ public actor AeroSession {
     }
 
     private func apply(_ frame: (id: String, data: Data), on channel: Incarnation) -> FrameDisposition {
-        guard !channel.retired, live === channel else { return .consumed }
+        guard !channel.retired, !channel.lost, live === channel else { return .consumed }
         guard let eventID = Int(frame.id), eventID > channel.lastHeard else { return .consumed }
         channel.lastHeard = eventID
         // tlon-apps acks when the gap since the last ack is more than 20.
@@ -1210,11 +1258,12 @@ public actor AeroSession {
             watch.awaiting = false
             switch result {
             case .ok:
-                // A second ack means runRecover rebound this watch on a new channel. It ends the
-                // `.interrupted` reported when the old channel was retired.
+                // A second ack ends an `.interrupted`: runRecover rebound this watch on a new channel.
+                // An ack from a lost channel never gets here (see `apply`).
                 if watch.acknowledged && !watch.dropping { watch.events.yield(.watchAck(id: id, result: .ok)) }
                 watch.acknowledged = true
                 watch.interrupted = false
+                watch.resumeOn = nil
                 watch.wait?.resume()
                 watch.wait = nil
             case let .err(message):
@@ -1347,7 +1396,8 @@ public actor AeroSession {
     }
 
     private func runRecover(auth: Auth?, failure: AeroError) async {
-        if let auth, let live, live.auth !== auth { return }
+        // A lost live channel is retired even if the failure that reaches here names an older sign-in.
+        if let auth, let live, live.auth !== auth, !live.lost { return }
         let old = live
         if let old {
             old.retired = true
@@ -1610,6 +1660,8 @@ private final class Incarnation: @unchecked Sendable {
     var stream: SSEConnection?
     var streamTask: Task<Void, Never>?
     var retired = false
+    /// Its stream failed in a way only a replacement channel repairs; set before that replacement exists.
+    var lost = false
     var creation = ChannelCreation.unattempted
     var deleteStarted = false
     var cleanup: Task<Void, Error>?
@@ -1633,6 +1685,8 @@ private final class Watch: @unchecked Sendable {
     var finished = false
     var acknowledged = false
     var interrupted = false
+    /// The channel whose reopened stream ends this interruption; nil when only a rebind ack does.
+    var resumeOn: Incarnation?
     var subscribeSettled = false
     var bound: (Incarnation, Int)?
     var unsubscribeSent: (Incarnation, Int)?
