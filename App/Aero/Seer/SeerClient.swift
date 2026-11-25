@@ -15,6 +15,13 @@ struct SeerClient: Sendable {
     }
 
     func renderedHead() async throws -> SeerRenderedHead {
+        try SeerRenderedHead.read(try await renderReview())
+    }
+
+    /// The review page, whose first render of the head records when it was shown (`stamp-shown`, A:1727–1745): the
+    /// time an answer to that card logs. Where the ship checks answers, the page is read for that alone.
+    @discardableResult
+    func renderReview() async throws -> Data {
         let response = try await access.request(.get, path: ShipPath("/apps/seer/review"))
         if response.status == 401 { throw AeroError.unauthorized }
         if response.status == 403 { throw AeroError.forbidden }
@@ -22,7 +29,7 @@ struct SeerClient: Sendable {
         guard response.contentType?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() == "text/html" else {
             throw SeerDecodeError(path: "/apps/seer/review", reason: "expected HTML")
         }
-        return try SeerRenderedHead.read(response.body)
+        return response.body
     }
 
     /// Failure (including cancellation) here means no POST was dispatched.

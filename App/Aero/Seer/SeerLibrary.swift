@@ -38,18 +38,47 @@ struct CardKey: Hashable, Sendable {
     }
 }
 
+/// The ship's `head-revision` for a review card: opaque, compared only for equality, never parsed or built, never
+/// empty (an empty field is a revision that never matches).
+struct SeerReviewRevision: Hashable, Sendable {
+    let rawValue: String
+
+    init?(_ rawValue: String) {
+        guard !rawValue.isEmpty else { return nil }
+        self.rawValue = rawValue
+    }
+}
+
+/// What `/seer/stacks.json` says about the head this library holds. A ship whose response has a top-level
+/// `head-revision` key grades an answer that cites a revision only while that card is still its review head at that
+/// revision, in the event that would record it; otherwise it records a `conflict` receipt and changes nothing.
+enum SeerHeadRevision: Equatable, Sendable {
+    /// No key: an older ship, which ignores the field and grades whatever card a form names.
+    case unsupported
+    /// The revision of this library's first review card, from the same response; nil when nothing is due.
+    case read(SeerReviewRevision?)
+    /// The ship checks answers, but a fact or a queue read changed this library after that response: it holds no
+    /// revision for its head. Facts and `/seer/update-review.json` carry none.
+    case unknown
+
+    var checksAnswers: Bool { self != .unsupported }
+}
+
 /// `GET /seer/stacks.json`, the agent's `state-to-json`: our stacks, the stacks we follow, and the review queue in the ship's order.
 struct SeerLibrary: Equatable, Sendable {
     let our: Ship
     private(set) var own: [StackName: SeerStack]
     private(set) var followed: [StackKey: SeerStack]
     let queue: [CardKey]
+    private(set) var headRevision: SeerHeadRevision
 
-    init(our: Ship, own: [StackName: SeerStack] = [:], followed: [StackKey: SeerStack] = [:], queue: [CardKey] = []) {
+    init(our: Ship, own: [StackName: SeerStack] = [:], followed: [StackKey: SeerStack] = [:], queue: [CardKey] = [],
+         headRevision: SeerHeadRevision = .unsupported) {
         self.our = our
         self.own = own
         self.followed = followed
         self.queue = queue
+        self.headRevision = headRevision
     }
 
     init(_ json: JSONValue, our: Ship) throws(SeerDecodeError) {
@@ -71,6 +100,22 @@ struct SeerLibrary: Equatable, Sendable {
         self.own = own
         self.followed = followed
         queue = try CardKey.queue(root.field("review"))
+        // `head-revision` (desk c89679c, `app/seer.hoon:5505,5539–5562`): a string for the first review card, null
+        // when nothing is due. Its presence, null included, is what says the ship checks answers.
+        if let value = try root.object()["head-revision"] {
+            let revision = SeerCursor(value, path: root.childPath("head-revision"))
+            if value == .null {
+                guard queue.isEmpty else { throw revision.error("expected a head revision for the first review card") }
+                headRevision = .read(nil)
+            } else {
+                guard let read = SeerReviewRevision(try revision.string()), !queue.isEmpty else {
+                    throw revision.error("expected a nonempty head revision, and only with a review card")
+                }
+                headRevision = .read(read)
+            }
+        } else {
+            headRevision = .unsupported
+        }
     }
 
     var ownStacks: [SeerStack] { own.values.sorted(by: SeerStack.displayOrder) }
@@ -88,8 +133,9 @@ struct SeerLibrary: Equatable, Sendable {
         queue.reduce(0) { $0 + ($1.stackKey == key ? 1 : 0) }
     }
 
+    /// A queue read's order over this library's stacks: no revision describes its head.
     func replacingQueue(_ queue: [CardKey]) -> SeerLibrary {
-        SeerLibrary(our: our, own: own, followed: followed, queue: queue)
+        SeerLibrary(our: our, own: own, followed: followed, queue: queue, headRevision: headRevision.checksAnswers ? .unknown : .unsupported)
     }
 
     /// Primary facts carry stack contents, but `update-review` carries a set,
@@ -97,6 +143,7 @@ struct SeerLibrary: Equatable, Sendable {
     /// returned so a reader can tell whether a card is still under review.
     @discardableResult
     mutating func apply(_ delta: JSONValue) throws(SeerDecodeError) -> Set<CardKey>? {
+        if headRevision.checksAnswers { headRevision = .unknown }
         let (tag, payload) = try SeerCursor(delta).singleEntry()
         switch tag {
         case "update-review":

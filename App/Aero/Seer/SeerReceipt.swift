@@ -5,6 +5,9 @@ enum SeerWriteResult: Equatable, Sendable {
     case notSent
     case confirmed(SeerReceipt)
     case refused(SeerReceipt)
+    /// The ship refused the answer because its card is no longer the review head, or no longer at the revision the
+    /// form cited. Nothing was recorded, and the operation stays refused.
+    case cardChanged(SeerReceipt)
     case receiptLimit(SeerReceipt)
     case lookupUnavailable
     case unknown(SeerReceipt?)
@@ -74,6 +77,10 @@ struct SeerReceipt: Equatable, Sendable {
         guard action == envelope.action.receiptAction else { return .unknown(nil) }
         if status == "ok", envelope.action.acceptsSuccess(reason: reason, effect: effect) { return .confirmed(self) }
         if status == "outcome-unknown", effect == "unknown", !isMissing { return .unknown(self) }
+        // `+answer-refusal` (desk c89679c, `app/seer.hoon:1762–1770,2867–2871`): the first statement of
+        // `%answered-item`, before anything is logged.
+        if action == "answered-item", status == "conflict", effect == "none",
+           reason == "review-head-moved" || reason == "review-card-changed" { return .cardChanged(self) }
         switch status {
         case "invalid", "blocked", "conflict", "unauthorized", "budget-exhausted":
             guard effect == "none", !reason.isEmpty, !isUncertain, !isMissing,

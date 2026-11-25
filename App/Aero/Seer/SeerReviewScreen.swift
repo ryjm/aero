@@ -272,7 +272,7 @@ struct SeerReviewScreen: View {
                 if session.canLeaveUnconfirmed {
                     SeerStateButton(title: "Leave unconfirmed") { session.leaveUnconfirmed(from: presented, visit: visit) }
                         .accessibilityIdentifier("seer-leave-unconfirmed")
-                } else if submission.envelope.canReplay(after: receipt), case let .answer(_, grade) = submission.envelope.action {
+                } else if submission.envelope.canReplay(after: receipt), case let .answer(_, grade, _) = submission.envelope.action {
                     if session.canResend {
                         SeerStateButton(title: "Resend \(grade.title)") { session.resendMissingGrade(from: presented, visit: visit) }
                             .accessibilityIdentifier("seer-resend-original")

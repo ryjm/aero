@@ -26,7 +26,10 @@ enum SeerGrade: String, CaseIterable, Sendable {
 
 /// One browser action of the %seer web app. Each case is a form the web renders under `/apps/seer/actions/<route>`, with the fields `web-post` reads (`desk/app/seer.hoon`). The envelope fields are added by `SeerClient`.
 enum SeerAction: Equatable, Sendable {
-    case answer(CardKey, SeerGrade)
+    /// `headRevision` is the `head-revision` the card was presented with, on a ship that checks answers: that ship
+    /// grades the form only while the card is its review head at that revision. Nil for an older ship, which would
+    /// ignore the field, so the form omits it there and never sends it empty.
+    case answer(CardKey, SeerGrade, headRevision: SeerReviewRevision? = nil)
 
     var route: String {
         switch self {
@@ -54,13 +57,22 @@ enum SeerAction: Equatable, Sendable {
         }
     }
 
+    /// The revision this form cites, which the ship checks in the event that would apply it.
+    var headRevision: SeerReviewRevision? {
+        switch self {
+        case let .answer(_, _, revision): revision
+        }
+    }
+
     var fields: SeerForm {
         switch self {
-        case let .answer(card, grade):
+        case let .answer(card, grade, revision):
+            // The web's grade form order (index.hoon:5256–5260).
             SeerForm([
                 ("owner", card.owner.name),
                 ("stack", card.stack.rawValue),
                 ("item", card.item.rawValue),
+            ] + (revision.map { [("head-revision", $0.rawValue)] } ?? []) + [
                 ("answer", grade.rawValue),
             ])
         }

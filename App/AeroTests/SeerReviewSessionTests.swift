@@ -5,13 +5,14 @@ import Testing
 @testable import AeroKit
 
 @MainActor
-private final class GestureClock {
+final class GestureClock {
     var now = ContinuousClock.now
     func settle() { now += .seconds(1) }
 }
 
+/// `checksAnswers`: the desk that checks answers (c89679c); otherwise the older desk.
 @MainActor
-private struct ReviewDesk {
+struct ReviewDesk {
     let first: CardKey
     let next: CardKey
     let ship: SeerTestShip
@@ -21,13 +22,13 @@ private struct ReviewDesk {
     let visit = UUID()
     var review: SeerReviewSession { store.review }
 
-    init(twoCards: Bool = false,
+    init(twoCards: Bool = false, checksAnswers: Bool = false,
          pause: @escaping @MainActor (Duration) async throws -> Void = { _ in },
          settle: @escaping @MainActor (Duration) async throws -> Void = { _ in },
          openWeb: @escaping @MainActor () async -> Void = { Issue.record("unexpected web handoff") }) async throws {
         first = try seerCard("~zod", "practice", "reviewed")
         next = try seerCard("~zod", "practice", "new-card")
-        ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+        ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"), checksAnswers: checksAnswers)
         await ship.setQueue(twoCards ? [first, next] : [first])
         let clock = GestureClock()
         self.clock = clock
@@ -491,11 +492,54 @@ func seerReplayCheckThatLosesTheWatchStampsNoCard() async throws {
     #expect(await desk.ship.posts.count == 1, "only the delayed original")
 }
 
-/// Another card reaching the head after a replay's check read, with the watch live and that card cached with the
-/// text a render would show, never takes the page from the pending answer: the replay goes out with the original
-/// envelope and its result is received, so the answer counts once even when the delayed original also arrives.
+/// On a ship that checks answers, another card reaching the head after the lookup that finds the original missing
+/// never takes the page from the pending answer, and never gets that answer graded: the replay resends the original
+/// bytes, citing the revision the learner saw, and the ship refuses them as a moved head, recording nothing. The
+/// delayed original then meets that stored result instead of being judged again, so nothing is logged or counted.
+/// Only that result takes the page from the answer: the review says the card changed and shows the current one.
 @Test(.timeLimit(.minutes(1))) @MainActor
 func seerHeadChangeAfterTheReplayCheckKeepsTheAnswerUntilItsResult() async throws {
+    let desk = try await ReviewDesk(twoCards: true, checksAnswers: true)
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    let presented = try #require(await desk.ship.headRevision)
+    await desk.ship.drop(.delayed)
+    await desk.ship.holdNext(.receipt)
+    let write = try #require(desk.grade(.hard))
+    await desk.ship.waitUntilHeld(.receipt)
+    guard case let .saving(submission) = desk.review.page else {
+        Issue.record("Expected the answer in flight: \(desk.review.page)"); return
+    }
+    // The lookup is in flight: the ship puts the other card at the head, with no fact.
+    await desk.ship.setQueue([desk.next, desk.first])
+    await desk.ship.release(.receipt)
+    await write.value
+    #expect(desk.store.primaryFeed == .watched)
+    let posts = await desk.ship.posts
+    #expect(posts.count == 2, "the delayed original and one replay")
+    #expect(posts.allSatisfy { $0.body == submission.envelope.body })
+    #expect(posts.allSatisfy { $0.form["head-revision"] == presented })
+    let operation = submission.envelope.operation.rawValue
+    #expect(await desk.ship.storedReceipt(operation) == ["conflict", "review-head-moved", "none"])
+    #expect(desk.review.message == SeerReviewSession.cardChanged)
+    try await desk.waitForFace(desk.next)
+    #expect(!desk.review.hasPendingIntent)
+    #expect(desk.review.done == 0)
+    #expect(await desk.ship.revlog.isEmpty)
+    await desk.ship.deliverDelayedPost()
+    #expect(await desk.ship.revlog.isEmpty, "the delayed original meets the stored refusal")
+    #expect(await desk.ship.storedReceipt(operation) == ["conflict", "review-head-moved", "none"])
+    #expect(await desk.ship.posts.count == 2)
+    #expect(desk.review.done == 0)
+}
+
+/// An older ship grades whatever card a form names: the stale grade that a ship that checks answers refuses (above)
+/// still lands there, as before this desk change. What this pins is the client's side: another card reaching the
+/// head after a replay's check read, with the watch live and that card cached with the text a render would show,
+/// never takes the page from the pending answer; the replay goes out with the original envelope and its result is
+/// received, so the answer counts once even when the delayed original also arrives.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerOlderShipHeadChangeAfterTheReplayCheckKeepsTheAnswerUntilItsResult() async throws {
     let desk = try await ReviewDesk(twoCards: true)
     defer { desk.running.cancel() }
     try await desk.openAndReveal()
