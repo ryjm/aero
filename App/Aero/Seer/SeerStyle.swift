@@ -141,27 +141,72 @@ struct SeerCapsuleStyle: ButtonStyle {
 ///
 /// The page stops short of the navigation bar and the home indicator instead of scrolling under
 /// them: under the indicator, a text size change returned a reader at the end about one inset
-/// short of it. A paragraph scrolled wholly out of view moves off screen, so the accessibility
-/// tree never places clipped text under the bar.
+/// short of it. A text size change brings the reader back to the paragraph or action they last
+/// scrolled to, on every supported iOS. A paragraph scrolled wholly out of the page moves just past
+/// the window's edge (`SeerOffTheWindowWhenHidden`).
 struct SeerStateScroll<Content: View>: View {
     @ViewBuilder let content: () -> Content
-    /// Where the reader last stopped scrolling, from 0 (top) to 1 (end).
-    @State private var progress = 0.0
+    /// Where the reader last scrolled to on this page.
+    @State private var places = SeerReadingPlaces()
 
     var body: some View {
         GeometryReader { viewport in
-            ScrollView {
-                SeerStateLayout(viewport: viewport.size.height) {
-                    Group(content: content).modifier(SeerOffscreenWhenHidden())
+            ScrollViewReader { reader in
+                ScrollView {
+                    SeerStateLayout(viewport: viewport.size.height) {
+                        Group(content: content).modifier(SeerOffTheWindowWhenHidden())
+                    }
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 20)
+                    .modifier(SeerKeepsReadingPlace(places, page: 0, reader: reader))
                 }
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 20)
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicatorsFlash(onAppear: true)
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollIndicatorsFlash(onAppear: true)
-            .keepingReadingPosition($progress)
         }
         .padding(.vertical, 8)
+    }
+}
+
+/// Clipping hides a child scrolled wholly out of its page but leaves its frame on screen: above the
+/// page, between the window's top and the page's, under the navigation bar (and on the card page
+/// under the tally too); below it, between the page's bottom and the window's, over the home
+/// indicator. The system audit then measures whatever is drawn there as that child's text. Such a
+/// child moves out by that distance and one point more, which takes its frame just past the window's
+/// edge and nothing else: every child on one side moves by the same distance, so their order holds,
+/// and a frame stays within that distance of where the page would scroll it into view, which is what
+/// VoiceOver does when it moves there. A child the page shows, even in part, keeps its frame.
+struct SeerOffTheWindowWhenHidden: ViewModifier {
+    @Environment(\.seerWindowBottom) private var windowBottom
+
+    func body(content: Content) -> some View {
+        let windowBottom = windowBottom
+        return content.visualEffect { content, proxy in
+            guard let visible = proxy.bounds(of: .scrollView) else { return content.offset(y: 0) }
+            // The page's edges in window coordinates.
+            let top = proxy.frame(in: .global).minY + visible.minY
+            let bottom = proxy.frame(in: .global).minY + visible.maxY
+            if visible.minY >= proxy.size.height {
+                return content.offset(y: -(max(0, top) + 1))
+            }
+            if visible.maxY <= 0, let windowBottom {
+                return content.offset(y: max(0, windowBottom - bottom) + 1)
+            }
+            return content.offset(y: 0)
+        }
+    }
+}
+
+private struct SeerWindowBottomKey: EnvironmentKey {
+    static let defaultValue: CGFloat? = nil
+}
+
+extension EnvironmentValues {
+    /// The window's bottom edge in window coordinates, which `SeerOffTheWindowWhenHidden` moves a child
+    /// scrolled wholly below its page past. Unset, such a child keeps its frame.
+    var seerWindowBottom: CGFloat? {
+        get { self[SeerWindowBottomKey.self] }
+        set { self[SeerWindowBottomKey.self] = newValue }
     }
 }
 
@@ -223,37 +268,232 @@ private struct SeerStateLayout: Layout {
     }
 }
 
-/// Clipping hides a scrolled-away view but leaves its frame on screen, under the navigation bar.
-/// Move a view that is wholly out of view off screen, where the accessibility tree then reports it.
-struct SeerOffscreenWhenHidden: ViewModifier {
+/// Where a reader stopped in a scrolling page: at its top, part way into one of its sections, or at
+/// its end. A text size change rewraps every section, so the place is a section and a fraction of
+/// its height: the same paragraph comes back, where a point offset or a fraction of the whole page
+/// drifts. `order` ranks the section in reading order, for a layout that lacks it.
+enum SeerReadingPlace: Equatable {
+    case top
+    case section(String, order: Int, fraction: CGFloat)
+    case end
+}
+
+/// The places a reader left on the pages of one screen, such as each side of a card. A scroll view
+/// that shows such a page again, as when a text size change swaps the card's layout, starts there.
+@MainActor final class SeerReadingPlaces {
+    private var places: [AnyHashable: SeerReadingPlace] = [:]
+
+    subscript(page: AnyHashable) -> SeerReadingPlace? {
+        get { places[page] }
+        set { places[page] = newValue }
+    }
+
+    /// Forgets every page but these, such as the sides of a card that was graded.
+    func keep(only pages: Set<AnyHashable>) {
+        places = places.filter { pages.contains($0.key) }
+    }
+}
+
+private enum SeerReadingMarker: Hashable {
+    case top, end, section(String)
+}
+
+private enum SeerReadingSpace {
+    static let name = "seer-reading-content"
+}
+
+private struct SeerReadingGeometry: Equatable {
+    var typeSize: DynamicTypeSize
+    var lead: String?
+    var visible: CGRect
+    var height: CGFloat
+}
+
+/// One scroll view's part in keeping its page's place: where the page's sections lie, and when to
+/// restore the place. It restores it when the view first lays out and whenever the text size or the
+/// width changes; while `lead`, the id of a view the reader must see, is set, that view comes first.
+/// Only a new scroll position records a place, and the end of a page now too short to reach the
+/// saved place does not replace it. Each section carries a marker at the saved fraction, so a
+/// `ScrollViewReader` restores the offset inside the section, also on iOS 17.
+@MainActor final class SeerReadingScroll {
+    private struct Section {
+        let frame: CGRect
+        let order: Int
+    }
+
+    private let places: SeerReadingPlaces
+    private let page: AnyHashable
+    private var sections: [String: Section] = [:]
+    private var layout: (typeSize: DynamicTypeSize, width: CGFloat)?
+    private var lead: String?
+    private var top: CGFloat?
+    private var restoring = false
+    private var reader: ScrollViewProxy?
+
+    init(places: SeerReadingPlaces, page: AnyHashable) {
+        self.places = places
+        self.page = page
+    }
+
+    /// How far into section `id` the saved place lies, as a fraction of its height.
+    func fraction(of id: String) -> CGFloat {
+        guard case let .section(saved, _, fraction) = places[page], saved == id else { return 0 }
+        return fraction
+    }
+
+    func locate(_ id: String, order: Int, at frame: CGRect) {
+        sections[id] = Section(frame: frame, order: order)
+    }
+
+    func remove(_ id: String) {
+        sections[id] = nil
+    }
+
+    fileprivate func update(_ geometry: SeerReadingGeometry, reader: ScrollViewProxy) {
+        self.reader = reader
+        let resized = layout.map { $0.typeSize != geometry.typeSize || $0.width != geometry.visible.width } ?? true
+        let led = geometry.lead != nil && geometry.lead != lead
+        layout = (geometry.typeSize, geometry.visible.width)
+        lead = geometry.lead
+        let previous = top
+        top = geometry.visible.minY
+        if resized || led {
+            guard !restoring else { return }
+            restoring = true
+            // Once every section has reported its frame in this layout pass. The markers are already
+            // laid out at the saved fractions of the new section heights.
+            Task { [weak self] in self?.restore() }
+            return
+        }
+        guard !restoring, let previous, geometry.visible.minY != previous else { return }
+        record(geometry)
+    }
+
+    private func restore() {
+        restoring = false
+        guard let reader else { return }
+        if let lead {
+            reader.scrollTo(lead, anchor: .top)
+            return
+        }
+        switch places[page] {
+        case nil:
+            break
+        case .top:
+            reader.scrollTo(SeerReadingMarker.top, anchor: .top)
+        case .end:
+            reader.scrollTo(SeerReadingMarker.end, anchor: .bottom)
+        case let .section(id, order, _):
+            if sections[id] != nil {
+                reader.scrollTo(SeerReadingMarker.section(id), anchor: .top)
+            } else if let next = sections.filter({ $0.value.order > order }).min(by: { $0.value.order < $1.value.order }) {
+                // This layout lacks the section, such as the card's grades below the accessibility sizes.
+                reader.scrollTo(SeerReadingMarker.section(next.key), anchor: .top)
+            } else {
+                reader.scrollTo(SeerReadingMarker.end, anchor: .bottom)
+            }
+        }
+    }
+
+    private func record(_ geometry: SeerReadingGeometry) {
+        let top = geometry.visible.minY
+        let place: SeerReadingPlace
+        if top <= 0.5 {
+            place = .top
+        } else if let next = sections.filter({ $0.value.frame.maxY > top }).min(by: { $0.value.frame.minY < $1.value.frame.minY }) {
+            let frame = next.value.frame
+            place = .section(next.key, order: next.value.order, fraction: max(0, (top - frame.minY) / max(frame.height, 1)))
+        } else {
+            place = .end
+        }
+        // At the end of a page now too short to reach the saved place, the reader is still there.
+        if geometry.visible.maxY >= geometry.height - 0.5, let saved = places[page], offset(of: saved, height: geometry.height) > top + 0.5 {
+            return
+        }
+        places[page] = place
+    }
+
+    private func offset(of place: SeerReadingPlace, height: CGFloat) -> CGFloat {
+        switch place {
+        case .top: 0
+        case .end: height
+        case let .section(id, _, fraction): sections[id].map { $0.frame.minY + fraction * $0.frame.height } ?? height
+        }
+    }
+}
+
+private struct SeerReadingKey: EnvironmentKey {
+    static let defaultValue: SeerReadingScroll? = nil
+}
+
+extension EnvironmentValues {
+    var seerReading: SeerReadingScroll? {
+        get { self[SeerReadingKey.self] }
+        set { self[SeerReadingKey.self] = newValue }
+    }
+}
+
+/// Keeps the reader's place in the scroll view whose content this modifies; see `SeerReadingScroll`.
+struct SeerKeepsReadingPlace: ViewModifier {
+    let lead: String?
+    let reader: ScrollViewProxy
+    @State private var scroll: SeerReadingScroll
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(_ places: SeerReadingPlaces, page: some Hashable, lead: String? = nil, reader: ScrollViewProxy) {
+        self.lead = lead
+        self.reader = reader
+        _scroll = State(initialValue: SeerReadingScroll(places: places, page: AnyHashable(page)))
+    }
+
     func body(content: Content) -> some View {
-        content.visualEffect { content, proxy in
-            let visible = proxy.bounds(of: .scrollView) ?? CGRect(origin: .zero, size: proxy.size)
-            let shift: CGFloat = visible.minY >= proxy.size.height ? -10_000 : visible.maxY <= 0 ? 10_000 : 0
-            return content.offset(y: shift)
+        let scroll = scroll, reader = reader, typeSize = typeSize, lead = lead
+        content
+            .background(alignment: .top) { Color.clear.frame(height: 1).id(SeerReadingMarker.top) }
+            .background(alignment: .bottom) { Color.clear.frame(height: 1).id(SeerReadingMarker.end) }
+            .coordinateSpace(.named(SeerReadingSpace.name))
+            .environment(\.seerReading, scroll)
+            .onGeometryChange(for: SeerReadingGeometry.self) { proxy in
+                SeerReadingGeometry(typeSize: typeSize, lead: lead, visible: proxy.bounds(of: .scrollView) ?? .zero,
+                                    height: proxy.size.height)
+            } action: { geometry in
+                scroll.update(geometry, reader: reader)
+            }
+    }
+}
+
+private struct SeerReadingSection: ViewModifier {
+    let id: String
+    let order: Int
+    @Environment(\.seerReading) private var scroll
+
+    func body(content: Content) -> some View {
+        if let scroll {
+            content
+                .background(alignment: .topLeading) {
+                    GeometryReader { proxy in
+                        Color.clear
+                            .frame(width: 1, height: 1)
+                            .id(SeerReadingMarker.section(id))
+                            .padding(.top, proxy.size.height * scroll.fraction(of: id))
+                    }
+                    .accessibilityHidden(true)
+                }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(SeerReadingSpace.name)) } action: { frame in
+                    scroll.locate(id, order: order, at: frame)
+                }
+                .onDisappear { scroll.remove(id) }
+        } else {
+            content
         }
     }
 }
 
 extension View {
-    /// A text size change otherwise keeps the offset in points, and drops a reader at
-    /// the end back to the top whenever the smaller text fits. Hold the place they chose,
-    /// also when the change replaces the scroll view and a new one starts at that place.
-    @ViewBuilder func keepingReadingPosition(_ progress: Binding<Double>) -> some View {
-        if #available(iOS 18, *) {
-            defaultScrollAnchor(UnitPoint(x: 0.5, y: progress.wrappedValue), for: .initialOffset)
-                .defaultScrollAnchor(UnitPoint(x: 0.5, y: progress.wrappedValue), for: .sizeChanges)
-                .onScrollPhaseChange { old, phase, context in
-                    // Only the reader's own scrolling settles here; a size change does not. A new
-                    // scroll view also reports idle to idle, at the top, before its anchor applies.
-                    guard phase == .idle, old != .idle else { return }
-                    let g = context.geometry
-                    let range = g.contentSize.height + g.contentInsets.top + g.contentInsets.bottom - g.containerSize.height
-                    progress.wrappedValue = range > 1 ? min(max((g.contentOffset.y + g.contentInsets.top) / range, 0), 1) : 0
-                }
-        } else {
-            self
-        }
+    /// A section of a scrolling page that a reader's place can lie in. `order` ranks it in reading
+    /// order across layouts that show different sections.
+    func seerReadingSection(_ id: String, order: Int = 0) -> some View {
+        modifier(SeerReadingSection(id: id, order: order))
     }
 }
 
@@ -269,6 +509,7 @@ struct SeerStateHeading: View {
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier(id)
+            .seerReadingSection(id)
     }
 }
 
@@ -295,6 +536,7 @@ struct SeerStateDescription: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity)
                 .accessibilityIdentifier(index == 0 ? id : "\(id)-\(index + 1)")
+                .seerReadingSection(index == 0 ? id : "\(id)-\(index + 1)")
         }
     }
 }
@@ -358,6 +600,7 @@ struct SeerStateButton: View {
         .buttonBorderShape(.roundedRectangle(radius: 10))
         .tint(.primary)
         .foregroundStyle(Color(uiColor: .label))
+        .seerReadingSection(title)
         .layoutValue(key: SeerStateActionKey.self, value: true)
     }
 }

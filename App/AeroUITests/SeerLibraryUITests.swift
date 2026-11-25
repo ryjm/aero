@@ -57,8 +57,9 @@ extension SeerUITests {
             pile.tap()
             let removeCard = element("seer-confirm-delete-card", in: app)
             reveal(row, in: app)
-            row.swipeLeft()
-            if !removeCard.exists { app.buttons["Delete"].firstMatch.tap() }
+            // The stack page is one scrolling column, not a list: a long press offers the card's commands.
+            row.press(forDuration: 1)
+            app.buttons["Delete card"].firstMatch.tap()
             XCTAssertTrue(removeCard.waitForExistence(timeout: 5))
             XCTAssertTrue(labelContaining("~zod/verbs/ser", app: app).exists)
             app.buttons["Cancel"].tap()
@@ -352,8 +353,8 @@ extension SeerUITests {
             openPile("seer-stack-words", app: app)
             let row = element("seer-card-raven", in: app)
             reveal(row, in: app)
-            row.swipeRight()
-            if app.buttons["Review next"].exists { app.buttons["Review next"].tap() }
+            row.press(forDuration: 1)
+            app.buttons["Review next"].firstMatch.tap()
             waitFor(ship.seer.queueCount == 2, "Raise did not add exactly one card")
             try assertLastPost(ship, "raise-item", ["stack": "words", "item": "raven"])
             XCTAssertEqual(try queue(ship), ["~zod/head/first", "~zod/words/raven"])
