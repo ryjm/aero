@@ -359,7 +359,9 @@ final class SeerUITests: XCTestCase {
             assertFace(element("seer-card-back", in: app), label: "Edited back")
             waitFor(good.exists && good.isEnabled, "The current card is not gradable")
             good.tap()
-            let taken = app.staticTexts["Another card of the same name is due for review, so this answer was not recorded. Recording it would have taken that card out of the review queue."]
+            // Longer than an identifier query takes, so matched by its label.
+            let reason = "Another card of the same name is due for review, so this answer was not recorded. Recording it would have taken that card out of the review queue."
+            let taken = app.staticTexts.matching(NSPredicate(format: "label == %@", reason)).firstMatch
             XCTAssertTrue(taken.waitForExistence(timeout: 10))
             assertFace(element("seer-card-front", in: app), label: "Only front")
             let takenShot = XCTAttachment(screenshot: app.screenshot())
