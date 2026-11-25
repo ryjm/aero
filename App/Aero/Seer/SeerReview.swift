@@ -118,6 +118,19 @@ final class SeerReviewSession {
         return renderMismatch || (ordered && head != .face(submission.face))
     }
 
+    /// A missing result can be resent only while the primary watch is live: a replay is a send. Without the
+    /// watch the page offers to reconnect instead, and Check result stays available.
+    var canResend: Bool {
+        guard case let .unknown(submission, receipt?) = page, submission.envelope.canReplay(after: receipt) else { return false }
+        return store?.primaryFeed == .watched
+    }
+
+    /// Restarts the feeds from the page showing an unconfirmed answer. The original envelope stays pending.
+    func reconnect(from presented: Page, visit: UUID) {
+        guard self.visit == visit, page == presented, !ended, case .unknown = page, let store, store.primaryFeed != .watched else { return }
+        store.retry()
+    }
+
     var hasPendingIntent: Bool {
         switch page {
         case .preparing, .saving, .checking, .unknown: true
@@ -426,8 +439,8 @@ final class SeerReviewSession {
 
     @discardableResult
     func resendMissingGrade(from presented: Page, visit: UUID) -> Task<Void, Never>? {
-        guard self.visit == visit, page == presented, !ended, case let .unknown(submission, receipt?) = page,
-              submission.envelope.canReplay(after: receipt), let store else { return nil }
+        guard self.visit == visit, page == presented, !ended, canResend, case let .unknown(submission, receipt?) = page,
+              let store else { return nil }
         page = .saving(submission)
         message = nil
         writer = Task {

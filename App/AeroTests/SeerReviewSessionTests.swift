@@ -1062,8 +1062,9 @@ func seerChannelLossPausesAnswersUntilTheReplacementIsAcknowledgedAndReconciled(
     #expect(await desk.ship.posts.isEmpty)
 }
 
-/// A resend is a send: like the first one it needs the live primary watch. Checking the result does not,
-/// and the original envelope stays on the page.
+/// A resend is a send: like the first one it needs the live primary watch, so without one the page offers no
+/// resend but a reconnect. Checking the result needs no watch and really looks the receipt up. The original
+/// envelope stays on the page throughout, and a watch lost while a resend checks its miss still sends nothing.
 @Test(.timeLimit(.minutes(1))) @MainActor
 func seerResendNeedsALiveWatchButCheckingTheResultDoesNot() async throws {
     let desk = try await ReviewDesk()
@@ -1076,23 +1077,55 @@ func seerResendNeedsALiveWatchButCheckingTheResultDoesNot() async throws {
         Issue.record("Expected a missing result that can be resent")
         return
     }
+    #expect(desk.review.canResend)
     await desk.ship.finishFeed("/seer-primary")
     try await seerUntil { desk.store.primaryFeed == .stopped }
-    let attempt = try #require(desk.resend())
-    await attempt.value
+    #expect(!desk.review.canResend)
+    #expect(desk.resend() == nil)
     #expect(await desk.ship.posts.count == 1, "only the original form")
+    #expect(desk.review.page == .unknown(submission, receipt))
+    let lookups = await desk.ship.reads.filter { $0 == "/apps/seer/operation-result" }.count
+    await desk.ship.holdNext(.receipt)
+    desk.checkResult()
+    await desk.ship.waitUntilHeld(.receipt)
+    #expect(desk.review.page == .checking(submission))
+    await desk.ship.release(.receipt)
+    try await seerUntil {
+        if case .unknown = desk.review.page { return true }
+        return false
+    }
+    #expect(await desk.ship.reads.filter { $0 == "/apps/seer/operation-result" }.count == lookups + 1)
     guard case let .unknown(kept, _) = desk.review.page else {
         Issue.record("Expected the unconfirmed answer")
         return
     }
     #expect(kept == submission)
-    #expect(desk.review.message == "Live updates were interrupted, so the answer was not sent again.")
-    desk.checkResult()
-    try await seerUntil {
-        if case .unknown = desk.review.page { return true }
-        return false
+    let retries = desk.store.retryID
+    desk.review.reconnect(from: desk.review.page, visit: desk.visit)
+    #expect(desk.store.retryID == retries + 1)
+    guard case let .unknown(stillKept, _) = desk.review.page else {
+        Issue.record("Expected the unconfirmed answer")
+        return
     }
-    #expect(await desk.ship.posts.count == 1)
+    #expect(stillKept == submission)
+    // SwiftUI starts `run` again for the new retry ID. The watch is live, so the resend is offered.
+    let restarted = Task { await desk.store.run() }
+    defer { restarted.cancel() }
+    try await seerUntil { desk.store.primaryFeed == .watched && desk.review.canResend }
+    await desk.ship.holdNext(.receipt)
+    let attempt = try #require(desk.resend())
+    await desk.ship.waitUntilHeld(.receipt)
+    await desk.ship.finishFeed("/seer-primary")
+    try await seerUntil { desk.store.primaryFeed == .stopped }
+    await desk.ship.release(.receipt)
+    await attempt.value
+    #expect(await desk.ship.posts.count == 1, "only the original form")
+    #expect(desk.review.message == "Live updates were interrupted, so the answer was not sent again.")
+    guard case let .unknown(last, _) = desk.review.page else {
+        Issue.record("Expected the unconfirmed answer")
+        return
+    }
+    #expect(last == submission)
 }
 
 /// The ship orders the queue when it is read: when an RWKV prediction expires, SM-2 order applies with no
