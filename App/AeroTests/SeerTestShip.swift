@@ -659,7 +659,8 @@ actor SeerTestShip: ShipAccess {
             guard let name = form["stack"] else { return nil }
             guard try SeerCursor(stacks).field("pubs").object()[name] != nil else { return ("invalid", "action-trapped", "none") }
             stacks = try seerReplacing(stacks, ["pubs", name], with: nil)
-            queue.removeAll { $0.stack.rawValue == name }
+            sm2.removeAll { $0.stack.rawValue == name }
+            predicted?.removeAll { $0.stack.rawValue == name }
             emitPrimary(.object(["delete-stack": .object(["who": .string("~zod"), "stack": .string(name)])]))
             emitPrimary()
             emitTile(queue.count)
@@ -671,7 +672,8 @@ actor SeerTestShip: ShipAccess {
             let existed = itemData(card) != nil
             stacks = try seerReplacing(stacks, ["pubs", name, "items", id], with: nil)
             stacks = try seerReplacing(stacks, ["pubs", name, "review-items", id], with: nil)
-            queue.removeAll { $0.stack == card.stack && $0.item == card.item }
+            sm2.removeAll { $0.stack == card.stack && $0.item == card.item }
+            predicted?.removeAll { $0.stack == card.stack && $0.item == card.item }
             emitPrimary(.object(["delete-item": .object(["who": .string("~zod"), "stack": .string(name), "item": .string(id)])]))
             emitStack(card)
             return ("ok", "ok", existed ? "committed" : "none")
