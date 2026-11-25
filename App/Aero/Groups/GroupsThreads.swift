@@ -117,6 +117,8 @@ final class GroupsThreads {
     @ObservationIgnored private let clock: @MainActor () -> Date
     @ObservationIgnored private var newest: [ChannelNest: Task<Void, Never>] = [:]
     @ObservationIgnored private var replies: [ThreadKey: Task<Void, Never>] = [:]
+    @ObservationIgnored private var refreshDepth: [ChannelNest: Int] = [:]
+    @ObservationIgnored private var heldFacts: [ChannelNest: [ChannelFact]] = [:]
 
     init(client: GroupsClient, me: Ship? = nil, clock: @escaping @MainActor () -> Date = { Date() }) {
         self.client = client
@@ -296,6 +298,68 @@ final class GroupsThreads {
         await fetchNewest(nest)
     }
 
+    func listen(_ nest: ChannelNest) async {
+        guard let subscription = try? await client.subscribe(nest: nest) else { return }
+        var established = false
+        var interrupted = false
+        do {
+            for try await event in subscription.events {
+                switch event {
+                case .watchAck(_, .ok):
+                    if interrupted { await refresh(nest) }
+                    established = true
+                    interrupted = false
+                case .interrupted:
+                    interrupted = established
+                case let .fact(_, json, _):
+                    if let fact = GroupsChannelWire.fact(json), fact.nest == nest { apply(fact) }
+                case .pokeAck, .watchAck, .kick:
+                    break
+                }
+            }
+        } catch {}
+        let client = client
+        await Task { try? await client.unsubscribe(subscription) }.value
+    }
+
+    func apply(_ fact: ChannelFact) {
+        let nest = fact.nest
+        let update = fact.update
+        if let thread = channels[nest]?.value {
+            channels[nest] = .loaded(thread.applying(update))
+        }
+        let key = ThreadKey(nest: nest, post: update.post)
+        if let full = threads[key]?.value {
+            threads[key] = .loaded(full.applying(update))
+        }
+        switch update {
+        case let .upsertPost(post):
+            reconcile(.channel(nest), with: [post.message])
+        case let .upsertReply(_, reply, _):
+            reconcile(.replies(key), with: [reply.message])
+        case .deletePost, .setReacts, .setEssay, .deleteReply, .setReplyReacts:
+            break
+        }
+        if refreshDepth[nest] != nil {
+            heldFacts[nest, default: []].append(fact)
+        }
+    }
+
+    private func beginRefresh(_ nest: ChannelNest) {
+        refreshDepth[nest, default: 0] += 1
+    }
+
+    private func endRefresh(_ nest: ChannelNest) {
+        let depth = (refreshDepth[nest] ?? 1) - 1
+        if depth > 0 {
+            refreshDepth[nest] = depth
+            return
+        }
+        refreshDepth[nest] = nil
+        let held = heldFacts.removeValue(forKey: nest) ?? []
+        for fact in held { apply(fact) }
+    }
+
     func loadOlder(_ nest: ChannelNest) async {
         guard var thread = channels[nest]?.value, let cursor = thread.older, !thread.loadingOlder else { return }
         thread.loadingOlder = true
@@ -340,11 +404,15 @@ final class GroupsThreads {
     private func applyNewest(_ nest: ChannelNest) async {
         let previous = channels[nest]?.value
         if previous == nil { channels[nest] = .loading }
+        beginRefresh(nest)
         do {
             let page = try await client.posts(nest: nest)
-            channels[nest] = .loaded(ChannelThread.merged(page, previous: previous))
+            let current = channels[nest]?.value ?? previous
+            channels[nest] = .loaded(ChannelThread.merged(page, previous: current))
             reconcile(.channel(nest), with: page.posts.map(\.message))
+            endRefresh(nest)
         } catch {
+            endRefresh(nest)
             if previous == nil { channels[nest] = .failed }
         }
     }
@@ -366,11 +434,14 @@ final class GroupsThreads {
     private func applyReplies(_ key: ThreadKey) async {
         let previous = threads[key]?.value
         if previous == nil { threads[key] = .loading }
+        beginRefresh(key.nest)
         do {
             let full = try await client.post(nest: key.nest, id: key.post)
             threads[key] = .loaded(full)
             reconcile(.replies(key), with: full.thread.map(\.message))
+            endRefresh(key.nest)
         } catch {
+            endRefresh(key.nest)
             if previous == nil { threads[key] = .failed }
         }
     }

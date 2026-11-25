@@ -286,6 +286,7 @@ struct GroupsScreen: View {
                 ForEach(pages, id: \.self) { item in
                     page(item, home: home)
                         .task(id: GroupsShow(page: item, latest: Self.latest(item, home: home))) { await threads.show(item, latest: Self.latest(item, home: home)) }
+                        .task(id: Self.live(item)) { if let nest = Self.live(item) { await threads.listen(nest) } }
                 }
             case .split:
                 HStack(spacing: 0) {
@@ -295,6 +296,7 @@ struct GroupsScreen: View {
                         page(item, home: home)
                             .frame(minWidth: column.min, maxWidth: column.max, maxHeight: .infinity)
                             .task(id: GroupsShow(page: item, latest: Self.latest(item, home: home))) { await threads.show(item, latest: Self.latest(item, home: home)) }
+                            .task(id: Self.live(item)) { if let nest = Self.live(item) { await threads.listen(nest) } }
                     }
                 }
             }
@@ -304,6 +306,13 @@ struct GroupsScreen: View {
     private static func latest(_ item: GroupsPage, home: GroupsHome) -> Date? {
         guard case let .channel(_, nest) = item else { return nil }
         return home.heads.channels[nest]?.recency
+    }
+
+    private static func live(_ item: GroupsPage) -> ChannelNest? {
+        switch item {
+        case let .channel(_, nest), let .replies(_, nest, _): nest
+        case .rail, .home, .group, .pickChannel: nil
+        }
     }
 
     @ViewBuilder private func page(_ item: GroupsPage, home: GroupsHome) -> some View {

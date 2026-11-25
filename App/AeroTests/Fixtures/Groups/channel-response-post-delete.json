@@ -1,0 +1,11 @@
+{
+  "nest": "chat/~master-littel-wolfur/aero-post-test",
+  "response": {
+    "post": {
+      "id": "170141184508160000000000000000000000000",
+      "r-post": {
+        "set": {"type": "tombstone", "id": "170141184508160000000000000000000000000", "author": "~master-littel-wolfur", "seq": 2, "mod-at": "170141184508170000000000000000000000000", "deleted-at": 1795545660000}
+      }
+    }
+  }
+}
