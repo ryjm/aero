@@ -599,13 +599,20 @@ actor SeerTestShip: ShipAccess {
         ])
     }
 
-    /// `+answer-refusal` (desk 9aa0d9d, `app/seer.hoon:1769–1780`): why a conditional answer citing `cited` may not grade
-    /// `card`, in the desk's order. A grade writes the row under the name the row holds, so a head whose row is missing
-    /// or names another card is refused too.
+    /// `+answer-refusal` and its last check, `+misaddressed-grade` (desk 44815e8, `app/seer.hoon:1762–1776`,
+    /// `lib/seer.hoon:442–466`): why a conditional answer citing `cited` may not grade `card`, in the desk's order. A
+    /// grade writes the row under the name the row holds, so a head whose row is missing or names another card is
+    /// refused. Grading one of our cards also clears the review slot under its name, which the queue reads as
+    /// `[author stack name]` (`+sm2-reviews`), so one whose slot holds another card is refused too.
     private func refusal(of card: CardKey, citing cited: String) -> String? {
         if queue.first != card { return "review-head-moved" }
         if cited != revision(of: card) { return "review-card-changed" }
         if itemData(card).flatMap({ try? SeerCursor($0).field("name").string() }) != card.item.rawValue { return "review-card-misfiled" }
+        if card.owner.name == "~zod", let slot = try? stackData(card)?.field("review-items").field(card.item.rawValue),
+           (try? slot.field("content").field("author").string()) != card.owner.name
+            || (try? slot.field("name").string()) != card.item.rawValue {
+            return "review-slot-taken"
+        }
         return nil
     }
 

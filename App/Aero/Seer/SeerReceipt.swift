@@ -8,9 +8,10 @@ enum SeerWriteResult: Equatable, Sendable {
     /// The ship refused the answer because its card is no longer the review head, or no longer at the revision the
     /// form cited. Nothing was recorded, and the operation stays refused.
     case cardChanged(SeerReceipt)
-    /// The ship refused the answer because the head's stored row is missing or names another card
-    /// (`review-card-misfiled`): grading it would write that other card. Nothing was recorded, and a fresh answer to
-    /// the card at that revision is refused the same way until the row changes.
+    /// The ship refused the answer because grading its card would change another card: the head's stored row is
+    /// missing or names another card (`review-card-misfiled`), or the review slot under its name holds another card
+    /// (`review-slot-taken`). Nothing was recorded, and a fresh answer to the card at that revision is refused the same
+    /// way until those rows change.
     case cardNotGradable(SeerReceipt)
     case receiptLimit(SeerReceipt)
     case lookupUnavailable
@@ -85,12 +86,13 @@ struct SeerReceipt: Equatable, Sendable {
         guard action == envelope.action.receiptAction else { return .unknown(nil) }
         if status == "ok", envelope.action.acceptsSuccess(reason: reason, effect: effect) { return .confirmed(self) }
         if status == "outcome-unknown", effect == "unknown", !isMissing { return .unknown(self) }
-        // `+answer-refusal` (desk 9aa0d9d, `app/seer.hoon:1769–1780,2889–2893`): the first statement of
-        // `%answered-item`, before anything is logged, in this order. A stale card is shown again as the ship has it
-        // now. A misfiled head is current: shown again, it is refused again, so it is not gradable here.
+        // `+answer-refusal` (desk 44815e8, `app/seer.hoon:1762–1776,2900`) and its last check, `+misaddressed-grade`
+        // (`lib/seer.hoon:442–466`): the first statement of `%answered-item`, before anything is logged, in this order. A
+        // stale card is shown again as the ship has it now. A misfiled head, or one whose review slot holds another card,
+        // is current: shown again, it is refused again, so it is not gradable here.
         if action == "answered-item", status == "conflict", effect == "none" {
             if reason == "review-head-moved" || reason == "review-card-changed" { return .cardChanged(self) }
-            if reason == "review-card-misfiled" { return .cardNotGradable(self) }
+            if reason == "review-card-misfiled" || reason == "review-slot-taken" { return .cardNotGradable(self) }
         }
         switch status {
         case "invalid", "blocked", "conflict", "unauthorized", "budget-exhausted":

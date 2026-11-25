@@ -72,11 +72,17 @@ func seerCardChangedConflictIsItsOwnRefusal() throws {
             "another submission's digest says nothing about this one")
     let other = receipt("conflict", "stack-id-in-use", "none")
     #expect(other.result(for: envelope) == .refused(other))
-    // A head whose row names another card is current: shown again, it is refused again (desk 9aa0d9d). It is its own
-    // outcome, the ship's refusal in its words, with the card not gradable at that revision.
+    // A head whose row names another card, or whose review slot holds another card, is current: shown again, it is
+    // refused again (desk 44815e8). It is its own outcome, the ship's refusal in its words, with the card not gradable
+    // at that revision.
     let misfiled = receipt("conflict", "review-card-misfiled", "none")
     #expect(misfiled.result(for: envelope) == .cardNotGradable(misfiled))
-    #expect(misfiled.outcome == "This card is stored under the name of another card, so this answer was not recorded. Recording it would have changed the other card.")
+    #expect(misfiled.outcome == "This card is no longer available or is stored under the name of another card, so this answer was not recorded.")
+    let taken = receipt("conflict", "review-slot-taken", "none")
+    #expect(taken.result(for: envelope) == .cardNotGradable(taken))
+    #expect(taken.outcome == "Another card of the same name is due for review, so this answer was not recorded. Recording it would have taken that card out of the review queue.")
+    #expect(receipt("conflict", "review-slot-taken", "unknown").result(for: envelope) == .unknown(nil), "an uncertain effect is no refusal")
+    #expect(receipt("conflict", "review-slot-taken", "none", operation: "another").result(for: envelope) == .unknown(nil))
 }
 
 /// A ship that checks answers takes the grade with the revision its `/seer/stacks.json` returned with the presented
@@ -512,6 +518,61 @@ func seerMisfiledHeadIsNotGradableAndSaysWhyInTheShipsWords() async throws {
     #expect(await desk.ship.revlog.isEmpty)
     #expect(desk.review.done == 0)
     await desk.ship.replaceStacks(stacks)
+    desk.review.refresh()
+    try await desk.waitForFace(desk.first)
+    desk.flip()
+    desk.clock.settle()
+    try await seerUntil { desk.review.canGrade }
+    let again = try #require(desk.grade(.good))
+    await again.value
+    #expect(await desk.ship.posts.count == 2)
+    #expect(await desk.ship.revlog.map(\.card) == [desk.first])
+    #expect(desk.review.done == 1)
+}
+
+/// Grading one of our cards also clears the review slot under its name (desk 44815e8, `review-slot-taken`). When a
+/// copy of a followed stack has put another ship's card of the same name in that slot, the ship refuses the grade:
+/// recording it would take that card out of the queue. Like a misfiled row, the refusal holds at the card's revision,
+/// which does not cover the slot. The review keeps the card in view with the ship's reason, front first, and does not
+/// offer it for grading again at that revision; nothing is recorded or counted, and the other card stays due. An edit
+/// puts the card back in its slot and changes its row, so its next read has a new revision and grades.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerTakenReviewSlotIsNotGradableAndSaysWhyInTheShipsWords() async throws {
+    let desk = try await ReviewDesk(checksAnswers: true)
+    defer { desk.running.cancel() }
+    let stacks = await desk.ship.stacks
+    let theirs = try seerCard("~nec", "practice", "reviewed")
+    let slot = ["pubs", "practice", "review-items", "reviewed", "content", "author"]
+    await desk.ship.replaceStacks(try seerReplacing(stacks, slot, with: .string("~nec")))
+    await desk.ship.predict([desk.first])
+    await desk.ship.setQueue([theirs])
+    try await desk.openAndReveal()
+    let presented = await desk.ship.headRevision
+    let write = try #require(desk.grade(.good))
+    await write.value
+    let refused = try #require(await desk.ship.posts.first)
+    #expect(refused.route == "conditional-answer")
+    #expect(refused.form["head-revision"] == presented)
+    let operation = try #require(refused.form["operation-id"])
+    #expect(await desk.ship.storedReceipt(operation) == ["conflict", "review-slot-taken", "none"])
+    #expect(desk.review.message == SeerReceipt.problem("review-slot-taken"))
+    #expect(desk.review.message != SeerOutcomeText.problemDefault)
+    try await desk.waitForFace(desk.first)
+    #expect(await desk.ship.headRevision == presented, "the slot is not in the revision")
+    desk.flip()
+    desk.clock.settle()
+    try await desk.waitForFace(desk.first, revealed: true)
+    #expect(!desk.review.canGrade, "the same revision is refused the same way")
+    #expect(desk.grade(.good) == nil)
+    #expect(await desk.ship.posts.count == 1)
+    #expect(await desk.ship.revlog.isEmpty)
+    #expect(await desk.ship.sm2 == [theirs], "the card in the slot is still due")
+    #expect(desk.review.done == 0)
+    let back = ["pubs", "practice", "items", "reviewed", "content", "back"]
+    let edited = try seerReplacing(stacks, back, with: .string("An edited answer"))
+    let row = try SeerCursor(edited).field("pubs").field("practice").field("items").field("reviewed").value
+    await desk.ship.replaceStacks(try seerReplacing(edited, ["pubs", "practice", "review-items", "reviewed"], with: row))
+    await desk.ship.setQueue([desk.first])
     desk.review.refresh()
     try await desk.waitForFace(desk.first)
     desk.flip()

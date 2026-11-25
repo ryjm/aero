@@ -104,9 +104,11 @@ final class SeerReviewSession {
     /// downgrade, say), and no receipt was found: the answer stays unconfirmed, and the learner may leave it so.
     private(set) var shipLostCheck = false
     @ObservationIgnored private var proved: Proof?
-    /// A presentation whose answer the ship refused because the head's row names another card: every answer to it is
-    /// refused the same way, so it is not gradable. A change to that row, or any answer, gives the card a new revision.
-    @ObservationIgnored private var misfiled: Proof?
+    /// A presentation whose answer the ship refused because grading it would change another card: the head's row is
+    /// missing or names another card, or its review slot holds another card. Every answer to it is refused the same way
+    /// until those rows change, so it is not gradable. A change to the card's row, or any answer, gives the card a new
+    /// revision; a slot freed with neither keeps this one.
+    @ObservationIgnored private var notGradable: Proof?
     @ObservationIgnored private var faceGeneration = 0
     /// Advances each time the primary feed reports a fact or a change in what it can see, so a reader can tell
     /// that a delivered fact was consumed.
@@ -134,7 +136,7 @@ final class SeerReviewSession {
     /// grades also wait for the current order.
     var canGrade: Bool {
         guard store?.primaryFeed == .watched, case let .card(face, true, _) = page, let proved, proved.face == face,
-              proved != misfiled, ordered || proved.revision != nil, let gradeAfter else { return false }
+              proved != notGradable, ordered || proved.revision != nil, let gradeAfter else { return false }
         return settled || now() >= gradeAfter
     }
 
@@ -588,7 +590,7 @@ final class SeerReviewSession {
             await finish(store, message: Self.cardChanged)
         case let .cardNotGradable(receipt):
             // The card stays in view in the ship's words, front first, and is not offered for grading at this revision.
-            misfiled = Proof(face: submission.face, revision: submission.envelope.action.headRevision)
+            notGradable = Proof(face: submission.face, revision: submission.envelope.action.headRevision)
             await finish(store, message: receipt.outcome)
         case let .receiptLimit(receipt):
             page = .receiptLimit(receipt)
