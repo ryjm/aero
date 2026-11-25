@@ -153,17 +153,18 @@ struct SeerScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            let instance = presentation
+        let instance = presentation
+        ZStack {
+            level
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // A library request's notice takes its own room above the page; with none, the page has all of it.
+        .safeAreaInset(edge: .top, spacing: 0) {
             SeerMutationStatus(store: store, openReview: path.last == .review ? nil : {
                 guard presentation == instance else { return }
                 push(.review)
             })
-            ZStack { level }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.seerWindowBottom, windowBottom)
         .tint(.primary)
         .background(Color(uiColor: .systemGroupedBackground))
