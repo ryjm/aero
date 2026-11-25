@@ -118,8 +118,8 @@ final class SeerTraversalUITests: XCTestCase {
     /// The accessibility layout shows the back's paragraph, the regular layout returns to it exactly,
     /// and flipping to the front shows the front's own paragraph.
     func testEachCardSideKeepsItsParagraphAcrossATextSizeRoundTrip() throws {
+        try restoreTextSizeAfterward()
         setSystemTextSize(largest: false)
-        restoreTextSizeAfterward()
         try withShip(reviewCount: 1, stacksJSON: Self.longCard) { app, _ in
             openSeer(app, due: 1)
             start(app)
@@ -153,8 +153,8 @@ final class SeerTraversalUITests: XCTestCase {
     /// A recovery page scrolled to its last action at the largest size keeps that action in view
     /// through a change to the regular size, where the page fits, and back.
     func testRecoveryActionStaysInViewAcrossATextSizeRoundTrip() throws {
+        try restoreTextSizeAfterward()
         setSystemTextSize(largest: false)
-        restoreTextSizeAfterward()
         try withShip(reviewCount: 3, stacksJSON: FakeSeerShip.stacks) { app, ship in
             openSeer(app, due: 3)
             SeerRecoveryScene.receiptLimit.open(in: app, ship: ship)
@@ -240,14 +240,46 @@ final class SeerTraversalUITests: XCTestCase {
         return found
     }
 
-    /// A test that changes the system text size puts it back, also when it fails part way.
-    private func restoreTextSizeAfterward() {
-        addTeardownBlock { @MainActor [self] in setSystemTextSize(largest: false) }
+    /// The system text size as Larger Text shows it.
+    private struct TextSize {
+        let larger: Bool
+        let position: CGFloat
     }
 
-    /// Sets Settings > Accessibility > Display & Text Size > Larger Text, then returns to `app`, whose
-    /// visit stays open in the background. The app is launched without a size argument, so it follows.
+    /// Reads the system text size before a test changes it, and puts exactly that back
+    /// afterward, also when the test fails part way.
+    private func restoreTextSizeAfterward() throws {
+        var initial: TextSize?
+        inLargerText { toggle, slider in
+            initial = TextSize(larger: (toggle.value as? String) == "1", position: slider.normalizedSliderPosition)
+        }
+        let size = try XCTUnwrap(initial, "The text size to restore was never read")
+        addTeardownBlock { @MainActor [self] in setSystemTextSize(size) }
+    }
+
+    /// The app is launched without a size argument, so it follows.
     private func setSystemTextSize(largest: Bool, returningTo app: XCUIApplication? = nil) {
+        setSystemTextSize(TextSize(larger: largest, position: largest ? 1 : 0.5), returningTo: app)
+    }
+
+    private func setSystemTextSize(_ size: TextSize, returningTo app: XCUIApplication? = nil) {
+        inLargerText(returningTo: app) { toggle, slider in
+            let on = { (toggle.value as? String) == "1" }
+            if on() != size.larger {
+                let inner = toggle.switches.firstMatch
+                (inner.exists ? inner : toggle).tap()
+                if on() != size.larger { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+            }
+            XCTAssertEqual(on(), size.larger, "Larger Accessibility Sizes did not switch")
+            slider.adjust(toNormalizedSliderPosition: size.position)
+            // Within half the finest step: 12 sizes with Larger Accessibility Sizes on.
+            XCTAssertEqual(slider.normalizedSliderPosition, size.position, accuracy: 1 / 22, "The text size slider did not move there")
+        }
+    }
+
+    /// Opens Settings > Accessibility > Display & Text Size > Larger Text, hands its switch and slider
+    /// to `body`, then returns to `app`, whose visit stays open in the background.
+    private func inLargerText(returningTo app: XCUIApplication? = nil, _ body: (_ toggle: XCUIElement, _ slider: XCUIElement) -> Void) {
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         settings.launch()
         let toggle = settings.switches["Larger Accessibility Sizes"]
@@ -267,17 +299,12 @@ final class SeerTraversalUITests: XCTestCase {
                 settings.swipeUp()
             }
         }
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5), "Settings never showed Larger Text")
-        let on = { (toggle.value as? String) == "1" }
-        if on() != largest {
-            let inner = toggle.switches.firstMatch
-            (inner.exists ? inner : toggle).tap()
-            if on() != largest { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
-        }
-        XCTAssertEqual(on(), largest, "Larger Accessibility Sizes did not switch")
         let slider = settings.sliders.firstMatch
-        XCTAssertTrue(slider.waitForExistence(timeout: 5))
-        slider.adjust(toNormalizedSliderPosition: largest ? 1 : 0.5)
+        if toggle.waitForExistence(timeout: 5), slider.waitForExistence(timeout: 5) {
+            body(toggle, slider)
+        } else {
+            XCTFail("Settings never showed Larger Text with its switch and slider")
+        }
         settings.terminate()
         if let app {
             app.activate()
