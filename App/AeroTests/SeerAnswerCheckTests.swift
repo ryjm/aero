@@ -3,7 +3,7 @@ import Testing
 @testable import Aero
 @testable import AeroKit
 
-// The desk that checks answers (aa14b17): `/seer/stacks.json` returns `head-revision` with the head, and an answer
+// The desk that checks answers (9aa0d9d): `/seer/stacks.json` returns `head-revision` with the head, and an answer
 // that cites it goes to `conditional-answer`, which grades it only while its card is the head at that revision, in the
 // event that would record it. Otherwise it stores an `answered-item` / `conflict` receipt that changed nothing, and
 // answers 409. An older desk has no such key and no such route: it answers that route 404 and records nothing.
@@ -72,10 +72,10 @@ func seerCardChangedConflictIsItsOwnRefusal() throws {
             "another submission's digest says nothing about this one")
     let other = receipt("conflict", "stack-id-in-use", "none")
     #expect(other.result(for: envelope) == .refused(other))
-    // A head whose row names another card is refused whatever the learner does, so it is the ship's own refusal, in
-    // its words, not a card to show again.
+    // A head whose row names another card is current: shown again, it is refused again (desk 9aa0d9d). It is its own
+    // outcome, the ship's refusal in its words, with the card not gradable at that revision.
     let misfiled = receipt("conflict", "review-card-misfiled", "none")
-    #expect(misfiled.result(for: envelope) == .refused(misfiled))
+    #expect(misfiled.result(for: envelope) == .cardNotGradable(misfiled))
     #expect(misfiled.outcome == "This card is stored under the name of another card, so this answer was not recorded. Recording it would have changed the other card.")
 }
 
@@ -306,7 +306,7 @@ func seerCheckingShipRendersTheReviewPageOnlyForItsStamp() async throws {
     #expect(desk.review.done == 1)
 }
 
-/// The test ship's `head-revision` moves as the desk's does (desk aa14b17, `+review-revision`): with the idempotency
+/// The test ship's `head-revision` moves as the desk's does (desk 9aa0d9d, `+review-revision`): with the idempotency
 /// epoch, which a reinstall or an activity-history clear renews; anything in the head card's row, shown or not; the
 /// title of the stack it is read from; and every answer logged anywhere. Reordering other cards and rendering leave it
 /// alone. The older desk, and a ship gone back to it, serves no such key.
@@ -483,14 +483,17 @@ func seerNewEpochAfterPresentationIsRefusedAsACardChange() async throws {
     #expect(await desk.ship.posts.count == 1)
 }
 
-/// A head whose row names another card is refused on every grade (desk aa14b17, `review-card-misfiled`): grading it
-/// would write the other card. The review shows the ship's reason with the card; nothing is recorded or counted.
+/// A head whose row names another card is refused on every grade (desk 9aa0d9d, `review-card-misfiled`): grading it
+/// would write the other card. The review keeps the card in view with the ship's reason, front first, and does not
+/// offer it for grading again at that revision; nothing is recorded or counted. Once the row is repaired, the card's
+/// next read has a new revision and grades.
 @Test(.timeLimit(.minutes(1))) @MainActor
-func seerMisfiledHeadIsRefusedInTheShipsWords() async throws {
+func seerMisfiledHeadIsNotGradableAndSaysWhyInTheShipsWords() async throws {
     let desk = try await ReviewDesk(checksAnswers: true)
     defer { desk.running.cancel() }
+    let stacks = await desk.ship.stacks
     let path = ["pubs", "practice", "items", "reviewed", "name"]
-    await desk.ship.replaceStacks(try seerReplacing(await desk.ship.stacks, path, with: .string("new-card")))
+    await desk.ship.replaceStacks(try seerReplacing(stacks, path, with: .string("new-card")))
     try await desk.openAndReveal()
     let write = try #require(desk.grade(.good))
     await write.value
@@ -499,8 +502,24 @@ func seerMisfiledHeadIsRefusedInTheShipsWords() async throws {
     #expect(await desk.ship.storedReceipt(operation) == ["conflict", "review-card-misfiled", "none"])
     #expect(desk.review.message == SeerReceipt.problem("review-card-misfiled"))
     #expect(desk.review.message != SeerOutcomeText.problemDefault)
-    try await seerUntil { desk.face()?.key == desk.first }
+    try await desk.waitForFace(desk.first)
+    desk.flip()
+    desk.clock.settle()
+    try await desk.waitForFace(desk.first, revealed: true)
+    #expect(!desk.review.canGrade, "the same revision is refused the same way")
+    #expect(desk.grade(.good) == nil)
+    #expect(await desk.ship.posts.count == 1)
     #expect(await desk.ship.revlog.isEmpty)
     #expect(desk.review.done == 0)
-    #expect(await desk.ship.posts.count == 1)
+    await desk.ship.replaceStacks(stacks)
+    desk.review.refresh()
+    try await desk.waitForFace(desk.first)
+    desk.flip()
+    desk.clock.settle()
+    try await seerUntil { desk.review.canGrade }
+    let again = try #require(desk.grade(.good))
+    await again.value
+    #expect(await desk.ship.posts.count == 2)
+    #expect(await desk.ship.revlog.map(\.card) == [desk.first])
+    #expect(desk.review.done == 1)
 }

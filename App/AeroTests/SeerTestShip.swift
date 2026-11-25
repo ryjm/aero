@@ -4,7 +4,7 @@ import Testing
 @testable import AeroKit
 
 /// An in-memory model of the answer routes, their separate copy message, and `[epoch operation]` receipts. With
-/// `checksAnswers`, it is the desk that checks answers (aa14b17): `/seer/stacks.json` and the review page return the
+/// `checksAnswers`, it is the desk that checks answers (9aa0d9d): `/seer/stacks.json` and the review page return the
 /// head's `head-revision`, and `conditional-answer` grades only the head at that revision; otherwise it is the older
 /// desk, which has no such key and no such route (404, nothing recorded). On both, `answer` grades whatever card a
 /// form names and ignores the field.
@@ -100,7 +100,7 @@ actor SeerTestShip: ShipAccess {
     /// that checks answers answers 404 and records nothing.
     func downgrade() { checksAnswers = false }
 
-    /// `+review-revision` of the head (desk aa14b17, `app/seer.hoon:5567–5591`), nil when nothing is due: opaque, and
+    /// `+review-revision` of the head (desk 9aa0d9d, `app/seer.hoon:5567–5591`), nil when nothing is due: opaque, and
     /// changed by the idempotency epoch (a reinstall or an activity-history clear renews it), anything in the card's
     /// row where it is read, the title of the stack it is read from, and every answer logged, a followed one
     /// included. Reorders, stamps and receipts leave it alone.
@@ -145,7 +145,7 @@ actor SeerTestShip: ShipAccess {
     func refuse(_ route: String, status: String, reason: String) { refusals[route] = (status, reason) }
     func remove(route: String) { missingRoutes.insert(route) }
 
-    /// Only the desk that checks answers has `conditional-answer` (desk aa14b17, `app/seer.hoon:1196–1211`).
+    /// Only the desk that checks answers has `conditional-answer` (desk 9aa0d9d, `app/seer.hoon:1196–1211`).
     private func serves(_ route: String) -> Bool {
         !missingRoutes.contains(route) && (route != "conditional-answer" || checksAnswers)
     }
@@ -316,7 +316,7 @@ actor SeerTestShip: ShipAccess {
             let snapshot: JSONValue
             if case var .object(root) = stacks {
                 root["review"] = Self.encode(queue)
-                // The key's presence is the capability; null when nothing is due (desk c89679c, `app/seer.hoon:5505`).
+                // The key's presence is the capability; null when nothing is due (desk 9aa0d9d, `app/seer.hoon:5527`).
                 root["head-revision"] = checksAnswers ? (headRevision.map(JSONValue.string) ?? .null) : nil
                 snapshot = .object(root)
             } else {
@@ -563,7 +563,7 @@ actor SeerTestShip: ShipAccess {
             }
             // The conditional route reads a missing field as an empty one, which matches no revision.
             if action == "conditional-answer", let refused = refusal(of: card, citing: form["head-revision"] ?? "") {
-                // The first statement of `%answered-item` (desk aa14b17, `app/seer.hoon:2889–2893`): nothing is
+                // The first statement of `%answered-item` (desk 9aa0d9d, `app/seer.hoon:2889–2893`): nothing is
                 // logged, no shown time is consumed, no learning changes and no copy is sent.
                 status = "conflict"
                 reason = refused
@@ -599,7 +599,7 @@ actor SeerTestShip: ShipAccess {
         ])
     }
 
-    /// `+answer-refusal` (desk aa14b17, `app/seer.hoon:1769–1780`): why a conditional answer citing `cited` may not grade
+    /// `+answer-refusal` (desk 9aa0d9d, `app/seer.hoon:1769–1780`): why a conditional answer citing `cited` may not grade
     /// `card`, in the desk's order. A grade writes the row under the name the row holds, so a head whose row is missing
     /// or names another card is refused too.
     private func refusal(of card: CardKey, citing cited: String) -> String? {
@@ -610,7 +610,7 @@ actor SeerTestShip: ShipAccess {
     }
 
     /// A conditional answer gets a 409 whenever its operation's receipt is a conflict: the first delivery and every
-    /// replay alike (desk aa14b17, `app/seer.hoon:1657–1661`).
+    /// replay alike (desk 9aa0d9d, `app/seer.hoon:1657–1661`).
     private func refusedConditionally(_ action: String, _ form: [String: String]) -> Bool {
         guard action == "conditional-answer", let operation = form["operation-id"], let sent = form["idempotency-epoch"],
               case let .object(receipt)? = receipts[sent + "|" + operation] else { return false }

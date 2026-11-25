@@ -104,6 +104,9 @@ final class SeerReviewSession {
     /// downgrade, say), and no receipt was found: the answer stays unconfirmed, and the learner may leave it so.
     private(set) var shipLostCheck = false
     @ObservationIgnored private var proved: Proof?
+    /// A presentation whose answer the ship refused because the head's row names another card: every answer to it is
+    /// refused the same way, so it is not gradable. A change to that row, or any answer, gives the card a new revision.
+    @ObservationIgnored private var misfiled: Proof?
     @ObservationIgnored private var faceGeneration = 0
     /// Advances each time the primary feed reports a fact or a change in what it can see, so a reader can tell
     /// that a delivered fact was consumed.
@@ -131,7 +134,7 @@ final class SeerReviewSession {
     /// grades also wait for the current order.
     var canGrade: Bool {
         guard store?.primaryFeed == .watched, case let .card(face, true, _) = page, let proved, proved.face == face,
-              ordered || proved.revision != nil, let gradeAfter else { return false }
+              proved != misfiled, ordered || proved.revision != nil, let gradeAfter else { return false }
         return settled || now() >= gradeAfter
     }
 
@@ -446,7 +449,7 @@ final class SeerReviewSession {
             do {
                 // The form cites the revision the face was presented with. A ship that checks answers grades it only if
                 // the card is still its head at that revision, in the event that would record it, and otherwise records
-                // a conflict that changed nothing (desk c89679c, `+answer-refusal`). The card proofs below are for an
+                // a conflict that changed nothing (desk 9aa0d9d, `+answer-refusal`). The card proofs below are for an
                 // older ship, which grades whatever card the form names.
                 let envelope = try await store.client.prepare(.answer(face.key, grade, headRevision: shown.revision))
                 guard !Task.isCancelled else { return }
@@ -583,6 +586,10 @@ final class SeerReviewSession {
             // Nothing was recorded and the operation stays refused: show the ship's current card. The back is not
             // reopened, since the revision it was shown with is stale.
             await finish(store, message: Self.cardChanged)
+        case let .cardNotGradable(receipt):
+            // The card stays in view in the ship's words, front first, and is not offered for grading at this revision.
+            misfiled = Proof(face: submission.face, revision: submission.envelope.action.headRevision)
+            await finish(store, message: receipt.outcome)
         case let .receiptLimit(receipt):
             page = .receiptLimit(receipt)
             await store.finishDeferredHandoff()

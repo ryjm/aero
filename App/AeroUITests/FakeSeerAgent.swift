@@ -58,7 +58,7 @@ final class FakeSeerAgent: @unchecked Sendable {
     private var pageReadsAfterPost = 0
     private var currentEpoch = "~2026.11.23..21.00.00"
     var epoch: String { locked { currentEpoch } }
-    /// The desk that checks answers (aa14b17): `/seer/stacks.json` and the review page return the head's
+    /// The desk that checks answers (9aa0d9d): `/seer/stacks.json` and the review page return the head's
     /// `head-revision`, and `conditional-answer` grades only the head at that revision (`+answer-refusal`). Until
     /// `checkAnswers`, and again after `downgrade`, the older desk, which has neither the key nor that route (404,
     /// nothing recorded). On both, `answer` grades whatever card a form names and ignores the field.
@@ -69,7 +69,7 @@ final class FakeSeerAgent: @unchecked Sendable {
     /// The ship goes back to the older desk, receipts and all.
     func downgrade() { locked { checksAnswers = false } }
 
-    /// `+review-revision` (desk aa14b17, `app/seer.hoon:5567–5591`): opaque, and changed by the idempotency epoch (a
+    /// `+review-revision` (desk 9aa0d9d, `app/seer.hoon:5567–5591`): opaque, and changed by the idempotency epoch (a
     /// reinstall or an activity-history clear renews it), anything in the card's row, the title of the stack it is
     /// read from, and every answer logged. Reorders and stamps leave it alone.
     private func revision(of key: [String: String]) -> String {
@@ -86,7 +86,7 @@ final class FakeSeerAgent: @unchecked Sendable {
 
     private var headRevision: String? { queue.first.map { revision(of: $0) } }
 
-    /// `+answer-refusal` (desk aa14b17, `app/seer.hoon:1769–1780`): why a conditional answer citing `cited` may not grade
+    /// `+answer-refusal` (desk 9aa0d9d, `app/seer.hoon:1769–1780`): why a conditional answer citing `cited` may not grade
     /// the card it names, in the desk's order. An empty revision never matches; a row filed under another card's key
     /// is refused, since a grade writes the row under the name it holds.
     private func refusal(of fields: [String: String], citing cited: String) -> String? {
@@ -98,7 +98,7 @@ final class FakeSeerAgent: @unchecked Sendable {
     }
 
     /// A conditional answer gets a 409 whenever its operation's receipt is a conflict: the first delivery and every
-    /// replay alike (desk aa14b17, `app/seer.hoon:1657–1661`).
+    /// replay alike (desk 9aa0d9d, `app/seer.hoon:1657–1661`).
     private func refusedConditionally(_ route: String, _ fields: [String: String]) -> Bool {
         guard route == "conditional-answer", let operation = fields["operation-id"],
               let receipt = receipts[currentEpoch + "|" + operation] else { return false }
@@ -377,7 +377,7 @@ final class FakeSeerAgent: @unchecked Sendable {
                 var library = root
                 library["review"] = queue
                 if library["subs"] == nil { library["subs"] = [String: Any]() }
-                // The key's presence is the capability; null when nothing is due (desk c89679c, `app/seer.hoon:5505`).
+                // The key's presence is the capability; null when nothing is due (desk 9aa0d9d, `app/seer.hoon:5527`).
                 library["head-revision"] = checksAnswers ? (headRevision.map { $0 as Any } ?? NSNull()) : nil
                 return json(library)
             case ("GET", "/seer/update-review.json"):
@@ -500,7 +500,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             reason = refusal.reason
             effect = "none"
         } else if route == "conditional-answer", let refused = refusal(of: fields, citing: fields["head-revision"] ?? "") {
-            // The first statement of `%answered-item` (desk aa14b17, `app/seer.hoon:2889–2893`): nothing is logged,
+            // The first statement of `%answered-item` (desk 9aa0d9d, `app/seer.hoon:2889–2893`): nothing is logged,
             // no shown time is consumed, nothing is learned or copied. A missing field is an empty one, which matches none.
             status = "conflict"
             reason = refused

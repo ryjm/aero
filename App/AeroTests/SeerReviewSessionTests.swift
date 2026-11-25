@@ -10,7 +10,7 @@ final class GestureClock {
     func settle() { now += .seconds(1) }
 }
 
-/// `checksAnswers`: the desk that checks answers (c89679c); otherwise the older desk.
+/// `checksAnswers`: the desk that checks answers (9aa0d9d); otherwise the older desk.
 @MainActor
 struct ReviewDesk {
     let first: CardKey

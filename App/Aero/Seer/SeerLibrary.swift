@@ -100,7 +100,7 @@ struct SeerLibrary: Equatable, Sendable {
         self.own = own
         self.followed = followed
         queue = try CardKey.queue(root.field("review"))
-        // `head-revision` (desk c89679c, `app/seer.hoon:5505,5539–5562`): a string for the first review card, null
+        // `head-revision` (desk 9aa0d9d, `app/seer.hoon:5527,5556–5591`): a string for the first review card, null
         // when nothing is due. Its presence, null included, is what says the ship checks answers.
         if let value = try root.object()["head-revision"] {
             let revision = SeerCursor(value, path: root.childPath("head-revision"))

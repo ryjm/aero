@@ -3,9 +3,9 @@ import Foundation
 /// Source-derived test document, not a live capture. Seer 47720e2 uses
 /// manx-response:gen from its pinned base (5a187fed). Keep the shell outside
 /// the article: the page also contains scripts, other data-key items and forms.
-/// A ship that checks answers (desk aa14b17) also gives each grade form the
+/// A ship that checks answers (desk 9aa0d9d) also gives each grade form the
 /// head's `head-revision`, posts it to the route that checks it, and keys the
-/// revealed back by that revision (index.hoon:4781, 5245–5262 there).
+/// revealed back by that revision (index.hoon:4796, 5260–5276 there).
 enum SeerReviewDocument {
     struct Card {
         let owner: String

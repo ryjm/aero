@@ -89,7 +89,7 @@ struct SeerClient: Sendable {
     }
 
     /// The lookup after a delivery the ship answered with `status`. A desk without the route that checks answers
-    /// answers it 404 and records nothing for that delivery (desk aa14b17, `app/seer.hoon:1198–1211`). Only the
+    /// answers it 404 and records nothing for that delivery (desk 9aa0d9d, `app/seer.hoon:1198–1211`). Only the
     /// receipt decides the outcome: a match is that operation's result whatever the 404 said, and a miss keeps it
     /// unknown, since another delivery of the same bytes may have reached a desk that had the route.
     private func lookup(_ envelope: SeerEnvelope, answered status: Int?) async -> SeerWriteResult {

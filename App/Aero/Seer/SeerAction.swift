@@ -33,7 +33,7 @@ enum SeerAction: Equatable, Sendable {
 
     /// An answer that cites a revision goes only to the route that checks it. The plain route grades whatever card
     /// a form names and ignores the field, and a desk without the checking route answers it 404 and records nothing
-    /// (desk aa14b17, `app/seer.hoon:1196–1210`). The route is part of the envelope, so every send of one answer,
+    /// (desk 9aa0d9d, `app/seer.hoon:1196–1211`). The route is part of the envelope, so every send of one answer,
     /// first or replay, goes to the same route.
     var route: String {
         switch self {
