@@ -19,6 +19,7 @@ struct ChannelThread: Hashable, Sendable {
     var total: Int
     var loadingOlder = false
     var olderFailed = false
+    var seams: Set<PostID> = []
 
     init(posts: [Post], older: PostID?, total: Int) {
         self.posts = posts
@@ -32,12 +33,15 @@ struct ChannelThread: Hashable, Sendable {
         let kept = previous.posts.filter { $0.id < oldestNew }
         guard let newestKept = kept.last?.id else { return fresh }
         if let pageOlder = page.older, newestKept < pageOlder { return fresh }
-        return ChannelThread(posts: kept + page.posts, older: previous.older, total: max(page.total, kept.count + page.posts.count))
+        var merged = ChannelThread(posts: kept + page.posts, older: previous.older, total: max(page.total, kept.count + page.posts.count))
+        merged.seams = previous.seams
+        return merged
     }
 
     mutating func prepend(_ page: ThreadPage, cursor: PostID) {
         let known = Set(posts.map(\.id))
         let fresh = page.posts.filter { !known.contains($0.id) }
+        if !fresh.isEmpty, let top = posts.first?.id { seams.insert(top) }
         posts = (fresh + posts).sorted { $0.id < $1.id }
         older = fresh.isEmpty || page.older == cursor ? nil : page.older
         total = max(total, page.total)
