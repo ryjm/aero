@@ -16,6 +16,8 @@ enum GroupsScene: String, CaseIterable, Sendable {
     case gallery
     case compose
     case composeFailed = "compose-failed"
+    case composeQuote = "compose-quote"
+    case composeLong = "compose-long"
     case quotes
     case history
 }
@@ -352,6 +354,18 @@ struct GroupsStage: View {
             return { (threads: GroupsThreads) in
                 threads.hold("Pushed the fold fix, can someone check it open?", state: .failed, in: place)
             }
+        case .composeQuote:
+            let line = GroupsThreadFixture.workshop[1]
+            guard let post = PostID(GroupsThreadFixture.id(line)), let author = Ship("~palfun-foslup") else { return { _ in } }
+            let quote = StagedQuote(cite: .post(nest: nest, post: post, reply: nil), author: author, text: "today: the thread view for the Duo.")
+            return { (threads: GroupsThreads) in
+                threads.stageQuote(quote, for: place)
+            }
+        case .composeLong:
+            let lines: [String] = (1...12).map { "Line \($0) of a long draft about the folded layout" }
+            return { (threads: GroupsThreads) in
+                threads.setDraft(lines.joined(separator: "\n"), for: place)
+            }
         default:
             return { (_: GroupsThreads) in }
         }
@@ -362,7 +376,7 @@ struct GroupsStage: View {
         switch scene {
         case .group:
             selection.open(GroupFlag(GroupsFixture.tidepool))
-        case .channel, .compose, .composeFailed, .quotes, .history:
+        case .channel, .compose, .composeFailed, .composeQuote, .composeLong, .quotes, .history:
             selection.open(GroupFlag(GroupsFixture.tidepool))
             selection.select(ChannelNest(GroupsFixture.workshop))
         case .quiet:

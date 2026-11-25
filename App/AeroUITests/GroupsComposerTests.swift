@@ -1,0 +1,141 @@
+import XCTest
+
+@MainActor
+final class GroupsComposerTests: XCTestCase {
+    private static let queryTimeout: TimeInterval = 30
+    private static let restCap: CGFloat = 50
+    private static let longCap: CGFloat = 170
+    private static let keyboardGap: ClosedRange<CGFloat> = 0...8
+
+    private struct Look {
+        let scene: String
+        let name: String
+        let arguments: [String]
+        let measuresTyping: Bool
+        let defaultSize: Bool
+    }
+
+    private static let looks: [Look] = [
+        Look(scene: "thread", name: "light", arguments: ["-ryjm.aero.appearance", "light"], measuresTyping: true, defaultSize: true),
+        Look(scene: "thread", name: "dark", arguments: ["-ryjm.aero.appearance", "dark"], measuresTyping: false, defaultSize: true),
+        Look(scene: "compose-quote", name: "light", arguments: ["-ryjm.aero.appearance", "light"], measuresTyping: false, defaultSize: true),
+        Look(scene: "thread", name: "ax5", arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], measuresTyping: false, defaultSize: false),
+    ]
+
+    private var variants: [String] {
+        let raw = ProcessInfo.processInfo.environment["COMPOSER_VARIANTS"] ?? "current a b c"
+        let list = raw.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        return list.isEmpty ? [""] : list
+    }
+
+    private var shots: URL? {
+        guard let path = ProcessInfo.processInfo.environment["COMPOSER_SHOTS"], !path.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    func testComposerFootprint() {
+        continueAfterFailure = true
+        for variant in variants {
+            for look in Self.looks {
+                record(variant: variant, look: look)
+            }
+        }
+    }
+
+    private func record(variant: String, look: Look) {
+        let app = XCUIApplication()
+        var arguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.groups-stage", look.scene]
+        if !variant.isEmpty { arguments += ["-ryjm.aero.groups-composer", variant] }
+        app.launchArguments = arguments + look.arguments
+        app.launch()
+        defer { app.terminate() }
+
+        let name = variant.isEmpty ? "default" : variant
+        let checked = name != "current"
+        let label = "\(look.scene)-\(look.name)"
+        let composer = app.descendants(matching: .any)["groups-composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: Self.queryTimeout), "COMPOSER \(name) \(label) never showed a composer")
+        guard composer.exists else { return }
+        let field = app.descendants(matching: .any)["groups-composer-field"]
+        XCTAssertTrue(field.waitForExistence(timeout: Self.queryTimeout))
+        let send = app.descendants(matching: .any)["groups-composer-send"]
+        let window = app.windows.firstMatch.frame
+
+        let rest = settledFrame(composer)
+        let sendShown = visible(send)
+        print("COMPOSER variant=\(name) case=\(label) rest=\(points(rest.height)) field=\(points(field.frame.height)) send=\(sendShown ? "visible" : "hidden") window=\(points(window.height))")
+        shoot("\(name)-\(label)-rest")
+        if checked {
+            if look.defaultSize {
+                XCTAssertLessThanOrEqual(rest.height, Self.restCap, "COMPOSER \(name) \(label) is \(rest.height) pt at rest")
+            }
+            XCTAssertFalse(sendShown, "COMPOSER \(name) \(label) shows send with an empty draft")
+            XCTAssertGreaterThan(field.frame.width, 44, "COMPOSER \(name) \(label) squeezed the field")
+        }
+        guard look.measuresTyping else { return }
+        typeLines(app: app, variant: name, checked: checked, rest: rest, field: field, composer: composer, send: send)
+    }
+
+    private func typeLines(app: XCUIApplication, variant: String, checked: Bool, rest: CGRect, field: XCUIElement, composer: XCUIElement, send: XCUIElement) {
+        field.tap()
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.waitForExistence(timeout: 5) {
+            let focused = settledFrame(composer)
+            let top = keyboard.frame.minY
+            let gap = top - focused.maxY
+            print("COMPOSER variant=\(variant) focused=\(points(focused.height)) gap=\(points(gap)) above=\(points(top - focused.minY))")
+            shoot("\(variant)-thread-light-focused")
+            if checked {
+                XCTAssertTrue(Self.keyboardGap.contains(gap), "COMPOSER \(variant) sits \(gap) pt above the keyboard")
+            }
+        } else {
+            print("COMPOSER variant=\(variant) keyboard=none")
+        }
+        field.typeText("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight")
+        let sendShown = send.waitForExistence(timeout: 3) && visible(send)
+        let long = settledFrame(composer)
+        print("COMPOSER variant=\(variant) long=\(points(long.height)) send=\(sendShown ? "visible" : "hidden")")
+        shoot("\(variant)-thread-light-long")
+        guard checked else { return }
+        XCTAssertTrue(sendShown, "COMPOSER \(variant) hides send with text in the draft")
+        XCTAssertGreaterThan(long.height, rest.height, "COMPOSER \(variant) did not grow with eight lines")
+        XCTAssertLessThanOrEqual(long.height, Self.longCap, "COMPOSER \(variant) grew to \(long.height) pt")
+    }
+
+    private func visible(_ element: XCUIElement) -> Bool {
+        element.exists && element.isHittable
+    }
+
+    private func settledFrame(_ element: XCUIElement) -> CGRect {
+        let deadline = Date().addingTimeInterval(5)
+        var last = element.frame
+        var since = Date()
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.1)
+            let frame = element.frame
+            if abs(frame.minY - last.minY) < 0.5 && abs(frame.height - last.height) < 0.5 {
+                if Date().timeIntervalSince(since) >= 0.4 { return frame }
+            } else {
+                since = Date()
+            }
+            last = frame
+        }
+        return last
+    }
+
+    private func shoot(_ name: String) {
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        guard let shots else { return }
+        try? shot.pngRepresentation.write(to: shots.appendingPathComponent("\(name).png"))
+    }
+
+    private func points(_ value: CGFloat) -> String {
+        String(format: "%.1f", value)
+    }
+}

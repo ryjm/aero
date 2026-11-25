@@ -65,6 +65,7 @@ struct PendingPost: Hashable, Sendable, Identifiable {
     let text: String
     var sent: Date
     var state: PendingState
+    var cite: Cite? = nil
 }
 
 enum ComposePlace: Hashable, Sendable {
@@ -109,6 +110,7 @@ final class GroupsThreads {
     private(set) var channels: [ChannelNest: GroupsLoad<ChannelThread>] = [:]
     private(set) var threads: [ThreadKey: GroupsLoad<Post>] = [:]
     private(set) var outbox: [ComposePlace: [PendingPost]] = [:]
+    private(set) var quotes: [ComposePlace: StagedQuote] = [:]
     @ObservationIgnored private(set) var drafts: [ComposePlace: String] = [:]
     @ObservationIgnored let me: Ship?
     @ObservationIgnored private let client: GroupsClient
@@ -134,6 +136,14 @@ final class GroupsThreads {
         drafts[place] = text.isEmpty ? nil : text
     }
 
+    func quote(_ place: ComposePlace) -> StagedQuote? {
+        quotes[place]
+    }
+
+    func stageQuote(_ quote: StagedQuote?, for place: ComposePlace) {
+        quotes[place] = quote
+    }
+
     func hold(_ text: String, state: PendingState, in place: ComposePlace) {
         outbox[place, default: []].append(PendingPost(id: UUID(), text: text, sent: clock(), state: state))
     }
@@ -145,9 +155,9 @@ final class GroupsThreads {
         await send(text, to: place)
     }
 
-    func send(_ text: String, to place: ComposePlace) async {
+    func send(_ text: String, to place: ComposePlace, cite: Cite? = nil) async {
         guard me != nil, GroupsWrites.story(from: text) != nil else { return }
-        let item = PendingPost(id: UUID(), text: text, sent: clock(), state: .sending)
+        let item = PendingPost(id: UUID(), text: text, sent: clock(), state: .sending, cite: cite)
         outbox[place, default: []].append(item)
         await deliver(item.id, in: place)
     }
@@ -188,7 +198,11 @@ final class GroupsThreads {
         do {
             switch place {
             case let .channel(nest):
-                try await client.send(nest: nest, text: item.text, author: me, sent: item.sent)
+                if let cite = item.cite {
+                    try await client.quote(nest: nest, cite: cite, text: item.text, author: me, sent: item.sent)
+                } else {
+                    try await client.send(nest: nest, text: item.text, author: me, sent: item.sent)
+                }
             case let .replies(key):
                 try await client.reply(nest: key.nest, parent: key.post, text: item.text, author: me, sent: item.sent)
             }
