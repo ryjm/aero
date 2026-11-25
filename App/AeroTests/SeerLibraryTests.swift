@@ -206,19 +206,23 @@ private let importedID = "0v5-q3les-klmn1-ljt4k"
 private let importedStackID = "2024-spanish"
 
 private func seerSnapshotWithFollowedImport(stackID: String = importedStackID, itemID: String = importedID) throws -> JSONValue {
-    var root = try seerFixture("stacks-synthetic.json")
-    let own = try SeerCursor(root).field("pubs").field("practice").value
-    root = try seerReplacing(root, ["pubs", stackID], with: own)
+    // The fixture's `head-revision` describes its own head, not the card queued here: this is an older ship's snapshot.
+    var root = try seerReplacing(seerFixture("stacks-synthetic.json"), ["head-revision"], with: nil)
+    var own = try SeerCursor(root).field("pubs").field("practice").value
     var followed = try SeerCursor(root).field("subs").field("nec").field("remote").value
     var item = try SeerCursor(own).field("items").field("reviewed").value
     item = try seerReplacing(item, ["name"], with: .string(itemID))
-    for (key, text) in [("note-id", itemID), ("title", "Meridian"), ("front", "Hidden metadata;>\nCafé"),
+    for (key, text) in [("note-id", itemID), ("author", "~nec"), ("title", "Meridian"), ("front", "Hidden metadata;>\nCafé"),
                         ("back", "Private header;>\nSextant")] {
         item = try seerReplacing(item, ["content", key], with: .string(text))
     }
     for map in ["items", "review-items"] {
         followed = try seerReplacing(followed, [map], with: .object([itemID: item]))
     }
+    // The desk queues a followed key only through our stack of the same name, whose review slot keeps the
+    // publisher's snapshot, authored by the publisher (`sm2-reviews`, A:5602–5608).
+    own = try seerReplacing(own, ["review-items", itemID], with: item)
+    root = try seerReplacing(root, ["pubs", stackID], with: own)
     root = try seerReplacing(root, ["subs", "nec"], with: .object([stackID: followed]))
     return try seerReplacing(root, ["review"], with: .array([
         .object(["who": .string("~nec"), "stack": .string(stackID), "item": .string(itemID)])

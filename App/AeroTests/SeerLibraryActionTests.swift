@@ -227,7 +227,8 @@ func seerDeleteReconcilesTileFromQueueUntilTheNextTileFact() async throws {
 
 @Test(.timeLimit(.minutes(1)), arguments: ["collision", "queued", "gone", "failed-read"]) @MainActor
 func seerCopyRechecksBothKeysAfterPreparation(_ change: String) async throws {
-    let root = try seerFixture("stacks-synthetic.json")
+    // Without our fork of ~nec's `remote`, so the copy's destination is free when it is prepared.
+    let root = try seerReplacing(seerFixture("stacks-synthetic.json"), ["pubs", "remote"], with: nil)
     let ship = try SeerTestShip(stacks: root)
     let store = try libraryStore(ship)
     let key = StackKey(owner: try #require(Ship("~nec")), name: try StackName("remote"))
