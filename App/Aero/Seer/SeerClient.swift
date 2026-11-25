@@ -36,15 +36,18 @@ struct SeerClient: Sendable {
         return envelope
     }
 
-    func perform(_ envelope: SeerEnvelope, stillCurrent: @Sendable () async -> Bool = { true }) async -> SeerWriteResult {
+    /// `watch` fences every send of this form, first and replay: the session sends it only while that primary
+    /// watch is live by what the session itself has read, in the turn that would send it.
+    func perform(_ envelope: SeerEnvelope, whileLive watch: Subscription.ID,
+                 stillCurrent: @Sendable () async -> Bool = { true }) async -> SeerWriteResult {
         guard !Task.isCancelled else { return .notSent }
         do {
-            try await post(envelope)
+            try await post(envelope, whileLive: watch)
         } catch is ShipRequestNotSent {
             // The transport refused this first send before any request existed: nothing to look up or replay.
             return .notSent
         } catch AeroError.http(status: 0, body: _) {
-            return await lookupAndReplayIfMissing(envelope, stillCurrent: stillCurrent)
+            return await lookupAndReplayIfMissing(envelope, whileLive: watch, stillCurrent: stillCurrent)
         } catch {
             // Auth, network, cancellation after dispatch and other errors do not retract a dispatched form.
         }
@@ -52,25 +55,27 @@ struct SeerClient: Sendable {
         return await lookup(envelope)
     }
 
-    func retryMissing(_ envelope: SeerEnvelope, after receipt: SeerReceipt,
+    func retryMissing(_ envelope: SeerEnvelope, after receipt: SeerReceipt, whileLive watch: Subscription.ID,
                       stillCurrent: @Sendable () async -> Bool = { true }) async -> SeerWriteResult {
         guard envelope.canReplay(after: receipt) else { return await lookup(envelope) }
-        return await lookupAndReplayIfMissing(envelope, stillCurrent: stillCurrent)
+        return await lookupAndReplayIfMissing(envelope, whileLive: watch, stillCurrent: stillCurrent)
     }
 
-    private func lookupAndReplayIfMissing(_ envelope: SeerEnvelope,
+    private func lookupAndReplayIfMissing(_ envelope: SeerEnvelope, whileLive watch: Subscription.ID,
                                           stillCurrent: @Sendable () async -> Bool) async -> SeerWriteResult {
         let result = await lookup(envelope)
         guard case let .unknown(receipt) = result, envelope.canReplay(after: receipt),
               !Task.isCancelled, await stillCurrent(), !Task.isCancelled else { return result }
         // A delayed first delivery can race this GET. The ship, not this check, deduplicates the two arrivals.
-        try? await post(envelope)
+        // A replay refused unsent settles nothing: the lookup below still decides.
+        try? await post(envelope, whileLive: watch)
         return await lookup(envelope)
     }
 
-    /// The transport must not resend the form after signing in again: only the receipt and render checks here may.
-    private func post(_ envelope: SeerEnvelope) async throws {
-        _ = try await access.request(.postOnce(envelope.body, contentType: "application/x-www-form-urlencoded"), route: envelope.postRoute)
+    /// The transport must not resend the form after signing in again: only the receipt and current-card checks here may.
+    private func post(_ envelope: SeerEnvelope, whileLive watch: Subscription.ID) async throws {
+        _ = try await access.request(.postOnce(envelope.body, contentType: "application/x-www-form-urlencoded", whileLive: watch),
+                                     route: envelope.postRoute)
     }
 
     func lookup(_ envelope: SeerEnvelope) async -> SeerWriteResult {

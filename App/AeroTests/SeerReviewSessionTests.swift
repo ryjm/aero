@@ -385,34 +385,35 @@ func seerMissingGradeCanFinishButNeverResendsAfterItsFaceChanges() async throws 
     #expect(desk.review.done == 1)
 }
 
-/// The admission render stamps whichever card is head (A:1727–1745). When the head changed after the order
-/// read, that card is presented from the same render, so its stamp is a real presentation.
+/// Only the review page's render stamps its head as shown (A:1727–1745); validation reads the library, which stamps
+/// nothing (A:1058–1060). A grade whose visit ended while it was pending, with another card at the head by then,
+/// sends nothing and leaves that card unstamped, even when an order read that raced the change still shows the
+/// graded card first. That card's stamp, and so its answer's shown time, is its first real presentation.
 @Test(.timeLimit(.minutes(1))) @MainActor
-func seerAdmissionRenderOfAnotherCardPresentsThatCard() async throws {
+func seerAdmissionCheckStampsNoCard() async throws {
     let desk = try await ReviewDesk(twoCards: true)
     defer { desk.running.cancel() }
     try await desk.openAndReveal()
     #expect(await desk.ship.shownAt[desk.next] == nil)
-    let renders = await desk.ship.stamps
-    let libraryReads = await desk.ship.stacksRequestCount
-    await desk.ship.holdNext(.render)
+    await desk.ship.holdNext(.epoch)
     let write = try #require(desk.grade(.good))
-    await desk.ship.waitUntilHeld(.render)
+    await desk.ship.waitUntilHeld(.epoch)
+    desk.review.leave(visit: desk.visit)
     await desk.ship.setQueue([desk.next, desk.first])
-    await desk.ship.release(.render)
+    await desk.ship.setQueueResponse(SeerTestShip.encode([desk.first, desk.next]))
+    let renders = await desk.ship.reads.filter { $0 == "/apps/seer/review" }.count
+    await desk.ship.release(.epoch)
     await write.value
-    guard case let .card(face, false, _) = desk.review.page else {
-        Issue.record("The rendered card should be on its front: \(desk.review.page)"); return
-    }
-    #expect(face.key == desk.next)
-    #expect(desk.review.message == "The card changed. No answer was sent.")
-    #expect(await desk.ship.stamps == renders + 1, "no render beyond the admission check")
-    #expect(await desk.ship.stacksRequestCount == libraryReads)
+    await desk.ship.setQueueResponse(nil)
+    #expect(await desk.ship.reads.filter { $0 == "/apps/seer/review" }.count == renders, "validation renders nothing")
+    #expect(await desk.ship.shownAt[desk.next] == nil)
     #expect(await desk.ship.posts.isEmpty)
-    let stamped = try #require(await desk.ship.shownAt[desk.next])
-    await desk.ship.setQueue([desk.first, desk.next])
+    #expect(await desk.ship.unsentForms == 0)
+    #expect(desk.review.message == "The card changed. No answer was sent.")
+    desk.review.enter(desk.store, visit: desk.visit)
     try await desk.waitForFace(desk.next)
-    await desk.ship.setQueue([desk.next, desk.first])
+    #expect(await desk.ship.reads.filter { $0 == "/apps/seer/review" }.count == renders + 1)
+    let stamped = try #require(await desk.ship.shownAt[desk.next], "the presentation's render stamps the card")
     desk.flip()
     desk.clock.settle()
     try await seerUntil { desk.review.canGrade }
@@ -423,34 +424,173 @@ func seerAdmissionRenderOfAnotherCardPresentsThatCard() async throws {
     #expect(log.map(\.shownAt) == [stamped])
 }
 
-/// A replay's check render that shows another card presents it the same way; the original answer stays unconfirmed.
+/// A replay check that finds another card at the head stamps nothing and keeps the answer pending: the page keeps
+/// the original submission until its result, so a delayed first delivery that commits later is still confirmed.
 @Test(.timeLimit(.minutes(1))) @MainActor
-func seerReplayRenderOfAnotherCardPresentsThatCard() async throws {
+func seerReplayCheckFindingAnotherCardKeepsTheAnswerPending() async throws {
     let desk = try await ReviewDesk(twoCards: true)
     defer { desk.running.cancel() }
     try await desk.openAndReveal()
-    await desk.ship.drop(.beforeShip, .beforeShip)
-    let grade = try #require(desk.grade(.hard))
-    await grade.value
-    guard case .unknown = desk.review.page else { Issue.record("expected a missing answer"); return }
-    let renders = await desk.ship.stamps
-    let posts = await desk.ship.posts.count
-    await desk.ship.holdNext(.render)
-    let retry = try #require(desk.resend())
-    await desk.ship.waitUntilHeld(.render)
+    let renders = await desk.ship.reads.filter { $0 == "/apps/seer/review" }.count
+    await desk.ship.drop(.delayed)
+    await desk.ship.holdNext(.receipt)
+    let write = try #require(desk.grade(.hard))
+    await desk.ship.waitUntilHeld(.receipt)
     await desk.ship.setQueue([desk.next, desk.first])
-    await desk.ship.release(.render)
-    await retry.value
-    guard case let .card(face, false, _) = desk.review.page else {
-        Issue.record("The rendered card should be on its front: \(desk.review.page)"); return
+    await desk.ship.release(.receipt)
+    await write.value
+    guard case let .unknown(submission, receipt?) = desk.review.page else {
+        Issue.record("Expected the original answer, unconfirmed: \(desk.review.page)"); return
     }
-    #expect(face.key == desk.next)
+    #expect(submission.face.key == desk.first)
+    #expect(submission.envelope.canReplay(after: receipt))
+    #expect(desk.review.hasPendingIntent)
+    #expect(desk.review.canLeaveUnconfirmed)
+    #expect(desk.review.message == "The card changed. Check the original result.")
+    #expect(await desk.ship.reads.filter { $0 == "/apps/seer/review" }.count == renders)
+    #expect(await desk.ship.shownAt[desk.next] == nil)
+    #expect(await desk.ship.posts.count == 1, "only the delayed original")
+    #expect(await desk.ship.revlog.isEmpty)
+    await desk.ship.deliverDelayedPost()
+    desk.checkResult()
+    try await seerUntil { desk.review.done == 1 && !desk.review.hasPendingIntent }
+    let posts = await desk.ship.posts
+    #expect(posts.count == 1)
+    #expect(posts.allSatisfy { $0.body == submission.envelope.body })
+    #expect(await desk.ship.revlog.map(\.card) == [desk.first])
+}
+
+/// The watch lost while a replay's check reads the library: nothing is sent again and no render runs, so a card
+/// the ship put at the head meanwhile stays unstamped. The answer stays pending.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerReplayCheckThatLosesTheWatchStampsNoCard() async throws {
+    let desk = try await ReviewDesk(twoCards: true)
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    let renders = await desk.ship.reads.filter { $0 == "/apps/seer/review" }.count
+    await desk.ship.drop(.delayed)
+    await desk.ship.holdNext(.receipt)
+    let write = try #require(desk.grade(.hard))
+    await desk.ship.waitUntilHeld(.receipt)
+    await desk.ship.holdNext(.library)
+    await desk.ship.release(.receipt)
+    // The check's read has taken its snapshot: the graded card is still at its head.
+    await desk.ship.waitUntilHeld(.library)
+    await desk.ship.setQueue([desk.next, desk.first])
+    await desk.ship.interruptPrimary()
+    try await seerUntil { desk.store.primaryFeed == .connecting }
+    await desk.ship.release(.library)
+    await write.value
+    guard case let .unknown(submission, _) = desk.review.page else {
+        Issue.record("Expected the original answer, unconfirmed: \(desk.review.page)"); return
+    }
+    #expect(submission.face.key == desk.first)
+    #expect(desk.review.message == "Live updates were interrupted, so the answer was not sent again.")
+    #expect(await desk.ship.reads.filter { $0 == "/apps/seer/review" }.count == renders)
+    #expect(await desk.ship.shownAt[desk.next] == nil)
+    #expect(await desk.ship.posts.count == 1, "only the delayed original")
+}
+
+/// The store hears of an interruption only when its event is consumed, so its `.watched` is no fence: the form names
+/// the primary watch, and the session refuses it unsent once it knows that watch is not live.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerGradeSendsNothingWhileTheSessionKnowsThePrimaryWatchIsDown() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    let lookups = await desk.ship.reads.filter { $0 == "/apps/seer/operation-result" }.count
+    await desk.ship.interruptPrimaryUnheard()
+    let write = try #require(desk.grade(.good))
+    await write.value
+    #expect(desk.store.primaryFeed == .watched, "the store has not heard of the interruption")
+    #expect(await desk.ship.posts.isEmpty)
+    #expect(await desk.ship.unsentForms == 1)
+    #expect(await desk.ship.reads.filter { $0 == "/apps/seer/operation-result" }.count == lookups)
     #expect(!desk.review.hasPendingIntent)
-    #expect(desk.review.message?.contains("may still be recorded") == true)
-    #expect(await desk.ship.stamps == renders + 1)
-    #expect(await desk.ship.shownAt[desk.next] != nil)
+    #expect(desk.review.message == "Answer not sent.")
+    // Ordinary reads still work: the card is rendered again with its back open.
+    try await desk.waitForFace(desk.first, revealed: true)
+    await desk.ship.restorePrimaryUnheard()
+    try await seerUntil { desk.review.canGrade }
+    let again = try #require(desk.grade(.good))
+    await again.value
+    #expect(await desk.ship.posts.count == 1)
+    #expect(await desk.ship.unsentForms == 1)
+    #expect(await desk.ship.revlog.map(\.grade) == [.good])
+    #expect(desk.review.done == 1)
+}
+
+/// Back changes the route before the outgoing review screen disappears. A Hard callback that screen retains has
+/// no authority from that turn on; the page stays until the screen's `leave`, unless a newer visit entered first.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerBackRetiresTheVisitBeforeItsScreenDisappears() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    let presented = desk.review.page
+    desk.review.leaveRoute()
+    #expect(desk.review.page == presented, "nothing changes while the screen animates out")
+    #expect(desk.review.grade(.hard, from: presented, visit: desk.visit) == nil)
+    #expect(desk.review.page == presented)
+    desk.review.leave(visit: desk.visit)
+    #expect(desk.review.page == .loading)
+    #expect(desk.review.message == nil)
+    #expect(await desk.ship.posts.isEmpty)
+    #expect(await desk.ship.reads.filter { $0 == "/~/scry/seer/agent-context.json" }.isEmpty)
+
+    let retired = UUID()
+    desk.review.enter(desk.store, visit: retired)
+    try await desk.waitForFace(desk.first)
+    desk.review.leaveRoute()
+    let current = UUID()
+    desk.review.enter(desk.store, visit: current)
+    try await desk.waitForFace(desk.first)
+    let shown = desk.review.page
+    desk.review.leave(visit: retired)
+    #expect(desk.review.page == shown, "a retired visit's late leave cannot reset a newer visit's page")
+    #expect(desk.review.visit == current)
+}
+
+/// A retained Resend callback after Back has no authority either: the missing answer is not sent again.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerBackRetiresAResendBeforeItsScreenDisappears() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.drop(.beforeShip, .beforeShip)
+    let write = try #require(desk.grade(.hard))
+    await write.value
+    guard case let .unknown(submission, receipt?) = desk.review.page else {
+        Issue.record("Expected a missing answer that can be resent: \(desk.review.page)"); return
+    }
+    #expect(desk.review.canResend && !desk.review.canLeaveUnconfirmed)
+    let presented = desk.review.page
+    let posts = await desk.ship.posts.count
+    desk.review.leaveRoute()
+    #expect(desk.review.resendMissingGrade(from: presented, visit: desk.visit) == nil)
+    #expect(desk.review.page == .unknown(submission, receipt))
+    desk.review.leave(visit: desk.visit)
+    #expect(desk.review.page == .unknown(submission, receipt), "the pending answer stays")
     #expect(await desk.ship.posts.count == posts)
-    #expect(desk.review.done == 0)
+    #expect(await desk.ship.revlog.isEmpty)
+}
+
+/// A grade admitted before Back keeps its one form and its result.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerGradeAdmittedBeforeBackStillCompletes() async throws {
+    let desk = try await ReviewDesk(twoCards: true)
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.holdNext(.epoch)
+    let write = try #require(desk.grade(.good))
+    await desk.ship.waitUntilHeld(.epoch)
+    desk.review.leaveRoute()
+    await desk.ship.release(.epoch)
+    await write.value
+    desk.review.leave(visit: desk.visit)
+    #expect(await desk.ship.posts.count == 1)
+    #expect(await desk.ship.revlog.map(\.card) == [desk.first])
+    #expect(desk.review.done == 1)
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
@@ -548,7 +688,7 @@ func seerHarmlessFactKeepsTheRevealedFaceAndSuspendsGradingUntilOrdered() async 
     let write = try #require(desk.grade(.hard))
     await write.value
     try await seerUntil { desk.review.page == .empty }
-    #expect(await desk.ship.reads.filter { $0 == "/seer/stacks.json" }.count == fullReads)
+    #expect(await desk.ship.reads.filter { $0 == "/seer/stacks.json" }.count == fullReads + 1, "only the grade's own check")
     #expect(await desk.ship.posts.count == 1)
 }
 
@@ -628,7 +768,7 @@ func seerReceiptLimitReleasesTheUnappliedGradeWithoutCountingOrReplay() async th
 }
 
 @Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
-func seerChangedFaceMissCanBeLeftWithoutCountingOrPosting(_ onlyRenderChanged: Bool) async throws {
+func seerChangedFaceMissCanBeLeftWithoutCountingOrPosting(_ onlyTextChanged: Bool) async throws {
     let desk = try await ReviewDesk(twoCards: true)
     defer { desk.running.cancel() }
     try await desk.openAndReveal()
@@ -636,12 +776,10 @@ func seerChangedFaceMissCanBeLeftWithoutCountingOrPosting(_ onlyRenderChanged: B
     let write = try #require(desk.grade(.easy))
     await write.value
     #expect(!desk.review.canLeaveUnconfirmed)
-    if onlyRenderChanged {
-        let other = SeerReviewDocument.Card(owner: "~zod", stack: "practice", item: "new-card", title: "Other", origin: "Practice",
-                                            front: "Another prompt", back: "Another answer", box: "0")
-        let epoch = await desk.ship.epoch
-        await desk.ship.nextRender(status: 200, html: SeerReviewDocument.render(remaining: 1, card: other, our: "~zod", epoch: epoch,
-                                                                                stacks: 1, followed: 0))
+    if onlyTextChanged {
+        // No fact reaches the app: the card under the same key has other text on the ship.
+        let back = ["pubs", "practice", "items", "reviewed", "content", "back"]
+        await desk.ship.replaceStacks(try seerReplacing(await desk.ship.stacks, back, with: .string("Edited elsewhere")))
         let attempt = try #require(desk.resend())
         await attempt.value
     } else {
@@ -650,7 +788,7 @@ func seerChangedFaceMissCanBeLeftWithoutCountingOrPosting(_ onlyRenderChanged: B
     }
     try await seerUntil { desk.review.canLeaveUnconfirmed }
     desk.leaveUnconfirmed()
-    try await desk.waitForFace(onlyRenderChanged ? desk.first : desk.next)
+    try await desk.waitForFace(onlyTextChanged ? desk.first : desk.next)
     #expect(desk.review.message?.contains("may still be recorded") == true)
     #expect(!desk.review.hasPendingIntent)
     #expect(desk.review.done == 0)
@@ -1275,10 +1413,10 @@ func seerInvalidatedProofDoesNotReopenTheBackAfterAnUnsentAnswer() async throws 
     #expect(await desk.ship.posts.isEmpty)
 }
 
-/// A replay's render must show the card's current text, not only its key: the ship can import an edit to a
-/// followed card between the replay's read and its render with no local fact (A:5354–5364).
+/// A replay needs the card's current text, not only its key: the ship can import an edit to a followed card with
+/// no local fact (A:5354–5364). The replay's check reads the whole library after the receipt lookup.
 @Test(.timeLimit(.minutes(1))) @MainActor
-func seerReplayNeedsARenderShowingTheCardsCurrentText() async throws {
+func seerReplayNeedsTheCardsCurrentText() async throws {
     let desk = try await ReviewDesk()
     defer { desk.running.cancel() }
     let followed = try seerCard("~nec", "remote", "reviewed")
@@ -1290,17 +1428,14 @@ func seerReplayNeedsARenderShowingTheCardsCurrentText() async throws {
     try await seerUntil { desk.review.canGrade }
     // The first form never reaches the ship, so a replay would be its first application.
     await desk.ship.drop(.beforeShip)
-    // The admission render precedes the first form; hold the replay's render, after its receipt lookup.
+    // Edit the card while the receipt lookup that precedes the replay's check is held.
     await desk.ship.holdNext(.receipt)
     let write = try #require(desk.grade(.good))
     await desk.ship.waitUntilHeld(.receipt)
     #expect(await desk.ship.posts.count == 1)
-    await desk.ship.holdNext(.render)
-    await desk.ship.release(.receipt)
-    await desk.ship.waitUntilHeld(.render)
     let back = ["subs", "nec", "remote", "items", "reviewed", "content", "back"]
-    await desk.ship.replaceStacks(try seerReplacing(await desk.ship.stacks, back, with: .string("Edited after the read")))
-    await desk.ship.release(.render)
+    await desk.ship.replaceStacks(try seerReplacing(await desk.ship.stacks, back, with: .string("Edited before the check")))
+    await desk.ship.release(.receipt)
     await write.value
     #expect(await desk.ship.posts.count == 1, "only the original form")
     guard case .unknown = desk.review.page else {
@@ -1308,6 +1443,7 @@ func seerReplayNeedsARenderShowingTheCardsCurrentText() async throws {
         return
     }
     #expect(desk.review.message == "The card changed. Check the original result.")
+    #expect(desk.review.canLeaveUnconfirmed)
 }
 
 /// A form the transport refused before any request existed was not sent: nothing is pending, nothing is
@@ -1330,10 +1466,10 @@ func seerFormRefusedBeforeDispatchIsNotSentAndLeavesNoPendingAnswer() async thro
 
 /// While the event stream is down or reconnecting, a fact can be lost or late: the library still holds the card
 /// the learner revealed while the ship already shows other text, another origin or another box. A grade is sent
-/// only when the ship's render, read after the epoch and the order, shows the revealed face. The next render
-/// reads the whole library first, so the learner sees, and reveals, the ship's card.
+/// only when the whole library, read after the epoch, shows the revealed face; that read stamps nothing. The next
+/// render presents the ship's card, so the learner sees, and reveals, it.
 @Test(.timeLimit(.minutes(1)), arguments: ["answer", "box", "origin"]) @MainActor
-func seerGradeNeedsTheShipsCurrentRenderOfTheRevealedCard(_ change: String) async throws {
+func seerGradeNeedsTheShipsCurrentCopyOfTheRevealedCard(_ change: String) async throws {
     let desk = try await ReviewDesk()
     defer { desk.running.cancel() }
     try await desk.openAndReveal()
@@ -1351,7 +1487,7 @@ func seerGradeNeedsTheShipsCurrentRenderOfTheRevealedCard(_ change: String) asyn
     #expect(await desk.ship.posts.isEmpty)
     #expect(desk.review.message == "The card changed. No answer was sent.")
     try await desk.waitForFace(desk.first)
-    #expect(await desk.ship.stamps >= renders + 2, "the refused admission render and a new presentation")
+    #expect(await desk.ship.stamps == renders + 1, "only the new presentation: the check renders nothing")
     let face = try #require(desk.face())
     switch change {
     case "answer": #expect(face.item.content.back == value)
@@ -1560,7 +1696,8 @@ func seerTestShipOwnedGradeKeepsAnotherAuthorsReviewEntry() async throws {
     await ship.setQueue([followed])
     let client = SeerClient(access: ship, our: fork.owner)
     let envelope = try await client.prepare(.answer(fork, .good))
-    guard case .confirmed = await client.perform(envelope) else { Issue.record("Missing grade confirmation"); return }
+    let watch = try await ship.watchPrimary()
+    guard case .confirmed = await client.perform(envelope, whileLive: watch) else { Issue.record("Missing grade confirmation"); return }
     #expect(await ship.revlog.map(\.card) == [fork])
     #expect(await ship.queue == [followed])
     // Still a review item authored by ~nec: an SM-2 order can hold it.

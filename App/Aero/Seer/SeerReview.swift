@@ -76,6 +76,9 @@ final class SeerReviewSession {
     @ObservationIgnored private var settler: Task<Void, Never>?
     /// The visit of the review screen on display, if one is: an action from another visit has no authority.
     @ObservationIgnored private(set) var visit: UUID?
+    /// A visit whose route was left before its screen disappeared: its actions already lack authority, and its
+    /// screen's `leave` still resets the page unless a newer visit entered since.
+    @ObservationIgnored private var retiredVisit: UUID?
     @ObservationIgnored private var recovery: Task<SeerWriteResult, Never>?
     @ObservationIgnored private let now: @MainActor () -> ContinuousClock.Instant
     @ObservationIgnored private let pause: @MainActor (Duration) async throws -> Void
@@ -84,7 +87,9 @@ final class SeerReviewSession {
     @ObservationIgnored private var ended = false
     private var ordered = false
     private var head = Head.empty
-    private var renderMismatch = false
+    /// A replay check found the head under this answer's key showing other text: the original answer is not
+    /// resent here, so the page offers to leave it unconfirmed even once the order is uncertain again.
+    private var replayMismatch = false
     @ObservationIgnored private var proved: SeerReviewFace?
     @ObservationIgnored private var faceGeneration = 0
     /// Advances each time the primary feed reports a fact or a change in what it can see, so a reader can tell
@@ -117,7 +122,7 @@ final class SeerReviewSession {
 
     var canLeaveUnconfirmed: Bool {
         guard case let .unknown(submission, receipt?) = page, submission.envelope.canReplay(after: receipt) else { return false }
-        return renderMismatch || (ordered && head != .face(submission.face))
+        return replayMismatch || (ordered && head != .face(submission.face))
     }
 
     /// A missing result can be resent only while the primary watch is live: a replay is a send. Without the
@@ -150,19 +155,36 @@ final class SeerReviewSession {
         guard !ended, self.visit != visit else { return }
         self.store = store
         self.visit = visit
+        retiredVisit = nil
         if !hasPendingIntent { refresh() }
     }
 
     func leave(visit: UUID) {
-        guard self.visit == visit else { return }
-        self.visit = nil
-        recovery?.cancel()
-        reader?.cancel()
+        if self.visit == visit {
+            self.visit = nil
+            recovery?.cancel()
+            reader?.cancel()
+        } else {
+            guard retiredVisit == visit else { return }
+        }
+        retiredVisit = nil
         if !hasPendingIntent {
             page = .loading
             message = nil
             proved = nil
         }
+    }
+
+    /// The route changes before the outgoing screen disappears, and a callback that screen retains (Hard,
+    /// Resend) would still carry this visit. Retire its authority in the route-changing turn; the page stays as
+    /// it is while the screen animates out, until that screen's `leave`. A write already admitted keeps its
+    /// receipt recovery, as with `leave`.
+    func leaveRoute() {
+        guard let visit else { return }
+        retiredVisit = visit
+        self.visit = nil
+        recovery?.cancel()
+        reader?.cancel()
     }
 
     func endScope() {
@@ -373,7 +395,7 @@ final class SeerReviewSession {
     func grade(_ grade: SeerGrade, from presented: Page, visit: UUID) -> Task<Void, Never>? {
         guard self.visit == visit, page == presented, canGrade, case let .card(face, true, _) = page,
               let gradeAfter, now() >= gradeAfter, let store else { return nil }
-        renderMismatch = false
+        replayMismatch = false
         let generation = faceGeneration
         page = .preparing
         message = nil
@@ -381,17 +403,22 @@ final class SeerReviewSession {
             do {
                 let envelope = try await store.client.prepare(.answer(face.key, grade))
                 guard !Task.isCancelled else { return }
-                // Read the order again, even with a live watch: the ship orders the queue when it is read, and
-                // an RWKV prediction that expires falls back to SM-2 order without any fact (S:871–886,
-                // A:5492–5513). No local fact reports a followed card's edits either (A:5354–5364), so a
-                // followed face is read from its owner's current copy.
-                let current = face.followedOwner == nil ? await store.refreshQueue() : await store.refreshLibrary()
+                // Read the whole library again, even with a live watch: the ship orders the queue when it is read,
+                // and an RWKV prediction that expires falls back to SM-2 order without any fact (S:871–886,
+                // A:5492–5513). While the event stream is down or reconnecting a fact can be lost or late, and no
+                // local fact reports a followed card's edits (A:789–798, 2813–2819, 5354–5364). `/seer/stacks.json`
+                // carries the desk's order (`all-reviews`) with our stacks and followed copies (A:1058–1060,
+                // 5436–5469), so an equal face is the card's current key, text, box, stack title and owner. Unlike the
+                // review page's render, this read stamps no card as shown (A:1727–1745): validation shows nothing.
+                let current = await store.refreshLibrary()
                 guard !Task.isCancelled else { return }
                 guard current else {
                     await finish(store, message: "Answer not sent. \(store.readProblem ?? "The current queue could not be confirmed.")")
                     return
                 }
-                guard store.primaryFeed == .watched else {
+                // The form names the primary watch, so the session refuses it unsent once that watch is not live,
+                // even before this store hears of the loss.
+                guard store.primaryFeed == .watched, let watch = store.primaryWatch else {
                     await finish(store, message: "Live updates were interrupted. No answer was sent.")
                     return
                 }
@@ -399,29 +426,9 @@ final class SeerReviewSession {
                     await finish(store, message: "The card changed. No answer was sent.")
                     return
                 }
-                // The order does not show the card's content. While the event stream is down or reconnecting,
-                // a fact can be lost or late, and the ship can have changed the shown card's text, origin or
-                // box before these reads (A:789–798, 2813–2819). Its current render must show this face.
-                let rendered = try await store.client.renderedHead()
-                guard !Task.isCancelled else { return }
-                guard store.primaryFeed == .watched else {
-                    await finish(store, message: "Live updates were interrupted. No answer was sent.")
-                    return
-                }
-                guard ordered, generation == faceGeneration, proved == face, head == .face(face), rendered.shows(face) else {
-                    if !rendered.shows(face) {
-                        if present(rendered, in: store) {
-                            message = "The card changed. No answer was sent."
-                            return
-                        }
-                        renderDisagreed = true
-                    }
-                    await finish(store, message: "The card changed. No answer was sent.")
-                    return
-                }
                 let submission = Submission(face: face, envelope: envelope, proof: generation)
                 page = .saving(submission)
-                let result = await store.client.perform(envelope) { await self.proveReplay(submission, in: store) }
+                let result = await store.client.perform(envelope, whileLive: watch) { await self.proveReplay(submission, in: store) }
                 await receive(result, for: submission, in: store)
             } catch {
                 guard !Task.isCancelled else { return }
@@ -449,11 +456,11 @@ final class SeerReviewSession {
     func resendMissingGrade(from presented: Page, visit: UUID) -> Task<Void, Never>? {
         guard self.visit == visit, page == presented, !ended, canResend, !canLeaveUnconfirmed,
               case let .unknown(submission, receipt?) = page,
-              let store else { return nil }
+              let store, let watch = store.primaryWatch else { return nil }
         page = .saving(submission)
         message = nil
         writer = Task {
-            let result = await store.client.retryMissing(submission.envelope, after: receipt) {
+            let result = await store.client.retryMissing(submission.envelope, after: receipt, whileLive: watch) {
                 await self.proveReplay(submission, in: store)
             }
             await receive(result, for: submission, in: store)
@@ -461,9 +468,10 @@ final class SeerReviewSession {
         return writer
     }
 
-    /// A miss proves nothing about the current card. Check the resolved face and a ship render *after*
-    /// the receipt GET, for both kinds of replay. A replay is a send: like the first one it needs the
-    /// live primary watch. Checking the result does not.
+    /// A miss proves nothing about the current card. Check the resolved face *after* the receipt GET, for both
+    /// kinds of replay, with the same stamp-free full read as admission. A replay is a send: like the first one
+    /// it needs the live primary watch. Checking the result does not. A failed check leaves the answer pending:
+    /// only its result, or Leave unconfirmed, takes the page away from it.
     private func proveReplay(_ submission: Submission, in store: SeerStore) async -> Bool {
         guard !Task.isCancelled, !ended else { return false }
         guard store.primaryFeed == .watched else {
@@ -475,52 +483,17 @@ final class SeerReviewSession {
             return false
         }
         guard !Task.isCancelled, !ended else { return false }
+        guard store.primaryFeed == .watched else {
+            message = "Live updates were interrupted, so the answer was not sent again."
+            return false
+        }
         guard ordered, head == .face(submission.face) else {
+            // The same key with other text is another card: the ship can import an edit to a followed card
+            // without a local fact (A:5354–5364).
+            if ordered, case let .face(shown) = head, shown.key == submission.face.key { replayMismatch = true }
             message = "The card changed. Check the original result."
             return false
         }
-        let revision = snapshotRevision
-        let generation = faceGeneration
-        do {
-            let rendered = try await store.client.renderedHead()
-            guard !ended, !Task.isCancelled, ordered, revision == snapshotRevision, generation == faceGeneration else { return false }
-            guard store.primaryFeed == .watched else {
-                message = "Live updates were interrupted, so the answer was not sent again."
-                return false
-            }
-            // The same key with other text is another card: the ship can import an edit to a followed card
-            // between the read and this render without a local fact (A:5354–5364).
-            renderMismatch = !rendered.shows(submission.face)
-            if renderMismatch, visible, present(rendered, in: store) {
-                message = "The card changed. The original answer may still be recorded. It was not counted here."
-                return false
-            }
-            if renderMismatch { renderDisagreed = true }
-            if renderMismatch { message = "The card changed. Check the original result." }
-            return !renderMismatch
-        } catch {
-            guard !ended, !Task.isCancelled else { return false }
-            message = SeerStore.describe(error)
-            await store.handleReadError(error)
-            return false
-        }
-    }
-
-    /// The desk stamps the review page's head as shown on its first render, until that card is answered
-    /// (A:1727–1745, 2847–2859). A check render that shows another card has stamped it, so that card is
-    /// presented from this very response, front first, without another render: its recorded shown time is
-    /// then a real presentation. This needs the visit, and the library's face for that key with exactly the
-    /// rendered text; otherwise nothing is presented and the caller's recovery applies.
-    private func present(_ rendered: SeerRenderedHead, in store: SeerStore) -> Bool {
-        guard visible, !ended, case let .card(key, _) = rendered, let library = store.library.value,
-              let shown = SeerReviewFace(key, in: library), rendered.shows(shown) else { return false }
-        head = .face(shown)
-        faceGeneration += 1
-        proved = shown
-        reopening = nil
-        renderMismatch = false
-        presentations += 1
-        page = .card(shown, revealed: false, presentation: presentations)
         return true
     }
 

@@ -74,6 +74,13 @@ actor SeerTestShip: ShipAccess {
     private var missingRoutes: Set<String> = []
     private var tile: AsyncThrowingStream<ChannelEvent, Error>.Continuation?
     private var primary: AsyncThrowingStream<ChannelEvent, Error>.Continuation?
+    /// The primary watch as the session knows it (`AeroSession.isLive`): the last primary subscription returned,
+    /// live until it is interrupted, finished or unsubscribed, and live again once rebound. A once-only form
+    /// naming any other watch, or none, is refused unsent.
+    private(set) var primaryWatch: Subscription.ID?
+    private var primaryLive = false
+    /// Forms the session refused unsent because the watch they named was not live.
+    private(set) var unsentForms = 0
 
     init(stacks: JSONValue, epoch: String = "~2026.11.23..21.00.00") throws {
         self.stacks = stacks
@@ -151,6 +158,7 @@ actor SeerTestShip: ShipAccess {
 
     func finishFeed(_ path: String, with event: ChannelEvent? = nil) {
         let continuation = path == "/seer-primary" ? primary : tile
+        if path == "/seer-primary" { primaryLive = false }
         if let event { continuation?.yield(event) }
         continuation?.finish()
     }
@@ -210,8 +218,12 @@ actor SeerTestShip: ShipAccess {
         case (.post, _) where path.hasPrefix("/apps/seer/actions/"):
             Issue.record("A Seer form must be sent once: a transport resend after signing in again bypasses the receipt check")
             return ShipResponse(status: 400, contentType: nil, body: Data())
-        case let (.postOnce(body, contentType, _), _) where path.hasPrefix("/apps/seer/actions/"):
+        case let (.postOnce(body, contentType, whileLive), _) where path.hasPrefix("/apps/seer/actions/"):
             guard contentType == "application/x-www-form-urlencoded" else { return ShipResponse(status: 415, contentType: nil, body: Data()) }
+            guard let whileLive, whileLive == primaryWatch, primaryLive else {
+                unsentForms += 1
+                throw ShipRequestNotSent(reason: .watchNotLive)
+            }
             let action = String(path.dropFirst("/apps/seer/actions/".count))
             if drops.first == .notAdmitted {
                 drops.removeFirst()
@@ -286,19 +298,43 @@ actor SeerTestShip: ShipAccess {
         }
         let token = UUID()
         activeWatches[token] = path.wire
-        return Subscription(events: events, token: token)
+        let subscription = Subscription(events: events, token: token)
+        if path.wire == "/seer-primary" {
+            primaryWatch = subscription.id
+            primaryLive = true
+        }
+        return subscription
+    }
+
+    /// A primary watch for a client driven without a store: its forms name it.
+    func watchPrimary() async throws -> Subscription.ID {
+        try await subscribe(app: Term("seer"), path: ShipPath("/seer-primary"), ship: nil).id
     }
 
     func unsubscribe(_ subscription: Subscription) async throws {
         if activeWatches[subscription.token] == "/seer-primary" { try await arrive(.primaryUnwatch) }
         activeWatches.removeValue(forKey: subscription.token)
+        if subscription.id == primaryWatch { primaryLive = false }
     }
 
     /// The session replaced a reaped channel and rebound the primary watch; facts sent in between are lost.
-    func rebindPrimary() { primary?.yield(.watchAck(id: 3, result: .ok)) }
+    func rebindPrimary() {
+        primaryLive = true
+        primary?.yield(.watchAck(id: 3, result: .ok))
+    }
 
     /// The session retired the channel carrying the primary watch; the replacement is not acknowledged yet.
-    func interruptPrimary() { primary?.yield(.interrupted(id: 2)) }
+    func interruptPrimary() {
+        primaryLive = false
+        primary?.yield(.interrupted(id: 2))
+    }
+
+    /// The session already knows the primary watch is interrupted, but its `.interrupted` event has not reached
+    /// the store: the store still believes the watch is live.
+    func interruptPrimaryUnheard() { primaryLive = false }
+
+    /// The session rebound the primary watch before the store heard of the interruption: nothing is delivered.
+    func restorePrimaryUnheard() { primaryLive = true }
 
     private func stackData(_ card: CardKey) -> SeerCursor? {
         let root = SeerCursor(stacks)

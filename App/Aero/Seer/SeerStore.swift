@@ -26,6 +26,9 @@ final class SeerStore {
     private(set) var retryID = 0
     /// Grading needs a live primary watch: without one, a change to the shown card can go unseen.
     private(set) var primaryFeed = PrimaryFeed.connecting
+    /// The primary subscription the current consumer follows, while one does. A form names it so the session
+    /// refuses it unsent once that watch is not live: `primaryFeed` learns of a loss only when its event is consumed.
+    @ObservationIgnored private(set) var primaryWatch: Subscription.ID?
 
     enum PrimaryFeed { case connecting, watched, stopped }
 
@@ -55,6 +58,7 @@ final class SeerStore {
     func retry() {
         retryID += 1
         primaryFeed = .connecting
+        primaryWatch = nil
         if library.value == nil { library = .loading }
     }
 
@@ -70,6 +74,7 @@ final class SeerStore {
 
     func endScope() {
         ended = true
+        primaryWatch = nil
         review.endScope()
         reader?.cancel()
         pending = nil
@@ -84,12 +89,13 @@ final class SeerStore {
         feedProblem = nil
         primaryGap = nil
         primaryFeed = .connecting
+        primaryWatch = nil
         // Subscribe before the snapshot and consume primary facts during it:
         // a GET superseded in flight must not establish an ordered head.
         async let tile = subscribe(.tile, id: id)
         async let primary = subscribe(.primary, id: id)
         let subscriptions = await (tile, primary)
-        if subscriptions.1 != nil, current(id) { watchedPrimary() }
+        if let primary = subscriptions.1, current(id) { watchedPrimary(primary.id) }
         await withTaskGroup(of: Void.self) { group in
             if let primary = subscriptions.1 {
                 group.addTask { await self.follow(.primary, subscription: primary, id: id) }
@@ -135,7 +141,7 @@ final class SeerStore {
         // replace this one, then read across the gap after acknowledgment.
         try? await client.access.unsubscribe(subscription)
         let replacement = await subscribe(feed, id: id)
-        if feed == .primary, replacement != nil, current(id) { watchedPrimary() }
+        if feed == .primary, let replacement, current(id) { watchedPrimary(replacement.id) }
         if feed == .primary, primaryGap == id {
             primaryGap = nil
             enqueue(.library)
@@ -163,6 +169,7 @@ final class SeerStore {
                 case .kick:
                     if feed == .primary {
                         primaryFeed = .connecting
+                        primaryWatch = nil
                         review.primaryChanged(nil)
                         if reconnectOnKick { primaryGap = id }
                         enqueue(.library)
@@ -185,7 +192,7 @@ final class SeerStore {
                     // The session rebound this watch on a new channel: facts sent before this
                     // acknowledgement can be lost. Read the whole library before any card grades again.
                     if feed == .primary {
-                        watchedPrimary()
+                        watchedPrimary(subscription.id)
                         enqueue(.library)
                     }
                 case let .fact(_, json, _):
@@ -209,6 +216,7 @@ final class SeerStore {
         feedProblem = "Live updates stopped. " + (error.map(Self.describe) ?? "Try again to reconnect.")
         if feed == .primary {
             primaryFeed = .stopped
+            primaryWatch = nil
             review.primaryStopped()
         }
         if let error, Self.incompatible(error) {
@@ -219,14 +227,16 @@ final class SeerStore {
     }
 
     /// Facts sent before a new watch was established can be missing, so no earlier render proves a face.
-    private func watchedPrimary() {
+    private func watchedPrimary(_ watch: Subscription.ID) {
         primaryFeed = .watched
+        primaryWatch = watch
         review.primaryChanged(nil)
     }
 
     private func primaryConsumerEnded(_ id: Int) {
         guard id == retryID, !ended, handoff != .opened, primaryFeed != .stopped else { return }
         primaryFeed = .stopped
+        primaryWatch = nil
         if feedProblem == nil { feedProblem = "Live updates stopped. Try again to reconnect." }
         review.primaryStopped()
     }

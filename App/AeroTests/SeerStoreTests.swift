@@ -179,7 +179,8 @@ func seerLocalGradeFactsUpdateScheduleAndQueueWithoutFullGETPerGrade() async thr
         let readsBefore = await ship.stacksRequestCount
         #expect(try await store.client.renderedHead().key == card)
         let envelope = try await store.client.prepare(.answer(card, grade))
-        guard case .confirmed = await store.client.perform(envelope) else { Issue.record("Grade not saved"); return }
+        let watch = try #require(store.primaryWatch)
+        guard case .confirmed = await store.client.perform(envelope, whileLive: watch) else { Issue.record("Grade not saved"); return }
         try await seerUntil { store.library.value?.queue == remaining && store.library.value?.item(card)?.learn.box == expectedBox }
         #expect(store.library.value?.stack(card.stackKey)?.queued.contains(card.item) == false)
         #expect(await ship.stacksRequestCount == readsBefore)
@@ -198,16 +199,17 @@ func seerLocalGradeFactsUpdateScheduleAndQueueWithoutFullGETPerGrade() async thr
 func seerFakeStopsApplyingAndRecordingNewOperationsAt4096ButRetainsTheLastReceipt() async throws {
     let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
     let client = try makeStore(ship, OpenedWeb()).client
+    let watch = try await ship.watchPrimary()
     let first = try seerCard("~zod", "practice", "new-card")
     let second = try seerCard("~zod", "practice", "reviewed")
     await ship.setQueue([first, second])
     await ship.fillReceiptBudget(leaving: 1)
     let last = try await client.prepare(.answer(first, .good))
-    let result = await client.perform(last)
+    let result = await client.perform(last, whileLive: watch)
     guard case .confirmed = result else { Issue.record("Last slot rejected"); return }
     #expect(await ship.receiptCount == 4_096)
     let refused = try await client.prepare(.answer(second, .easy))
-    guard case let .receiptLimit(receipt) = await client.perform(refused) else { Issue.record("Expected receipt limit"); return }
+    guard case let .receiptLimit(receipt) = await client.perform(refused, whileLive: watch) else { Issue.record("Expected receipt limit"); return }
     #expect(receipt.action == "unknown")
     #expect(await client.lookup(refused) == .receiptLimit(receipt))
     #expect(await client.lookup(last) == result)

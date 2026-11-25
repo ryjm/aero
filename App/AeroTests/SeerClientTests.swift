@@ -34,6 +34,7 @@ func seerRemoteGradePostsOneFormAndOnlyTheLaterCopyChangesTheLocalStack() async 
     stacks = try seerReplacing(stacks, ["subs", "nec", "remote", "items", "remote-card"], with: item)
     let ship = try SeerTestShip(stacks: stacks)
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let card = try seerCard("~nec", "remote", "remote-card")
     let copy = try seerCard("~zod", "remote", "remote-card")
     let before = try await seer.library()
@@ -45,7 +46,7 @@ func seerRemoteGradePostsOneFormAndOnlyTheLaterCopyChangesTheLocalStack() async 
     let id = envelope.operation.rawValue
     #expect(!id.isEmpty && id.utf8.count <= 128 && id.allSatisfy(\.isASCII))
     #expect(id.hasPrefix("aero-") && UUID(uuidString: String(id.dropFirst(5))) != nil)
-    guard case let .confirmed(receipt) = await seer.perform(envelope) else { Issue.record("Missing grade confirmation"); return }
+    guard case let .confirmed(receipt) = await seer.perform(envelope, whileLive: watch) else { Issue.record("Missing grade confirmation"); return }
     #expect(receipt.outcome == "Your recall rating was saved.")
     #expect(receipt.title == "Record review answer")
     #expect(try await seer.library().item(copy) == nil)
@@ -88,6 +89,7 @@ func seerRemoteGradePostsOneFormAndOnlyTheLaterCopyChangesTheLocalStack() async 
 func seerFollowedGradeKeepsTheOrderedHeadAndAnExistingLocalIdRefusesTheCopy() async throws {
     let ship = try practiceShip()
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let card = try seerCard("~nec", "remote", "reviewed")
     let local = try seerCard("~zod", "remote", "reviewed")
     await ship.setQueue([card])
@@ -96,7 +98,7 @@ func seerFollowedGradeKeepsTheOrderedHeadAndAnExistingLocalIdRefusesTheCopy() as
     #expect(try await seer.renderedHead().key == card)
     let envelope = try await seer.prepare(.answer(card, .good))
     let facts = await ship.primaryFacts.count
-    guard case .confirmed = await seer.perform(envelope) else { Issue.record("Missing grade confirmation"); return }
+    guard case .confirmed = await seer.perform(envelope, whileLive: watch) else { Issue.record("Missing grade confirmation"); return }
     #expect(await ship.primaryFacts.count == facts, "the receipt is not a queue change")
     #expect(try await seer.queue() == [card])
     #expect(try await seer.renderedHead().key == card)
@@ -114,11 +116,12 @@ func seerFollowedGradeKeepsTheOrderedHeadAndAnExistingLocalIdRefusesTheCopy() as
 func seerCopyWithNoStackOfOursCreatesTheStackWithoutQueueingTheCopy() async throws {
     let ship = try SeerTestShip(stacks: seerReplacing(seerFixture("stacks-synthetic.json"), ["pubs", "remote"], with: nil))
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let card = try seerCard("~nec", "remote", "reviewed")
     let copy = try seerCard("~zod", "remote", "reviewed")
     #expect(try await seer.library().stack(copy.stackKey) == nil)
     let envelope = try await seer.prepare(.answer(card, .good))
-    guard case .confirmed = await seer.perform(envelope) else { Issue.record("Missing grade confirmation"); return }
+    guard case .confirmed = await seer.perform(envelope, whileLive: watch) else { Issue.record("Missing grade confirmation"); return }
     let queue = try await seer.queue()
     let facts = await ship.primaryFacts.count
     try await ship.deliverCopies()
@@ -141,12 +144,13 @@ func seerCopyWithNoStackOfOursCreatesTheStackWithoutQueueingTheCopy() async thro
 func seerLostPostResponseUsesLookupWithoutRedispatch() async throws {
     let ship = try practiceShip()
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let card = try localCard()
     await ship.setQueue([card])
     #expect(try await seer.renderedHead().key == card)
     await ship.drop(.afterApply)
     let envelope = try await seer.prepare(.answer(card, .good))
-    guard case .confirmed = await seer.perform(envelope) else { Issue.record("Missing retained grade"); return }
+    guard case .confirmed = await seer.perform(envelope, whileLive: watch) else { Issue.record("Missing retained grade"); return }
     #expect(await ship.posts.count == 1)
     #expect(await ship.revlog == [.init(card: card, grade: .good, shownAt: 1, answeredAt: 2)])
 }
@@ -155,9 +159,10 @@ func seerLostPostResponseUsesLookupWithoutRedispatch() async throws {
 func seerNoReceiptAfterHTMLOrAuthDoesNotAutomaticallyReplay(_ drop: SeerTestShip.Drop) async throws {
     let ship = try practiceShip()
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let envelope = try await seer.prepare(.answer(try localCard(), .good))
     await ship.drop(drop)
-    let result = await seer.perform(envelope)
+    let result = await seer.perform(envelope, whileLive: watch)
     guard case let .unknown(receipt?) = result else { Issue.record("Missing receipt must stay unknown"); return }
     #expect(receipt.reason == "receipt-not-found")
     #expect(!receipt.isExpired)
@@ -170,13 +175,14 @@ func seerNoReceiptAfterHTMLOrAuthDoesNotAutomaticallyReplay(_ drop: SeerTestShip
 func seerDelayedOriginalAndReplayThatCrossInFlightProduceOneReview() async throws {
     let ship = try practiceShip()
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let card = try localCard()
     await ship.setQueue([card])
     #expect(try await seer.renderedHead().key == card)
     let envelope = try await seer.prepare(.answer(card, .again))
     await ship.drop(.delayed, .beforeShip)
-    guard case let .unknown(miss?) = await seer.perform(envelope) else { Issue.record("Expected matched miss"); return }
-    let result = await seer.retryMissing(envelope, after: miss) {
+    guard case let .unknown(miss?) = await seer.perform(envelope, whileLive: watch) else { Issue.record("Expected matched miss"); return }
+    let result = await seer.retryMissing(envelope, after: miss, whileLive: watch) {
         // The packet arrives after the last lookup, before the replay reaches the ship.
         await ship.deliverDelayedPost()
         return true
@@ -190,13 +196,14 @@ func seerDelayedOriginalAndReplayThatCrossInFlightProduceOneReview() async throw
 func seerTransportLossBeforeDeliveryReplaysTheSameBytesAfterOneMatchedMiss() async throws {
     let ship = try practiceShip()
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let card = try localCard()
     await ship.setQueue([card])
     #expect(try await seer.renderedHead().key == card)
     let envelope = try await seer.prepare(.answer(card, .hard))
     await ship.drop(.beforeShip)
     await ship.holdNext(.receipt)
-    let attempt = Task { await seer.perform(envelope) }
+    let attempt = Task { await seer.perform(envelope, whileLive: watch) }
     await ship.waitUntilHeld(.receipt)
     #expect(await ship.posts.count == 1)
     #expect(await ship.revlog.isEmpty)
@@ -211,28 +218,29 @@ func seerTransportLossBeforeDeliveryReplaysTheSameBytesAfterOneMatchedMiss() asy
 func seerDoubleDropCanBeRetriedExplicitlyButNeverRekeyed() async throws {
     let ship = try practiceShip()
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let card = try localCard()
     await ship.setQueue([card])
     #expect(try await seer.renderedHead().key == card)
     let envelope = try await seer.prepare(.answer(card, .easy))
     await ship.drop(.beforeShip, .beforeShip)
-    guard case let .unknown(miss?) = await seer.perform(envelope) else { Issue.record("Missing retained miss"); return }
+    guard case let .unknown(miss?) = await seer.perform(envelope, whileLive: watch) else { Issue.record("Missing retained miss"); return }
     #expect(envelope.canReplay(after: miss))
     #expect(await seer.lookup(envelope) == .unknown(miss), "Checking never writes")
 
     let unrelated = try await seer.prepare(.answer(card, .again))
     #expect(!unrelated.canReplay(after: miss))
-    guard case .unknown = await seer.retryMissing(unrelated, after: miss) else { Issue.record("Not this envelope"); return }
-    let staleFace = await seer.retryMissing(envelope, after: miss) { false }
+    guard case .unknown = await seer.retryMissing(unrelated, after: miss, whileLive: watch) else { Issue.record("Not this envelope"); return }
+    let staleFace = await seer.retryMissing(envelope, after: miss, whileLive: watch) { false }
     #expect(staleFace == .unknown(miss))
     let cancelled = Task {
         withUnsafeCurrentTask { $0?.cancel() }
-        return await seer.retryMissing(envelope, after: miss)
+        return await seer.retryMissing(envelope, after: miss, whileLive: watch)
     }
     #expect(await cancelled.value == .unknown(nil))
     #expect(await ship.posts.count == 2)
     #expect(await ship.revlog.isEmpty)
-    guard case .confirmed = await seer.retryMissing(envelope, after: miss) else { Issue.record("Manual retry failed"); return }
+    guard case .confirmed = await seer.retryMissing(envelope, after: miss, whileLive: watch) else { Issue.record("Manual retry failed"); return }
     #expect(await ship.posts == Array(repeating: .init(route: "answer", body: envelope.body), count: 3))
     #expect(await ship.revlog == [.init(card: card, grade: .easy, shownAt: 1, answeredAt: 2)])
 }
@@ -241,14 +249,15 @@ func seerDoubleDropCanBeRetriedExplicitlyButNeverRekeyed() async throws {
 func seerLateApplyAndRetirementAreRecheckedBeforeManualReplay(_ retire: Bool) async throws {
     let ship = try practiceShip()
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let card = try localCard()
     await ship.setQueue([card])
     #expect(try await seer.renderedHead().key == card)
     let envelope = try await seer.prepare(.answer(card, .good))
     await ship.drop(.delayed, .beforeShip)
-    guard case let .unknown(miss?) = await seer.perform(envelope) else { Issue.record("Expected matched miss"); return }
+    guard case let .unknown(miss?) = await seer.perform(envelope, whileLive: watch) else { Issue.record("Expected matched miss"); return }
     await ship.holdNext(.receipt)
-    let retry = Task { await seer.retryMissing(envelope, after: miss) }
+    let retry = Task { await seer.retryMissing(envelope, after: miss, whileLive: watch) }
     await ship.waitUntilHeld(.receipt)
     await ship.deliverDelayedPost()
     if retire { await ship.retire(to: "~2026.11.24..08.00.00") }
@@ -273,10 +282,11 @@ func seerLateApplyAndRetirementAreRecheckedBeforeManualReplay(_ retire: Bool) as
 func seerTransportLossDoesNotReplayWithoutAnExactReceiptMiss(_ fault: SeerTestShip.ReceiptFault) async throws {
     let ship = try practiceShip()
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let envelope = try await seer.prepare(.answer(try localCard(), .good))
     await ship.drop(.beforeShip)
     await ship.nextReceipt(fault)
-    guard case let .unknown(receipt) = await seer.perform(envelope) else { Issue.record("Expected unconfirmed grade"); return }
+    guard case let .unknown(receipt) = await seer.perform(envelope, whileLive: watch) else { Issue.record("Expected unconfirmed grade"); return }
     #expect(!envelope.canReplay(after: receipt))
     #expect(await ship.posts.count == 1)
     #expect(await ship.revlog.isEmpty)
@@ -286,9 +296,10 @@ func seerTransportLossDoesNotReplayWithoutAnExactReceiptMiss(_ fault: SeerTestSh
 func seerMissingRouteIsNotARefusalWithoutAnActionReceipt() async throws {
     let ship = try practiceShip()
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let envelope = try await seer.prepare(.answer(try localCard(), .good))
     await ship.remove(route: "answer")
-    guard case let .unknown(receipt?) = await seer.perform(envelope) else { Issue.record("Expected unknown"); return }
+    guard case let .unknown(receipt?) = await seer.perform(envelope, whileLive: watch) else { Issue.record("Expected unknown"); return }
     #expect(receipt.reason == "receipt-not-found")
     #expect(await ship.posts.count == 1)
     #expect(await ship.revlog.isEmpty)
@@ -298,19 +309,20 @@ func seerMissingRouteIsNotARefusalWithoutAnActionReceipt() async throws {
 func seerCancelledBeforeDispatchIsNotSentAndCancellationAfterApplyStartsNoLookup() async throws {
     let ship = try practiceShip()
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let card = try localCard()
     await ship.setQueue([card])
     #expect(try await seer.renderedHead().key == card)
     let envelope = try await seer.prepare(.answer(card, .hard))
     let cancelled = Task {
         withUnsafeCurrentTask { $0?.cancel() }
-        return await seer.perform(envelope)
+        return await seer.perform(envelope, whileLive: watch)
     }
     #expect(await cancelled.value == .notSent)
     #expect(await ship.posts.isEmpty)
 
     await ship.holdNext(.postResponse)
-    let dispatch = Task { await seer.perform(envelope) }
+    let dispatch = Task { await seer.perform(envelope, whileLive: watch) }
     await ship.waitUntilHeld(.postResponse)
     dispatch.cancel()
     await ship.release(.postResponse)
@@ -325,12 +337,13 @@ func seerCancelledBeforeDispatchIsNotSentAndCancellationAfterApplyStartsNoLookup
 func seerRetirementAfterApplyNeverMovesTheGradeToTheNewEpoch() async throws {
     let ship = try practiceShip()
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let card = try localCard()
     await ship.setQueue([card])
     #expect(try await seer.renderedHead().key == card)
     let envelope = try await seer.prepare(.answer(card, .easy))
     await ship.holdNext(.receipt)
-    let dispatch = Task { await seer.perform(envelope) }
+    let dispatch = Task { await seer.perform(envelope, whileLive: watch) }
     await ship.waitUntilHeld(.receipt)
     await ship.retire(to: "~2026.11.24..08.00.00")
     await ship.release(.receipt)
@@ -350,8 +363,9 @@ func seerRefusedActionReturnsTheShipsReasonInItsWords() async throws {
     let ship = try practiceShip()
     await ship.refuse("answer", status: "unauthorized", reason: "operator-entrypoint-required")
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let envelope = try await seer.prepare(.answer(try localCard(), .again))
-    guard case let .refused(receipt) = await seer.perform(envelope) else { Issue.record("Expected refusal"); return }
+    guard case let .refused(receipt) = await seer.perform(envelope, whileLive: watch) else { Issue.record("Expected refusal"); return }
     #expect(receipt.outcome == "This request does not have the required permission. Use Seer for manual actions.")
     #expect(receipt.state == "Permission needed")
     #expect(await ship.revlog.isEmpty)
@@ -371,12 +385,13 @@ func seerRefusedActionReturnsTheShipsReasonInItsWords() async throws {
 func seerBrokenOrUnmatchedReceiptRecoversByLookupOnly(_ fault: SeerTestShip.ReceiptFault) async throws {
     let ship = try practiceShip()
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let card = try localCard()
     await ship.setQueue([card])
     #expect(try await seer.renderedHead().key == card)
     await ship.nextReceipt(fault)
     let envelope = try await seer.prepare(.answer(card, .again))
-    #expect(await seer.perform(envelope) == .unknown(nil))
+    #expect(await seer.perform(envelope, whileLive: watch) == .unknown(nil))
     guard case .confirmed = await seer.lookup(envelope) else { Issue.record("Expected retained receipt"); return }
     #expect(await ship.posts.count == 1)
     #expect(await ship.revlog == [.init(card: card, grade: .again, shownAt: 1, answeredAt: 2)])
@@ -386,11 +401,12 @@ func seerBrokenOrUnmatchedReceiptRecoversByLookupOnly(_ fault: SeerTestShip.Rece
 func seerReceiptAuthFailureIsUnknownUntilReadAgain() async throws {
     let ship = try practiceShip()
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let card = try localCard()
     await ship.drop(.afterApply)
     await ship.failNext(.receipt, with: .unauthorized)
     let envelope = try await seer.prepare(.answer(card, .hard))
-    #expect(await seer.perform(envelope) == .unknown(nil))
+    #expect(await seer.perform(envelope, whileLive: watch) == .unknown(nil))
     guard case .confirmed = await seer.lookup(envelope) else { Issue.record("Expected retained receipt"); return }
     #expect(await ship.posts.count == 1)
     #expect(await ship.revlog == [.init(card: card, grade: .hard, shownAt: 1, answeredAt: 1)])
@@ -417,6 +433,7 @@ func seerPreparationFailureAndCancellationNeverDispatch() async throws {
 func seerRenderChecksStatusAndUsesTheShipsCurrentHeadAndFirstStamp() async throws {
     let ship = try practiceShip()
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let a = try localCard()
     let b = try seerCard("~zod", "practice", "reviewed")
     await ship.setQueue([a, b])
@@ -433,7 +450,7 @@ func seerRenderChecksStatusAndUsesTheShipsCurrentHeadAndFirstStamp() async throw
     #expect(try await seer.renderedHead().key == b)
     #expect(await ship.shownAt == [b: 1])
     let envelope = try await seer.prepare(.answer(b, .good))
-    guard case .confirmed = await seer.perform(envelope) else { Issue.record("Expected retained receipt"); return }
+    guard case .confirmed = await seer.perform(envelope, whileLive: watch) else { Issue.record("Expected retained receipt"); return }
     #expect(await ship.revlog == [.init(card: b, grade: .good, shownAt: 1, answeredAt: 3)])
     #expect(await ship.shownAt == [a: 4], "The POST rendered another head, not a promise about the next queue GET")
     await ship.setQueue([])
@@ -571,10 +588,11 @@ func seerInvalidAgentEpochCannotDispatchAnAnswer() async throws {
 func seerReceiptLimitRequiresExactMatchedSynthesis(_ corrupted: String) async throws {
     let ship = try practiceShip()
     let seer = try client(ship)
+    let watch = try await ship.watchPrimary()
     let envelope = try await seer.prepare(.answer(try localCard(), .good))
     await ship.fillReceiptBudget()
     await ship.nextReceipt(.fields([corrupted: "unrecognized"]))
-    #expect(await seer.perform(envelope) == .unknown(nil))
+    #expect(await seer.perform(envelope, whileLive: watch) == .unknown(nil))
     guard case let .receiptLimit(limit) = await seer.lookup(envelope) else { Issue.record("Expected matched full budget"); return }
     #expect(!envelope.canReplay(after: limit))
     #expect(await ship.posts.count == 1)

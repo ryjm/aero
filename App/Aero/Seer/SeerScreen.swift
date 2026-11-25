@@ -191,6 +191,7 @@ struct SeerScreen: View {
     /// in the same turn as the change, before any late result can publish it.
     private func navigate(_ change: (inout [SeerRoute]) -> Void) {
         settings.leaveRoute()
+        store.review.leaveRoute()
         withAnimation(motion) { change(&path) }
     }
 
