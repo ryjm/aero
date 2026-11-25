@@ -232,13 +232,16 @@ struct SeerRecoveryAudit {
         return top.key
     }
 
-    /// Where a discovered node last seen as `last` is in this snapshot: each peer in its frame, or in its
-    /// frame moved by the page's `shift`. More than one is no identity; none means it left the page,
-    /// and a peer elsewhere is another node to read on its own.
+    /// Where a discovered node last seen as `last` is in this snapshot. A node with an identifier is each
+    /// peer, wherever it is drawn: a node scrolled out of its page is drawn past the window's edge and
+    /// returns unshifted. An anonymous node is each peer in its frame, or in its frame moved by the page's
+    /// `shift`; a peer elsewhere is another node to read on its own. More than one is no identity; none
+    /// means it left the page.
     nonisolated static func follow(_ last: Node, in shown: [Node], shift: CGFloat?) -> [Int] {
-        shown.indices.filter { i in
-            shown[i].peer(of: last)
-                && (shown[i].frame == last.frame || shift.map { shown[i].frame == last.frame.offsetBy(dx: 0, dy: $0) } ?? false)
+        let peers = shown.indices.filter { shown[$0].peer(of: last) }
+        guard last.identifier.isEmpty else { return peers }
+        return peers.filter { i in
+            shown[i].frame == last.frame || shift.map { shown[i].frame == last.frame.offsetBy(dx: 0, dy: $0) } ?? false
         }
     }
 

@@ -648,6 +648,11 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertEqual(SeerRecoveryAudit.follow(node(300), in: [heading(50), node(250)], shift: -50), [1], "A, moved with the page")
         XCTAssertEqual(SeerRecoveryAudit.follow(node(300), in: [node(300), heading(50)], shift: -50), [0], "A node the drag did not move")
         XCTAssertEqual(SeerRecoveryAudit.follow(node(300), in: [node(250), node(250)], shift: -50), [0, 1], "Two successors are no identity")
+        // A row drawn 43 pt past the window's bottom returns unshifted as it scrolls in: its identifier follows it.
+        let row = { (y: CGFloat) in node(y, "seer-card-second", "Second card, second · due") }
+        XCTAssertEqual(SeerRecoveryAudit.follow(row(743), in: [heading(50), row(650)], shift: -50), [1])
+        XCTAssertEqual(SeerRecoveryAudit.follow(row(743), in: [row(650), row(700)], shift: -50), [0, 1], "Two nodes with one identifier are no identity")
+        XCTAssertEqual(SeerRecoveryAudit.follow(node(743), in: [heading(50), node(650)], shift: -50), [], "An anonymous node is still followed only by the scroll")
         // Anonymous rows and disagreeing identified ones are no evidence of the scroll.
         XCTAssertNil(SeerRecoveryAudit.shift(from: [node(300)], to: [node(250)]))
         XCTAssertNil(SeerRecoveryAudit.shift(from: [heading(100), node(200, "seer-x", "X")], to: [heading(50), node(220, "seer-x", "X")]))
