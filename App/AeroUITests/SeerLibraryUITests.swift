@@ -385,10 +385,12 @@ extension SeerUITests {
             defer { ship.setPage(lookup, nil) }
             raise.tap()
             waitFor(ship.isHolding(lookup), "The raise must be waiting for its receipt")
+            // Each command speaks what it shows; their group names the card they act on.
+            XCTAssertEqual(element("seer-card-commands-raven", in: app).label, "Bird")
             for (button, action) in [(raise, "Review next"), (delete, "Delete")] {
                 XCTAssertTrue(button.exists, "The expanded \(action) command disappeared")
                 XCTAssertFalse(button.isEnabled)
-                XCTAssertTrue(button.label.contains(action) && button.label.contains("Bird"), button.label)
+                XCTAssertEqual(button.label, action)
             }
             ship.setPage(lookup, nil)
             waitFor(raise.exists && delete.exists && raise.isEnabled && delete.isEnabled,

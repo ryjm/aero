@@ -217,7 +217,6 @@ struct SeerStackScreen: View {
         } else {
             ForEach(cards, id: \.name) { item in
                 row(item, library: library)
-                    .layoutValue(key: SeerCardPageRole.self, value: .section)
             }
         }
     }
@@ -295,7 +294,9 @@ struct SeerStackScreen: View {
         }
     }
 
-    private func row(_ item: SeerItem, library: SeerLibrary) -> some View {
+    /// A card's parts, each its own section on the paper so that neither resting screen cuts one: the row, any note
+    /// on its ID and, while it is open, its front, back and schedule, then a writable card's commands.
+    @ViewBuilder private func row(_ item: SeerItem, library: SeerLibrary) -> some View {
         let card = CardKey(owner: key.owner, stack: key.name, item: item.name)
         let writableID = owned && key.name.isFormAddressable && item.name.isFormAddressable
         let actionable = writableID && !store.libraryActionsDisabled
@@ -305,30 +306,34 @@ struct SeerStackScreen: View {
             get: { expanded.contains(item.name) },
             set: { if $0 { expanded.insert(item.name) } else { expanded.remove(item.name) } }
         ), actions: actionable ? [("Review next", raise), ("Delete card", remove)] : [])
-        return VStack(alignment: .leading, spacing: 10) {
-            commands(disclosure, raise: raise, remove: remove, available: actionable)
-            if owned, key.name.isFormAddressable, !item.name.isFormAddressable {
-                Text("This imported ID cannot be used to queue or delete this card.")
-                    .font(.footnote)
-                    .fixedSize(horizontal: false, vertical: true)
+        commands(disclosure, raise: raise, remove: remove, available: actionable)
+            .layoutValue(key: SeerCardPageRole.self, value: .section)
+        if owned, key.name.isFormAddressable, !item.name.isFormAddressable {
+            Text("This imported ID cannot be used to queue or delete this card.")
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutValue(key: SeerCardPageRole.self, value: .section)
+        }
+        if expanded.contains(item.name) {
+            SeerCardFaces(item: item)
+        }
+        // The row's gestures and accessibility ID belong to its toggle, not to the two independently tappable controls
+        // below the open card. Each speaks what it shows; their group names the card they act on.
+        if expanded.contains(item.name), writableID {
+            let title = item.content.title.isEmpty ? item.name.rawValue : item.content.title
+            VStack(alignment: .leading, spacing: 8) {
+                Button("Review next", action: raise)
+                    .accessibilityIdentifier("seer-raise-\(item.name.rawValue)")
+                Button("Delete", action: remove)
+                    .foregroundStyle(SeerTone.danger)
+                    .accessibilityIdentifier("seer-delete-\(item.name.rawValue)")
             }
-            // The row's gestures and accessibility ID belong to its toggle,
-            // not to the two independently tappable controls below the expanded answer.
-            if expanded.contains(item.name), writableID {
-                let title = item.content.title.isEmpty ? item.name.rawValue : item.content.title
-                VStack(alignment: .leading, spacing: 8) {
-                    Button("Review next", action: raise)
-                        .accessibilityLabel("Review next: \(title)")
-                        .accessibilityIdentifier("seer-raise-\(item.name.rawValue)")
-                    Button("Delete", action: remove)
-                        .foregroundStyle(SeerTone.danger)
-                        .accessibilityLabel("Delete \(title)")
-                        .accessibilityIdentifier("seer-delete-\(item.name.rawValue)")
-                }
-                .buttonStyle(SeerSecondaryButtonStyle())
-                .disabled(store.libraryActionsDisabled)
-                .accessibilityElement(children: .contain)
-            }
+            .buttonStyle(SeerSecondaryButtonStyle())
+            .disabled(store.libraryActionsDisabled)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(title)
+            .accessibilityIdentifier("seer-card-commands-\(item.name.rawValue)")
+            .layoutValue(key: SeerCardPageRole.self, value: .section)
         }
     }
 
@@ -368,9 +373,9 @@ struct SeerStackScreen: View {
 }
 
 /// A card on the stack page: its title over its id (with `· due` when queued), a button that shows or hides the card's
-/// front, back and schedule below it. The button carries the row's identifier, speaks the two lines as one label and
-/// spans only them; the chevron beside it is decoration, and a tap anywhere on the row toggles too. A writable card's
-/// `actions` are offered on that button to assistive technologies.
+/// front, back and schedule (`SeerCardFaces`) below it. The button carries the row's identifier, speaks the two lines as
+/// one label and spans only them; the chevron beside it is decoration, and a tap anywhere on the row toggles too. A
+/// writable card's `actions` are offered on that button to assistive technologies.
 struct SeerCardRow: View {
     let item: SeerItem
     let stackName: String
@@ -388,48 +393,52 @@ struct SeerCardRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Button(action: toggle) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.content.title)
-                            .font(.body.weight(.semibold))
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(path)
-                            .font(.footnote.monospaced())
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .multilineTextAlignment(.leading)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(item.content.title), \(path)")
-                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-                .accessibilityIdentifier("seer-card-\(item.name.rawValue)")
-                .accessibilityActions {
-                    ForEach(actions.indices, id: \.self) { index in
-                        Button(actions[index].name, action: actions[index].run)
-                    }
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .rotationEffect(.degrees(expanded ? 90 : 0))
-                    .accessibilityHidden(true)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: toggle)
-            if expanded {
-                VStack(alignment: .leading, spacing: 14) {
-                    face("Front", SeerNote(item.content.front))
-                    face("Back", SeerNote(item.content.back))
-                    Text(learning)
-                        .font(.footnote)
-                        .monospacedDigit()
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Button(action: toggle) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.content.title)
+                        .font(.body.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(path)
+                        .font(.footnote.monospaced())
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.vertical, 6)
+                .multilineTextAlignment(.leading)
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(item.content.title), \(path)")
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("seer-card-\(item.name.rawValue)")
+            .accessibilityActions {
+                ForEach(actions.indices, id: \.self) { index in
+                    Button(actions[index].name, action: actions[index].run)
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .rotationEffect(.degrees(expanded ? 90 : 0))
+                .accessibilityHidden(true)
         }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: toggle)
+    }
+}
+
+/// An open card's front, back and schedule, each a section of the stack page's paper.
+struct SeerCardFaces: View {
+    let item: SeerItem
+
+    var body: some View {
+        face("Front", SeerNote(item.content.front))
+            .layoutValue(key: SeerCardPageRole.self, value: .section)
+        face("Back", SeerNote(item.content.back))
+            .layoutValue(key: SeerCardPageRole.self, value: .section)
+        Text(learning)
+            .font(.footnote)
+            .monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
+            .layoutValue(key: SeerCardPageRole.self, value: .section)
     }
 
     private func face(_ title: String, _ note: SeerNote) -> some View {

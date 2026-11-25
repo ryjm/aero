@@ -228,10 +228,10 @@ final class SeerShotTests: XCTestCase {
                 let card = reach("seer-card-moon")
                 card.tap()
                 wait { card.value as? String == "Expanded" }
-                let raise = reach("seer-raise-moon")
-                let remove = reach("seer-delete-moon")
-                XCTAssertTrue(raise.label.contains("Moon"))
-                XCTAssertTrue(remove.label.contains("Moon"))
+                _ = reach("seer-raise-moon")
+                _ = reach("seer-delete-moon")
+                // Each command speaks what it shows; their group names the card they act on.
+                XCTAssertEqual(element("seer-card-commands-moon", app).label, "Moon")
                 try inspect("expanded-commands", [
                     action("Review next", "seer-raise-moon"), action("Delete", "seer-delete-moon")
                 ])
