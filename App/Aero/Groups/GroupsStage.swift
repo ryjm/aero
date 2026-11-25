@@ -17,6 +17,7 @@ enum GroupsScene: String, CaseIterable, Sendable {
     case compose
     case composeFailed = "compose-failed"
     case quotes
+    case history
 }
 
 struct GroupsStageAccess: ShipAccess {
@@ -35,6 +36,10 @@ struct GroupsStageAccess: ShipAccess {
         switch scene {
         case .slow:
             try await Task.sleep(for: .seconds(4))
+        case .history where path.wire.contains("/posts/older/"):
+            try await Task.sleep(for: .milliseconds(1_500))
+        case .history where path.wire.contains("/posts/post/"):
+            try await Task.sleep(for: .milliseconds(300))
         default:
             try await Task.sleep(for: .milliseconds(150))
         }
@@ -58,6 +63,8 @@ struct GroupsStageAccess: ShipAccess {
         case (.quotes, "channels", let wire) where wire.hasPrefix("/v5/\(GroupsThreadFixture.porch)/posts/post/"):
             try await Task.sleep(for: .seconds(86_400))
             throw AeroError.closed
+        case (.history, "channels", let wire) where wire.hasPrefix("/v5/\(GroupsFixture.workshop)/"):
+            return try GroupsHistoryFixture.respond(path)
         case (_, "channels", _):
             return try GroupsThreadFixture.respond(path, quoting: scene == .quotes)
         default:
@@ -355,7 +362,7 @@ struct GroupsStage: View {
         switch scene {
         case .group:
             selection.open(GroupFlag(GroupsFixture.tidepool))
-        case .channel, .compose, .composeFailed, .quotes:
+        case .channel, .compose, .composeFailed, .quotes, .history:
             selection.open(GroupFlag(GroupsFixture.tidepool))
             selection.select(ChannelNest(GroupsFixture.workshop))
         case .quiet:

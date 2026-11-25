@@ -34,6 +34,7 @@ struct ThreadView: View {
         .background(Color(.systemGroupedBackground))
         .safeAreaInset(edge: .bottom) { bottomBar }
         .accessibilityElement(children: .contain)
+        .accessibilityValue(threads.channel(nest)?.value.map { "\($0.posts.count) posts" } ?? "")
         .accessibilityIdentifier("groups-thread")
     }
 
@@ -397,32 +398,49 @@ private struct ChatScroll: View {
     let retry: @MainActor (UUID) -> Void
     let discard: @MainActor (UUID) -> Void
     @State private var anchor: String?
+    @State private var atBottom = true
 
     var body: some View {
-        let items = ThreadLayout.items(thread.posts.map(\.message), now: now, calendar: .current)
+        let items = ThreadLayout.items(thread: thread, now: now, calendar: .current)
         let summaries = Dictionary(thread.posts.map { ($0.id, $0.replies) }, uniquingKeysWith: { first, _ in first })
         let tail = ChatTail.target(items: items, pending: pending)
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    OlderEdge(thread: thread, loadOlder: loadOlder) {
+                    ChatTop(thread: thread, loadOlder: loadOlder) {
                         ChannelThreshold(room: room)
                     }
                     ThreadItems(items: items, summaries: summaries, now: now, openReplies: openReplies, reacting: reacting)
                     PendingRows(items: pending, retry: retry, discard: discard)
+                    ChatFloor(atBottom: $atBottom)
                 }
                 .scrollTargetLayout()
                 .padding(.horizontal, 12)
                 .padding(.vertical, 12)
             }
             .scrollPosition(id: $anchor, anchor: .top)
-            .defaultScrollAnchor(.bottom)
+            .accessibilityIdentifier("groups-chat")
+            .modifier(InitialBottom())
+            .background {
+                OlderProbe(
+                    anchor: $anchor,
+                    ids: items.map(\.id),
+                    open: thread.older != nil && !thread.loadingOlder && !thread.olderFailed,
+                    loadOlder: loadOlder
+                )
+            }
+            .overlay(alignment: .top) {
+                if thread.loadingOlder {
+                    OlderLoading()
+                }
+            }
             .onAppear {
                 Self.scroll(proxy, to: tail)
             }
             .onGeometryChange(for: Viewport.self) { geometry in
                 Viewport(size: geometry.size, bottom: geometry.safeAreaInsets.bottom)
             } action: { _ in
+                guard atBottom else { return }
                 Self.scroll(proxy, to: tail)
             }
             .onChange(of: pending.count) { old, new in
@@ -445,6 +463,86 @@ private struct ChatScroll: View {
             proxy.scrollTo(id, anchor: .bottom)
         case nil:
             break
+        }
+    }
+}
+
+private struct InitialBottom: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.defaultScrollAnchor(.bottom, for: .initialOffset)
+        } else {
+            content
+        }
+    }
+}
+
+private struct ChatFloor: View {
+    @Binding var atBottom: Bool
+
+    var body: some View {
+        Color.clear
+            .frame(height: 1)
+            .accessibilityHidden(true)
+            .onGeometryChange(for: Bool.self) { geometry in
+                let visible = geometry.bounds(of: .scrollView)?.height ?? 0
+                return geometry.frame(in: .scrollView).minY <= visible + 48
+            } action: { near in
+                if atBottom != near { atBottom = near }
+            }
+            .onDisappear {
+                if atBottom { atBottom = false }
+            }
+    }
+}
+
+private struct OlderProbe: View {
+    @Binding var anchor: String?
+    let ids: [String]
+    let open: Bool
+    let loadOlder: @MainActor () async -> Void
+
+    var body: some View {
+        let due = open && OlderPrefetch.due(first: anchor, ids: ids)
+        Color.clear
+            .accessibilityHidden(true)
+            .onChange(of: due, initial: true) { _, isDue in
+                guard isDue else { return }
+                Task { await loadOlder() }
+            }
+    }
+}
+
+private struct OlderLoading: View {
+    var body: some View {
+        ProgressView()
+            .controlSize(.small)
+            .padding(10)
+            .background(.regularMaterial, in: Capsule())
+            .padding(.top, 8)
+            .accessibilityLabel("Loading earlier posts")
+            .accessibilityIdentifier("groups-loading-older")
+    }
+}
+
+private struct ChatTop<Start: View>: View {
+    let thread: ChannelThread
+    let loadOlder: @MainActor () async -> Void
+    @ViewBuilder let start: Start
+
+    var body: some View {
+        if thread.older == nil {
+            start
+        } else if thread.olderFailed {
+            Button("Couldn't load earlier posts. Try again.") {
+                Task { await loadOlder() }
+            }
+            .font(.footnote)
+            .frame(maxWidth: .infinity, minHeight: 44)
+        } else {
+            Color.clear
+                .frame(height: 44)
+                .accessibilityHidden(true)
         }
     }
 }

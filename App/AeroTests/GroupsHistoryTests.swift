@@ -1,0 +1,143 @@
+import AeroKit
+import Foundation
+import SwiftUI
+import Testing
+import UIKit
+@testable import Aero
+
+private let historyNow = Date(timeIntervalSince1970: 1_795_545_600)
+
+private func utc() -> Calendar {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+    calendar.locale = Locale(identifier: "en_US_POSIX")
+    return calendar
+}
+
+private func post(_ ship: String, minute: Int, id: Int) throws -> Post {
+    let message = Message(
+        id: try #require(PostID(String(id))),
+        author: Author(ship: try #require(Ship(ship))),
+        sent: historyNow.addingTimeInterval(TimeInterval(minute * 60)),
+        content: [.inline([.text("hi \(id)")])],
+        reactions: []
+    )
+    return Post(message: message, kind: .chat, title: nil, cover: nil, replies: .empty, thread: [])
+}
+
+private func page(_ posts: [Post], older: PostID?) -> ThreadPage {
+    ThreadPage(posts: posts, older: older, newer: nil, total: posts.count, deleted: 0, skipped: 0)
+}
+
+@Test func anOlderPageOnlyAddsRowsAboveTheOnesAlreadyShown() throws {
+    let cursor = try #require(PostID("19"))
+    var thread = ChannelThread(
+        posts: [try post("~zod", minute: -50, id: 20), try post("~zod", minute: -49, id: 21), try post("~nec", minute: -48, id: 22)],
+        older: cursor,
+        total: 6
+    )
+    let before = ThreadLayout.items(thread: thread, now: historyNow, calendar: utc())
+    thread.prepend(
+        page([try post("~nec", minute: -60, id: 17), try post("~zod", minute: -52, id: 18), try post("~zod", minute: -51, id: 19)], older: nil),
+        cursor: cursor
+    )
+    let after = ThreadLayout.items(thread: thread, now: historyNow, calendar: utc())
+    #expect(Array(after.suffix(before.count)) == before)
+    #expect(after.count > before.count)
+    guard case .day? = after.first else {
+        Issue.record("A thread with nothing older starts with its day")
+        return
+    }
+}
+
+@Test func theOldestDayWaitsForItsStartWhileOlderPagesRemain() throws {
+    let thread = ChannelThread(posts: [try post("~zod", minute: -50, id: 20)], older: try #require(PostID("19")), total: 2)
+    let items = ThreadLayout.items(thread: thread, now: historyNow, calendar: utc())
+    #expect(items.map(\.id) == ["run-20"])
+}
+
+@Test func refreshingKeepsPageSeams() throws {
+    let cursor = try #require(PostID("19"))
+    var thread = ChannelThread(posts: [try post("~zod", minute: -50, id: 20)], older: cursor, total: 3)
+    thread.prepend(page([try post("~zod", minute: -51, id: 19)], older: nil), cursor: cursor)
+    let refreshed = ChannelThread.merged(page([try post("~zod", minute: -50, id: 20), try post("~nec", minute: -40, id: 21)], older: cursor), previous: thread)
+    let runs = ThreadLayout.items(thread: refreshed, now: historyNow, calendar: utc()).compactMap { item -> [String]? in
+        guard case let .run(run) = item else { return nil }
+        return run.messages.map(\.id.digits)
+    }
+    #expect(runs == [["19"], ["20"], ["21"]])
+}
+
+@Test func olderPostsPrefetchWhenTheFirstVisibleRowIsNearTheTop() {
+    let ids = (0..<40).map { "run-\($0)" }
+    #expect(OlderPrefetch.due(first: "run-0", ids: ids))
+    #expect(OlderPrefetch.due(first: "run-\(OlderPrefetch.rows - 1)", ids: ids))
+    #expect(!OlderPrefetch.due(first: "run-\(OlderPrefetch.rows)", ids: ids))
+    #expect(!OlderPrefetch.due(first: "run-39", ids: ids))
+    #expect(!OlderPrefetch.due(first: "run-missing", ids: ids))
+    #expect(!OlderPrefetch.due(first: nil, ids: ids))
+    #expect(OlderPrefetch.due(first: nil, ids: Array(ids.prefix(3))))
+}
+
+@MainActor
+private func height(_ view: some View, width: CGFloat = 320) -> CGFloat {
+    let host = UIHostingController(rootView: view.frame(width: width))
+    return host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
+}
+
+@MainActor
+@Test func aLoadingQuoteIsAsTallAsTheSmallestLoadedOne() throws {
+    let author = Author(ship: try #require(Ship("~sampel-palnet")))
+    let short = QuotedPost(author: author, sent: historyNow, snippet: "ok", channel: "Workshop")
+    let bare = QuotedPost(author: author, sent: historyNow, snippet: "", channel: "Workshop")
+    let long = QuotedPost(author: author, sent: historyNow, snippet: String(repeating: "a longer quoted post ", count: 20), channel: "Workshop")
+    let loading = height(QuoteFace(state: .loading, footer: "Workshop", retry: {}))
+    let smallest = height(QuoteFace(state: .loaded(short), footer: "Workshop", retry: {}))
+    #expect(loading > 0)
+    #expect(abs(loading - smallest) < 0.5)
+    for state in [QuoteState.loaded(bare), .loaded(long), .missing, .failed] {
+        #expect(height(QuoteFace(state: state, footer: "Workshop", retry: {})) >= loading - 0.5)
+    }
+}
+
+@MainActor
+@Test func unsizedImagesReserveAFourByThreeFrame() {
+    let fourByThree = CGFloat(4.0 / 3.0)
+    let unsizedRatio = ImageBlock.ratio(width: 0, height: 0)
+    let heightless = ImageBlock.ratio(width: 640, height: 0)
+    #expect(abs(unsizedRatio - fourByThree) < 0.0001, "ratio(0, 0) was \(unsizedRatio)")
+    #expect(abs(heightless - fourByThree) < 0.0001, "ratio(640, 0) was \(heightless)")
+    #expect(ImageBlock.ratio(width: 800, height: 1200) == CGFloat(800.0 / 1200.0))
+    let unsized = height(ImageBlock(src: nil, ratio: ImageBlock.ratio(width: 0, height: 0), alt: ""))
+    #expect(abs(unsized - 240) < 0.5)
+}
+
+#if DEBUG
+@MainActor
+@Test func theHistorySceneServesFixedPagesWithRunsAcrossTheirSeams() async throws {
+    let threads = GroupsThreads(client: GroupsClient(GroupsStageAccess(scene: .history)))
+    let nest = try #require(GroupsStage.selection(.history).channel)
+    await threads.load(nest)
+    let first = try #require(threads.channel(nest)?.value)
+    #expect(first.posts.count == GroupsHistoryFixture.pageSize)
+    let before = ThreadLayout.items(thread: first, now: GroupsFixture.now, calendar: utc())
+    await threads.loadOlder(nest)
+    let second = try #require(threads.channel(nest)?.value)
+    #expect(second.posts.count == 2 * GroupsHistoryFixture.pageSize)
+    #expect(second.older != nil)
+    let after = ThreadLayout.items(thread: second, now: GroupsFixture.now, calendar: utc())
+    #expect(Array(after.suffix(before.count)) == before)
+
+    let seam = second.posts[GroupsHistoryFixture.pageSize]
+    let last = second.posts[GroupsHistoryFixture.pageSize - 1]
+    #expect(seam.author.ship == last.author.ship)
+    #expect(seam.sent.timeIntervalSince(last.sent) <= ThreadLayout.runWindow)
+
+    let verses = second.posts.flatMap(\.content)
+    #expect(verses.contains { if case let .block(.image(_, width, height, _)) = $0 { width > 0 && height > 0 } else { false } })
+    #expect(verses.contains { if case .block(.image(_, 0, 0, _)) = $0 { true } else { false } })
+    #expect(verses.contains { if case .block(.cite) = $0 { true } else { false } })
+    #expect(GroupsHistoryFixture.lines.count == 400)
+    #expect(GroupsHistoryFixture.lines.map(\.minutes) == GroupsHistoryFixture.lines.map(\.minutes).sorted(by: >))
+}
+#endif

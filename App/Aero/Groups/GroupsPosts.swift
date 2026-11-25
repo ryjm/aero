@@ -665,7 +665,11 @@ enum ChatTail: Hashable, Sendable {
 enum ThreadLayout {
     static let runWindow: TimeInterval = 5 * 60
 
-    static func items(_ messages: [Message], now: Date, calendar: Calendar) -> [ThreadItem] {
+    static func items(thread: ChannelThread, now: Date, calendar: Calendar) -> [ThreadItem] {
+        items(thread.posts.map(\.message), seams: thread.seams, openTop: thread.older != nil, now: now, calendar: calendar)
+    }
+
+    static func items(_ messages: [Message], seams: Set<PostID> = [], openTop: Bool = false, now: Date, calendar: Calendar) -> [ThreadItem] {
         var items: [ThreadItem] = []
         var run: [Message] = []
         var day: String?
@@ -679,11 +683,15 @@ enum ThreadLayout {
             let key = dayKey(message.sent, calendar: calendar)
             if key != day {
                 flush()
-                items.append(.day(ThreadDay(key: key, label: dayLabel(message.sent, now: now, calendar: calendar))))
+                if day != nil || !openTop {
+                    items.append(.day(ThreadDay(key: key, label: dayLabel(message.sent, now: now, calendar: calendar))))
+                }
                 day = key
             }
             if let last = run.last,
-               last.author.ship != message.author.ship || message.sent.timeIntervalSince(last.sent) > runWindow {
+               seams.contains(message.id)
+                || last.author.ship != message.author.ship
+                || message.sent.timeIntervalSince(last.sent) > runWindow {
                 flush()
             }
             run.append(message)
@@ -713,6 +721,15 @@ enum ThreadLayout {
                 ? date.formatted(style.month(.abbreviated).day())
                 : date.formatted(style.year().month(.abbreviated).day())
         }
+    }
+}
+
+enum OlderPrefetch {
+    static let rows = 10
+
+    static func due(first: String?, ids: [String], within: Int = rows) -> Bool {
+        guard let first else { return ids.count <= within }
+        return ids.prefix(within).contains(first)
     }
 }
 
