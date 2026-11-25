@@ -362,7 +362,9 @@ extension SeerUITests {
             app.buttons["Start review"].firstMatch.tap()
             assertFace(element("seer-card-front", in: app), label: "Ship-selected head")
             try assertLastPost(ship, "review-stack", ["stack": "words"])
-            XCTAssertEqual(try queue(ship), ["~zod/head/first", "~zod/words/raven", "~zod/words/mine"])
+            // The desk keeps no queue position: `review` lists our stacks, then each stack's review items, in map order
+            // (`sm2-reviews`), so `head` stays first and the stack's `mine` comes before the raised `raven`.
+            XCTAssertEqual(try queue(ship), ["~zod/head/first", "~zod/words/mine", "~zod/words/raven"])
             XCTAssertEqual(element("seer-tally", in: app).label, "3 to go")
         }
     }

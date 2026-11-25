@@ -199,7 +199,10 @@ final class FakeSeerAgent: @unchecked Sendable {
         return predicted.filter { due.contains($0) || owns($0) }
     }
 
-    /// `sm2-reviews` (`desk/app/seer.hoon:5602–5608`): every review item of our own stacks, keyed by its author.
+    /// `sm2-reviews` (desk 31c3f8f, `app/seer.hoon:5710–5716`): every review item of our own stacks, keyed by its author.
+    /// The desk keeps no queue position: `%raise-item` and `%review-stack` only fill the stack's `review-items` map
+    /// (`:759–767,804–813`), and the queue lists our stacks, then each stack's review items, in map order. The fixture's
+    /// `review` stands in for that order for the keys it names; any other due key follows them in the desk's order.
     private var sm2: [[String: String]] {
         var due: Set<[String: String]> = []
         for (name, stack) in root["pubs"] as? [String: [String: Any]] ?? [:] {
@@ -210,7 +213,53 @@ final class FakeSeerAgent: @unchecked Sendable {
         }
         var seen: Set<[String: String]> = []
         let ordered = order.filter { due.contains($0) && seen.insert($0).inserted }
-        return ordered + due.subtracting(ordered).sorted { Self.id($0) < Self.id($1) }
+        return ordered + due.subtracting(ordered).sorted { a, b in
+            let (s, t) = (a["stack"] ?? "", b["stack"] ?? "")
+            return s != t ? Self.listsFirst(s, t) : Self.listsFirst(a["item"] ?? "", b["item"] ?? "")
+        }
+    }
+
+    /// Whether `~(val by map)` lists key `a` before key `b`: by descending `mug` (`gor`), and for equal mugs the larger
+    /// atom first (`dor`). A cord's atom is its UTF-8 bytes, least significant first.
+    static func listsFirst(_ a: String, _ b: String) -> Bool {
+        let (x, y) = (mug(a), mug(b))
+        if x != y { return x > y }
+        let (p, q) = (Array(a.utf8.reversed()), Array(b.utf8.reversed()))
+        return p.count != q.count ? p.count > q.count : q.lexicographicallyPrecedes(p)
+    }
+
+    /// `mug` of a cord: 32-bit murmur3 of its bytes with seed 0xcafebabe, folded to 31 bits; a zero fold takes the next
+    /// seed.
+    static func mug(_ cord: String) -> UInt32 {
+        let bytes = Array(cord.utf8)
+        var seed: UInt32 = 0xcafe_babe
+        for _ in 0..<8 {
+            let hash = murmur3(bytes, seed: seed)
+            let folded = (hash >> 31) ^ (hash & 0x7fff_ffff)
+            if folded != 0 { return folded }
+            seed &+= 1
+        }
+        return 0x7fff
+    }
+
+    private static func murmur3(_ bytes: [UInt8], seed: UInt32) -> UInt32 {
+        func rotl(_ x: UInt32, _ r: UInt32) -> UInt32 { x << r | x >> (32 - r) }
+        func scramble(_ k: UInt32) -> UInt32 { rotl(k &* 0xcc9e_2d51, 15) &* 0x1b87_3593 }
+        var h = seed
+        let whole = bytes.count / 4 * 4
+        for i in stride(from: 0, to: whole, by: 4) {
+            let k = UInt32(bytes[i]) | UInt32(bytes[i + 1]) << 8 | UInt32(bytes[i + 2]) << 16 | UInt32(bytes[i + 3]) << 24
+            h = rotl(h ^ scramble(k), 13) &* 5 &+ 0xe654_6b64
+        }
+        var tail: UInt32 = 0
+        for (offset, byte) in bytes[whole...].enumerated() { tail |= UInt32(byte) << (8 * UInt32(offset)) }
+        if whole < bytes.count { h ^= scramble(tail) }
+        h ^= UInt32(truncatingIfNeeded: bytes.count)
+        h ^= h >> 16
+        h = h &* 0x85eb_ca6b
+        h ^= h >> 13
+        h = h &* 0xc2b2_ae35
+        return h ^ h >> 16
     }
 
     /// An item of our own stack keyed by its author, as `all-cards` keys it (`desk/app/seer.hoon:5558–5564`).
