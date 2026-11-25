@@ -67,17 +67,11 @@ struct ThreadView: View {
         if thread.posts.isEmpty && thread.older == nil {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 20) {
-                    ChannelThreshold(room: room)
+                    ChannelThreshold(room: room, newNote: newNote)
                     Text(nest.kind == .diary ? "No notes yet." : "No posts yet.")
                         .font(.body)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
-                    if let newNote {
-                        Button("New note", systemImage: "square.and.pencil") { newNote() }
-                            .buttonStyle(.bordered)
-                            .frame(maxWidth: .infinity)
-                            .accessibilityIdentifier("groups-empty-new-note")
-                    }
                 }
                 .padding(16)
             }
@@ -105,6 +99,7 @@ struct ThreadView: View {
                     thread: thread,
                     now: now,
                     visit: visit,
+                    newNote: newNote,
                     loadOlder: { await threads.loadOlder(nest) },
                     openReplies: openReplies
                 )
@@ -300,35 +295,86 @@ private struct ColumnBack: View {
 
 struct ChannelThreshold: View {
     let room: RoomChannel
+    var newNote: (@MainActor () -> Void)? = nil
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    static func offersNewNote(_ kind: ChannelKind, signedIn: Bool) -> Bool {
+        kind == .diary && signedIn
+    }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            KindMark(kind: room.channel.nest.kind, lit: room.unread.tone != .unlit, size: 40)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(room.channel.meta.title)
-                    .font(.headline)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .accessibilityAddTraits(.isHeader)
-                if !room.channel.meta.description.isEmpty {
-                    Text(room.channel.meta.description)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                        .truncationMode(.tail)
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    mark
+                    words
+                    newNoteButton
                 }
-                if room.restricted {
-                    Label("Only some roles can read", systemImage: "lock")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+            } else {
+                HStack(alignment: .top, spacing: 12) {
+                    mark
+                    words
+                    Spacer(minLength: 0)
+                    newNoteButton
                 }
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(LitPanel(strength: 0.2, radius: 20))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("groups-channel-threshold")
+    }
+
+    private var mark: some View {
+        KindMark(kind: room.channel.nest.kind, lit: room.unread.tone != .unlit, size: 40)
+            .accessibilityHidden(true)
+    }
+
+    private var words: some View {
+        let large = typeSize.isAccessibilitySize
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(room.channel.meta.title)
+                .font(.headline)
+                .lineLimit(large ? nil : 2)
+                .truncationMode(.tail)
+                .accessibilityAddTraits(.isHeader)
+            if !room.channel.meta.description.isEmpty {
+                Text(room.channel.meta.description)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(large ? nil : 3)
+                    .truncationMode(.tail)
+            }
+            if room.restricted {
+                Label("Only some roles can read", systemImage: "lock")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var newNoteButton: some View {
+        if let newNote {
+            Button { newNote() } label: {
+                ViewThatFits(in: .horizontal) {
+                    if !typeSize.isAccessibilitySize {
+                        Label("New note", systemImage: "square.and.pencil")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    Image(systemName: "square.and.pencil")
+                }
+                .frame(minWidth: 44, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .tint(Lantern.color)
+            .fixedSize()
+            .accessibilityLabel("New note")
+            .accessibilityIdentifier("groups-new-note")
+        }
     }
 }
 
@@ -1318,13 +1364,14 @@ private struct NotesList: View {
     let thread: ChannelThread
     let now: Date
     let visit: ChannelVisit?
+    let newNote: (@MainActor () -> Void)?
     let loadOlder: @MainActor () async -> Void
     let openReplies: (PostID) -> Void
 
     var body: some View {
         ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 14) {
-                ChannelThreshold(room: room)
+                ChannelThreshold(room: room, newNote: newNote)
                 ForEach(Array(thread.posts.reversed())) { post in
                     NoteCard(post: post, now: now, mark: visit?.mark(post.id) ?? NoteMark.none) { openReplies(post.id) }
                 }

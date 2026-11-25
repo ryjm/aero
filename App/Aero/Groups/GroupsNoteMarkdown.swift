@@ -38,7 +38,15 @@ enum GroupsNoteMarkdown {
         guard trimmed.hasPrefix("```") else { return nil }
         let info = trimmed.dropFirst(3)
         guard !info.contains("`") else { return nil }
-        return info.trimmingCharacters(in: .whitespaces)
+        return tas(info.trimmingCharacters(in: .whitespaces).lowercased())
+    }
+
+    private static func tas(_ info: String) -> String {
+        let letters: ClosedRange<Unicode.Scalar> = "a"..."z"
+        let digits: ClosedRange<Unicode.Scalar> = "0"..."9"
+        guard let first = info.unicodeScalars.first, letters.contains(first) else { return "plaintext" }
+        let valid = info.unicodeScalars.allSatisfy { letters.contains($0) || digits.contains($0) || $0 == "-" }
+        return valid ? info : "plaintext"
     }
 
     private static func fenceEnd(_ lines: [String], after start: Int) -> Int? {

@@ -367,7 +367,7 @@ struct GroupsScreen: View {
     }
 
     private func newNoteAction(_ nest: ChannelNest, title: String) -> (@MainActor () -> Void)? {
-        guard nest.kind == .diary, threads.me != nil else { return nil }
+        guard ChannelThreshold.offersNewNote(nest.kind, signedIn: threads.me != nil) else { return nil }
         let desk = notes
         return { desk.open(nest, title: title) }
     }
