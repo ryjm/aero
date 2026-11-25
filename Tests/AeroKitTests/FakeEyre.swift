@@ -512,6 +512,20 @@ final class FakeEyre: @unchecked Sendable {
         }
     }
 
+    /// Applies the held PUTs as the ship would, then answers each with `status`: the reply was lost.
+    func releaseHeldPutsApplied(respondingWith status: Int) {
+        lock.lock()
+        let held = heldPuts
+        heldPuts.removeAll()
+        for item in held { _ = route(item.request) }
+        lock.broadcast()
+        lock.unlock()
+        for item in held {
+            writeResponse(item.fd, FakeResponse(status: status, headers: [], body: "upstream response lost"))
+            closeOwnedSocket(item.fd)
+        }
+    }
+
     func releaseNewestHeldPut() {
         lock.lock()
         guard !heldPuts.isEmpty else {

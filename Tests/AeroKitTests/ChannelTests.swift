@@ -680,6 +680,127 @@ private func assertSameChannelReconnect(failingFirst status: Int?) async throws 
     try await session.close()
 }
 
+/// Two drops in a row. The first reopen renews the watch as 2, but the stream drops again before 2's ack is
+/// read. The ship may have acked 2 and then ended it: the next stream's replay carries that ack, and the quit
+/// can come later. That ack proves nothing. Forms that need the watch are refused until it resumes on the
+/// ack of the subscription made after the second reopen, and 2's late quit is nothing to it.
+@Test func ackOfARenewalCutOffByASecondDropProvesNothing() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100, ackTimeout: .seconds(5))
+    defer {
+        fake.releaseStreamBodies()
+        fake.releaseStreamHeaders()
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let log = EventLog(subscription)
+    let saved = ShipResponse(status: 200, contentType: "text/html", body: Data("saved".utf8))
+    fake.scriptRoute("/apps/seer/actions/answer", method: "POST", responses: [saved])
+    let path = try ShipPath("/apps/seer/actions/answer")
+    let form = ShipRequest.postOnce(Data("answer=good".utf8), contentType: "application/x-www-form-urlencoded", whileLive: subscription.id)
+    func forms() -> Int { fake.requests().filter { $0.path == "/apps/seer/actions/answer" }.count }
+    // The first reopen sends its headers, so the watch is renewed as 2, but holds its body: 2's ack, queued
+    // by the ship, is not read on it.
+    fake.holdNextStreamBodies(1)
+    fake.dropStreams()
+    try await waitFor { fake.heldStreamBodyCount() == 1 && fake.subscriptionIDs() == [2] }
+    // The second drop comes before that ack is read. The next reopen holds its headers, then its body.
+    fake.holdNextStreamHeaders(1)
+    fake.holdNextStreamBodies(1)
+    fake.dropStreams()
+    try await waitFor { fake.heldStreamHeaderCount() == 1 }
+    await #expect(throws: ShipRequestNotSent(reason: .watchNotLive)) { try await session.request(form, path: path) }
+    fake.releaseStreamHeaders()
+    // The second reopen renews the watch again, as 4, before anything of its replay is read.
+    try await waitFor { fake.heldStreamBodyCount() == 1 && fake.subscriptionIDs() == [4] }
+    await #expect(throws: ShipRequestNotSent(reason: .watchNotLive)) { try await session.request(form, path: path) }
+    #expect(log.events == [.interrupted(id: 1)])
+    fake.releaseStreamBodies()
+    // The replay carries 2's ack, then 4's: only 4's ends the outage.
+    try await waitFor { log.events.count >= 2 }
+    #expect(log.events == [.interrupted(id: 1), .watchAck(id: 4, result: .ok)])
+    fake.pushRaw(#"{"id":2,"response":"quit"}"#)
+    fake.pushFact(.string("after"))
+    try await waitFor { log.events.count >= 3 }
+    #expect(log.events == [
+        .interrupted(id: 1),
+        .watchAck(id: 4, result: .ok),
+        .fact(id: 4, json: .string("after"), mark: nil),
+    ])
+    #expect(forms() == 0)
+    #expect(try await session.request(form, path: path) == saved)
+    #expect(forms() == 1)
+    try await session.close()
+}
+
+/// A subscription whose first ack is still unread when the stream drops. While the stream is down the ship
+/// acks it and then ends it; the next stream's replay carries both. The replayed ack completes nothing: the
+/// subscribe call resumes on the ack of the subscription made after the reopen, and the quit is nothing to it.
+@Test func firstAckReplayedAfterADropDoesNotCompleteTheSubscribe() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100, ackTimeout: .seconds(5))
+    defer {
+        fake.releaseStreamHeaders()
+        fake.stop()
+    }
+    fake.setHoldWatchAck(true)
+    let pending = Task { try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges")) }
+    try await waitFor { channelUID(fake.requests()).map { fake.hasStream($0) } == true && fake.subscriptionIDs() == [1] }
+    fake.holdNextStreamHeaders(1)
+    fake.dropStreams()
+    try await waitFor { fake.heldStreamHeaderCount() == 1 }
+    fake.releaseWatchAcks()
+    fake.pushRaw(#"{"id":1,"response":"quit"}"#)
+    fake.releaseStreamHeaders()
+    let subscription = try await pending.value
+    fake.pushFact(.string("live"))
+    #expect(try await firstEvent(subscription) == .fact(id: 2, json: .string("live"), mark: nil))
+    #expect(fake.subscriptionIDs() == [2])
+    let renewal = try #require(fake.requests().last { $0.body.contains("\"action\":\"subscribe\"") })
+    #expect(renewal.body.contains("\"action\":\"unsubscribe\"") && renewal.body.contains("\"subscription\":1"))
+    try await session.close()
+}
+
+/// The ship applied a removal but its reply was lost. An error does not show that the leave did not happen,
+/// so the ack that arrived while the removal was pending proves nothing: the restored watch stays
+/// interrupted, forms that need it are refused, and it resumes only on the ack of a new subscription.
+@Test func removalWhoseReplyWasLostRestoresTheWatchOnlyOnANewSubscription() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100, ackTimeout: .seconds(5))
+    defer {
+        fake.releaseHeldPuts()
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let log = EventLog(subscription)
+    let saved = ShipResponse(status: 200, contentType: "text/html", body: Data("saved".utf8))
+    fake.scriptRoute("/apps/seer/actions/answer", method: "POST", responses: [saved])
+    let path = try ShipPath("/apps/seer/actions/answer")
+    let form = ShipRequest.postOnce(Data("answer=good".utf8), contentType: "application/x-www-form-urlencoded", whileLive: subscription.id)
+    func forms() -> Int { fake.requests().filter { $0.path == "/apps/seer/actions/answer" }.count }
+    // A drop renews the watch as 2; the ship holds 2's ack for now.
+    fake.setHoldWatchAck(true)
+    fake.dropStreams()
+    try await waitFor { log.events == [.interrupted(id: 1)] && fake.subscriptionIDs() == [2] }
+    try await waitFor { await session.pendingSubscribeAttempts == 0 }
+    fake.holdNextPuts(1)
+    let removal = Task { try await session.unsubscribe(subscription) }
+    try await waitFor { fake.heldPutCount() == 1 }
+    // 2's ack arrives while the removal is pending.
+    let bytes = await session.receivedStreamBytes
+    fake.releaseWatchAcks()
+    try await waitFor { await session.receivedStreamBytes >= bytes + #"{"id":2,"ok":"ok","response":"subscribe"}"#.utf8.count }
+    // The ship applies the leave of 2, and the reply is lost.
+    fake.releaseHeldPutsApplied(respondingWith: 502)
+    await #expect(throws: AeroError.http(status: 502, body: "upstream response lost")) { try await removal.value }
+    await #expect(throws: ShipRequestNotSent(reason: .watchNotLive)) { try await session.request(form, path: path) }
+    // The restored watch renews (leaving 2 again, subscribing as 5) and resumes on 5's ack.
+    try await waitFor { log.events.count >= 2 }
+    #expect(log.events == [.interrupted(id: 1), .watchAck(id: 5, result: .ok)])
+    #expect(fake.subscriptionIDs() == [5])
+    #expect(forms() == 0)
+    #expect(try await session.request(form, path: path) == saved)
+    #expect(forms() == 1)
+    try await session.close()
+}
+
 /// Removal starts, the stream drops (before or during the removal) and reopens while the unsubscribe PUT
 /// is outstanding, and that PUT fails. The restored watch has heard its interruption, by the time the
 /// removal fails at the latest, gets nothing of the subscription it was leaving, resumes on its
@@ -1080,9 +1201,11 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     try await waitFor { fake.heldPutCount() == 1 }
     fake.releaseHeldPuts(status: 500)
     await #expect(throws: AeroError.http(status: 500, body: "no")) { try await cleanup.value }
-    #expect(fake.subscriptionIDs() == [1, 2])
-    // The rebind ack reached the watch while its removal was pending, so the restored watch is live again.
-    #expect(try await firstEvent(second) == .watchAck(id: 2, result: .ok))
+    // The rebind ack reached the watch while its removal was pending, but a failed removal may have reached
+    // the ship, so that ack proves nothing: the restored watch renews (leaving 2, subscribing as 4) and
+    // resumes on that subscription's ack. The removal can still be retried.
+    #expect(try await firstEvent(second) == .watchAck(id: 4, result: .ok))
+    #expect(fake.subscriptionIDs() == [1, 4])
     try await session.unsubscribe(second)
     #expect(fake.subscriptionIDs() == [1])
     #expect(try await firstEvent(second) == nil)
@@ -1974,14 +2097,15 @@ func persistentTransientStreamStatusExhaustsRetries(_ status: Int) async throws 
     let failures = Array(repeating: (status: 503, body: "no"), count: 5)
     fake.respondToNextChannelGets(failures + [(status: 200, body: ": heartbeat\n\n")] + failures)
     fake.dropStreams()
-    try await waitFor { channelGets(fake) == 13 && fake.hasStream(uid) && fake.subscriptionIDs() == [2] }
+    try await waitFor { channelGets(fake) == 13 && fake.hasStream(uid) && fake.subscriptionIDs() == [4] }
     fake.pushFact(.string("reset"))
-    // The heartbeat response reopened the stream and renewed the watch before it ended; the live stream
-    // replays the renewal's ack.
+    // The heartbeat response reopened the stream and renewed the watch as 2, but that stream ended before
+    // the renewal's ack. The live stream's replay of that ack proves nothing (2's quit could follow it), so
+    // the live stream renews the watch again, as 4, and the watch resumes on 4's ack.
     #expect(try await firstEvent(subscription) == .interrupted(id: 1))
-    #expect(try await firstEvent(subscription) == .watchAck(id: 2, result: .ok))
-    #expect(try await firstEvent(subscription) == .fact(id: 2, json: .string("reset"), mark: nil))
-    #expect(subscribeCount(fake) == 2)
+    #expect(try await firstEvent(subscription) == .watchAck(id: 4, result: .ok))
+    #expect(try await firstEvent(subscription) == .fact(id: 4, json: .string("reset"), mark: nil))
+    #expect(subscribeCount(fake) == 3)
     try await session.close()
 }
 

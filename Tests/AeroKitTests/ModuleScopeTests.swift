@@ -129,10 +129,17 @@ import Testing
     let second = try await scope.subscribe(app: try Term("docket"), path: try ShipPath("/charges"), ship: nil)
     fake.failNextChannelPuts([500])
     await scope.end()
-    #expect(scopeUnsubscribes(fake).count == 2)
-    #expect(fake.subscriptionIDs().count == 1)
+    // One removal failed, and a failed removal may still have reached the ship: that watch is interrupted
+    // and renews as 4, leaving its old id again. The other removal went through and its watch ended.
+    let firstHeard = try await firstEvent(first)
+    let secondHeard = try await firstEvent(second)
+    let failedFirst = firstHeard != nil
+    #expect([firstHeard, secondHeard] == (failedFirst ? [.interrupted(id: 1), nil] : [nil, .interrupted(id: 2)]))
+    #expect(try await firstEvent(failedFirst ? first : second) == .watchAck(id: 4, result: .ok))
+    #expect(fake.subscriptionIDs() == [4])
+    #expect(scopeUnsubscribes(fake).count == 3)
     await scope.end()
-    #expect(scopeUnsubscribes(fake).count == 2)
+    #expect(scopeUnsubscribes(fake).count == 3)
     try await session.close()
     #expect(fake.subscriptionIDs().isEmpty)
     #expect(try await firstEvent(first) == nil)
@@ -149,10 +156,14 @@ import Testing
     await #expect(throws: AeroError.http(status: 500, body: "no")) {
         try await scope.unsubscribe(watch)
     }
-    #expect(fake.subscriptionIDs() == [1])
+    // A failed removal may still have reached the ship, so the watch the scope keeps is interrupted until a
+    // new subscription, 3, is acknowledged.
+    #expect(try await firstEvent(watch) == .interrupted(id: 1))
+    #expect(try await firstEvent(watch) == .watchAck(id: 3, result: .ok))
+    #expect(fake.subscriptionIDs() == [3])
     await scope.end()
     #expect(fake.subscriptionIDs().isEmpty)
-    #expect(scopeUnsubscribes(fake).count == 2)
+    #expect(scopeUnsubscribes(fake).count == 3)
     #expect(try await firstEvent(watch) == nil)
     try await session.close()
 }
@@ -179,7 +190,12 @@ func scopeEndDuringExplicitUnsubscribe(_ fail: Bool) async throws {
         try await pending.value
     }
     #expect(fake.subscriptionIDs().isEmpty)
-    #expect(scopeUnsubscribes(fake).count == (fail ? 2 : 1))
+    // A failed removal renews the watch (a PUT that leaves the old id again) before the scope's retry.
+    #expect(scopeUnsubscribes(fake).count == (fail ? 3 : 1))
+    if fail {
+        // The watch heard that it was interrupted, never that it was live again.
+        #expect(try await firstEvent(watch) == .interrupted(id: 1))
+    }
     #expect(try await firstEvent(watch) == nil)
     try await session.close()
 }
