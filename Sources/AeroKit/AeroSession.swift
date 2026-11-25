@@ -53,6 +53,8 @@ public actor AeroSession {
     private let closeTimeout: Duration
     private let recoveryCompletion: (@Sendable () async -> Void)?
     private let recoveryStarting: (@Sendable () async -> Void)?
+    /// Runs while a finished read of a stream is being torn down (tests hold it there).
+    private let streamTeardown: (@Sendable () async -> Void)?
     private var phase: Phase = .signedOut
     private var live: Incarnation?
     private var watches: [UUID: Watch] = [:]
@@ -83,7 +85,8 @@ public actor AeroSession {
         idleLimit: Duration = .seconds(45),
         recoveryCompletion: (@Sendable () async -> Void)? = nil,
         closeTimeout: Duration = .seconds(30),
-        recoveryStarting: (@Sendable () async -> Void)? = nil
+        recoveryStarting: (@Sendable () async -> Void)? = nil,
+        streamTeardown: (@Sendable () async -> Void)? = nil
     ) {
         precondition(idleLimit > .zero)
         precondition(closeTimeout > .zero)
@@ -95,6 +98,7 @@ public actor AeroSession {
         self.closeTimeout = closeTimeout
         self.recoveryCompletion = recoveryCompletion
         self.recoveryStarting = recoveryStarting
+        self.streamTeardown = streamTeardown
     }
 
     var openEventSessions: Int { transport.sessions.open }
@@ -105,6 +109,7 @@ public actor AeroSession {
     var activeWatchdogs: Int { watchdogs.active }
     var receivedStreamBytes: Int { streamBytes }
     var malformedAllowance: Int { malformedRetriesRemaining }
+    var parkedWork: Int { awaitingReplacement.count }
     var closeWaiterCount: Int { closeAttempt?.waiters.count ?? 0 }
     var queuedAuthRecovery: Bool { queuedFailure?.auth != nil }
     private(set) var pendingSubscribeAttempts = 0
@@ -1242,6 +1247,7 @@ public actor AeroSession {
             let end = await self.collect(gate, connection: connection, channel: channel)
             connection.cancel()
             group.cancelAll()
+            await self.streamTeardown?()
             return end
         }
     }
@@ -1273,6 +1279,9 @@ public actor AeroSession {
                 if !chunk.isEmpty { received = true }
                 for frame in parser.append(chunk) {
                     if case let .resetChannel(error) = apply(frame, on: channel) {
+                        // Lost in this turn, not after the stream is torn down: work that starts meanwhile waits
+                        // for the replacement instead of being sent where nothing reads its ack (`ensureLive`).
+                        channel.lost = true
                         return .malformed(error)
                     }
                 }
@@ -1289,8 +1298,10 @@ public actor AeroSession {
         channel.lastHeard = eventID
         // tlon-apps acks when the gap since the last ack is more than 20.
         // Eyre clogs a subscription at 50 unacked facts once that ack is 30s old.
+        // The ship chooses the id, so the gap can exceed `Int.max` (an id near it before any ack).
         var pendingAck: (eventID: Int, previous: Int)?
-        if eventID - channel.lastAcked > ackEvery {
+        let (gap, overflow) = eventID.subtractingReportingOverflow(channel.lastAcked)
+        if overflow || gap > ackEvery {
             pendingAck = (eventID, channel.lastAcked)
             channel.lastAcked = eventID
         }

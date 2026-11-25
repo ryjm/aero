@@ -1625,6 +1625,51 @@ func unattributableMalformedEventRecoversChannelConsumers(_ payload: String) asy
     try await session.close()
 }
 
+/// The reader that meets an unattributable malformed event loses the channel in that turn, before the
+/// stream is torn down. A poke started while the teardown is still running waits for the replacement and
+/// is sent once, there, never on the channel whose acks nothing reads any more.
+@Test func pokeStartedWhileAMalformedStreamIsTornDownRunsOnTheReplacement() async throws {
+    let teardown = RecoveryGate()
+    let (fake, session) = try await loggedIn(
+        ackEvery: 100, ackTimeout: .seconds(10),
+        streamTeardown: { await teardown.pauseOnce() }
+    )
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let oldUID = try #require(channelUID(fake.requests()))
+    fake.pushRaw("{}")
+    try await waitFor { await teardown.reached }
+    let form = ShipRequest.postOnce(Data("answer=good".utf8), contentType: "application/x-www-form-urlencoded", whileLive: subscription.id)
+    await #expect(throws: ShipRequestNotSent(reason: .watchNotLive)) {
+        try await session.request(form, path: try ShipPath("/apps/seer/actions/answer"))
+    }
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("fresh"))
+    }
+    try await waitFor { await session.parkedWork == 1 }
+    #expect(!fake.requests().contains { $0.body.contains("\"action\":\"poke\"") })
+    await teardown.release()
+    try await poke.value
+    let pokes = fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }
+    #expect(pokes.count == 1)
+    #expect(pokes.allSatisfy { $0.path != "/~/channel/\(oldUID)" })
+    #expect(fake.pokeExecutions() == ["fresh"])
+    #expect(!fake.requests().contains { $0.path == "/apps/seer/actions/answer" })
+    try await session.close()
+}
+
+/// The ship chooses event ids. One at `Int.max` before anything was acked is acked like any other gap
+/// wider than the ack interval; computing that gap must not trap.
+@Test func eventIDAtIntMaxBeforeAnyAckIsAcked() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    fake.respondToNextChannelGets([(status: 200, body: "id: \(Int.max)\ndata: {\"id\":1,\"ok\":\"ok\",\"response\":\"subscribe\"}\n\n")])
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    try await waitFor { fake.requests().contains { $0.method == "PUT" && $0.body.contains("\"ack\"") && $0.body.contains("\(Int.max)") } }
+    _ = subscription
+    try await session.close()
+}
+
 @Test func malformedEventsForUnknownWiresLeaveChannelHealthy() async throws {
     let (fake, session) = try await loggedIn(ackEvery: 0)
     defer { fake.stop() }
@@ -2253,7 +2298,8 @@ private func loggedIn(
     closeTimeout: Duration = .seconds(30),
     ackTimeout: Duration = .seconds(2),
     idleLimit: Duration = .seconds(45),
-    recoveryStarting: (@Sendable () async -> Void)? = nil
+    recoveryStarting: (@Sendable () async -> Void)? = nil,
+    streamTeardown: (@Sendable () async -> Void)? = nil
 ) async throws -> (FakeEyre, AeroSession) {
     let fake = FakeEyre()
     let session = AeroSession(
@@ -2264,7 +2310,8 @@ private func loggedIn(
         idleLimit: idleLimit,
         recoveryCompletion: recoveryCompletion,
         closeTimeout: closeTimeout,
-        recoveryStarting: recoveryStarting
+        recoveryStarting: recoveryStarting,
+        streamTeardown: streamTeardown
     )
     try await fake.login(session)
     return (fake, session)
