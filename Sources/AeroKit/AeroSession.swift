@@ -62,6 +62,7 @@ public actor AeroSession {
     private var pendingDeletes: [Incarnation] = []
     private var streamBytes = 0
     private var malformedRetriesRemaining = AeroSession.retryLimit
+    private var awaitingReplacement: [CheckedContinuation<Void, Never>] = []
 
     public init(shipURL: URL) {
         self.init(shipURL: shipURL, ackTimeout: .seconds(30), reconnectBaseMS: 750, ackEvery: 20)
@@ -96,6 +97,7 @@ public actor AeroSession {
     var pendingCleanups: Int { pendingDeletes.count }
     var activeWatchdogs: Int { watchdogs.active }
     var receivedStreamBytes: Int { streamBytes }
+    var malformedAllowance: Int { malformedRetriesRemaining }
     var closeWaiterCount: Int { closeAttempt?.waiters.count ?? 0 }
     var queuedAuthRecovery: Bool { queuedFailure?.auth != nil }
     private(set) var pendingSubscribeAttempts = 0
@@ -318,6 +320,12 @@ public actor AeroSession {
             }
             if let current = watches[token], !current.finished, current.bound?.0 === channel {
                 current.dropping = false
+                // While the removal was pending the watch kept its outage state but reported none of it.
+                report(current)
+                // A stream that reopened in that time renewed only the watches it kept.
+                if current.interrupted, current.resumeOn === channel, channel.streaming {
+                    renew(current, on: channel)
+                }
             }
             throw error
         }
@@ -731,20 +739,25 @@ public actor AeroSession {
         channel.wires[id] = token
         watch.bound = (channel, id)
         watch.subscribeSettled = false
+        await putSubscribe(watch, on: channel, id: id, actions: [subscribeAction(watch, id: id)])
+    }
+
+    /// Sends the PUT that installs `watch` as subscription `id` on `channel` and settles that attempt.
+    private func putSubscribe(_ watch: Watch, on channel: Incarnation, id: Int, actions: [JSONValue]) async {
         pendingSubscribeAttempts += 1
         defer {
             settleSubscribePUT(watch, channel: channel, id: id)
             pendingSubscribeAttempts -= 1
         }
         do {
-            try await put(channel, [subscribeAction(watch, id: id)])
+            try await put(channel, actions)
             await finishSubscribeAttempt(watch, channel: channel, id: id)
         } catch let error as AeroError where error == .unauthorized || error == .forbidden {
-            guard let current = watches[token], current.bound?.0 === channel, !current.finished else { return }
+            guard holds(watch, channel: channel, id: id) else { return }
             if channel.retired { return }
             await recover(auth: channel.auth, failure: error)
         } catch {
-            guard let current = watches[token], current.bound?.0 === channel, !current.finished else {
+            guard holds(watch, channel: channel, id: id) else {
                 if !channel.retired, !channel.deleteStarted,
                    !watch.hasPendingUnsubscribe(channel: channel, id: id),
                    !(watch.unsubscribeSent?.0 === channel && watch.unsubscribeSent?.1 == id) {
@@ -753,8 +766,13 @@ public actor AeroSession {
                 return
             }
             if channel.retired { return }
-            failWatch(current, error)
+            failWatch(watch, error)
         }
+    }
+
+    /// Whether `watch` is still kept and still installed as subscription `id` on `channel`.
+    private func holds(_ watch: Watch, channel: Incarnation, id: Int) -> Bool {
+        watches[watch.token] === watch && watch.bound?.0 === channel && watch.bound?.1 == id && !watch.finished
     }
 
     private func finishSubscribeAttempt(_ watch: Watch, channel: Incarnation, id: Int) async {
@@ -789,15 +807,32 @@ public actor AeroSession {
         }
     }
 
+    /// A lost channel stays `live` until its recovery retires it, and an unattributable malformed event
+    /// waits out a backoff before that recovery starts. Work that arrives in between waits for the
+    /// replacement: nothing new is sent on a channel whose events the session no longer reads.
     private func ensureLive() async throws -> Incarnation {
-        if let recoveryTask {
-            await recoveryTask.value
+        while true {
+            if let recoveryTask {
+                await recoveryTask.value
+                continue
+            }
+            let auth = try admit()
+            if let live, !live.retired {
+                guard live.lost else { return live }
+                await withCheckedContinuation { awaitingReplacement.append($0) }
+                continue
+            }
+            let channel = Incarnation(uid: makeUID(), auth: auth)
+            live = channel
+            return channel
         }
-        let auth = try admit()
-        if let live, !live.retired { return live }
-        let channel = Incarnation(uid: makeUID(), auth: auth)
-        live = channel
-        return channel
+    }
+
+    /// Wakes work parked behind a lost channel once a recovery starts or the channel retires.
+    private func releaseParkedWork() {
+        let parked = awaitingReplacement
+        awaitingReplacement.removeAll()
+        for waiter in parked { waiter.resume() }
     }
 
     private func cancelPoke(_ token: UUID) {
@@ -876,20 +911,33 @@ public actor AeroSession {
         watch.events.finish()
     }
 
-    /// Reports channel loss once per outage to an established watch its owner still keeps.
-    /// `resuming` names the channel whose reopened stream ends this outage; without it, only an ack on
-    /// a replacement channel does. An outage that escalates from a pause to a loss keeps only the latter.
+    /// Records channel loss once per outage for an established watch. `resuming` names the channel whose
+    /// reopened stream renews the watch; without it, only an ack on a replacement channel ends the outage.
+    /// An outage that escalates from a pause to a loss keeps only the latter. The state changes even while
+    /// the watch's removal is pending, so a failed removal restores a watch that is still owed its resume.
     private func interrupt(_ watch: Watch, resuming channel: Incarnation? = nil) {
-        guard watch.acknowledged, !watch.finished, !watch.dropping,
-              let (_, id) = watch.bound
-        else { return }
+        guard watch.acknowledged, !watch.finished, watch.bound != nil else { return }
         if watch.interrupted {
             if watch.resumeOn !== channel { watch.resumeOn = nil }
             return
         }
         watch.interrupted = true
         watch.resumeOn = channel
-        watch.events.yield(.interrupted(id: id))
+        report(watch)
+    }
+
+    /// Tells the watcher what changed since it last heard: `.interrupted` once an outage starts, and
+    /// `.watchAck(.ok)` once a subscription made after it is acknowledged. A watch whose removal is pending
+    /// hears neither; if the removal fails, this reconciles it with whatever happened meanwhile.
+    private func report(_ watch: Watch) {
+        guard !watch.dropping, !watch.finished, let (_, id) = watch.bound else { return }
+        if watch.interrupted, !watch.reportedInterruption {
+            watch.reportedInterruption = true
+            watch.events.yield(.interrupted(id: id))
+        } else if !watch.interrupted, watch.reportedInterruption {
+            watch.reportedInterruption = false
+            watch.events.yield(.watchAck(id: id, result: .ok))
+        }
     }
 
     /// The stream of a channel that stays in use stopped; it resumes on the same channel from `Last-Event-ID`.
@@ -908,18 +956,43 @@ public actor AeroSession {
         }
     }
 
-    /// The same channel's stream is open again and the ship replays from `Last-Event-ID`, so each watch
-    /// that the pause interrupted is live again before any event this stream carries.
+    /// The same channel's stream is open again. That status proves the channel exists, not that any one
+    /// subscription on it does: while the stream was down the ship may have ended a watch, and the replay
+    /// can still carry that subscription's facts and quit. So each watch the pause interrupted is renewed.
+    /// A watch whose removal is pending is not; a failed removal renews it (see `unsubscribe`).
     private func streamReopened(_ channel: Incarnation) {
         guard !channel.retired, !channel.lost, live === channel else { return }
+        channel.streaming = true
         for watch in watches.values where watch.interrupted && watch.resumeOn === channel {
-            guard let (bound, id) = watch.bound, bound === channel,
-                  !watch.awaiting, !watch.finished, !watch.dropping
-            else { continue }
-            watch.interrupted = false
-            watch.resumeOn = nil
-            watch.events.yield(.watchAck(id: id, result: .ok))
+            renew(watch, on: channel)
         }
+    }
+
+    /// Replaces the paused watch's subscription with a new one on the same channel: one PUT leaves the
+    /// old id and subscribes under a new id. From now on events for the old id are dropped, so its
+    /// buffered facts and its quit never reach the watcher, and the watch stays interrupted until the
+    /// new subscription's own ack.
+    private func renew(_ watch: Watch, on channel: Incarnation) {
+        guard !channel.retired, !channel.lost, live === channel,
+              let (bound, old) = watch.bound, bound === channel,
+              watch.interrupted, !watch.awaiting, !watch.finished, !watch.dropping
+        else { return }
+        if channel.wires[old] == watch.token { channel.wires[old] = nil }
+        let id = allocate(channel)
+        channel.wires[id] = watch.token
+        watch.bound = (channel, id)
+        watch.subscribeSettled = false
+        watch.awaiting = true
+        watch.resumeOn = nil
+        watch.deadline = ContinuousClock.now + ackTimeout
+        armTimer(watch.token, deadline: watch.deadline, poke: false)
+        let leave: JSONValue = .object([
+            "id": .int(Int64(allocate(channel))),
+            "action": .string("unsubscribe"),
+            "subscription": .int(Int64(old)),
+        ])
+        let actions = [leave, subscribeAction(watch, id: id)]
+        Task { await self.putSubscribe(watch, on: channel, id: id, actions: actions) }
     }
 
     private func failEveryone(_ error: Error, ambiguousPokes: Bool = false) {
@@ -1041,6 +1114,7 @@ public actor AeroSession {
         }
         while !channel.retired {
             let end = await readOnce(channel)
+            channel.streaming = false
             if channel.retired { return }
             switch end {
             case let .dropped(received):
@@ -1062,7 +1136,8 @@ public actor AeroSession {
                 }
                 malformedRetriesRemaining -= 1
                 attempt = Self.retryLimit - malformedRetriesRemaining
-                // The recovery waits for the backoff, but the stream is already gone.
+                // The recovery waits for the backoff, but the stream is already gone. Until it starts,
+                // new work waits for the replacement (see `ensureLive`).
                 channelLost(channel)
             case let .status(code) where code == 404 || code == 500:
                 channelLost(channel)
@@ -1258,12 +1333,13 @@ public actor AeroSession {
             watch.awaiting = false
             switch result {
             case .ok:
-                // A second ack ends an `.interrupted`: runRecover rebound this watch on a new channel.
-                // An ack from a lost channel never gets here (see `apply`).
-                if watch.acknowledged && !watch.dropping { watch.events.yield(.watchAck(id: id, result: .ok)) }
+                // This ack ends an `.interrupted` only because it answers a subscription made after the
+                // interruption: a rebind on a new channel or a renewal on a reopened one. The superseded
+                // subscription's wire is gone, and an ack from a lost channel never gets here (see `apply`).
                 watch.acknowledged = true
                 watch.interrupted = false
                 watch.resumeOn = nil
+                report(watch)
                 watch.wait?.resume()
                 watch.wait = nil
             case let .err(message):
@@ -1276,6 +1352,9 @@ public actor AeroSession {
                   !watch.finished
             else { return }
             malformedRetriesRemaining = Self.retryLimit
+            // Until the ack that ends an interruption reaches the watcher, nothing proves this
+            // subscription is live to it.
+            guard !watch.interrupted, !watch.reportedInterruption else { return }
             watch.events.yield(.fact(id: id, json: json, mark: mark))
         case let .kick(id):
             guard let token = channel.wires[id],
@@ -1370,6 +1449,7 @@ public actor AeroSession {
             await self.recoverLoop(auth: auth, failure: failure)
         }
         recoveryTask = task
+        releaseParkedWork()
         await task.value
         await recoveryCompletion?()
     }
@@ -1406,6 +1486,7 @@ public actor AeroSession {
             old.streamTask?.cancel()
             old.streamTask = nil
             live = nil
+            releaseParkedWork()
             // Facts sent from now until the replacement ack are lost: established watches hear it now.
             for watch in watches.values where watch.bound?.0 === old {
                 interrupt(watch)
@@ -1496,6 +1577,7 @@ public actor AeroSession {
         }
         channel.streamTask = nil
         scheduleDelete(channel)
+        releaseParkedWork()
     }
 
     private func scheduleDelete(_ channel: Incarnation) {
@@ -1662,6 +1744,8 @@ private final class Incarnation: @unchecked Sendable {
     var retired = false
     /// Its stream failed in a way only a replacement channel repairs; set before that replacement exists.
     var lost = false
+    /// Its stream answered 200 and that read has not ended yet.
+    var streaming = false
     var creation = ChannelCreation.unattempted
     var deleteStarted = false
     var cleanup: Task<Void, Error>?
@@ -1684,8 +1768,12 @@ private final class Watch: @unchecked Sendable {
     var dropping = false
     var finished = false
     var acknowledged = false
+    /// Owed a resume: no subscription made since the last outage has been acknowledged yet.
     var interrupted = false
-    /// The channel whose reopened stream ends this interruption; nil when only a rebind ack does.
+    /// The watcher last heard `.interrupted` and has not heard the ack that ends it.
+    var reportedInterruption = false
+    /// The paused channel whose reopened stream renews this watch; nil once renewed, or when only a
+    /// rebind on a replacement channel can end the interruption.
     var resumeOn: Incarnation?
     var subscribeSettled = false
     var bound: (Incarnation, Int)?
