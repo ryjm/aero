@@ -112,7 +112,7 @@ struct GroupsComposer: View {
             .focused($focused)
             .padding(.leading, 14)
             .padding(.trailing, trailing)
-            .padding(.vertical, 7)
+            .padding(.vertical, 5)
             .frame(minHeight: Self.lineHeight)
             .accessibilityIdentifier("groups-composer-field")
     }
