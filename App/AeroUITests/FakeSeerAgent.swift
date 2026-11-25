@@ -225,7 +225,7 @@ final class FakeSeerAgent: @unchecked Sendable {
     /// rather than cloning the publisher's. Both sides get our front matter in place of any they had, both dates are
     /// `now`, the snippet is the front's first body line, comments are empty and learn starts fresh.
     private static func newItem(_ name: String, title: String, front: String, back: String, by actor: String, at now: Date) -> [String: Any] {
-        let stamp = da(now)
+        let stamp = SeerDa.text(now)
         // `front-to-wain` lists the map in `tap:by` order, descending `mug` of each key.
         let matter = [("author", actor), ("last-modified", stamp), ("title", title), ("date-created", stamp)]
         let header = ([":-  :~"] + matter.map { "  [%\($0.0) \(cord($0.1))]" } + ["    =="]).joined(separator: "\n")
@@ -244,17 +244,6 @@ final class FakeSeerAgent: @unchecked Sendable {
             "read": true, "pending": false,
         ]
         return ["name": name, "content": content, "last-review": NSNull(), "learn": ["ease": ".2.5", "interval": "~s0", "box": "0"]]
-    }
-
-    /// `scot %da` of a whole-second instant: `~2026.11.23..21.00.02`, or the bare date at midnight.
-    private static func da(_ date: Date) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
-        let day = "~\(parts.year ?? 0).\(parts.month ?? 0).\(parts.day ?? 0)"
-        let (hour, minute, second) = (parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
-        if hour == 0, minute == 0, second == 0 { return day }
-        return day + String(format: "..%02d.%02d.%02d", hour, minute, second)
     }
 
     /// A cord as `<…>` prints it (`dash`): quoted, with `'` and `\` escaped and control bytes as `\` and two hex digits.

@@ -580,3 +580,15 @@ func seerReceiptLimitRequiresExactMatchedSynthesis(_ corrupted: String) async th
     #expect(await ship.posts.count == 1)
     #expect(await ship.revlog.isEmpty)
 }
+
+/// Both fake ships stamp a copy's front matter as the desk prints `@da`: every field after the year in two digits. The
+/// desk-written front matter in the master fixture stamps `~2026.09.11..22.56.04..e2e4` for an item created at that
+/// instant (its `date-created` is 1789167364886 ms); a whole-second instant has no `..e2e4` part.
+@Test func seerFakesPrintTheDesksDateWithTwoDigitFields() throws {
+    let created = Date(timeIntervalSince1970: 1_789_167_364)
+    #expect(SeerDa.text(created) == "~2026.09.11..22.56.04")
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/Seer/stacks-master.json")
+    let desk = try String(contentsOf: url, encoding: .utf8)
+    #expect(desk.contains("[%last-modified '\(SeerDa.text(created))..e2e4']"))
+    #expect(SeerDa.text(Date(timeIntervalSince1970: 1_767_571_200)) == "~2026.01.05")
+}
