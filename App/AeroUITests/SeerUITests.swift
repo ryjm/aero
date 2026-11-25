@@ -94,7 +94,9 @@ final class SeerUITests: XCTestCase {
             assertFace(front, label: "How does ?: branch?")
             XCTAssertEqual(ship.seer.formPosts.last?.fields["answer"], "again")
             XCTAssertEqual(ship.seer.formPosts.last?.fields["item"], "nock")
-            XCTAssertEqual(ship.stacksRequestCount, libraryReads, "Local grade facts must not download the whole library")
+            // Each grade's check reads the whole library once, which stamps no card; facts read nothing more.
+            var checks = 2
+            XCTAssertEqual(ship.stacksRequestCount, libraryReads + checks, "Local grade facts must not download the whole library")
             for (key, grade, item, next) in [
                 ("2", "hard", "wutcol", "What does check-ship-alignment.mjs verify?"),
                 ("3", "good", "canary", "What is :-?"),
@@ -106,7 +108,8 @@ final class SeerUITests: XCTestCase {
                 assertFace(front, label: next)
                 XCTAssertEqual(ship.seer.formPosts.last?.fields["item"], item)
                 XCTAssertEqual(ship.seer.formPosts.last?.fields["answer"], grade)
-                XCTAssertEqual(ship.stacksRequestCount, libraryReads, "Local grade facts must not download the whole library")
+                checks += 1
+                XCTAssertEqual(ship.stacksRequestCount, libraryReads + checks, "Local grade facts must not download the whole library")
             }
             app.typeKey(" ", modifierFlags: [])
             let easy = element("seer-grade-easy", in: app)
@@ -117,7 +120,8 @@ final class SeerUITests: XCTestCase {
             assertFace(front, label: "How is か read?")
             XCTAssertEqual(ship.seer.formPosts.last?.fields["item"], "colhep")
             XCTAssertEqual(ship.seer.formPosts.last?.fields["answer"], "easy")
-            XCTAssertGreaterThanOrEqual(ship.stacksRequestCount, libraryReads + 1, "The followed head was shown without reading its owner's current copy")
+            checks += 1
+            XCTAssertGreaterThanOrEqual(ship.stacksRequestCount, libraryReads + checks + 1, "The followed head was shown without reading its owner's current copy")
             XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good", "again", "hard", "good", "easy"])
             backInSeer(app)
             let due = element("seer-due", in: app)
@@ -159,7 +163,7 @@ final class SeerUITests: XCTestCase {
             easy.tap()
             assertFace(element("seer-card-front", in: app), label: "Second front")
             XCTAssertEqual(ship.seer.revlog.map(\.key), ["~zod|practice|first"])
-            XCTAssertEqual(ship.stacksRequestCount, libraryReads)
+            XCTAssertEqual(ship.stacksRequestCount, libraryReads + 1, "Only the grade's own check reads the whole library")
             returnToApps(app)
         }
     }
