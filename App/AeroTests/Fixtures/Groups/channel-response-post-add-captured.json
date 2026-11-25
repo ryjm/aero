@@ -1,0 +1,40 @@
+{
+  "nest": "chat/~master-littel-wolfur/aero-post-test",
+  "response": {
+    "post": {
+      "id": "170141184508276036032649515782987841536",
+      "r-post": {
+        "set": {
+          "revision": "0",
+          "seal": {
+            "id": "170141184508276036032649515782987841536",
+            "replies": {},
+            "mod-at": "170141184508276036032649515782987841536",
+            "reacts": {},
+            "seq": 5,
+            "meta": {
+              "replyCount": 0,
+              "lastReply": null,
+              "lastRepliers": []
+            }
+          },
+          "essay": {
+            "author": "~master-littel-wolfur",
+            "sent": 1795648485958,
+            "kind": "/chat",
+            "blob": null,
+            "content": [
+              {
+                "inline": [
+                  "aero live sub 2026-11-25T15:14:45-0800"
+                ]
+              }
+            ],
+            "meta": null
+          },
+          "type": "post"
+        }
+      }
+    }
+  }
+}

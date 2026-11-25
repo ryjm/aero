@@ -32,10 +32,28 @@ private actor WatchLog {
     func scry(_ path: String) { scries.append(path) }
 }
 
+private actor ScryGate {
+    private(set) var count = 0
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func began() async {
+        count += 1
+        if count >= 2 {
+            await withCheckedContinuation { waiting.append($0) }
+        }
+    }
+
+    func release() {
+        for item in waiting { item.resume() }
+        waiting.removeAll()
+    }
+}
+
 private struct WatchAccess: ShipAccess {
     let log: WatchLog
     let events: AsyncThrowingStream<ChannelEvent, Error>
     let page: JSONValue
+    var gate: ScryGate? = nil
 
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse { throw AeroError.closed }
     func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
@@ -51,6 +69,7 @@ private struct WatchAccess: ShipAccess {
 
     func scry(app: Term, path: ShipPath) async throws -> JSONValue {
         await log.scry("\(app.value)\(path.wire)")
+        await gate?.began()
         return page
     }
 }
@@ -207,4 +226,63 @@ private struct WatchAccess: ShipAccess {
     await threads.listen(nest)
     #expect(await log.scries.isEmpty)
     #expect(await log.unsubscribed == 1)
+}
+
+@Test func aCapturedLivePostAddParsesAndApplies() throws {
+    let parsed = try fact("channel-response-post-add-captured.json")
+    #expect(parsed.nest == ChannelNest(testNest))
+    guard case let .upsertPost(post) = parsed.update else {
+        Issue.record("expected a post upsert, got \(parsed.update)")
+        return
+    }
+    #expect(post.id.digits == "170141184508276036032649515782987841536")
+    #expect(post.author.ship == Ship("~master-littel-wolfur"))
+    #expect(Story.plain(post.content) == "aero live sub 2026-11-25T15:14:45-0800")
+    let added = try loadedThread().applying(parsed.update)
+    #expect(added.posts.map(\.id.digits).last == post.id.digits)
+}
+
+@MainActor @Test func aLivePostThatArrivesDuringRefreshIsKept() async throws {
+    let nest = try #require(ChannelNest(testNest))
+    let log = WatchLog()
+    let gate = ScryGate()
+    let (events, feed) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
+    let access = WatchAccess(log: log, events: events, page: try liveFixture("posts-master-newest.json"), gate: gate)
+    let threads = GroupsThreads(client: GroupsClient(access))
+    await threads.load(nest)
+    #expect(await log.scries.count == 1)
+    #expect(threads.channel(nest)?.value?.posts.contains { $0.id.digits == liveID } != true)
+
+    feed.yield(.watchAck(id: 1, result: .ok))
+    let listening = Task { await threads.listen(nest) }
+    var spins = 0
+    while await log.subscribed.isEmpty, spins < 1000 {
+        spins += 1
+        await Task.yield()
+    }
+    #expect(await log.subscribed.count == 1)
+
+    let refresh = Task { await threads.refresh(nest) }
+    spins = 0
+    while await gate.count < 2, spins < 1000 {
+        spins += 1
+        await Task.yield()
+    }
+    #expect(await gate.count == 2)
+
+    feed.yield(.fact(id: 1, json: try liveFixture("channel-response-post-add.json"), mark: "channel-response-5"))
+    spins = 0
+    while threads.channel(nest)?.value?.posts.contains(where: { $0.id.digits == liveID }) != true, spins < 1000 {
+        spins += 1
+        await Task.yield()
+    }
+    #expect(threads.channel(nest)?.value?.posts.contains { $0.id.digits == liveID } == true)
+
+    await gate.release()
+    await refresh.value
+    let posts = try #require(threads.channel(nest)?.value?.posts)
+    #expect(posts.filter { $0.id.digits == liveID }.count == 1)
+
+    feed.finish()
+    await listening.value
 }
