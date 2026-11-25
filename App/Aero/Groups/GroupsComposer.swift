@@ -1,81 +1,219 @@
 import AeroKit
+import Observation
 import SwiftUI
+
+@MainActor @Observable
+final class ComposerModel {
+    let place: ComposePlace
+    @ObservationIgnored let threads: GroupsThreads
+    var text: String {
+        didSet { threads.setDraft(text, for: place) }
+    }
+
+    init(place: ComposePlace, threads: GroupsThreads) {
+        self.place = place
+        self.threads = threads
+        text = threads.draft(place)
+    }
+
+    var quote: StagedQuote? { threads.quote(place) }
+
+    var showsSend: Bool {
+        let sending = threads.pending(place).contains { $0.state == .sending }
+        return ComposerRules.showsSend(text: text, me: threads.me, sending: sending)
+    }
+
+    func clearQuote() {
+        threads.stageQuote(nil, for: place)
+    }
+
+    @discardableResult
+    func submit() -> Task<Void, Never>? {
+        guard showsSend else { return nil }
+        let message = text
+        let cite = quote?.cite
+        let store = threads
+        let target = place
+        text = ""
+        clearQuote()
+        return Task { await store.send(message, to: target, cite: cite) }
+    }
+}
 
 struct GroupsComposer: View {
     let placeholder: String
-    let place: ComposePlace
-    let threads: GroupsThreads
-    @State private var text: String
+    @State private var model: ComposerModel
+    @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let lineHeight: CGFloat = 36
 
     init(placeholder: String, place: ComposePlace, threads: GroupsThreads) {
         self.placeholder = placeholder
-        self.place = place
-        self.threads = threads
-        _text = State(initialValue: threads.draft(place))
-    }
-
-    private var ready: Bool {
-        guard threads.me != nil, GroupsWrites.story(from: text) != nil else { return false }
-        return !threads.pending(place).contains { $0.state == .sending }
+        _model = State(initialValue: ComposerModel(place: place, threads: threads))
     }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 6) {
-            field
-            send
-        }
-        .padding(.leading, 12)
-        .padding(.trailing, 6)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
-        .onChange(of: text) { _, value in
-            threads.setDraft(value, for: place)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("groups-composer")
+        pill
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity)
+            .background { ComposerFade() }
+            .onChange(of: model.quote) { (_: StagedQuote?, value: StagedQuote?) in
+                if value != nil { focused = true }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("groups-composer")
     }
 
-    private var field: some View {
-        TextField(placeholder, text: $text, axis: .vertical)
-            .lineLimit(1...5)
+    private var pill: some View {
+        let shape = RoundedRectangle(cornerRadius: Self.lineHeight / 2, style: .continuous)
+        return VStack(alignment: .leading, spacing: 0) {
+            chip
+            row
+        }
+        .background {
+            shape.fill(Color(.secondarySystemGroupedBackground))
+                .onTapGesture { focused = true }
+        }
+        .overlay(shape.strokeBorder(Color(.separator), lineWidth: 0.5))
+    }
+
+    @ViewBuilder private var chip: some View {
+        if let quote = model.quote {
+            let clear: @MainActor () -> Void = { [model] in model.clearQuote() }
+            ComposerQuoteChip(quote: quote, clear: clear)
+                .padding(.leading, 14)
+                .padding(.trailing, 4)
+                .padding(.top, 4)
+            Divider()
+                .padding(.horizontal, 14)
+        }
+    }
+
+    private var row: some View {
+        let shown: Bool = model.showsSend
+        let animation: Animation = reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.28, bounce: 0.25)
+        let transition: AnyTransition = reduceMotion ? .opacity : .scale(scale: 0.4).combined(with: .opacity)
+        return HStack(alignment: .bottom, spacing: 4) {
+            field(trailing: shown ? 0 : 14)
+            if shown {
+                send.transition(transition)
+            }
+        }
+        .animation(animation, value: shown)
+    }
+
+    private func field(trailing: CGFloat) -> some View {
+        TextField(placeholder, text: $model.text, axis: .vertical)
+            .lineLimit(1...ComposerRules.lineCap(typeSize))
             .font(.body)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .frame(minHeight: 44)
-            .background(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
+            .focused($focused)
+            .padding(.leading, 14)
+            .padding(.trailing, trailing)
+            .padding(.vertical, 5)
+            .frame(minHeight: Self.lineHeight)
             .accessibilityIdentifier("groups-composer-field")
     }
 
     private var send: some View {
-        let enabled: Bool = ready
-        return Button {
-            submit()
-        } label: {
+        let submit: @MainActor () -> Void = { [model] in _ = model.submit() }
+        return Button(action: submit) {
             Image(systemName: "arrow.up.circle.fill")
-                .font(.title)
-                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+                .resizable()
+                .scaledToFit()
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(Color.white, Lantern.color)
+                .frame(width: 28, height: 28)
+                .hitTarget(28)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(enabled ? Lantern.color : Color(.tertiaryLabel))
-        .disabled(!enabled)
+        .padding(4)
         .accessibilityLabel("Send")
         .accessibilityIdentifier("groups-composer-send")
     }
+}
 
-    private func submit() {
-        guard ready else { return }
-        let message = text
-        let store = threads
-        let target = place
-        text = ""
-        Task { await store.send(message, to: target) }
+private struct ComposerQuoteChip: View {
+    let quote: StagedQuote
+    let clear: @MainActor () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            summary
+            Button(action: clear) {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .hitTarget(24)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove quote")
+            .accessibilityIdentifier("groups-composer-quote-clear")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("groups-composer-quote")
+    }
+
+    private var summary: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "quote.opening")
+                .font(.footnote)
+                .foregroundStyle(Lantern.color)
+            Text(quote.author.name)
+                .font(.footnote.weight(.semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text(quote.snippet)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(-1)
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(quote.label)
+    }
+}
+
+private struct ComposerFade: View {
+    var body: some View {
+        if #available(iOS 26, *) {
+            Color.clear
+        } else {
+            Rectangle()
+                .fill(.bar)
+                .mask(
+                    LinearGradient(
+                        stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.45)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .ignoresSafeArea(edges: .bottom)
+        }
+    }
+}
+
+struct ComposerScrollEdge: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.scrollEdgeEffectStyle(.soft, for: .bottom)
+        } else {
+            content
+        }
+    }
+}
+
+private extension View {
+    func hitTarget(_ visual: CGFloat) -> some View {
+        let inset: CGFloat = max(0, (44 - visual) / 2)
+        return padding(inset)
+            .contentShape(Rectangle())
+            .padding(-inset)
     }
 }
 
@@ -174,5 +312,12 @@ struct QuickReaction: Hashable, Identifiable {
 
 struct PostReacting {
     let me: Ship
+    let quote: (@MainActor (Message) -> Void)?
     let toggle: @MainActor (Message, String) -> Void
+
+    init(me: Ship, quote: (@MainActor (Message) -> Void)? = nil, toggle: @escaping @MainActor (Message, String) -> Void) {
+        self.me = me
+        self.quote = quote
+        self.toggle = toggle
+    }
 }

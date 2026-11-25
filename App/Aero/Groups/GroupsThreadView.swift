@@ -50,7 +50,10 @@ struct ThreadView: View {
         guard nest.kind == .chat, let me = threads.me else { return nil }
         let store = threads
         let channel = nest
-        return PostReacting(me: me) { (message: Message, emoji: String) in
+        let quote: @MainActor (Message) -> Void = { (message: Message) in
+            store.stageQuote(StagedQuote(nest: channel, message: message), for: .channel(channel))
+        }
+        return PostReacting(me: me, quote: quote) { (message: Message, emoji: String) in
             let target = ReactTarget(post: message.id, reply: nil)
             Task { await store.toggleReaction(emoji, on: target, in: channel) }
         }
@@ -140,10 +143,15 @@ struct ReplyView: View {
 
     @ViewBuilder private var bottomBar: some View {
         if nest.kind == .chat, threads.me != nil {
-            GroupsComposer(placeholder: "Reply", place: .replies(key), threads: threads)
+            GroupsComposer(placeholder: replyPrompt, place: .replies(key), threads: threads)
         } else {
             ReadOnlyBar(openWeb: openWeb)
         }
+    }
+
+    private var replyPrompt: String {
+        guard let author = threads.post(nest: nest, id: id)?.author else { return "Reply" }
+        return "Reply to \(author.ship.name)"
     }
 
     private var reacting: PostReacting? {
@@ -177,6 +185,7 @@ struct ReplyView: View {
                 .padding(.vertical, 12)
             }
             .refreshable { await threads.refreshReplies(nest: nest, id: id) }
+            .modifier(ComposerScrollEdge())
         } else if case .failed? = state {
             ContentUnavailableView {
                 Label("Couldn't load replies", systemImage: "wifi.exclamationmark")
@@ -421,6 +430,7 @@ private struct ChatScroll: View {
             .scrollPosition(id: $anchor, anchor: .top)
             .accessibilityIdentifier("groups-chat")
             .modifier(InitialBottom())
+            .modifier(ComposerScrollEdge())
             .background {
                 OlderProbe(
                     anchor: $anchor,
@@ -721,6 +731,18 @@ private struct MessageBody: View {
         return { (emoji: String) in reacting.toggle(shown, emoji) }
     }
 
+    private var quote: (@MainActor () -> Void)? {
+        guard let quote = reacting?.quote else { return nil }
+        let shown = self.message
+        return { quote(shown) }
+    }
+
+    private var reply: (@MainActor () -> Void)? {
+        guard reacting != nil, let openReplies else { return nil }
+        let id = message.id
+        return { openReplies(id) }
+    }
+
     var body: some View {
         let lead = CiteView.leading(message.content)
         VStack(alignment: .leading, spacing: 6) {
@@ -737,7 +759,7 @@ private struct MessageBody: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .contextMenu { ReactMenu(toggle: toggle) }
+            .contextMenu { ReactMenu(toggle: toggle, quote: quote, reply: reply) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(PostSpeech.label(message, replies: replies, now: now))
             .accessibilityActions {
@@ -748,6 +770,9 @@ private struct MessageBody: View {
                     ForEach(QuickReaction.all) { quick in
                         Button("React with \(quick.name)") { toggle(quick.emoji) }
                     }
+                }
+                if let quote {
+                    Button("Quote", action: quote)
                 }
             }
             .accessibilityIdentifier("groups-post-\(message.id.digits)")
@@ -801,6 +826,8 @@ private struct ReplySummaryRow: View {
 
 private struct ReactMenu: View {
     let toggle: (@MainActor (String) -> Void)?
+    let quote: (@MainActor () -> Void)?
+    let reply: (@MainActor () -> Void)?
 
     var body: some View {
         if let toggle {
@@ -808,6 +835,15 @@ private struct ReactMenu: View {
                 Button { toggle(quick.emoji) } label: { Text(quick.emoji) }
                     .accessibilityLabel("React with \(quick.name)")
             }
+        }
+        if quote != nil || reply != nil {
+            Divider()
+        }
+        if let reply {
+            Button(action: reply) { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+        }
+        if let quote {
+            Button(action: quote) { Label("Quote", systemImage: "quote.opening") }
         }
     }
 }
