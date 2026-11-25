@@ -16,6 +16,16 @@ import Testing
     }
 }
 
+@Test func onlyASignedInNotebookThresholdOffersANewNote() {
+    #expect(ChannelThreshold.offersNewNote(.diary, signedIn: true))
+    #expect(!ChannelThreshold.offersNewNote(.diary, signedIn: false))
+    for kind in [ChannelKind.chat, .heap] {
+        for signedIn in [true, false] {
+            #expect(!ChannelThreshold.offersNewNote(kind, signedIn: signedIn))
+        }
+    }
+}
+
 #if DEBUG
 @Test func theNoteScenesLaunchByName() {
     #expect(GroupsScene(rawValue: "notebook") == .notebook)

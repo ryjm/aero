@@ -99,7 +99,16 @@ private func me() throws -> Ship {
 
 @Test func fencesBecomeCodeBlocksWithTheirTextUntouched() {
     #expect(GroupsNoteMarkdown.story("```\nlet lit = **true**\n  indent()\n```") == .array([
-        block("code", .object(["code": .string("let lit = **true**\n  indent()"), "lang": .string("")])),
+        block("code", .object(["code": .string("let lit = **true**\n  indent()"), "lang": .string("plaintext")])),
+    ]))
+    #expect(GroupsNoteMarkdown.story("```Swift\nx\n```") == .array([
+        block("code", .object(["code": .string("x"), "lang": .string("swift")])),
+    ]))
+    #expect(GroupsNoteMarkdown.story("```c++\nx\n```") == .array([
+        block("code", .object(["code": .string("x"), "lang": .string("plaintext")])),
+    ]))
+    #expect(GroupsNoteMarkdown.story("```objective-c\nx\n```") == .array([
+        block("code", .object(["code": .string("x"), "lang": .string("objective-c")])),
     ]))
     #expect(GroupsNoteMarkdown.story("```\nnever closed") == .array([
         inline([.string("```"), lineBreak, .string("never closed")]),
