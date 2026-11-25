@@ -543,6 +543,7 @@ final class FakeSeerShip: @unchecked Sendable {
         case 204: reason = "No Content"
         case 400: reason = "Bad Request"
         case 403: reason = "Forbidden"
+        case 409: reason = "Conflict"
         case 500: reason = "Internal Server Error"
         default: reason = "Not Found"
         }

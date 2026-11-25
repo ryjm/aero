@@ -58,6 +58,63 @@ final class FakeSeerAgent: @unchecked Sendable {
     private var pageReadsAfterPost = 0
     private var currentEpoch = "~2026.11.23..21.00.00"
     var epoch: String { locked { currentEpoch } }
+    /// The desk that checks answers (c89679c): `/seer/stacks.json` and the review page return the head's
+    /// `head-revision`, and an answer citing one grades only the head at that revision (`+answer-refusal`). Until
+    /// `checkAnswers`, the older desk, which has no such key and grades whatever card a form names.
+    private var checksAnswers = false
+
+    func checkAnswers() { locked { checksAnswers = true } }
+
+    /// `+review-revision` (desk c89679c, `app/seer.hoon:5553–5562`): opaque, and changed by the card's content or
+    /// learning, the title of the stack it is read from, and every answer logged. Reorders and stamps leave it alone.
+    private func revision(of key: [String: String]) -> String {
+        let stack = deck(owner: key["who"] ?? "", name: key["stack"] ?? "")
+        let item = (stack?["items"] as? [String: Any])?[key["item"] ?? ""]
+        var hasher = Hasher()
+        hasher.combine(Self.id(key))
+        hasher.combine(item.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) })
+        hasher.combine((stack?["info"] as? [String: Any])?["title"] as? String)
+        hasher.combine(grades.count)
+        return "0v" + String(UInt64(bitPattern: Int64(hasher.finalize())), radix: 32)
+    }
+
+    private var headRevision: String? { queue.first.map { revision(of: $0) } }
+
+    /// `+answer-refusal` (desk c89679c, `app/seer.hoon:1762–1770`): why an answer citing `cited` may not grade the card
+    /// it names. An empty revision is present and never matches.
+    private func refusal(of fields: [String: String], citing cited: String) -> String? {
+        let named = ["who": fields["owner"] ?? "", "stack": fields["stack"] ?? "", "item": fields["item"] ?? ""]
+        guard queue.first == named else { return "review-head-moved" }
+        return cited == revision(of: named) ? nil : "review-card-changed"
+    }
+
+    /// A form that cited a revision gets a 409 whenever its operation's receipt is a conflict: the first delivery and
+    /// every replay alike (desk c89679c, `app/seer.hoon:1654–1662`).
+    private func refusedConditionally(_ fields: [String: String]) -> Bool {
+        guard checksAnswers, fields["head-revision"] != nil, let operation = fields["operation-id"],
+              let receipt = receipts[currentEpoch + "|" + operation] else { return false }
+        return receipt["status"] as? String == "conflict"
+    }
+
+    /// Replaces the answer of one of our cards, in `items` and in its queued copy, with no fact pushed: as an edit
+    /// whose update the app never receives would leave the ship.
+    func editBackWithoutFact(stack name: String, item id: String, back: String) {
+        locked {
+            guard var pubs = root["pubs"] as? [String: [String: Any]], var stack = pubs[name] else {
+                XCTFail("No stack \(name) of ours"); return
+            }
+            for map in ["items", "review-items"] {
+                guard var cards = stack[map] as? [String: Any], var card = cards[id] as? [String: Any],
+                      var content = card["content"] as? [String: Any] else { continue }
+                content["back"] = back
+                card["content"] = content
+                cards[id] = card
+                stack[map] = cards
+            }
+            pubs[name] = stack
+            root["pubs"] = pubs
+        }
+    }
 
     init(stacksJSON: String, our: String) {
         self.our = our
@@ -311,6 +368,8 @@ final class FakeSeerAgent: @unchecked Sendable {
                 var library = root
                 library["review"] = queue
                 if library["subs"] == nil { library["subs"] = [String: Any]() }
+                // The key's presence is the capability; null when nothing is due (desk c89679c, `app/seer.hoon:5505`).
+                library["head-revision"] = checksAnswers ? (headRevision.map { $0 as Any } ?? NSNull()) : nil
                 return json(library)
             case ("GET", "/seer/update-review.json"):
                 if let next = queueAfterFailure {
@@ -330,7 +389,10 @@ final class FakeSeerAgent: @unchecked Sendable {
                 if mismatchedReceipt { receipt["operation_id"] = "another-operation" }
                 return json(receipt)
             case ("POST", _) where path.hasPrefix("/apps/seer/actions/"):
-                return apply(String(path.dropFirst("/apps/seer/actions/".count)), fields: Self.form(String(decoding: body, as: UTF8.self)))
+                let fields = Self.form(String(decoding: body, as: UTF8.self))
+                let reply = apply(String(path.dropFirst("/apps/seer/actions/".count)), fields: fields)
+                guard refusedConditionally(fields) else { return reply }
+                return Reply(status: 409, contentType: reply.contentType, body: reply.body, tile: reply.tile, primary: reply.primary)
             default:
                 return nil
             }
@@ -372,7 +434,8 @@ final class FakeSeerAgent: @unchecked Sendable {
         let stacks = (root["pubs"] as? [String: Any])?.count ?? 0
         let followed = (root["subs"] as? [String: [String: Any]])?.values.reduce(0) { $0 + $1.count } ?? 0
         return Reply(status: 200, contentType: "text/html", body: SeerReviewDocument.render(
-            remaining: queue.count, card: card, our: our, epoch: currentEpoch, stacks: stacks, followed: followed
+            remaining: queue.count, card: card, our: our, epoch: currentEpoch, stacks: stacks, followed: followed,
+            headRevision: checksAnswers ? headRevision : nil
         ))
     }
 
@@ -416,6 +479,12 @@ final class FakeSeerAgent: @unchecked Sendable {
             }
             status = refusal.status
             reason = refusal.reason
+            effect = "none"
+        } else if route == "answer", checksAnswers, let cited = fields["head-revision"], let refused = refusal(of: fields, citing: cited) {
+            // The first statement of `%answered-item` (desk c89679c, `app/seer.hoon:2867–2871`): nothing is logged,
+            // no shown time is consumed, nothing is learned or copied.
+            status = "conflict"
+            reason = refused
             effect = "none"
         } else if route == "answer", let owner = fields["owner"], let stack = fields["stack"], let name = fields["item"],
                   let answer = fields["answer"], ["again", "hard", "good", "easy"].contains(answer),

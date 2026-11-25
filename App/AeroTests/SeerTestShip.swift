@@ -3,7 +3,10 @@ import Testing
 @testable import Aero
 @testable import AeroKit
 
-/// An in-memory model of the answer route, its separate copy message, and `[epoch operation]` receipts.
+/// An in-memory model of the answer route, its separate copy message, and `[epoch operation]` receipts. With
+/// `checksAnswers`, it is the desk that checks answers (c89679c): `/seer/stacks.json` and the review page return the
+/// head's `head-revision`, and an answer that cites one grades only the head at that revision; otherwise it is the
+/// older desk, which has no such key and grades whatever card a form names.
 actor SeerTestShip: ShipAccess {
     struct Post: Equatable, Sendable {
         let route: String
@@ -81,13 +84,45 @@ actor SeerTestShip: ShipAccess {
     private var primaryLive = false
     /// Forms the session refused unsent because the watch they named was not live.
     private(set) var unsentForms = 0
+    let checksAnswers: Bool
 
-    init(stacks: JSONValue, epoch: String = "~2026.11.23..21.00.00") throws {
+    init(stacks: JSONValue, epoch: String = "~2026.11.23..21.00.00", checksAnswers: Bool = false) throws {
         self.stacks = stacks
         let queue = try CardKey.queue(SeerCursor(stacks).field("review").value)
         self.sm2 = queue
         self.epoch = epoch
+        self.checksAnswers = checksAnswers
         _ = Self.check(queue, in: stacks, maps: ["review-items"], "The snapshot's review queue cannot hold")
+    }
+
+    /// `+review-revision` of the head (desk c89679c, `app/seer.hoon:5539–5562`), nil when nothing is due: opaque, and
+    /// changed by the card's content or learning, the title of the stack it is read from, and every answer logged,
+    /// a followed one included. Reorders, stamps and receipts leave it alone.
+    var headRevision: String? { queue.first.map { revision(of: $0) } }
+
+    private func revision(of card: CardKey) -> String {
+        var hasher = Hasher()
+        hasher.combine(card)
+        hasher.combine(itemData(card))
+        hasher.combine(try? stackData(card)?.field("info").field("title").string())
+        hasher.combine(revlog.count)
+        return "0v" + String(UInt64(bitPattern: Int64(hasher.finalize())), radix: 32)
+    }
+
+    /// The stored receipt's status, reason and effect for an operation of the current epoch, if any.
+    func storedReceipt(_ operation: String) -> [String]? {
+        guard case let .object(receipt)? = receipts[epoch + "|" + operation] else { return nil }
+        return ["status", "reason", "effect"].map { name in
+            if case let .string(value)? = receipt[name] { return value }
+            return ""
+        }
+    }
+
+    /// An answer recorded elsewhere (another device, the CLI) to a followed card: it is logged, which moves every
+    /// revision, and changes nothing the review shows (A:2851–2892).
+    func logAnswerElsewhere(_ card: CardKey) {
+        clock += 1
+        revlog.append(ReviewEntry(card: card, grade: .good, shownAt: clock, answeredAt: clock))
     }
 
     func drop(_ drops: Drop...) { self.drops.append(contentsOf: drops) }
@@ -240,7 +275,8 @@ actor SeerTestShip: ShipAccess {
                 return ShipResponse(status: 200, contentType: "text/html", body: Data("<p>Check the form.</p>".utf8))
             }
             apply(action, form: post.form)
-            let page = render()
+            var page = render()
+            if refusedConditionally(post.form) { page = ShipResponse(status: 409, contentType: page.contentType, body: page.body) }
             try await arrive(.postResponse)
             if drop == .afterApply { throw AeroError.http(status: 0, body: "") }
             return page
@@ -265,6 +301,8 @@ actor SeerTestShip: ShipAccess {
             let snapshot: JSONValue
             if case var .object(root) = stacks {
                 root["review"] = Self.encode(queue)
+                // The key's presence is the capability; null when nothing is due (desk c89679c, `app/seer.hoon:5505`).
+                root["head-revision"] = checksAnswers ? (headRevision.map(JSONValue.string) ?? .null) : nil
                 snapshot = .object(root)
             } else {
                 snapshot = stacks
@@ -369,7 +407,8 @@ actor SeerTestShip: ShipAccess {
                                                back: SeerBody.text(text("content", "back")), box: text("learn", "box"))
             }
         }
-        let page = SeerReviewDocument.render(remaining: queue.count, card: card, our: "~zod", epoch: epoch, stacks: 1, followed: 1)
+        let page = SeerReviewDocument.render(remaining: queue.count, card: card, our: "~zod", epoch: epoch, stacks: 1, followed: 1,
+                                             headRevision: checksAnswers ? headRevision : nil)
         return ShipResponse(status: 200, contentType: "text/html", body: Data(page.utf8))
     }
 
@@ -503,7 +542,13 @@ actor SeerTestShip: ShipAccess {
         } else if action == "answer", let owner = form["owner"].flatMap(Ship.init), let stack = try? StackName(form["stack"] ?? ""),
                   let item = try? ItemName(form["item"] ?? ""), let grade = form["answer"].flatMap(SeerGrade.init(rawValue:)) {
             let card = CardKey(owner: owner, stack: stack, item: item)
-            if let source = itemData(card) {
+            if let refused = refusal(of: card, citing: form["head-revision"]) {
+                // The first statement of `%answered-item` (desk c89679c, `app/seer.hoon:2867–2871`): nothing is
+                // logged, no shown time is consumed, no learning changes and no copy is sent.
+                status = "conflict"
+                reason = refused
+                effect = "none"
+            } else if let source = itemData(card) {
                 clock += 1
                 revlog.append(ReviewEntry(card: card, grade: grade, shownAt: shownAt.removeValue(forKey: card) ?? clock, answeredAt: clock))
                 if owner.name == "~zod" {
@@ -532,6 +577,23 @@ actor SeerTestShip: ShipAccess {
             "work_ref": .null, "attempt": .null, "plan_digest": .null, "revision": .int(Int64(receipts.count + 1)),
             "observed_at": .string(epoch), "before_count": .int(0), "after_count": .int(0), "retry_authorized": .bool(false),
         ])
+    }
+
+    /// `+answer-refusal` (desk c89679c, `app/seer.hoon:1762–1770`): why an answer citing `cited` may not grade
+    /// `card`. Only a form that cites a revision is checked; an empty one is present and never matches.
+    private func refusal(of card: CardKey, citing cited: String?) -> String? {
+        guard checksAnswers, let cited else { return nil }
+        if queue.first != card { return "review-head-moved" }
+        if cited != revision(of: card) { return "review-card-changed" }
+        return nil
+    }
+
+    /// A form that cited a revision gets a 409 whenever its operation's receipt is a conflict: the first delivery and
+    /// every replay alike (desk c89679c, `app/seer.hoon:1654–1662`).
+    private func refusedConditionally(_ form: [String: String]) -> Bool {
+        guard checksAnswers, form["head-revision"] != nil, let operation = form["operation-id"], let sent = form["idempotency-epoch"],
+              case let .object(receipt)? = receipts[sent + "|" + operation] else { return false }
+        return receipt["status"] == .string("conflict")
     }
 
     private func lookup(_ query: [String: String]) -> JSONValue {
