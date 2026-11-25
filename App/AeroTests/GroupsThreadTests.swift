@@ -129,9 +129,10 @@ private struct RecordingAccess: ShipAccess {
     let page = try GroupsPostsWire.page(try threadFixture("posts-rich.json"))
     let post = page.posts[1]
     let nested = Listing.list(style: .unordered, items: [.item([.text("nested")])], contents: [.text("sub")])
+    let cite = Cite.post(nest: try #require(ChannelNest("chat/~zod/porch")), post: try #require(PostID("1")), reply: nil)
     #expect(post.content == [
         .block(.image(src: URL(string: "https://example.com/i.png"), width: 800, height: 600, alt: "harbour")),
-        .block(.cite("chat/~zod/porch")),
+        .block(.cite(cite)),
         .block(.listing(.list(style: .ordered, items: [.item([.text("one")]), nested], contents: []))),
         .block(.listing(.item([.text("lone item")]))),
         .block(.header(level: 3, content: [.text("Heading")])),
