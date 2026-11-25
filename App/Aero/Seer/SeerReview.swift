@@ -30,7 +30,8 @@ final class SeerReviewSession {
     enum Page: Equatable {
         case loading, reconciling, empty, missing
         case unavailable(String)
-        /// `presentation` names one render: equal faces from different renders are different pages.
+        /// `presentation` names one showing: each render and each flip mints a new one, so equal faces shown at
+        /// different times are different pages.
         case card(SeerReviewFace, revealed: Bool, presentation: Int)
         case preparing
         case saving(Submission)

@@ -166,9 +166,10 @@ final class FakeSeerAgent: @unchecked Sendable {
         }
     }
 
-    /// A direct %new-item command copying `owner`'s followed card into our stack of that name, as the desk's positive
-    /// copy test submits it (`desk/tests/seer.hoon:2276–2290`), not through a rendered due head. It succeeds only for
-    /// an item id our stack lacks, which a due followed key never is.
+    /// A direct %new-item command copying `owner`'s followed card into our stack of that name, not through a rendered
+    /// due head. The desk's positive copy test is different: it answers the followed card (`%answered-item`) and
+    /// delivers the copy poke that answer emits (`desk/tests/seer.hoon:2276–2290`). This command succeeds only for an
+    /// item id our stack lacks, which a due followed key never is.
     func copyFollowed(owner: String, stack: String, item name: String) -> (outcome: CopyOutcome, facts: [String])? {
         locked {
             guard let source = item(owner: owner, stack: stack, name: name) else { return nil }
