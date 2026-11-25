@@ -208,10 +208,23 @@ final class SeerShotTests: XCTestCase {
                     findings += try journey.inspect(inventory).findings
                     shot(name)
                 }
+                // The notice takes its room from the page and leaves the page where it was scrolled, which can cut a
+                // line at the page's top edge. A reader who keeps reading comes to rest on the page's last screen,
+                // which cuts none (`SeerCardPageLayout`), and the notice is audited there.
+                @MainActor func restAtEnd() {
+                    let header = element("seer-stack-header", app)
+                    for _ in 0..<8 where header.exists {
+                        let before = header.frame
+                        app.swipeUp(velocity: .slow)
+                        settle(header)
+                        if header.frame == before { break }
+                    }
+                }
                 @MainActor func notice(_ scene: String, title: String, reason: String, actions: [Reading]) throws {
                     let details = element("seer-library-status-details", app)
                     wait { details.isHittable && details.label == title }
                     settle(details)
+                    restAtEnd()
                     findings += try SeerAuditEvidence.audit(app, scene: "library-\(scene)-summary-\(suffix)", test: self)
                     shot("library-\(scene)-summary-\(suffix)")
                     details.tap()
