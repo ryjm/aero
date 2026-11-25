@@ -370,6 +370,11 @@ func seerMissingGradeCanFinishButNeverResendsAfterItsFaceChanges() async throws 
     #expect(await desk.ship.posts.count == 2, "The head changed while the receipt lookup was held")
     #expect(await desk.ship.revlog.isEmpty)
     await desk.ship.setQueue([desk.first, desk.next])
+    #expect(desk.review.canLeaveUnconfirmed, "the page offers Leave unconfirmed, not Resend, once the changed head was published")
+    #expect(desk.resend() == nil)
+    #expect(await desk.ship.posts.count == 2)
+    #expect(await desk.store.refreshQueue())
+    #expect(!desk.review.canLeaveUnconfirmed && desk.review.canResend)
     let recovered = try #require(desk.resend())
     await recovered.value
     try await desk.waitForFace(desk.next)
@@ -378,6 +383,74 @@ func seerMissingGradeCanFinishButNeverResendsAfterItsFaceChanges() async throws 
     #expect(posts.allSatisfy { $0.form["operation-id"] == submission.envelope.operation.rawValue && $0 == posts.first })
     #expect(await desk.ship.revlog.map(\.grade) == [.hard])
     #expect(desk.review.done == 1)
+}
+
+/// The admission render stamps whichever card is head (A:1727–1745). When the head changed after the order
+/// read, that card is presented from the same render, so its stamp is a real presentation.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerAdmissionRenderOfAnotherCardPresentsThatCard() async throws {
+    let desk = try await ReviewDesk(twoCards: true)
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    #expect(await desk.ship.shownAt[desk.next] == nil)
+    let renders = await desk.ship.stamps
+    let libraryReads = await desk.ship.stacksRequestCount
+    await desk.ship.holdNext(.render)
+    let write = try #require(desk.grade(.good))
+    await desk.ship.waitUntilHeld(.render)
+    await desk.ship.setQueue([desk.next, desk.first])
+    await desk.ship.release(.render)
+    await write.value
+    guard case let .card(face, false, _) = desk.review.page else {
+        Issue.record("The rendered card should be on its front: \(desk.review.page)"); return
+    }
+    #expect(face.key == desk.next)
+    #expect(desk.review.message == "The card changed. No answer was sent.")
+    #expect(await desk.ship.stamps == renders + 1, "no render beyond the admission check")
+    #expect(await desk.ship.stacksRequestCount == libraryReads)
+    #expect(await desk.ship.posts.isEmpty)
+    let stamped = try #require(await desk.ship.shownAt[desk.next])
+    await desk.ship.setQueue([desk.first, desk.next])
+    try await desk.waitForFace(desk.next)
+    await desk.ship.setQueue([desk.next, desk.first])
+    desk.flip()
+    desk.clock.settle()
+    try await seerUntil { desk.review.canGrade }
+    let again = try #require(desk.grade(.hard))
+    await again.value
+    let log = await desk.ship.revlog
+    #expect(log.map(\.card) == [desk.next])
+    #expect(log.map(\.shownAt) == [stamped])
+}
+
+/// A replay's check render that shows another card presents it the same way; the original answer stays unconfirmed.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerReplayRenderOfAnotherCardPresentsThatCard() async throws {
+    let desk = try await ReviewDesk(twoCards: true)
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.drop(.beforeShip, .beforeShip)
+    let grade = try #require(desk.grade(.hard))
+    await grade.value
+    guard case .unknown = desk.review.page else { Issue.record("expected a missing answer"); return }
+    let renders = await desk.ship.stamps
+    let posts = await desk.ship.posts.count
+    await desk.ship.holdNext(.render)
+    let retry = try #require(desk.resend())
+    await desk.ship.waitUntilHeld(.render)
+    await desk.ship.setQueue([desk.next, desk.first])
+    await desk.ship.release(.render)
+    await retry.value
+    guard case let .card(face, false, _) = desk.review.page else {
+        Issue.record("The rendered card should be on its front: \(desk.review.page)"); return
+    }
+    #expect(face.key == desk.next)
+    #expect(!desk.review.hasPendingIntent)
+    #expect(desk.review.message?.contains("may still be recorded") == true)
+    #expect(await desk.ship.stamps == renders + 1)
+    #expect(await desk.ship.shownAt[desk.next] != nil)
+    #expect(await desk.ship.posts.count == posts)
+    #expect(desk.review.done == 0)
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
@@ -1422,7 +1495,10 @@ func seerGradeOfAPredictedCardOutsideTheReviewItemsSendsNothingOnceThePrediction
     let practice = try SeerCursor(stacks).field("pubs").field("practice").value
     await desk.ship.emitPrimary(.object(["update-stack": .object(["~zod": .object(["practice": practice])])]))
     try await seerUntil { desk.store.library.value?.item(scored) != nil }
-    await desk.ship.setQueue([scored, desk.first, desk.next])
+    // Every current review snapshot is in the SM-2 order, including the followed card due through our fork.
+    let followed = try seerCard("~nec", "remote", "reviewed")
+    await desk.ship.setQueue([desk.first, desk.next, followed])
+    await desk.ship.predict([scored, desk.first, desk.next])
     desk.review.enter(desk.store, visit: desk.visit)
     try await desk.waitForFace(scored)
     desk.flip()
@@ -1432,7 +1508,8 @@ func seerGradeOfAPredictedCardOutsideTheReviewItemsSendsNothingOnceThePrediction
     try await seerUntil { desk.review.canGrade }
     let renders = await desk.ship.stamps
     let facts = await desk.ship.primaryFacts.count
-    await desk.ship.setQueue([desk.first, desk.next])
+    await desk.ship.expirePredictions()
+    #expect(await desk.ship.queue == [desk.first, desk.next, followed])
     let write = try #require(desk.grade(.good))
     await write.value
     #expect(await desk.ship.posts.isEmpty)
@@ -1453,11 +1530,40 @@ func seerTestShipRefusesOrdersTheDeskCannotServe() async throws {
     let followed = try seerCard("~nec", "remote", "reviewed")
     // Our fork's own item, authored by us: not a review item under this key, but a prediction can rank it.
     let fork = try seerCard("~zod", "remote", "reviewed")
-    await ship.setQueue([fork, reviewed, followed])
+    await ship.setQueue([reviewed, followed])
+    await ship.predict([fork, reviewed])
+    #expect(await ship.queue == [fork, reviewed])
     let absent = try seerCard("~nec", "remote", "absent")
     let otherAuthor = try seerCard("~nec", "practice", "reviewed")
     let unfollowed = try seerCard("~bud", "remote", "reviewed")
-    for impossible in [[reviewed, reviewed], [followed, fork, followed], [absent], [otherAuthor], [unfollowed]] {
+    for impossible in [[reviewed, reviewed], [followed, fork, followed], [absent], [otherAuthor], [unfollowed], [fork]] {
         await withKnownIssue { await ship.setQueue(impossible) }
+        #expect(await ship.sm2 == [reviewed, followed], "a refused order keeps the last valid one")
     }
+    await withKnownIssue { await ship.predict([fork, fork]) }
+    #expect(await ship.predicted == [fork, reviewed])
+    // A ranking that suppresses every due card serves none; the SM-2 order is untouched until it expires.
+    await ship.predict([])
+    #expect(await ship.queue.isEmpty)
+    #expect(await ship.sm2 == [reviewed, followed])
+    await ship.expirePredictions()
+    #expect(await ship.queue == [reviewed, followed])
+}
+
+/// An owned grade deletes the review entry under its own key only: our fork's item can share its name with the
+/// publisher's review entry, which stays due under the publisher's key (A:812–843, 5602–5608).
+@Test(.timeLimit(.minutes(1)))
+func seerTestShipOwnedGradeKeepsAnotherAuthorsReviewEntry() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let followed = try seerCard("~nec", "remote", "reviewed")
+    let fork = try seerCard("~zod", "remote", "reviewed")
+    await ship.setQueue([followed])
+    let client = SeerClient(access: ship, our: fork.owner)
+    let envelope = try await client.prepare(.answer(fork, .good))
+    guard case .confirmed = await client.perform(envelope) else { Issue.record("Missing grade confirmation"); return }
+    #expect(await ship.revlog.map(\.card) == [fork])
+    #expect(await ship.queue == [followed])
+    // Still a review item authored by ~nec: an SM-2 order can hold it.
+    await ship.setQueue([followed])
+    #expect(await ship.sm2 == [followed])
 }

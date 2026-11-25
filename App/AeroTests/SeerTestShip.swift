@@ -40,7 +40,12 @@ actor SeerTestShip: ShipAccess {
     }
 
     private(set) var stacks: JSONValue
-    private(set) var queue: [CardKey]
+    /// `sm2-reviews` (A:5602–5608): what the desk serves once predictions expire or while there are none.
+    private(set) var sm2: [CardKey]
+    /// `rwkv-queue` (A:142–159) while predictions are fresh, including an explicitly empty ranking; nil once expired.
+    private(set) var predicted: [CardKey]?
+    /// The order the desk serves now, `all-reviews` (A:5492–5513).
+    var queue: [CardKey] { predicted ?? sm2 }
     private(set) var epoch: String
     private(set) var posts: [Post] = []
     private var delayed: Post?
@@ -73,9 +78,9 @@ actor SeerTestShip: ShipAccess {
     init(stacks: JSONValue, epoch: String = "~2026.11.23..21.00.00") throws {
         self.stacks = stacks
         let queue = try CardKey.queue(SeerCursor(stacks).field("review").value)
-        self.queue = queue
+        self.sm2 = queue
         self.epoch = epoch
-        Self.check(queue, in: stacks, "The snapshot's review queue cannot hold")
+        _ = Self.check(queue, in: stacks, maps: ["review-items"], "The snapshot's review queue cannot hold")
     }
 
     func drop(_ drops: Drop...) { self.drops.append(contentsOf: drops) }
@@ -90,29 +95,44 @@ actor SeerTestShip: ShipAccess {
     func remove(route: String) { missingRoutes.insert(route) }
     func retire(to epoch: String) { self.epoch = epoch; receipts.removeAll(); occupiedReceiptSlots = 0 }
     func fillReceiptBudget(leaving slots: Int = 0) { occupiedReceiptSlots = 4_096 - receipts.count - slots }
-    /// Sets the order the desk serves next, `all-reviews` (A:5492–5496). `sm2-reviews` keys each review item of our
-    /// stacks by its author (A:5602–5608), so a followed key is due only through our fork's review snapshot. While
-    /// predictions are fresh, `rwkv-queue` (A:142–159) also ranks every item of our stacks by its author (`all-cards`,
-    /// A:5558–5564): a scored card can lead without being a review item. Neither order repeats a key.
+    /// Sets the SM-2 order (A:5602–5608): each review item of our stacks keyed by its author, so a followed key is
+    /// due only through our fork's review snapshot. It never repeats a key. A refused order is recorded and the
+    /// last valid one is kept. Fresh predictions still lead until `expirePredictions`.
     func setQueue(_ queue: [CardKey]) {
-        Self.check(queue, in: stacks, "The desk cannot queue")
-        self.queue = queue
+        guard Self.check(queue, in: stacks, maps: ["review-items"], "SM-2 cannot queue") else { return }
+        sm2 = queue
     }
 
-    private static func check(_ queue: [CardKey], in stacks: JSONValue, _ refusal: String) {
+    /// Fresh predictions: `rwkv-queue` ranks every item of our stacks by its author (`all-cards`, A:142–159,
+    /// 5558–5564), so a scored card can lead without being a review item, and a ranking that suppresses every due
+    /// card serves none. The SM-2 order is unchanged. A refused ranking is recorded and the last valid one is kept.
+    func predict(_ ranking: [CardKey]) {
+        guard Self.check(ranking, in: stacks, maps: ["items"], "A prediction cannot rank") else { return }
+        predicted = ranking
+    }
+
+    /// The predictions expire: the desk serves the SM-2 order again, without any fact (A:5498–5513).
+    func expirePredictions() { predicted = nil }
+
+    private static func check(_ queue: [CardKey], in stacks: JSONValue, maps: [String], _ refusal: String) -> Bool {
         var seen: Set<CardKey> = []
+        var valid = true
         for card in queue {
             if !seen.insert(card).inserted {
                 Issue.record("\(refusal) \(card) twice")
-            } else if !isQueueable(card, in: stacks) {
-                Issue.record("\(refusal) \(card): neither a review item nor an item of our stack authored by that ship")
+                valid = false
+            } else if !isQueueable(card, in: stacks, maps: maps) {
+                Issue.record("\(refusal) \(card): no \(maps.joined()) entry of our stack authored by that ship")
+                valid = false
             }
         }
+        return valid
     }
 
-    /// `pubs[stack].review-items[item]` (SM-2) or `pubs[stack].items[item]` (a prediction), authored by the key's owner.
-    private static func isQueueable(_ card: CardKey, in stacks: JSONValue) -> Bool {
-        ["review-items", "items"].contains { map in
+    /// An entry of `pubs[stack].<map>[item]` for each map, `review-items` (SM-2) or `items` (a prediction), authored
+    /// by the key's owner.
+    private static func isQueueable(_ card: CardKey, in stacks: JSONValue, maps: [String]) -> Bool {
+        maps.contains { map in
             let author = try? SeerCursor(stacks).field("pubs").field(card.stack.rawValue).field(map)
                 .field(card.item.rawValue).field("content").field("author").string()
             return author == card.owner.name
@@ -355,7 +375,7 @@ actor SeerTestShip: ShipAccess {
             emitStack(localKey)
             stacks = try seerReplacing(stacks, local + ["review-items", name], with: item)
             emitStack(localKey)
-            if !queue.contains(localKey) { queue.append(localKey) }
+            if !sm2.contains(localKey) { sm2.append(localKey) }
             emitPrimary()
             emitTile(queue.count)
         }
@@ -426,7 +446,11 @@ actor SeerTestShip: ShipAccess {
 
     private func localGrade(_ card: CardKey, _ grade: SeerGrade, source: JSONValue) throws {
         let path = ["pubs", card.stack.rawValue]
-        stacks = try seerReplacing(stacks, path + ["review-items", card.item.rawValue], with: nil)
+        // The review snapshot is keyed by author, not item name alone: a fork's item can share its name with the
+        // publisher's review entry, which stays due under the publisher's key (A:812–843, 5602–5608).
+        if Self.isQueueable(card, in: stacks, maps: ["review-items"]) {
+            stacks = try seerReplacing(stacks, path + ["review-items", card.item.rawValue], with: nil)
+        }
         emitStack(card)
         emitPrimary()
         emitTile(queue.count)
@@ -458,7 +482,8 @@ actor SeerTestShip: ShipAccess {
                 clock += 1
                 revlog.append(ReviewEntry(card: card, grade: grade, shownAt: shownAt.removeValue(forKey: card) ?? clock, answeredAt: clock))
                 if owner.name == "~zod" {
-                    queue.removeAll { $0 == card }
+                    sm2.removeAll { $0 == card }
+                    predicted?.removeAll { $0 == card }
                     do { try localGrade(card, grade, source: source) }
                     catch { Issue.record("Invalid grade fixture: \(error)"); return }
                 } else {

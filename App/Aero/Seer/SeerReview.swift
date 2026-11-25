@@ -408,7 +408,13 @@ final class SeerReviewSession {
                     return
                 }
                 guard ordered, generation == faceGeneration, proved == face, head == .face(face), rendered.shows(face) else {
-                    if !rendered.shows(face) { renderDisagreed = true }
+                    if !rendered.shows(face) {
+                        if present(rendered, in: store) {
+                            message = "The card changed. No answer was sent."
+                            return
+                        }
+                        renderDisagreed = true
+                    }
                     await finish(store, message: "The card changed. No answer was sent.")
                     return
                 }
@@ -440,7 +446,8 @@ final class SeerReviewSession {
 
     @discardableResult
     func resendMissingGrade(from presented: Page, visit: UUID) -> Task<Void, Never>? {
-        guard self.visit == visit, page == presented, !ended, canResend, case let .unknown(submission, receipt?) = page,
+        guard self.visit == visit, page == presented, !ended, canResend, !canLeaveUnconfirmed,
+              case let .unknown(submission, receipt?) = page,
               let store else { return nil }
         page = .saving(submission)
         message = nil
@@ -483,6 +490,10 @@ final class SeerReviewSession {
             // The same key with other text is another card: the ship can import an edit to a followed card
             // between the read and this render without a local fact (A:5354–5364).
             renderMismatch = !rendered.shows(submission.face)
+            if renderMismatch, visible, present(rendered, in: store) {
+                message = "The card changed. The original answer may still be recorded. It was not counted here."
+                return false
+            }
             if renderMismatch { renderDisagreed = true }
             if renderMismatch { message = "The card changed. Check the original result." }
             return !renderMismatch
@@ -492,6 +503,24 @@ final class SeerReviewSession {
             await store.handleReadError(error)
             return false
         }
+    }
+
+    /// The desk stamps the review page's head as shown on its first render, until that card is answered
+    /// (A:1727–1745, 2847–2859). A check render that shows another card has stamped it, so that card is
+    /// presented from this very response, front first, without another render: its recorded shown time is
+    /// then a real presentation. This needs the visit, and the library's face for that key with exactly the
+    /// rendered text; otherwise nothing is presented and the caller's recovery applies.
+    private func present(_ rendered: SeerRenderedHead, in store: SeerStore) -> Bool {
+        guard visible, !ended, case let .card(key, _) = rendered, let library = store.library.value,
+              let shown = SeerReviewFace(key, in: library), rendered.shows(shown) else { return false }
+        head = .face(shown)
+        faceGeneration += 1
+        proved = shown
+        reopening = nil
+        renderMismatch = false
+        presentations += 1
+        page = .card(shown, revealed: false, presentation: presentations)
+        return true
     }
 
     private func awaiting(_ submission: Submission) -> Bool {
