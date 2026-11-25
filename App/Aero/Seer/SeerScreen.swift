@@ -92,6 +92,8 @@ struct SeerScreen: View {
     @State private var settings: SeerSettingsRequest
     @Environment(AppChrome.self) private var chrome: AppChrome?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The window's bottom edge, past which a page moves a child scrolled wholly below it.
+    @State private var windowBottom: CGFloat?
 
     init(context: NativeContext) {
         self.context = context
@@ -125,8 +127,14 @@ struct SeerScreen: View {
             level
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.seerWindowBottom, windowBottom)
         .tint(.primary)
         .background(Color(uiColor: .systemGroupedBackground))
+        .background {
+            Color.clear
+                .ignoresSafeArea()
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { windowBottom = $0 }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-screen")
         .navigationTitle(title)

@@ -563,7 +563,7 @@ private struct SeerCardScroll<Content: View>: View {
             ScrollViewReader { reader in
                 ScrollView {
                     SeerCardPageLayout(viewport: viewport.size.height) {
-                        Group(content: content).modifier(SeerAboveTheWindowWhenHidden())
+                        Group(content: content).modifier(SeerOffTheWindowWhenHidden())
                     }
                     .padding(.horizontal, 20)
                     .modifier(SeerKeepsReadingPlace(places, page: side, lead: problem, reader: reader))
@@ -590,8 +590,8 @@ struct SeerCardPageRole: LayoutValueKey {
 /// leave more than half the screen blank: the first screen ends above an element it would cut, and
 /// once the page reaches its end, its top edge falls just above the element after the one it would
 /// cut. Room inside the paper is blank paper; room after it is page, before the blocks that follow
-/// the paper or, when none does, at the page's end. An element scrolled wholly above the page moves
-/// above the window (`SeerAboveTheWindowWhenHidden`).
+/// the paper or, when none does, at the page's end. An element scrolled wholly out of the page moves
+/// just past the window's edge (`SeerOffTheWindowWhenHidden`).
 struct SeerCardPageLayout: Layout {
     let viewport: CGFloat
     private let spacing: CGFloat = 14

@@ -28,13 +28,13 @@ struct SeerStackScreen: View {
 
     /// One scrolling column laid out like the review's card page: the header, the Cards heading, then the cards on one
     /// sheet of paper. It stops short of the navigation bar and the home indicator. Neither resting screen cuts a row
-    /// (`SeerCardPageLayout`), and a row scrolled wholly above the page moves above the window instead of keeping a
-    /// frame under the bar (`SeerAboveTheWindowWhenHidden`).
+    /// (`SeerCardPageLayout`), and a row scrolled wholly out of the page moves just past the window's edge instead of
+    /// keeping a frame under the bar or over the home indicator (`SeerOffTheWindowWhenHidden`).
     private func content(_ stack: SeerStack, library: SeerLibrary) -> some View {
         GeometryReader { viewport in
             ScrollView {
                 SeerCardPageLayout(viewport: viewport.size.height) {
-                    Group { page(stack, library: library) }.modifier(SeerAboveTheWindowWhenHidden())
+                    Group { page(stack, library: library) }.modifier(SeerOffTheWindowWhenHidden())
                 }
                 .padding(.horizontal, 20)
             }

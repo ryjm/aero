@@ -144,8 +144,8 @@ struct SeerCapsuleStyle: ButtonStyle {
 /// The page stops short of the navigation bar and the home indicator instead of scrolling under
 /// them: under the indicator, a text size change returned a reader at the end about one inset
 /// short of it. A text size change brings the reader back to the paragraph or action they last
-/// scrolled to, on every supported iOS. A paragraph scrolled wholly above the page moves above the
-/// window (`SeerAboveTheWindowWhenHidden`).
+/// scrolled to, on every supported iOS. A paragraph scrolled wholly out of the page moves just past
+/// the window's edge (`SeerOffTheWindowWhenHidden`).
 struct SeerStateScroll<Content: View>: View {
     @ViewBuilder let content: () -> Content
     /// Where the reader last scrolled to on this page.
@@ -156,7 +156,7 @@ struct SeerStateScroll<Content: View>: View {
             ScrollViewReader { reader in
                 ScrollView {
                     SeerStateLayout(viewport: viewport.size.height) {
-                        Group(content: content).modifier(SeerAboveTheWindowWhenHidden())
+                        Group(content: content).modifier(SeerOffTheWindowWhenHidden())
                     }
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 20)
@@ -170,23 +170,45 @@ struct SeerStateScroll<Content: View>: View {
     }
 }
 
-/// Clipping hides a child scrolled wholly above its page but leaves its frame on screen, between the
-/// window's top and the page's: under the navigation bar, and on the card page under the tally too.
-/// The system audit then measures whatever is drawn there as that child's text. Such a child moves
-/// up by that distance and one point more, which takes its frame just above the window and nothing
-/// else: every child above the page moves by the same distance, so their order holds, and a frame
-/// stays within that distance of where the page would scroll it into view, which is what VoiceOver
-/// does when it moves there. A child the page shows in part, or not yet, keeps its frame.
-struct SeerAboveTheWindowWhenHidden: ViewModifier {
+/// Clipping hides a child scrolled wholly out of its page but leaves its frame on screen: above the
+/// page, between the window's top and the page's, under the navigation bar (and on the card page
+/// under the tally too); below it, between the page's bottom and the window's, over the home
+/// indicator. The system audit then measures whatever is drawn there as that child's text. Such a
+/// child moves out by that distance and one point more, which takes its frame just past the window's
+/// edge and nothing else: every child on one side moves by the same distance, so their order holds,
+/// and a frame stays within that distance of where the page would scroll it into view, which is what
+/// VoiceOver does when it moves there. A child the page shows, even in part, keeps its frame.
+struct SeerOffTheWindowWhenHidden: ViewModifier {
+    @Environment(\.seerWindowBottom) private var windowBottom
+
     func body(content: Content) -> some View {
-        content.visualEffect { content, proxy in
-            guard let visible = proxy.bounds(of: .scrollView), visible.minY >= proxy.size.height else {
-                return content.offset(y: 0)
+        let windowBottom = windowBottom
+        return content.visualEffect { content, proxy in
+            guard let visible = proxy.bounds(of: .scrollView) else { return content.offset(y: 0) }
+            // The page's edges in window coordinates.
+            let top = proxy.frame(in: .global).minY + visible.minY
+            let bottom = proxy.frame(in: .global).minY + visible.maxY
+            if visible.minY >= proxy.size.height {
+                return content.offset(y: -(max(0, top) + 1))
             }
-            // The page's top in window coordinates.
-            let page = proxy.frame(in: .global).minY + visible.minY
-            return content.offset(y: -(max(0, page) + 1))
+            if visible.maxY <= 0, let windowBottom {
+                return content.offset(y: max(0, windowBottom - bottom) + 1)
+            }
+            return content.offset(y: 0)
         }
+    }
+}
+
+private struct SeerWindowBottomKey: EnvironmentKey {
+    static let defaultValue: CGFloat? = nil
+}
+
+extension EnvironmentValues {
+    /// The window's bottom edge in window coordinates, which `SeerOffTheWindowWhenHidden` moves a child
+    /// scrolled wholly below its page past. Unset, such a child keeps its frame.
+    var seerWindowBottom: CGFloat? {
+        get { self[SeerWindowBottomKey.self] }
+        set { self[SeerWindowBottomKey.self] = newValue }
     }
 }
 
