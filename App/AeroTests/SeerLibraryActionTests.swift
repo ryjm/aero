@@ -439,7 +439,7 @@ func seerCompletedLibraryPostRequiresAnExactSyntheticMiss(_ field: String) async
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
-func seerLibraryPermissionReceiptLimitAndEpochFailuresAreNotLostAcknowledgements() async throws {
+func seerLibraryReceiptLimitAndEpochFailuresAreNotLostAcknowledgements() async throws {
     let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
     let store = try libraryStore(ship)
     let action = SeerAction.newStack(id: try StackName("fresh"), title: "Fresh")
@@ -448,13 +448,6 @@ func seerLibraryPermissionReceiptLimitAndEpochFailuresAreNotLostAcknowledgements
     guard case let .notSent(reason) = await prepare.value else { Issue.record("Epoch read cannot send a form"); return }
     #expect(reason.contains("sign-in"))
     #expect(await ship.posts.isEmpty)
-    await ship.drop(.forbiddenResponse)
-    let post = try #require(store.submit(action))
-    guard case let .refused(auth) = await post.value else { Issue.record("POST permission denied"); return }
-    #expect(auth.contains("sign-in"))
-    #expect(!store.mutationUnknown)
-    #expect(!store.mutationNeedsSettings)
-    #expect(await ship.receiptQueries.isEmpty)
     await ship.fillReceiptBudget()
     let limit = try #require(store.submit(action))
     guard case let .refused(full) = await limit.value else { Issue.record("Full budget did not apply the form"); return }
@@ -463,6 +456,47 @@ func seerLibraryPermissionReceiptLimitAndEpochFailuresAreNotLostAcknowledgements
     #expect(!store.mutationPending)
     #expect(store.mutationNeedsSettings)
     #expect(await ship.stacksRequestCount == 0)
+}
+
+/// An expired sign-in answering the one delivery is reported in place of a resend; it does not show that the form
+/// failed to apply, so only the original receipt can settle it, and nothing is sent again.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerLibraryPostAnsweredForbiddenChecksItsReceiptAndIsNeverResent() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let store = try libraryStore(ship)
+    let action = SeerAction.newStack(id: try StackName("fresh"), title: "Fresh")
+    await ship.drop(.forbiddenResponse)
+    let post = try #require(store.submit(action))
+    #expect(await post.value == .unknown)
+    #expect(store.mutationUnknown)
+    #expect(store.submit(action) == nil)
+    let checking = try #require(store.checkMutation())
+    #expect(await checking.value == .unknown)
+    #expect(store.mutationUnknown)
+    let posts = await ship.posts
+    #expect(posts.map(\.route) == ["new-stack"])
+    let form = try #require(posts.first?.form)
+    let identity = ["operation-id": try #require(form["operation-id"]),
+                    "idempotency-epoch": try #require(form["idempotency-epoch"])]
+    #expect(await ship.receiptQueries == [identity, identity])
+}
+
+/// A form the transport refused before any request existed for it is unsent, a library form as much as a grade:
+/// there is no receipt to look up, and the next intent is free to go.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerLibraryFormRefusedBeforeDispatchIsNotSentAndNotLookedUp() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let store = try libraryStore(ship)
+    let action = SeerAction.newStack(id: try StackName("fresh"), title: "Fresh")
+    await ship.drop(.notAdmitted)
+    let refused = try #require(store.submit(action))
+    guard case .notSent = await refused.value else { Issue.record("A form refused before dispatch was not reported unsent"); return }
+    #expect(!store.mutationUnknown && !store.mutationPending)
+    #expect(await ship.posts.isEmpty)
+    #expect(await ship.receiptQueries.isEmpty)
+    let fresh = try #require(store.submit(action))
+    guard case .confirmed = await fresh.value else { Issue.record("The next intent was not sent"); return }
+    #expect(await ship.posts.map(\.route) == ["new-stack"])
 }
 
 @Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor

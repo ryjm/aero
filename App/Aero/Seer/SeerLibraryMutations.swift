@@ -139,15 +139,16 @@ final class SeerLibraryMutations {
             return await finish(.notSent("The request was stopped before sending."), in: store)
         }
 
+        // Only a form refused before any request existed is unsent. After dispatch the original receipt decides,
+        // whatever the response or error was: an expired sign-in reported in place of a resend does not show that
+        // the form failed to apply. The form is never sent again.
         let postCompleted: Bool
         do {
-            guard try await store.client.post(envelope) else {
+            guard let status = try await store.client.post(envelope) else {
                 return await finish(.notSent("The request was stopped before sending."), in: store)
             }
-            postCompleted = true
+            postCompleted = (200..<300).contains(status)
         } catch {
-            let problem = SeerRequestProblem(error)
-            if problem == .permission || problem == .unsupported { return await finish(.refused(problem.message), in: store) }
             postCompleted = false
         }
         return await lookup(Submission(envelope: envelope, postCompleted: postCompleted), in: store)
@@ -155,7 +156,7 @@ final class SeerLibraryMutations {
 
     private func lookup(_ submission: Submission, in store: SeerStore) async -> SeerMutationOutcome {
         if case .ended = state { return .unknown }
-        let result: SeerReceiptResult
+        let result: SeerWriteResult
         do {
             result = try await store.client.readReceipt(submission.envelope)
         } catch {
@@ -183,6 +184,9 @@ final class SeerLibraryMutations {
                 return retain(submission, message: "This activity history was cleared. Seer cannot tell whether this action ran.")
             }
             return retain(submission, message: receipt?.outcome ?? "The result does not match this request. Seer cannot tell whether this action ran.")
+        case .notSent, .cardChanged, .cardNotGradable, .lookupUnavailable, .checkLost:
+            // Grade results: a library form's receipt never reads as one, and nothing here settles the form.
+            return retain(submission, message: "The result does not match this request. Seer cannot tell whether this action ran.")
         }
     }
 
