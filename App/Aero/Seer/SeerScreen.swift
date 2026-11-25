@@ -33,6 +33,9 @@ final class SeerSettingsRequest {
     private let context: NativeContext
     private let shown: @MainActor () -> Shown
     private var owner: (page: SeerReviewSession.Page, visit: UUID, token: UUID, task: Task<Void, Never>)?
+    /// Visits shown when the route changed. Their screen is on its way out but can still deliver a press with its
+    /// page and visit before it disappears; such a press has no authority. A new review screen has a new visit.
+    private var retired: Set<UUID> = []
 
     init(context: NativeContext, shown: @escaping @MainActor () -> Shown) {
         self.context = context
@@ -44,13 +47,15 @@ final class SeerSettingsRequest {
     /// turn that would publish Settings checks again that the page and visit are shown and that this request is
     /// still the one asked for.
     @discardableResult func open(from presented: SeerReviewSession.Page, visit: UUID) -> Task<Void, Never>? {
-        guard Self.shows(shown(), presented, visit) else { return nil }
+        guard !retired.contains(visit), Self.shows(shown(), presented, visit) else { return nil }
         withdraw()
         let context = context
         let shown = shown
         let token = UUID()
         let task = Task { @MainActor [weak self] in
-            await context.openWebPage(Self.section, while: { Self.shows(shown(), presented, visit) && self?.owner?.token == token })
+            await context.openWebPage(Self.section, while: {
+                Self.shows(shown(), presented, visit) && self.map { !$0.retired.contains(visit) && $0.owner?.token == token } == true
+            })
         }
         owner = (presented, visit, token, task)
         return task
@@ -67,7 +72,13 @@ final class SeerSettingsRequest {
         withdraw()
     }
 
-    /// The route changed or Seer is going away.
+    /// The route changed: withdraws the request and retires the visit shown now, in the same turn as the change.
+    func leaveRoute() {
+        if let visit = shown().visit { retired.insert(visit) }
+        withdraw()
+    }
+
+    /// Seer is going away.
     func withdraw() {
         owner?.task.cancel()
         owner = nil
@@ -166,7 +177,7 @@ struct SeerScreen: View {
     /// Every route change goes through here, so a Settings page asked for on the old route is withdrawn
     /// in the same turn as the change, before any late result can publish it.
     private func navigate(_ change: (inout [SeerRoute]) -> Void) {
-        settings.withdraw()
+        settings.leaveRoute()
         withAnimation(motion) { change(&path) }
     }
 

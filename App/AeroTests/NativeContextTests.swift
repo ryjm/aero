@@ -242,7 +242,7 @@ enum SettingsWithdrawal: CaseIterable, Sendable {
         case .reviewCurrentQueue: settings.withdraw(from: presented, visit: visit)
         case .pageChanged: page = .loading
         case .visitEnded: shownVisit = nil
-        case .routeChanged: settings.withdraw()
+        case .routeChanged: settings.leaveRoute()
         }
     }
 }
@@ -301,10 +301,65 @@ func withdrawnSettingsKeepsTheNativeScreenAndItsScope(window: SettingsWindow, wi
             }
         }
         await request.value
-        // The open's own read, the check after auth and, for the seed window, the check the returned seed meets.
-        #expect(shown.reads == (window == .auth ? [false, true] : [false, false, true]))
+        // The open's own read, the check after auth and, for the seed window, the check the returned seed meets. A
+        // route change also reads the shown visit once, to retire it.
+        var reads: [Bool] = window == .auth ? [false, true] : [false, false, true]
+        if withdrawal == .routeChanged { reads.append(true) }
+        #expect(shown.reads == reads)
         #expect(ObjectIdentifier(try h.context().access as AnyObject) == ObjectIdentifier(context.access as AnyObject))
         #expect(await h.ship.events == ["auth"])
+        #expect(try await context.access.fetchJSON(path: ShipPath("/value")) == .null)
+        withExtendedLifetime(watch) {}
+    }
+}
+
+/// The route change retires the visit shown at that moment, in the same turn. Until the outgoing review screen
+/// disappears its page and visit are still shown, but a press from it opens nothing and asks for no auth or seed. A
+/// new review screen has a new visit and opens Settings normally.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func settingsPressFromTheOutgoingRouteOpensNothing() async throws {
+    let h = try await NativeHarness.ready()
+    try await h.withGates {
+        let context = try await h.openNative()
+        let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+        let shown = ShownPage()
+        let settings = SeerSettingsRequest(context: context, shown: { shown.read() })
+        settings.leaveRoute()
+        #expect(shown.shownVisit == shown.visit, "the outgoing screen has not disappeared yet")
+        #expect(settings.open(from: shown.presented, visit: shown.visit) == nil)
+        await Task.yield()
+        #expect(await h.ship.events.isEmpty)
+        #expect(ObjectIdentifier(try h.context().access as AnyObject) == ObjectIdentifier(context.access as AnyObject))
+        let fresh = UUID()
+        shown.shownVisit = fresh
+        let request = try #require(settings.open(from: shown.presented, visit: fresh))
+        await request.value
+        #expect(try h.webSeed().url.absoluteString == "https://ship.example/apps/probe/settings")
+        withExtendedLifetime(watch) {}
+    }
+}
+
+/// A request held at auth when the route changes publishes nothing, and neither does a press from the outgoing
+/// screen in the same window, though the ship answers both afterwards; the native screen keeps its scope.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func settingsHeldAcrossARouteChangePublishesNothing() async throws {
+    let h = try await NativeHarness.ready()
+    try await h.withGates {
+        let context = try await h.openNative()
+        let watch = try await context.access.subscribe(app: Term("probe"), path: ShipPath("/watch"), ship: nil)
+        let shown = ShownPage()
+        let settings = SeerSettingsRequest(context: context, shown: { shown.read() })
+        await h.ship.holdAuth()
+        let request = try #require(settings.open(from: shown.presented, visit: shown.visit))
+        try await h.ship.authEntered.wait()
+        settings.leaveRoute()
+        let stale = settings.open(from: shown.presented, visit: shown.visit)
+        #expect(stale == nil)
+        await h.ship.releaseAuth.open()
+        await request.value
+        await stale?.value
+        #expect(await h.ship.events == ["auth"])
+        #expect(ObjectIdentifier(try h.context().access as AnyObject) == ObjectIdentifier(context.access as AnyObject))
         #expect(try await context.access.fetchJSON(path: ShipPath("/value")) == .null)
         withExtendedLifetime(watch) {}
     }
