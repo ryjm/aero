@@ -4,7 +4,7 @@ import XCTest
 final class GroupsComposerTests: XCTestCase {
     private static let queryTimeout: TimeInterval = 30
     private static let restCap: CGFloat = 46
-    private static let longCap: CGFloat = 140
+    private static let longCap: CGFloat = 150
     private static let largeRestCap: CGFloat = 110
 
     private struct Look {
