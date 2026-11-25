@@ -573,19 +573,24 @@ private struct SeerCardScroll<Content: View>: View {
     }
 }
 
-private struct SeerCardPageRole: LayoutValueKey {
+/// Where a subview of `SeerCardPageLayout` goes: a block on the page, the paper behind the sections,
+/// or a section on that paper.
+struct SeerCardPageRole: LayoutValueKey {
     enum Value { case block, paper, section }
     static let defaultValue = Value.block
 }
 
-/// Stacks the card page: the card's sections, inset on their paper, then the blocks after it.
+/// Stacks a scrolling page of blocks and sections: blocks such as a stack's header, the sections
+/// inset on one sheet of paper (a card's text, or a stack's cards), then the blocks after them.
 ///
 /// The system audit measures an element by its whole frame, including any part a scroll edge cuts
 /// off. So when the page scrolls, room opens to keep both edges between elements, unless that would
 /// leave more than half the screen blank: the first screen ends above an element it would cut, and
-/// once the page reaches its end, its top edge falls just above a section of the card. Room inside
-/// the card is blank paper; room after it is page.
-private struct SeerCardPageLayout: Layout {
+/// once the page reaches its end, its top edge falls just above the element after the one it would
+/// cut. Room inside the paper is blank paper; room after it is page, before the blocks that follow
+/// the paper or, when none does, at the page's end. An element scrolled wholly above the page moves
+/// above the window (`SeerAboveTheWindowWhenHidden`).
+struct SeerCardPageLayout: Layout {
     let viewport: CGFloat
     private let spacing: CGFloat = 14
     private let inset: CGFloat = 20
@@ -619,6 +624,8 @@ private struct SeerCardPageLayout: Layout {
             }
         }
         var room = Array(repeating: CGFloat(0), count: items.count)
+        // Room after the last element, when no block follows the paper.
+        var tail: CGFloat = 0
         func tops() -> [CGFloat] {
             var y: CGFloat = 0
             return items.indices.map { k in
@@ -629,9 +636,9 @@ private struct SeerCardPageLayout: Layout {
         }
         // The page ends a margin below its last element, so no action meets the bottom edge.
         func end(_ tops: [CGFloat]) -> CGFloat {
-            tops[items.count - 1] + heights[items.count - 1] + (inCard[items.count - 1] ? inset : 0) + margin
+            tops[items.count - 1] + heights[items.count - 1] + (inCard[items.count - 1] ? inset : 0) + margin + tail
         }
-        for _ in 0..<4 {
+        for _ in 0..<6 {
             let top = tops()
             let bottom = items.indices.map { top[$0] + heights[$0] }
             func cut(at edge: CGFloat) -> Int? { items.indices.first { top[$0] < edge && bottom[$0] > edge } }
@@ -639,13 +646,14 @@ private struct SeerCardPageLayout: Layout {
                 room[k] += viewport + 1 - top[k]
                 continue
             }
+            // Room after the cut element moves the end, and with it the top edge, past that element: before
+            // the blocks after the paper when the cut element is on it, otherwise at the page's end.
             let edge = end(top) - viewport
-            // Room after the card moves the end, and with it the top edge, past the cut section.
-            guard edge > 0, let j = cut(at: edge), inCard[j],
-                  let after = items.indices.first(where: { $0 > j && !inCard[$0] }) else { break }
-            let target = j + 1 < after ? top[j + 1] - min(margin, top[j + 1] - bottom[j]) : bottom[j] + 1
+            guard edge > 0, let j = cut(at: edge), j + 1 < items.count else { break }
+            let after = inCard[j] ? items.indices.first(where: { $0 > j && !inCard[$0] }) : nil
+            let target = j + 1 < (after ?? items.count) ? top[j + 1] - min(margin, top[j + 1] - bottom[j]) : bottom[j] + 1
             guard target - edge <= viewport / 2 else { break }
-            room[after] += target - edge
+            if let after { room[after] += target - edge } else { tail += target - edge }
         }
         let top = tops()
         for k in items.indices {

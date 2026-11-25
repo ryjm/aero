@@ -26,45 +26,68 @@ struct SeerStackScreen: View {
         .accessibilityIdentifier("seer-stack-page")
     }
 
+    /// One scrolling column laid out like the review's card page: the header, the Cards heading, then the cards on one
+    /// sheet of paper. It stops short of the navigation bar and the home indicator. Neither resting screen cuts a row
+    /// (`SeerCardPageLayout`), and a row scrolled wholly above the page moves above the window instead of keeping a
+    /// frame under the bar (`SeerAboveTheWindowWhenHidden`).
     private func content(_ stack: SeerStack, library: SeerLibrary) -> some View {
-        List {
-            Section {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("\(SeerHome.cards(stack.items.count)) · owned by \(stack.key.owner.name)")
-                        .font(.subheadline)
-                        .monospacedDigit()
-                    if case let .failed(lines) = stack.header {
-                        Text(lines.joined(separator: "\n"))
-                            .font(.footnote.monospaced())
-                            .foregroundStyle(SeerTone.danger)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+        GeometryReader { viewport in
+            ScrollView {
+                SeerCardPageLayout(viewport: viewport.size.height) {
+                    Group { page(stack, library: library) }.modifier(SeerAboveTheWindowWhenHidden())
                 }
-                .padding(.vertical, 4)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("seer-stack-header")
+                .padding(.horizontal, 20)
             }
-            Section {
-                if stack.items.isEmpty {
-                    Text("This stack has no cards.")
-                        .accessibilityIdentifier("seer-stack-empty")
-                } else {
-                    ForEach(stack.cards, id: \.name) { item in
-                        SeerCardRow(item: item, stackName: stack.key.name.rawValue, queued: library.queue.contains(CardKey(owner: stack.key.owner, stack: stack.key.name, item: item.name)), expanded: Binding(
-                            get: { expanded.contains(item.name) },
-                            set: { if $0 { expanded.insert(item.name) } else { expanded.remove(item.name) } }
-                        ))
-                    }
-                }
-            } header: {
-                Text("Cards")
-                    .foregroundStyle(Color(uiColor: .label))
-                    .textCase(nil)
-                    .accessibilityIdentifier("seer-cards-heading")
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicatorsFlash(onAppear: true)
+            .refreshable { await store.reload() }
+        }
+        .padding(.vertical, 8)
+    }
+
+    @ViewBuilder private func page(_ stack: SeerStack, library: SeerLibrary) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("\(SeerHome.cards(stack.items.count)) · owned by \(stack.key.owner.name)")
+                .font(.subheadline)
+                .monospacedDigit()
+            if case let .failed(lines) = stack.header {
+                Text(lines.joined(separator: "\n"))
+                    .font(.footnote.monospaced())
+                    .foregroundStyle(SeerTone.danger)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .listStyle(.insetGrouped)
-        .refreshable { await store.reload() }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("seer-stack-header")
+        Text("Cards")
+            .font(.headline)
+            .foregroundStyle(Color(uiColor: .label))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("seer-cards-heading")
+        RoundedRectangle(cornerRadius: 14)
+            .fill(Color(uiColor: .secondarySystemGroupedBackground))
+            .accessibilityHidden(true)
+            .layoutValue(key: SeerCardPageRole.self, value: .paper)
+        if stack.items.isEmpty {
+            Text("This stack has no cards.")
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("seer-stack-empty")
+                .layoutValue(key: SeerCardPageRole.self, value: .section)
+        } else {
+            ForEach(stack.cards, id: \.name) { item in
+                SeerCardRow(item: item, stackName: stack.key.name.rawValue, queued: library.queue.contains(CardKey(owner: stack.key.owner, stack: stack.key.name, item: item.name)), expanded: Binding(
+                    get: { expanded.contains(item.name) },
+                    set: { if $0 { expanded.insert(item.name) } else { expanded.remove(item.name) } }
+                ))
+                .layoutValue(key: SeerCardPageRole.self, value: .section)
+            }
+        }
     }
 }
 
@@ -91,7 +114,8 @@ struct SeerCardRow: View {
                     .font(.body.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
                 Text(queued ? "/\(item.name.rawValue) · due" : "/\(item.name.rawValue)")
-                    .font(.footnote.monospaced())
+                    .font(.subheadline.monospaced())
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
         }
