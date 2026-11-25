@@ -369,7 +369,7 @@ enum GroupsPostsWire {
         return ChannelKind(rawValue: raw.hasPrefix("/") ? String(raw.dropFirst()) : raw)
     }
 
-    private static func summary(_ json: JSONValue?, thread: [Reply]) -> ReplySummary {
+    static func summary(_ json: JSONValue?, thread: [Reply]) -> ReplySummary {
         guard case let .object(meta) = json else {
             return ReplySummary(count: thread.count, lastRepliers: [], lastReply: thread.last?.message.sent)
         }

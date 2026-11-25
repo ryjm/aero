@@ -296,6 +296,50 @@ final class GroupsThreads {
         await fetchNewest(nest)
     }
 
+    func listen(_ nest: ChannelNest) async {
+        guard let subscription = try? await client.subscribe(nest: nest) else { return }
+        var established = false
+        var interrupted = false
+        do {
+            for try await event in subscription.events {
+                switch event {
+                case .watchAck(_, .ok):
+                    if interrupted { await refresh(nest) }
+                    established = true
+                    interrupted = false
+                case .interrupted:
+                    interrupted = established
+                case let .fact(_, json, _):
+                    if let fact = GroupsChannelWire.fact(json), fact.nest == nest { apply(fact) }
+                case .pokeAck, .watchAck, .kick:
+                    break
+                }
+            }
+        } catch {}
+        let client = client
+        await Task { try? await client.unsubscribe(subscription) }.value
+    }
+
+    func apply(_ fact: ChannelFact) {
+        let nest = fact.nest
+        let update = fact.update
+        if let thread = channels[nest]?.value {
+            channels[nest] = .loaded(thread.applying(update))
+        }
+        let key = ThreadKey(nest: nest, post: update.post)
+        if let full = threads[key]?.value {
+            threads[key] = .loaded(full.applying(update))
+        }
+        switch update {
+        case let .upsertPost(post):
+            reconcile(.channel(nest), with: [post.message])
+        case let .upsertReply(_, reply, _):
+            reconcile(.replies(key), with: [reply.message])
+        case .deletePost, .setReacts, .setEssay, .deleteReply, .setReplyReacts:
+            break
+        }
+    }
+
     func loadOlder(_ nest: ChannelNest) async {
         guard var thread = channels[nest]?.value, let cursor = thread.older, !thread.loadingOlder else { return }
         thread.loadingOlder = true
