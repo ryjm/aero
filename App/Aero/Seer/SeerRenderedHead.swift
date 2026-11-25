@@ -139,7 +139,7 @@ enum SeerRenderedHead: Equatable, Sendable {
                 }
             }
             if tag == "span", cardDepth != nil, let part = attrs["class"], part == "review-stack" || part == "pill" {
-                // The origin and the box pill are one escaped text node each too (index.hoon:4761–4763).
+                // The origin and the box pill are one escaped text node each too (index.hoon:4762, 4764).
                 let content = source.prefix { $0 != UInt8(ascii: "<") }
                 guard source[content.endIndex...].starts(with: "</span>".utf8) else { throw invalid }
                 let value = try text(content)
