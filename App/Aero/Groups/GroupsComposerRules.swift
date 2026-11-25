@@ -30,6 +30,6 @@ enum ComposerRules {
     }
 
     static func lineCap(_ size: DynamicTypeSize) -> Int {
-        size.isAccessibilitySize ? 3 : 6
+        size.isAccessibilitySize ? 3 : 5
     }
 }
