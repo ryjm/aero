@@ -4,6 +4,7 @@ import XCTest
 final class GroupsComposerTests: XCTestCase {
     private static let queryTimeout: TimeInterval = 30
     private static let restCap: CGFloat = 46
+    private static let quoteCap: CGFloat = 80
     private static let longCap: CGFloat = 150
     private static let largeRestCap: CGFloat = 110
 
@@ -69,8 +70,12 @@ final class GroupsComposerTests: XCTestCase {
         let sendShown = visible(send)
         print("COMPOSER variant=\(name) case=\(label) rest=\(points(rest.height)) field=\(points(field.frame.height)) send=\(sendShown ? "visible" : "hidden") window=\(points(window.height))")
         shoot("\(name)-\(label)-rest")
-        let cap: CGFloat = look.defaultSize ? Self.restCap : Self.largeRestCap
+        let quoted = look.scene == "compose-quote"
+        let cap: CGFloat = quoted ? Self.quoteCap : (look.defaultSize ? Self.restCap : Self.largeRestCap)
         XCTAssertLessThanOrEqual(rest.height, cap, "COMPOSER \(name) \(label) is \(rest.height) pt at rest")
+        if quoted, let thread = threadRest[name] {
+            XCTAssertGreaterThan(rest.height, thread, "COMPOSER \(name) \(label) is no taller than the bare thread composer")
+        }
         XCTAssertFalse(sendShown, "COMPOSER \(name) \(label) shows send with an empty draft")
         XCTAssertGreaterThan(field.frame.width, 44, "COMPOSER \(name) \(label) squeezed the field")
         if look.scene == "thread" && look.name == "light" {
