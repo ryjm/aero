@@ -1,21 +1,44 @@
 import Foundation
 
-struct SeerNote {
+struct SeerNote: Equatable {
     let body: String
     let markdown: AttributedString
-    let accessibilityLabel: String
+    let plainText: String
+    let hasJoinedRunes: Bool
 
     private static let hoonTokens = try! NSRegularExpression(
         pattern: #"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|(?<!\w)[%@][a-z][a-z0-9-]*"#
     )
 
+    // Match the first glyph of a standalone two-glyph rune, not punctuation inside a word or URL.
+    private static let firstRuneGlyph = try! NSRegularExpression(
+        pattern: #"(?<![^\s(\[{])[$%|:./^~;=?!+&*<>\-](?=[$%|:./^~;=?!+&*<>@_,#\-](?:[\s()\[\]{},.;?!]|$))"#
+    )
+
     init(_ text: String) {
-        body = Self.body(in: text)
-        markdown = (try? AttributedString(
+        body = SeerBody.text(text)
+        let parsed = (try? AttributedString(
             markdown: Self.stylingHoonTokens(in: body),
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         )) ?? AttributedString(body)
-        accessibilityLabel = String(markdown.characters)
+        plainText = String(parsed.characters)
+        let matches = Self.firstRuneGlyph.matches(in: plainText, range: NSRange(plainText.startIndex..., in: plainText))
+        hasJoinedRunes = !matches.isEmpty
+        guard hasJoinedRunes else {
+            markdown = parsed
+            return
+        }
+        var display = AttributedString()
+        var start = parsed.startIndex
+        for match in matches {
+            guard let glyph = Range(match.range, in: plainText),
+                  let split = AttributedString.Index(glyph.upperBound, within: parsed) else { continue }
+            display.append(parsed[start..<split])
+            display.characters.append("\u{2060}")
+            start = split
+        }
+        display.append(parsed[start...])
+        markdown = display
     }
 
     private static func stylingHoonTokens(in text: String) -> String {
@@ -35,17 +58,5 @@ struct SeerNote {
         }
         result.append(contentsOf: text[start...])
         return result
-    }
-
-    private static func body(in text: String) -> String {
-        guard text.hasPrefix(":-  :~") else { return text }
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: .newlines)
-        guard lines.first == ":-  :~", let end = lines.firstIndex(of: ";>") else { return text }
-        let remaining = lines[(end + 1)...]
-        let nonblank = remaining.drop(while: { $0.trimmingCharacters(in: .whitespaces).isEmpty })
-        guard let last = nonblank.lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
-            return ""
-        }
-        return nonblank[...last].joined(separator: "\n")
     }
 }

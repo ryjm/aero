@@ -8,7 +8,7 @@ struct SeerDecodeError: Error, Equatable, Sendable, CustomStringConvertible {
     var description: String { "\(path): \(reason)" }
 }
 
-struct StackName: Hashable, Sendable {
+struct StackName: Hashable, Sendable, Comparable {
     private let term: Term
     var rawValue: String { term.value }
 
@@ -19,9 +19,11 @@ struct StackName: Hashable, Sendable {
             throw SeerDecodeError(path: path, reason: "expected @tas stack name")
         }
     }
+
+    static func < (lhs: StackName, rhs: StackName) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
-struct ItemName: Hashable, Sendable {
+struct ItemName: Hashable, Sendable, Comparable {
     private let term: Term
     var rawValue: String { term.value }
 
@@ -32,6 +34,8 @@ struct ItemName: Hashable, Sendable {
             throw SeerDecodeError(path: path, reason: "expected @tas item name")
         }
     }
+
+    static func < (lhs: ItemName, rhs: ItemName) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
 struct SeerCursor {
@@ -59,9 +63,19 @@ struct SeerCursor {
         return SeerCursor(child, path: childPath(key))
     }
 
+    func optional(_ key: String) throws(SeerDecodeError) -> SeerCursor? {
+        let fields = try object()
+        guard let child = fields[key], child != .null else { return nil }
+        return SeerCursor(child, path: childPath(key))
+    }
+
     func object() throws(SeerDecodeError) -> [String: JSONValue] {
         guard case let .object(fields) = value else { throw error("expected object") }
         return fields
+    }
+
+    func entries() throws(SeerDecodeError) -> [(key: String, cursor: SeerCursor)] {
+        try object().sorted { $0.key < $1.key }.map { (key: $0.key, cursor: SeerCursor($0.value, path: childPath($0.key))) }
     }
 
     func array() throws(SeerDecodeError) -> [SeerCursor] {
@@ -74,9 +88,30 @@ struct SeerCursor {
         return text
     }
 
+    func bool() throws(SeerDecodeError) -> Bool {
+        guard case let .bool(flag) = value else { throw error("expected boolean") }
+        return flag
+    }
+
     func integer() throws(SeerDecodeError) -> Int64 {
         guard case let .int(number) = value else { throw error("expected integer") }
         return number
+    }
+
+    func count() throws(SeerDecodeError) -> Int {
+        guard let number = Int(exactly: try integer()), number >= 0 else { throw error("expected non-negative count") }
+        return number
+    }
+
+    func milliseconds() throws(SeerDecodeError) -> Date {
+        let raw: Double
+        switch value {
+        case let .int(number): raw = Double(number)
+        case let .double(number): raw = number
+        default: throw error("expected Unix milliseconds")
+        }
+        guard raw.isFinite else { throw error("expected finite Unix milliseconds") }
+        return Date(timeIntervalSince1970: raw / 1000)
     }
 
     func ship() throws(SeerDecodeError) -> Ship {

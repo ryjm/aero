@@ -1,0 +1,278 @@
+import XCTest
+
+/// Captures Seer's screens in light and dark against the fake ship. Set `SEER_SHOT_DIR` in the runner environment (`TEST_RUNNER_SEER_SHOT_DIR` for xcodebuild); a host-side watcher answers each `<name>.ready` with `xcrun simctl io <device> screenshot <name>.png` and `<name>.done`.
+@MainActor
+final class SeerShotTests: XCTestCase {
+    private var directory = ""
+
+    override func setUpWithError() throws {
+        guard let directory = ProcessInfo.processInfo.environment["SEER_SHOT_DIR"], !directory.isEmpty else {
+            throw XCTSkip("SEER_SHOT_DIR is not set")
+        }
+        self.directory = directory
+        continueAfterFailure = false
+    }
+
+    func testLibraryAndReviewShots() throws {
+        try library("light", large: false)
+        try library("dark", large: false)
+        try library("light", large: true)
+        try library("dark", large: true)
+    }
+
+    func testEmptyAndCompletedReviewShots() throws {
+        for appearance in ["light", "dark"] {
+            try single(appearance)
+            try empty(appearance)
+        }
+    }
+
+    private func library(_ appearance: String, large: Bool) throws {
+        let suffix = "\(appearance)\(large ? "-ax5" : "")"
+        try session(appearance, large: large, reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
+            let start = element("seer-start-review", app)
+            XCTAssertTrue(start.waitForExistence(timeout: 10))
+            settle(element("seer-due", app))
+            shot("seer-home-\(suffix)")
+            if !large {
+                app.swipeUp()
+                settle(element("seer-stack-hoon-runes", app))
+                shot("seer-home-library-\(suffix)")
+                app.swipeDown()
+                let stack = element("seer-stack-hoon-runes", app)
+                for _ in 0..<4 where !stack.isHittable { app.swipeUp() }
+                stack.tap()
+                let card = element("seer-card-bartis", app)
+                XCTAssertTrue(card.waitForExistence(timeout: 10))
+                settle(card)
+                shot("seer-stack-\(suffix)")
+                card.tap()
+                settle(card)
+                shot("seer-stack-card-\(suffix)")
+                element("chrome-back", app).tap()
+                let followed = element("seer-followed-sampel-palnet-japanese-kana", app)
+                for _ in 0..<6 where !followed.isHittable { app.swipeUp() }
+                followed.tap()
+                XCTAssertTrue(element("seer-card-ka", app).waitForExistence(timeout: 10))
+                settle(element("seer-card-ka", app))
+                shot("seer-followed-\(suffix)")
+                element("chrome-back", app).tap()
+                for _ in 0..<6 where !start.isHittable { app.swipeDown() }
+            }
+            for _ in 0..<6 where !start.isHittable { app.swipeUp() }
+            start.tap()
+            let front = element("seer-card-front", app)
+            XCTAssertTrue(front.waitForExistence(timeout: 10))
+            wait { ship.seer.shownAt("~zod|hoon-runes|bartis") != nil }
+            settle(front)
+            shot("seer-review-front-\(suffix)")
+            let show = app.buttons["Show answer"]
+            for _ in 0..<6 where !show.isHittable { app.swipeUp() }
+            show.tap()
+            let back = element("seer-card-back", app)
+            XCTAssertTrue(back.waitForExistence(timeout: 5))
+            let good = element("seer-grade-good", app)
+            wait { good.isEnabled }
+            settle(back)
+            shot("seer-review-back-\(suffix)")
+            guard !large else { return }
+            good.tap()
+            let next = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "What is Nock?"), object: front)
+            XCTAssertEqual(XCTWaiter.wait(for: [next], timeout: 10), .completed)
+            settle(front)
+            shot("seer-review-next-\(suffix)")
+            ship.seer.refuse("answer", status: "unauthorized", reason: "operator-entrypoint-required")
+            app.buttons["Show answer"].tap()
+            let hard = element("seer-grade-hard", app)
+            wait { hard.isEnabled }
+            hard.tap()
+            let problem = element("seer-review-problem", app)
+            XCTAssertTrue(problem.waitForExistence(timeout: 10))
+            settle(problem)
+            shot("seer-review-problem-\(suffix)")
+        }
+    }
+
+    private func single(_ appearance: String) throws {
+        let json = FakeSeerShip.libraryJSON(
+            own: [FakeSeerDeck(owner: "~zod", name: "urbit-basics", title: "Urbit basics", cards: [
+                FakeSeerCard(id: "arvo", title: "Arvo", front: "What is Arvo?", back: "Urbit's operating system: a pure function from an event and the current state to effects and a new state."),
+            ])],
+            queue: [("~zod", "urbit-basics", "arvo")]
+        )
+        try session(appearance, large: false, reviewCount: 1, stacksJSON: json) { app, ship in
+            element("seer-start-review", app).tap()
+            XCTAssertTrue(element("seer-card-front", app).waitForExistence(timeout: 10))
+            app.buttons["Show answer"].tap()
+            let easy = element("seer-grade-easy", app)
+            wait { easy.isEnabled }
+            easy.tap()
+            let done = element("seer-review-empty", app)
+            XCTAssertTrue(done.waitForExistence(timeout: 10))
+            settle(done)
+            shot("seer-review-complete-\(appearance)")
+        }
+    }
+
+    private func empty(_ appearance: String) throws {
+        let json = FakeSeerShip.libraryJSON(
+            own: [FakeSeerDeck(owner: "~zod", name: "urbit-basics", title: "Urbit basics", cards: [
+                FakeSeerCard(id: "arvo", title: "Arvo", front: "What is Arvo?", back: "Urbit's operating system.", box: 3, interval: "~d4", lastReview: 1_763_700_000_000),
+            ])],
+            queue: []
+        )
+        try session(appearance, large: false, reviewCount: 0, stacksJSON: json) { app, _ in
+            let start = element("seer-start-review", app)
+            XCTAssertTrue(start.waitForExistence(timeout: 10))
+            settle(start)
+            shot("seer-home-empty-\(appearance)")
+            start.tap()
+            let empty = element("seer-review-empty", app)
+            XCTAssertTrue(empty.waitForExistence(timeout: 10))
+            settle(empty)
+            shot("seer-review-empty-\(appearance)")
+        }
+    }
+
+    private func session(
+        _ appearance: String, large: Bool, reviewCount: Int, stacksJSON: String,
+        body: (XCUIApplication, FakeSeerShip) throws -> Void
+    ) throws {
+        let ship = try FakeSeerShip(reviewCount: reviewCount, stacksJSON: stacksJSON)
+        let app = XCUIApplication()
+        app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.appearance", appearance]
+        if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+        app.launch()
+        defer {
+            app.terminate()
+            ship.stop()
+        }
+        waitForAppearance(appearance, in: app)
+        connectToFakeShip(app, to: ship)
+        app.buttons["Seer"].tap()
+        XCTAssertTrue(element("seer-screen", app).waitForExistence(timeout: 10))
+        try body(app, ship)
+    }
+
+    private func wait(_ condition: @escaping () -> Bool) {
+        let met = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [met], timeout: 10), .completed)
+    }
+
+    private func settle(_ target: XCUIElement) {
+        // System uptime is monotonic: a wall clock change cannot shorten or stretch the quiet span.
+        let uptime = { ProcessInfo.processInfo.systemUptime }
+        let settled = FrameStillness.wait(
+            until: uptime() + 20,
+            now: uptime,
+            sleep: { Thread.sleep(forTimeInterval: max(0, $0 - uptime())) },
+            read: { target.frame }
+        )
+        XCTAssertTrue(settled, "\(target) did not read one frame across \(FrameStillness.quiet) s within 20 s")
+    }
+
+    private func shot(_ name: String) {
+        let root = URL(fileURLWithPath: directory)
+        let ready = root.appendingPathComponent("\(name).ready")
+        let done = root.appendingPathComponent("\(name).done")
+        try? FileManager.default.removeItem(at: done)
+        XCTAssertTrue(FileManager.default.createFile(atPath: ready.path, contents: Data()))
+        let acknowledged = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            FileManager.default.fileExists(atPath: done.path)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [acknowledged], timeout: 30), .completed, "no screenshot for \(name)")
+    }
+
+    private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+}
+
+/// Decides when an element's frame has stopped moving, from reads that can each take seconds on a loaded host.
+///
+/// The frame counts as settled once reads at least `quiet` seconds apart, from the end of the first read that saw it to the
+/// start of the read that confirms it, saw the same frame, with every read between them seeing it too. Motion between two
+/// reads is not observed: this is matching observations, not proof that the frame never moved. Any differing read restarts
+/// the span. Stillness is measured in time, not in a count of reads: while reads are cheap they run every `gap` seconds; a
+/// read expected to end after the span closes is put off until it closes, so slow reads cost two per span instead of
+/// starving a fixed count. Times are seconds on a monotonic clock.
+@MainActor
+private enum FrameStillness {
+    static let quiet: TimeInterval = 3
+    static let gap: TimeInterval = 0.5
+
+    /// True once reads `quiet` apart have matched, confirmed by a read that ends no later than `deadline`.
+    static func wait(until deadline: TimeInterval, now: () -> TimeInterval, sleep: (TimeInterval) -> Void, read: () -> CGRect) -> Bool {
+        let first = now()
+        var frame = read()
+        var since = now()
+        var cost = since - first
+        while true {
+            let soon = now() + gap
+            let closes = since + quiet
+            let start = soon + cost < closes ? soon : max(soon, closes)
+            guard start < deadline else { return false }
+            sleep(start)
+            let began = now()
+            let next = read()
+            let ended = now()
+            cost = ended - began
+            if next != frame {
+                frame = next
+                since = ended
+            } else if began >= closes {
+                return ended <= deadline
+            }
+        }
+    }
+}
+
+/// The settle rule on a virtual clock, against reads as slow as a loaded host makes them and frames that keep moving.
+@MainActor
+final class SeerShotSettleTests: XCTestCase {
+    func testStillFrameSettlesWhenEachReadTakesSeconds() {
+        for cost in [4.0, 7.0, 8.0] {
+            XCTAssertNotNil(settle(cost: cost) { _ in CGRect(x: 20, y: 300, width: 362, height: 160) }, "\(cost) s reads")
+        }
+    }
+
+    func testFrameThatKeepsMovingNeverSettles() {
+        for cost in [0.05, 1.0, 8.0] {
+            XCTAssertNil(settle(cost: cost) { CGRect(x: 20, y: 300 - $0, width: 362, height: 160) }, "\(cost) s reads")
+        }
+    }
+
+    /// The shots need three quiet seconds; this pins that requirement apart from the constant the rule uses.
+    func testFrameSettlesOnlyAQuietSpanAfterItStops() throws {
+        for cost in [0.05, 1.0, 4.0] {
+            let settled = try XCTUnwrap(settle(cost: cost) { CGRect(x: 20, y: 300 - 10 * min($0, 5), width: 362, height: 160) })
+            XCTAssertGreaterThanOrEqual(settled, 5 + 3, "\(cost) s reads")
+        }
+    }
+
+    func testMoveAndReturnRestartsTheQuietSpan() throws {
+        let settled = try XCTUnwrap(settle(cost: 0.05) { CGRect(x: 20, y: (1...1.6).contains($0) ? 290 : 300, width: 362, height: 160) })
+        XCTAssertGreaterThanOrEqual(settled, 1.6 + 3)
+    }
+
+    func testConfirmationAfterTheDeadlineDoesNotCount() {
+        XCTAssertNil(settle(cost: 11) { _ in CGRect(x: 20, y: 300, width: 362, height: 160) })
+    }
+
+    /// Runs the rule with a 20 s deadline, each read taking `cost` seconds and seeing the frame halfway through.
+    /// Returns the virtual time it settled at, or nil.
+    private func settle(cost: TimeInterval, frame: (TimeInterval) -> CGRect) -> TimeInterval? {
+        var clock: TimeInterval = 0
+        let settled = FrameStillness.wait(
+            until: 20,
+            now: { clock },
+            sleep: { clock = max(clock, $0) },
+            read: {
+                let seen = frame(clock + cost / 2)
+                clock += cost
+                return seen
+            }
+        )
+        return settled ? clock : nil
+    }
+}

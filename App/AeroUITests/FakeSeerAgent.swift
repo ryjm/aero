@@ -1,0 +1,663 @@
+import Foundation
+import XCTest
+
+/// The %seer agent behind `FakeSeerShip`: its JSON reads, the browser's form routes applied once per `[epoch operation]`, the receipts it keeps, and the review page render that stamps when the head card was shown.
+final class FakeSeerAgent: @unchecked Sendable {
+    struct Post: Equatable, Sendable {
+        let route: String
+        let fields: [String: String]
+    }
+
+    struct Grade: Sendable {
+        let key: String
+        let answer: String
+        let shownAt: UInt64
+        let answeredAt: UInt64
+    }
+
+    struct Reply {
+        let status: Int
+        let contentType: String
+        let body: String
+        var tile: Int?
+        var primary: [String] = []
+    }
+
+    enum CopyOutcome: Equatable, Sendable {
+        case added
+        case refused(String)
+    }
+
+    private let lock = NSLock()
+    private var root: [String: Any]
+    /// Orders the SM-2 queue as the desk's map order would; its membership comes only from our own stacks' review items.
+    private var order: [[String: String]]
+    /// `rwkv-queue` (`desk/app/seer.hoon:142–159`) while predictions are fresh: the fixture's `review` as given, when it
+    /// ranks an item of ours that is not a review item (`all-cards`, `:5558–5564`). The fake keeps no scores to rank
+    /// again, so the predictions lapse at our first answer or review-item change, as an answer lapses them by moving
+    /// the replay head (`live-predictions`, `:5498–5513`); the order is SM-2's after that.
+    private var predicted: [[String: String]]?
+    private var receipts: [String: [String: Any]] = [:]
+    private var shown: [String: UInt64] = [:]
+    private var grades: [Grade] = []
+    private var copies: [(owner: String, stack: String, source: [String: Any])] = []
+    private var queueAfterFailure: [String: String]?
+    private var lookupIDs: [String] = []
+    private var mismatchedReceipt = false
+    private var skipNextCommand = false
+    private var changeHeadOnMiss = false
+    private var retireAfterCommand = false
+    private var fillBudgetOnCommand = false
+    private var occupiedReceiptSlots = 0
+    private var retirements = 0
+    private let our: String
+    private var posts: [Post] = []
+    private var refusals: [String: (status: String, reason: String)] = [:]
+    /// GETs of the review page since the last form POST. The POST's own reply renders the page too (`apply`), so only
+    /// this counter proves the app read the head again independently of its answer.
+    private var pageReadsAfterPost = 0
+    private var currentEpoch = "~2026.11.23..21.00.00"
+    var epoch: String { locked { currentEpoch } }
+    /// The desk that checks answers (9aa0d9d): `/seer/stacks.json` and the review page return the head's
+    /// `head-revision`, and `conditional-answer` grades only the head at that revision (`+answer-refusal`). Until
+    /// `checkAnswers`, and again after `downgrade`, the older desk, which has neither the key nor that route (404,
+    /// nothing recorded). On both, `answer` grades whatever card a form names and ignores the field.
+    private var checksAnswers = false
+
+    func checkAnswers() { locked { checksAnswers = true } }
+
+    /// The ship goes back to the older desk, receipts and all.
+    func downgrade() { locked { checksAnswers = false } }
+
+    /// `+review-revision` (desk 9aa0d9d, `app/seer.hoon:5567–5591`): opaque, and changed by the idempotency epoch (a
+    /// reinstall or an activity-history clear renews it), anything in the card's row, the title of the stack it is
+    /// read from, and every answer logged. Reorders and stamps leave it alone.
+    private func revision(of key: [String: String]) -> String {
+        let stack = deck(owner: key["who"] ?? "", name: key["stack"] ?? "")
+        let item = (stack?["items"] as? [String: Any])?[key["item"] ?? ""]
+        var hasher = Hasher()
+        hasher.combine(currentEpoch)
+        hasher.combine(Self.id(key))
+        hasher.combine(item.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) })
+        hasher.combine((stack?["info"] as? [String: Any])?["title"] as? String)
+        hasher.combine(grades.count)
+        return "0v" + String(UInt64(bitPattern: Int64(hasher.finalize())), radix: 32)
+    }
+
+    private var headRevision: String? { queue.first.map { revision(of: $0) } }
+
+    /// `+answer-refusal` and its last check, `+misaddressed-grade` (desk 44815e8, `app/seer.hoon:1762–1776`,
+    /// `lib/seer.hoon:442–466`): why a conditional answer citing `cited` may not grade the card it names, in the desk's
+    /// order. An empty revision never matches; a row filed under another card's key is refused, since a grade writes
+    /// the row under the name it holds; and so is one of our cards whose review slot, which its grade clears, the queue
+    /// reads (`[author stack name]`) as another card.
+    private func refusal(of fields: [String: String], citing cited: String) -> String? {
+        let named = ["who": fields["owner"] ?? "", "stack": fields["stack"] ?? "", "item": fields["item"] ?? ""]
+        guard queue.first == named else { return "review-head-moved" }
+        guard cited == revision(of: named) else { return "review-card-changed" }
+        let row = item(owner: named["who"] ?? "", stack: named["stack"] ?? "", name: named["item"] ?? "")
+        guard row?["name"] as? String == named["item"] else { return "review-card-misfiled" }
+        let slots = (root["pubs"] as? [String: [String: Any]])?[named["stack"] ?? ""]?["review-items"] as? [String: [String: Any]]
+        guard named["who"] == our, let slot = slots?[named["item"] ?? ""] else { return nil }
+        let occupant = [(slot["content"] as? [String: Any])?["author"] as? String, slot["name"] as? String]
+        return occupant == [named["who"], named["item"]] ? nil : "review-slot-taken"
+    }
+
+    /// A conditional answer gets a 409 whenever its operation's receipt is a conflict: the first delivery and every
+    /// replay alike (desk 9aa0d9d, `app/seer.hoon:1657–1661`).
+    private func refusedConditionally(_ route: String, _ fields: [String: String]) -> Bool {
+        guard route == "conditional-answer", let operation = fields["operation-id"],
+              let receipt = receipts[currentEpoch + "|" + operation] else { return false }
+        return receipt["status"] as? String == "conflict"
+    }
+
+    /// Replaces the answer of one of our cards, in `items` and in its queued copy, with no fact pushed: as an edit
+    /// whose update the app never receives would leave the ship.
+    func editBackWithoutFact(stack name: String, item id: String, back: String) {
+        locked {
+            guard var pubs = root["pubs"] as? [String: [String: Any]], var stack = pubs[name] else {
+                XCTFail("No stack \(name) of ours"); return
+            }
+            for map in ["items", "review-items"] {
+                guard var cards = stack[map] as? [String: Any], var card = cards[id] as? [String: Any],
+                      var content = card["content"] as? [String: Any] else { continue }
+                content["back"] = back
+                card["content"] = content
+                cards[id] = card
+                stack[map] = cards
+            }
+            pubs[name] = stack
+            root["pubs"] = pubs
+        }
+    }
+
+    /// Another ship's card of the same name takes the review slot of one of our cards, as a second copy of a followed
+    /// stack puts it there (desk 44815e8, `test-conditional-answer-refuses-a-taken-review-slot`), with no fact pushed.
+    /// Fresh predictions still rank our card first, so it stays the head at its revision, and theirs is due behind it.
+    func takeReviewSlot(stack name: String, item id: String, by author: String) {
+        locked {
+            guard var pubs = root["pubs"] as? [String: [String: Any]], var stack = pubs[name],
+                  var due = stack["review-items"] as? [String: Any], var card = due[id] as? [String: Any],
+                  var content = card["content"] as? [String: Any] else {
+                XCTFail("No review item \(id) in our \(name)"); return
+            }
+            content["author"] = author
+            card["content"] = content
+            due[id] = card
+            stack["review-items"] = due
+            pubs[name] = stack
+            root["pubs"] = pubs
+            let theirs = ["who": author, "stack": name, "item": id]
+            order.append(theirs)
+            predicted = [["who": our, "stack": name, "item": id], theirs]
+        }
+    }
+
+    /// An edit of one of our cards' answers on the ship: its row takes the new answer, and its review slot takes the
+    /// row, which puts the card back in that slot whoever held it. Returns the facts the edit pushes.
+    func editBack(stack name: String, item id: String, back: String) -> [String] {
+        locked {
+            guard var pubs = root["pubs"] as? [String: [String: Any]], var stack = pubs[name],
+                  var items = stack["items"] as? [String: Any], var card = items[id] as? [String: Any],
+                  var content = card["content"] as? [String: Any] else {
+                XCTFail("No card \(id) in our \(name)"); return []
+            }
+            content["back"] = back
+            card["content"] = content
+            items[id] = card
+            stack["items"] = items
+            var due = stack["review-items"] as? [String: Any] ?? [:]
+            due[id] = card
+            stack["review-items"] = due
+            pubs[name] = stack
+            root["pubs"] = pubs
+            predicted = nil
+            return [stackFact(owner: our, name: name, stack: stack), reviewFact()]
+        }
+    }
+
+    init(stacksJSON: String, our: String) {
+        self.our = our
+        let parsed = (try? JSONSerialization.jsonObject(with: Data(stacksJSON.utf8))) as? [String: Any] ?? [:]
+        root = parsed
+        order = (parsed["review"] as? [[String: String]]) ?? []
+        var seen: Set<[String: String]> = []
+        let repeated = order.filter { !seen.insert($0).inserted }
+        if !repeated.isEmpty { XCTFail("The desk never queues a key twice: \(repeated)") }
+        let due = Set(sm2)
+        let scored = order.filter { !due.contains($0) }
+        let unheld = scored.filter { !owns($0) }
+        if !unheld.isEmpty { XCTFail("The desk cannot queue keys that are neither review items nor items of our own stacks by their authors: \(unheld)") }
+        if !scored.isEmpty { predicted = order }
+    }
+
+    /// `all-reviews` (`desk/app/seer.hoon:5492–5496`): the predicted order while it is fresh, less keys no longer held.
+    private var queue: [[String: String]] {
+        guard let predicted else { return sm2 }
+        let due = Set(sm2)
+        return predicted.filter { due.contains($0) || owns($0) }
+    }
+
+    /// `sm2-reviews` (`desk/app/seer.hoon:5602–5608`): every review item of our own stacks, keyed by its author.
+    private var sm2: [[String: String]] {
+        var due: Set<[String: String]> = []
+        for (name, stack) in root["pubs"] as? [String: [String: Any]] ?? [:] {
+            for (id, item) in stack["review-items"] as? [String: [String: Any]] ?? [:] {
+                guard let author = (item["content"] as? [String: Any])?["author"] as? String else { continue }
+                due.insert(["who": author, "stack": name, "item": id])
+            }
+        }
+        var seen: Set<[String: String]> = []
+        let ordered = order.filter { due.contains($0) && seen.insert($0).inserted }
+        return ordered + due.subtracting(ordered).sorted { Self.id($0) < Self.id($1) }
+    }
+
+    /// An item of our own stack keyed by its author, as `all-cards` keys it (`desk/app/seer.hoon:5558–5564`).
+    private func owns(_ key: [String: String]) -> Bool {
+        guard let stack = key["stack"], let id = key["item"],
+              let item = ((root["pubs"] as? [String: [String: Any]])?[stack]?["items"] as? [String: Any])?[id] as? [String: Any]
+        else { return false }
+        return (item["content"] as? [String: Any])?["author"] as? String == key["who"]
+    }
+
+    private static func id(_ key: [String: String]) -> String {
+        "\(key["who"] ?? "")|\(key["stack"] ?? "")|\(key["item"] ?? "")"
+    }
+
+    var formPosts: [Post] { locked { posts } }
+    var queueCount: Int { locked { queue.count } }
+    var revlog: [Grade] { locked { grades } }
+    func shownAt(_ key: String) -> UInt64? { locked { shown[key] } }
+    var lookupOperations: [String] { locked { lookupIDs } }
+    /// The next ordered read fails; by the one after, this owned card is due again, with no fact pushed.
+    func returnAfterFailedPoll(owner: String, stack: String, item: String) {
+        locked {
+            let pubs = root["pubs"] as? [String: [String: Any]]
+            let content = ((pubs?[stack]?["items"] as? [String: Any])?[item] as? [String: Any])?["content"] as? [String: Any]
+            XCTAssertEqual(content?["author"] as? String, owner, "Only a card in our own \(stack) authored by \(owner) can be due as that key")
+            queueAfterFailure = ["who": owner, "stack": stack, "item": item]
+        }
+    }
+    /// Deliberately impossible on the desk, which writes the receipt before it renders the reply: the receipt names
+    /// another operation. Exercises the client's operation match only.
+    func mismatchReceipt(_ enabled: Bool) { locked { mismatchedReceipt = enabled } }
+
+    /// Deliberately impossible injection: the next form gets a 200 page with no receipt and no effect, standing in for
+    /// a reply whose command never reached the agent.
+    func returnFormWithoutReceipt() { locked { skipNextCommand = true } }
+
+    /// Deliberately impossible injection: as `returnFormWithoutReceipt`, and the head leaves the queue at that moment,
+    /// standing in for an answer from elsewhere racing the lost command.
+    func missNextCommandChangingHead() { locked { changeHeadOnMiss = true } }
+    var reviewPageReadsSinceLastPost: Int { locked { pageReadsAfterPost } }
+    func expireNextCommand() { locked { retireAfterCommand = true } }
+    func exhaustNextCommand() { locked { fillBudgetOnCommand = true } }
+
+    func deleteStack(named name: String) -> String {
+        locked {
+            var pubs = root["pubs"] as! [String: Any]
+            pubs.removeValue(forKey: name)
+            root["pubs"] = pubs
+            return json(["delete-stack": ["who": our, "stack": name]]).body
+        }
+    }
+
+    /// Our own stack of that name exactly as `/seer/stacks.json` serves it.
+    func ownStack(_ name: String) -> String? {
+        locked {
+            guard let stack = (root["pubs"] as? [String: Any])?[name],
+                  let data = try? JSONSerialization.data(withJSONObject: stack, options: [.sortedKeys]) else { return nil }
+            return String(decoding: data, as: UTF8.self)
+        }
+    }
+
+    /// The later local %new-item poke a followed grade emits, separate from its answer receipt (`desk/app/seer.hoon:
+    /// 2864–2892`). Like the desk, it fails `card-id-in-use` with no change and no facts when our stack of that name
+    /// already has the item id (`:2758–2761`), which it always does for a due followed key: that key is due only
+    /// because our fork holds the item.
+    func deliverCopy() -> (outcome: CopyOutcome, facts: [String])? {
+        locked {
+            guard let copy = copies.first else { return nil }
+            copies.removeFirst()
+            return add(copyOf: copy.owner, stack: copy.stack, from: copy.source)
+        }
+    }
+
+    /// A direct %new-item command copying `owner`'s followed card into our stack of that name, not through a rendered
+    /// due head. The desk's positive copy test is different: it answers the followed card (`%answered-item`) and
+    /// delivers the copy poke that answer emits (`desk/tests/seer.hoon:2276–2290`). This command succeeds only for an
+    /// item id our stack lacks, which a due followed key never is.
+    func copyFollowed(owner: String, stack: String, item name: String) -> (outcome: CopyOutcome, facts: [String])? {
+        locked {
+            guard let source = item(owner: owner, stack: stack, name: name) else { return nil }
+            return add(copyOf: owner, stack: stack, from: source)
+        }
+    }
+
+    /// `%new-item` (`desk/app/seer.hoon:2758–2777`) naming the followed item's `name` (`:2868–2877`): refused with no
+    /// change and no facts when our stack of that name already has the id; otherwise the poking ship, us, gets a rebuilt
+    /// item (`newItem`). Our stack of that name takes it through `add-item` (`:777–787,801–810`): `items`, then
+    /// `review-items`, then the queue. With no such stack, `create-stack` makes one from the followed stack's info,
+    /// owned by us and holding only the copy, and `add-stack` (`:699–710`) neither adds a review item nor rereads the
+    /// queue.
+    private func add(copyOf owner: String, stack stackName: String, from source: [String: Any]) -> (outcome: CopyOutcome, facts: [String])? {
+        guard var pubs = root["pubs"] as? [String: [String: Any]], let name = source["name"] as? String,
+              let content = source["content"] as? [String: Any], let title = content["title"] as? String,
+              let front = content["front"] as? String, let back = content["back"] as? String else { return nil }
+        let held = pubs[stackName]
+        if (held?["items"] as? [String: Any])?[name] != nil { return (outcome: CopyOutcome.refused("card-id-in-use"), facts: [String]()) }
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let item = Self.newItem(name, title: title, front: front, back: back, by: our, at: now)
+        guard var stack = held else {
+            guard var info = deck(owner: owner, name: stackName)?["info"] as? [String: Any] else { return nil }
+            info["owner"] = our
+            let created: [String: Any] = [
+                "info": info, "items": [name: item], "review-items": [String: Any](),
+                // The bunt: `?(%white %black)` defaults to its last member.
+                "contributors": ["mod": "black", "who": [String]()] as [String: Any], "subscribers": [String](),
+                "last-update": info["last-modified"] ?? NSNull(),
+            ]
+            pubs[stackName] = created
+            root["pubs"] = pubs
+            return (outcome: CopyOutcome.added, facts: [json(["add-stack": [our: [stackName: created]]]).body])
+        }
+        var items = stack["items"] as? [String: Any] ?? [:]
+        items[name] = item
+        stack["items"] = items
+        let added = stackFact(owner: our, name: stackName, stack: stack)
+        var due = stack["review-items"] as? [String: Any] ?? [:]
+        due[name] = item
+        stack["review-items"] = due
+        pubs[stackName] = stack
+        root["pubs"] = pubs
+        predicted = nil
+        order.append(["who": our, "stack": stackName, "item": name])
+        return (outcome: CopyOutcome.added, facts: [
+            json(["add-item": [our: [stackName: item]]]).body, added,
+            stackFact(owner: our, name: stackName, stack: stack), reviewFact()
+        ])
+    }
+
+    /// `create-item` (`desk/lib/seer-effects.hoon:13–35`) as `item-to-json` serves it: `%new-item` rebuilds the item
+    /// rather than cloning the publisher's. Both sides get our front matter in place of any they had, both dates are
+    /// `now`, the snippet is the front's first body line, comments are empty and learn starts fresh.
+    private static func newItem(_ name: String, title: String, front: String, back: String, by actor: String, at now: Date) -> [String: Any] {
+        let stamp = SeerDa.text(now)
+        // `front-to-wain` lists the map in `tap:by` order, descending `mug` of each key.
+        let matter = [("author", actor), ("last-modified", stamp), ("title", title), ("date-created", stamp)]
+        let header = ([":-  :~"] + matter.map { "  [%\($0.0) \(cord($0.1))]" } + ["    =="]).joined(separator: "\n")
+        // `add-front-matter`: the text from its first `;>`, else a body opened before all of it.
+        func dressed(_ udon: String) -> String {
+            let bytes = Array(udon.utf8)
+            let marker = bytes.indices.first { bytes[$0] == UInt8(ascii: ";") && $0 + 1 < bytes.count && bytes[$0 + 1] == UInt8(ascii: ">") }
+            return header + "\n" + (marker.map { String(decoding: bytes[$0...], as: UTF8.self) } ?? ";>\n" + udon)
+        }
+        let face = dressed(front)
+        // `form-snippet`: the first line of the front's body.
+        let snippet = String(decoding: bodyText(face).utf8.prefix { $0 != UInt8(ascii: "\n") }, as: UTF8.self)
+        let content: [String: Any] = [
+            "note-id": name, "author": actor, "title": title, "date-created": Int64(now.timeIntervalSince1970 * 1_000),
+            "snippet": snippet, "front": face, "back": dressed(back), "num-comments": 0, "comments": [Any](),
+            "read": true, "pending": false,
+        ]
+        return ["name": name, "content": content, "last-review": NSNull(), "learn": ["ease": ".2.5", "interval": "~s0", "box": "0"]]
+    }
+
+    /// A cord as `<…>` prints it (`dash`): quoted, with `'` and `\` escaped and control bytes as `\` and two hex digits.
+    private static func cord(_ text: String) -> String {
+        var bytes = [UInt8(ascii: "'")]
+        for byte in text.utf8 {
+            if byte == UInt8(ascii: "'") || byte == UInt8(ascii: "\\") {
+                bytes += [UInt8(ascii: "\\"), byte]
+            } else if byte >= 0x20 {
+                bytes.append(byte)
+            } else {
+                bytes += [UInt8(ascii: "\\")] + Array(String(format: "%02x", byte).utf8)
+            }
+        }
+        bytes.append(UInt8(ascii: "'"))
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// Takes `key` out of our own stack's review items, as an answer from elsewhere would.
+    private func dropReview(_ key: [String: String]) {
+        guard let name = key["stack"], let id = key["item"], var pubs = root["pubs"] as? [String: [String: Any]],
+              var stack = pubs[name], var due = stack["review-items"] as? [String: Any] else { return }
+        due.removeValue(forKey: id)
+        stack["review-items"] = due
+        pubs[name] = stack
+        root["pubs"] = pubs
+        predicted = nil
+    }
+
+    /// `add-review-item` on our own stack.
+    private func requeue(_ key: [String: String]) {
+        guard let name = key["stack"], let id = key["item"], var pubs = root["pubs"] as? [String: [String: Any]],
+              var stack = pubs[name], let item = (stack["items"] as? [String: Any])?[id] else { return }
+        var due = stack["review-items"] as? [String: Any] ?? [:]
+        due[id] = item
+        stack["review-items"] = due
+        pubs[name] = stack
+        root["pubs"] = pubs
+        predicted = nil
+        order.insert(key, at: 0)
+    }
+
+    private func reviewFact() -> String { json(["update-review": Array(queue.reversed())]).body }
+
+    private func stackFact(owner: String, name: String, stack: [String: Any]) -> String {
+        json(["update-stack": [owner: [name: stack]]]).body
+    }
+
+    func refuse(_ route: String, status: String, reason: String) {
+        locked { refusals[route] = (status, reason) }
+    }
+
+    func allow(_ route: String) {
+        locked { refusals[route] = nil }
+    }
+
+    /// Answers a %seer route, or nil when the path is not one.
+    func handle(method: String, target: String, body: Data) -> Reply? {
+        let parts = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        let path = String(parts[0])
+        let query = parts.count > 1 ? Self.form(String(parts[1])) : [:]
+        return locked {
+            switch (method, path) {
+            case ("GET", "/seer/stacks.json"):
+                var library = root
+                library["review"] = queue
+                if library["subs"] == nil { library["subs"] = [String: Any]() }
+                // The key's presence is the capability; null when nothing is due (desk 9aa0d9d, `app/seer.hoon:5527`).
+                library["head-revision"] = checksAnswers ? (headRevision.map { $0 as Any } ?? NSNull()) : nil
+                return json(library)
+            case ("GET", "/seer/update-review.json"):
+                if let next = queueAfterFailure {
+                    queueAfterFailure = nil
+                    requeue(next)
+                    return Reply(status: 500, contentType: "text/plain", body: "Queue unavailable")
+                }
+                return json(queue)
+            case ("GET", "/apps/seer/review"):
+                pageReadsAfterPost += 1
+                return render()
+            case ("GET", "/~/scry/seer/agent-context.json"):
+                return json(["schema_version": 3, "status": "ok", "idempotency_epoch": currentEpoch, "work": [Any]()])
+            case ("GET", "/apps/seer/operation-result"):
+                lookupIDs.append(query["operation-id"] ?? "")
+                var receipt = lookup(query)
+                if mismatchedReceipt { receipt["operation_id"] = "another-operation" }
+                return json(receipt)
+            case ("POST", _) where path.hasPrefix("/apps/seer/actions/"):
+                let fields = Self.form(String(decoding: body, as: UTF8.self))
+                let route = String(path.dropFirst("/apps/seer/actions/".count))
+                guard route != "conditional-answer" || checksAnswers else {
+                    // Eyre's answer for a route the agent lacks (`not-found:gen`): nothing is recorded.
+                    posts.append(Post(route: route, fields: fields))
+                    pageReadsAfterPost = 0
+                    return Reply(status: 404, contentType: "text/plain", body: "Not found")
+                }
+                let reply = apply(route, fields: fields)
+                guard refusedConditionally(route, fields) else { return reply }
+                return Reply(status: 409, contentType: reply.contentType, body: reply.body, tile: reply.tile, primary: reply.primary)
+            default:
+                return nil
+            }
+        }
+    }
+
+    private func deck(owner: String, name: String) -> [String: Any]? {
+        let stacks: [String: [String: Any]]?
+        if owner == our {
+            stacks = root["pubs"] as? [String: [String: Any]]
+        } else {
+            let subs = root["subs"] as? [String: [String: [String: Any]]]
+            stacks = subs?[String(owner.dropFirst())]
+        }
+        return stacks?[name]
+    }
+
+    private func item(owner: String, stack: String, name: String) -> [String: Any]? {
+        (deck(owner: owner, name: stack)?["items"] as? [String: [String: Any]])?[name]
+    }
+
+    private func render() -> Reply {
+        var card: SeerReviewDocument.Card?
+        if let head = queue.first, let owner = head["who"], let stack = head["stack"], let name = head["item"] {
+            let key = "\(owner)|\(stack)|\(name)"
+            if shown[key] == nil { shown[key] = DispatchTime.now().uptimeNanoseconds }
+            if let deck = deck(owner: owner, name: stack), let items = deck["items"] as? [String: [String: Any]],
+               let item = items[name], let content = item["content"] as? [String: Any],
+               let title = content["title"] as? String, let front = content["front"] as? String, let back = content["back"] as? String,
+               let box = (item["learn"] as? [String: Any])?["box"] as? String {
+                let stackTitle = (deck["info"] as? [String: Any])?["title"] as? String ?? stack
+                // `review-card` prints `body-text` of the head item's current front and back (`desk/app/seer/index.hoon:
+                // 4766,4774`); `SeerReviewDocument` escapes them, and the title in `aria-label`, as Sail does.
+                card = .init(owner: owner, stack: stack, item: name, title: title,
+                             origin: owner == our ? stackTitle : "\(stackTitle) · \(owner)",
+                             front: Self.bodyText(front), back: Self.bodyText(back), box: box)
+            }
+        }
+        let stacks = (root["pubs"] as? [String: Any])?.count ?? 0
+        let followed = (root["subs"] as? [String: [String: Any]])?.values.reduce(0) { $0 + $1.count } ?? 0
+        return Reply(status: 200, contentType: "text/html", body: SeerReviewDocument.render(
+            remaining: queue.count, card: card, our: our, epoch: currentEpoch, stacks: stacks, followed: followed,
+            headRevision: checksAnswers ? headRevision : nil
+        ))
+    }
+
+    private func apply(_ route: String, fields: [String: String]) -> Reply {
+        posts.append(Post(route: route, fields: fields))
+        pageReadsAfterPost = 0
+        if route == "answer", fields["head-revision"] != nil {
+            XCTFail("A form citing head-revision went to the plain answer route, which grades it whatever its card is now")
+        }
+        if skipNextCommand {
+            skipNextCommand = false
+            return Reply(status: 200, contentType: "text/html", body: "<p>No operation was applied.</p>")
+        }
+        guard let operation = fields["operation-id"], !operation.isEmpty, fields["idempotency-epoch"] == currentEpoch else { return render() }
+        let key = currentEpoch + "|" + operation
+        guard receipts[key] == nil else { return render() }
+        if fillBudgetOnCommand {
+            fillBudgetOnCommand = false
+            occupiedReceiptSlots = 4_096 - receipts.count
+        }
+        guard receipts.count + occupiedReceiptSlots < 4_096 else { return render() }
+        if changeHeadOnMiss {
+            changeHeadOnMiss = false
+            if let head = queue.first { dropReview(head) }
+            var reply = render()
+            reply.primary = [reviewFact()]
+            reply.tile = queue.count
+            return reply
+        }
+        var status = "ok"
+        var reason = "ok"
+        var effect = "committed"
+        var primary: [String] = []
+        if let refusal = refusals[route] {
+            // The refusal is global and precedes any key check, so a form naming another card would be refused all the
+            // same. Hold the refused form to the head the page renders (`render`), like the accepted path's lookup.
+            if route == "answer" || route == "conditional-answer" {
+                let named = [fields["owner"], fields["stack"], fields["item"]]
+                let head = queue.first.map { [$0["who"], $0["stack"], $0["item"]] }
+                let graded = ["again", "hard", "good", "easy"].contains(fields["answer"] ?? "")
+                if named != head || !graded {
+                    XCTFail("A refused answer names \(named) \(fields["answer"] ?? "nil"), not the rendered head \(head ?? [])")
+                }
+            }
+            status = refusal.status
+            reason = refusal.reason
+            effect = "none"
+        } else if route == "conditional-answer", let refused = refusal(of: fields, citing: fields["head-revision"] ?? "") {
+            // The first statement of `%answered-item` (desk 9aa0d9d, `app/seer.hoon:2889–2893`): nothing is logged,
+            // no shown time is consumed, nothing is learned or copied. A missing field is an empty one, which matches none.
+            status = "conflict"
+            reason = refused
+            effect = "none"
+        } else if route == "answer" || route == "conditional-answer", let owner = fields["owner"], let stack = fields["stack"],
+                  let name = fields["item"], let answer = fields["answer"], ["again", "hard", "good", "easy"].contains(answer),
+                  let source = item(owner: owner, stack: stack, name: name) {
+            let card = "\(owner)|\(stack)|\(name)"
+            let now = DispatchTime.now().uptimeNanoseconds
+            grades.append(Grade(key: card, answer: answer, shownAt: shown.removeValue(forKey: card) ?? now, answeredAt: now))
+            if owner == our {
+                var pubs = root["pubs"] as! [String: [String: Any]]
+                var deck = pubs[stack]!
+                var due = deck["review-items"] as! [String: Any]
+                due.removeValue(forKey: name)
+                deck["review-items"] = due
+                pubs[stack] = deck
+                root["pubs"] = pubs
+                predicted = nil
+                primary = [stackFact(owner: owner, name: stack, stack: deck), reviewFact()]
+                var updated = source
+                let learn = source["learn"] as! [String: String]
+                updated["learn"] = SeerGradeFixture.learn(after: answer, box: learn["box"]!, ease: learn["ease"]!, interval: learn["interval"]!)
+                updated["last-review"] = Int64(Date().timeIntervalSince1970 * 1_000)
+                var items = deck["items"] as! [String: Any]
+                items[name] = updated
+                deck["items"] = items
+                pubs[stack] = deck
+                root["pubs"] = pubs
+                primary.append(stackFact(owner: owner, name: stack, stack: deck))
+            } else {
+                // Only the owner branch calls `update-learn` (`%answered-item`): a followed grade logs the review,
+                // leaves our review items and queue alone, and later pokes a separate local %new-item copy.
+                copies.append((owner, stack, source))
+                effect = "none"
+            }
+        } else {
+            status = "rejected"
+            reason = "invalid-request"
+            effect = "none"
+        }
+        receipts[key] = [
+            "schema_version": 3, "idempotency_epoch": currentEpoch, "operation_id": operation, "payload_digest": "0x1",
+            "submission": "0x2", "action": route.hasSuffix("answer") ? "answered-item" : route, "status": status, "reason": reason,
+            "effect": effect, "authority": "operator", "revision": receipts.count + 1, "observed_at": currentEpoch,
+        ]
+        if retireAfterCommand {
+            retireAfterCommand = false
+            retirements += 1
+            currentEpoch = "~\(2026 + retirements).11.23..21.00.00"
+            receipts.removeAll()
+            occupiedReceiptSlots = 0
+        }
+        var reply = render()
+        reply.primary = primary
+        if !primary.isEmpty { reply.tile = queue.count }
+        return reply
+    }
+
+    private func lookup(_ query: [String: String]) -> [String: Any] {
+        let asked = query["idempotency-epoch"] ?? ""
+        let operation = query["operation-id"] ?? ""
+        if asked == currentEpoch, let receipt = receipts[asked + "|" + operation] { return receipt }
+        let (status, reason, effect): (String, String, String)
+        if asked != currentEpoch {
+            (status, reason, effect) = ("replay-expired", "operation-epoch-expired", "unknown")
+        } else if receipts.count + occupiedReceiptSlots >= 4_096 {
+            (status, reason, effect) = ("budget-exhausted", "receipt-limit", "none")
+        } else {
+            (status, reason, effect) = ("outcome-unknown", "receipt-not-found", "unknown")
+        }
+        return [
+            "idempotency_epoch": asked, "operation_id": operation, "action": "unknown", "status": status,
+            "reason": reason, "effect": effect, "authority": "operator", "revision": 0,
+        ]
+    }
+
+    private func json(_ value: Any) -> Reply {
+        let data = (try? JSONSerialization.data(withJSONObject: value)) ?? Data("null".utf8)
+        return Reply(status: 200, contentType: "application/json", body: String(decoding: data, as: UTF8.self))
+    }
+
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    /// `body-text` (`desk/app/seer/index.hoon:6661–6667`): the bytes after the first `;>` and the one byte after it,
+    /// else the whole text.
+    static func bodyText(_ raw: String) -> String {
+        let bytes = Array(raw.utf8)
+        guard let marker = bytes.indices.first(where: {
+            bytes[$0] == UInt8(ascii: ";") && $0 + 1 < bytes.count && bytes[$0 + 1] == UInt8(ascii: ">")
+        }) else { return raw }
+        return String(decoding: bytes[min(marker + 3, bytes.count)...], as: UTF8.self)
+    }
+
+    static func form(_ text: String) -> [String: String] {
+        var fields: [String: String] = [:]
+        for pair in text.split(separator: "&") {
+            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let name = String(parts[0]).replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? ""
+            let value = parts.count > 1 ? (String(parts[1]).replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? "") : ""
+            fields[name] = value
+        }
+        return fields
+    }
+}

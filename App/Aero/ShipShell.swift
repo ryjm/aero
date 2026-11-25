@@ -58,15 +58,24 @@ struct NativeContext {
     let access: any ShipAccess
     let siblings: NativeSiblings
     let selectCharge: @MainActor (Charge) -> Void
-    let openWeb: @MainActor () async -> Void
+    private let requestWeb: @MainActor (Term?, @escaping @MainActor () -> Bool) async -> Void
 
-    fileprivate init(charge: Charge, ship: Ship, access: any ShipAccess, siblings: NativeSiblings, selectCharge: @escaping @MainActor (Charge) -> Void, openWeb: @escaping @MainActor () async -> Void) {
+    func openWeb() async { await requestWeb(nil, { true }) }
+
+    /// Asks for one of the charge's own web pages, such as Settings, while this screen and its scope
+    /// stay usable. The page replaces the screen only if the request is not cancelled and `wanted`
+    /// still holds in the main-actor turn that publishes it; otherwise nothing changes.
+    func openWebPage(_ section: Term, while wanted: @escaping @MainActor () -> Bool = { true }) async {
+        await requestWeb(section, wanted)
+    }
+
+    fileprivate init(charge: Charge, ship: Ship, access: any ShipAccess, siblings: NativeSiblings, selectCharge: @escaping @MainActor (Charge) -> Void, requestWeb: @escaping @MainActor (Term?, @escaping @MainActor () -> Bool) async -> Void) {
         self.charge = charge
         self.ship = ship
         self.access = access
         self.siblings = siblings
         self.selectCharge = selectCharge
-        self.openWeb = openWeb
+        self.requestWeb = requestWeb
     }
 }
 
@@ -300,10 +309,18 @@ final class ShipShell {
                 guard selected == charge || workbench.map({ workbenchEntries(opened: charge, module: $0, siblings: siblings.entries)
                     .contains { $0.charge == selected } }) == true else { return }
                 self.openedCharge = selected
-            }) { [weak self] in
+            }) { [weak self] section, wanted in
                 guard let self else { return }
                 guard self.openToken == token, self.scope === scope, self.session === session,
                       case .ready = self.connection, let selected = self.openedCharge else { return }
+                if let section {
+                    // A page the screen asked for, such as Settings: the screen and its scope stay
+                    // usable while the page is prepared, and a withdrawn request publishes nothing.
+                    guard case let .web(page) = Destination.choose(charge: selected, module: nil, ship: address.url) else { return }
+                    await self.openWeb(page: page.appendingPathComponent(section.value, isDirectory: false), charge: selected,
+                                       session: session, token: token, from: scope, while: wanted)
+                    return
+                }
                 let ended = await self.endScope()
                 defer {
                     self.clearIfStillDisplayed(ended)
@@ -336,37 +353,48 @@ final class ShipShell {
         }
     }
 
-    private func openWeb(page: URL, charge: Charge, session: any ShipSession, token: UUID) async {
+    /// With `native`, the request comes from that displayed screen: it is withdrawn when cancelled, when
+    /// `wanted` stops holding, or when that screen is no longer displayed.
+    ///
+    /// The last validity check, publishing the page and detaching the displayed scope share one
+    /// main-actor turn, so a withdrawal either lands before it and changes nothing (the screen keeps a
+    /// live scope) or after it, when the screen it would have kept is already gone. The old scope's
+    /// teardown is joined only once the page is published.
+    private func openWeb(page: URL, charge: Charge, session: any ShipSession, token: UUID, from native: ModuleScope? = nil,
+                         while wanted: @escaping @MainActor () -> Bool = { true }) async {
+        func requested() -> Bool { native.map { wanted() && !Task.isCancelled && self.scope === $0 } ?? true }
         guard let auth = await session.urbauth() else { return }
-        guard openToken == token, self.session === session, case let .ready(address, _, _) = connection else { return }
+        guard requested(), openToken == token, self.session === session, case let .ready(address, _, _) = connection else { return }
         let harbor = harbor ?? web.harbor(for: ShipKey(address))
         self.harbor = harbor
         guard let seed = await Trace.span("Seed", { await harbor.seed(url: page, auth: auth) }) else { return }
-        guard openToken == token, self.session === session, case .ready = connection else { return }
+        guard requested(), openToken == token, self.session === session, case .ready = connection else { return }
         await Trace.span("Unwatch") { await endHomeScope() }
-        guard openToken == token, self.session === session, case .ready = connection else { return }
-        let ended = await endScope()
-        guard openToken == token, self.session === session, case .ready = connection else {
-            clearIfStillDisplayed(ended)
-            return
-        }
+        guard requested(), openToken == token, self.session === session, case .ready = connection else { return }
+        detachScope()
         opened = .web(seed)
         openedCharge = charge
         displayedToken = seed.token
+        await teardown?.value
+    }
+
+    /// Takes the displayed scope out of service in the caller's turn; its subscriptions end after any
+    /// earlier teardown. Returns the display that scope belonged to.
+    @discardableResult private func detachScope() -> UUID? {
+        discovery?.task.cancel()
+        discovery = nil
+        guard let scope else { return nil }
+        self.scope = nil
+        let previous = teardown
+        teardown = Task {
+            await previous?.value
+            await scope.end()
+        }
+        return displayedToken
     }
 
     private func endScope() async -> UUID? {
-        discovery?.task.cancel()
-        discovery = nil
-        let endedDisplay = scope == nil ? nil : displayedToken
-        if let scope {
-            self.scope = nil
-            let previous = teardown
-            teardown = Task {
-                await previous?.value
-                await scope.end()
-            }
-        }
+        let endedDisplay = detachScope()
         await teardown?.value
         return endedDisplay
     }

@@ -1,0 +1,398 @@
+import Foundation
+import AeroKit
+import Observation
+
+enum SeerLoad<Value: Equatable & Sendable>: Equatable, Sendable {
+    case loading
+    case loaded(Value)
+    case failed(String)
+
+    var value: Value? {
+        if case let .loaded(value) = self { return value }
+        return nil
+    }
+}
+
+/// Both snapshots and primary facts use one reader. A queue read must never
+/// publish over a newer library, or stand in for a failed full snapshot.
+@MainActor @Observable
+final class SeerStore {
+    let client: SeerClient
+    let review: SeerReviewSession
+    private(set) var library: SeerLoad<SeerLibrary> = .loading
+    private(set) var due: Int?
+    private(set) var readProblem: String?
+    private(set) var feedProblem: String?
+    private(set) var retryID = 0
+    /// Grading needs a live primary watch: without one, a change to the shown card can go unseen.
+    private(set) var primaryFeed = PrimaryFeed.connecting
+    /// The primary subscription the current consumer follows, while one does. A form names it so the session
+    /// refuses it unsent once that watch is not live: `primaryFeed` learns of a loss only when its event is consumed.
+    @ObservationIgnored private(set) var primaryWatch: Subscription.ID?
+    /// Advances with every change to the primary watch as this store follows it: established, rebound, interrupted,
+    /// withdrawn or ended. A rebound watch keeps its subscription but is a new generation of it.
+    @ObservationIgnored private var primaryGeneration = 0
+    /// The generation whose own full read has been published: facts lost before that watch was established are in it.
+    @ObservationIgnored private var reconciledGeneration: Int?
+
+    enum PrimaryFeed { case connecting, watched, stopped }
+
+    /// One generation of the primary watch, live as this store follows it and reconciled by a full read made under it.
+    /// A send is admitted under one and goes out only while it is still the store's current one: the transport's own
+    /// fence says only that the subscription is live, not that this store has heard so.
+    struct PrimaryAuthority: Equatable, Sendable {
+        let watch: Subscription.ID
+        fileprivate let generation: Int
+    }
+
+    var primaryAuthority: PrimaryAuthority? {
+        guard primaryFeed == .watched, let primaryWatch, reconciledGeneration == primaryGeneration else { return nil }
+        return PrimaryAuthority(watch: primaryWatch, generation: primaryGeneration)
+    }
+
+    private enum Feed: String { case tile = "/seertile", primary = "/seer-primary" }
+    private enum Read { case queue, library }
+    private enum Handoff { case native, deferred, opened }
+
+    @ObservationIgnored private let openWeb: @MainActor () async -> Void
+    @ObservationIgnored private var handoff: Handoff = .native
+    @ObservationIgnored private var ended = false
+    @ObservationIgnored private var reader: Task<Void, Never>?
+    @ObservationIgnored private var pending: Read?
+    @ObservationIgnored private var needsFullRetry = false
+    @ObservationIgnored private var readingFull = false
+    @ObservationIgnored private var staged: SeerLibrary?
+    @ObservationIgnored private var primaryGap: Int?
+    @ObservationIgnored private var waiters: [CheckedContinuation<Bool, Never>] = []
+
+    init(client: SeerClient, review: SeerReviewSession = SeerReviewSession(), openWeb: @escaping @MainActor () async -> Void) {
+        self.review = review
+        self.client = client
+        self.openWeb = openWeb
+    }
+
+    var our: Ship { client.our }
+
+    func retry() {
+        retryID += 1
+        setPrimary(.connecting, watch: nil)
+        if library.value == nil { library = .loading }
+    }
+
+    /// Pull to refresh. Without a live primary consumer a library read alone would show a library that
+    /// nothing watches, so this restarts both feeds instead.
+    func reload() async {
+        if primaryFeed == .stopped {
+            retry()
+            return
+        }
+        await refreshLibrary()
+    }
+
+    func endScope() {
+        ended = true
+        primaryWatch = nil
+        primaryGeneration += 1
+        review.endScope()
+        reader?.cancel()
+        pending = nil
+        for waiter in waiters { waiter.resume(returning: false) }
+        waiters.removeAll()
+    }
+
+    func run() async {
+        let id = retryID
+        guard current(id) else { return }
+        due = nil
+        feedProblem = nil
+        primaryGap = nil
+        setPrimary(.connecting, watch: nil)
+        // Subscribe before the snapshot and consume primary facts during it:
+        // a GET superseded in flight must not establish an ordered head.
+        async let tile = subscribe(.tile, id: id)
+        async let primary = subscribe(.primary, id: id)
+        let subscriptions = await (tile, primary)
+        if let primary = subscriptions.1, current(id) { watchedPrimary(primary.id) }
+        await withTaskGroup(of: Void.self) { group in
+            if let primary = subscriptions.1 {
+                group.addTask { await self.follow(.primary, subscription: primary, id: id) }
+            }
+            if current(id) { await refreshLibrary() }
+            if current(id), library.value != nil {
+                if let tile = subscriptions.0 {
+                    group.addTask { await self.follow(.tile, subscription: tile, id: id) }
+                }
+            } else {
+                group.cancelAll()
+                // The primary consumer ends with this group, but its cleanup can wait on an unsubscribe. Say
+                // so in this turn: until then a refresh must restart both feeds, not read a library nothing watches.
+                primaryConsumerEnded(id)
+                if let tile = subscriptions.0 { try? await client.access.unsubscribe(tile) }
+            }
+        }
+    }
+
+    private func current(_ id: Int) -> Bool {
+        !ended && !Task.isCancelled && id == retryID && handoff != .opened
+    }
+
+    private func subscribe(_ feed: Feed, id: Int) async -> Subscription? {
+        guard current(id) else { return nil }
+        do {
+            return try await client.access.subscribe(app: Term("seer"), path: ShipPath(feed.rawValue), ship: nil)
+        } catch {
+            if current(id) { await lost(feed, error: error) }
+            return nil
+        }
+    }
+
+    private func follow(_ feed: Feed, subscription: Subscription, id: Int) async {
+        // However this consumer ends, including cancellation of the run that owns it, nothing watches the
+        // feed afterwards. Only the current run's consumer may say so: an old one must not stop a replacement.
+        defer { if feed == .primary { primaryConsumerEnded(id) } }
+        guard await consume(feed, subscription: subscription, id: id, reconnectOnKick: true), current(id) else {
+            try? await client.access.unsubscribe(subscription)
+            return
+        }
+        // A kick ends this token. Keep the other feed connected while we
+        // replace this one, then read across the gap after acknowledgment.
+        try? await client.access.unsubscribe(subscription)
+        let replacement = await subscribe(feed, id: id)
+        if feed == .primary, let replacement, current(id) { watchedPrimary(replacement.id) }
+        if feed == .primary, primaryGap == id {
+            primaryGap = nil
+            enqueue(.library)
+        }
+        guard let replacement else { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { _ = await self.consume(feed, subscription: replacement, id: id, reconnectOnKick: false) }
+            let reconciled = feed == .primary ? await awaitCurrentSnapshot() : await refreshQueue()
+            if !reconciled {
+                group.cancelAll()
+                if current(id) { await lost(feed) }
+            }
+        }
+        try? await client.access.unsubscribe(replacement)
+    }
+
+    /// Returns true when the caller owns a reconnect. EOF, rejection, read
+    /// errors and kicks on a replacement watch are terminal.
+    private func consume(_ feed: Feed, subscription: Subscription, id: Int, reconnectOnKick: Bool) async -> Bool {
+        guard current(id) else { return false }
+        do {
+            for try await event in subscription.events {
+                guard current(id) else { return false }
+                switch event {
+                case .kick:
+                    if feed == .primary {
+                        setPrimary(.connecting, watch: nil)
+                        review.primaryChanged(nil)
+                        if reconnectOnKick { primaryGap = id }
+                        enqueue(.library)
+                    } else {
+                        due = nil
+                    }
+                    if !reconnectOnKick { await lost(feed) }
+                    return reconnectOnKick
+                case .watchAck(_, .err):
+                    await lost(feed)
+                    return false
+                case .interrupted:
+                    // The session retired the channel carrying this watch: facts can be lost from now until
+                    // the replacement is acknowledged, so answers pause and no earlier render proves a face.
+                    if feed == .primary {
+                        setPrimary(.connecting, watch: primaryWatch)
+                        review.primaryChanged(nil)
+                    }
+                case .watchAck(_, .ok):
+                    // The session rebound this watch on a new channel: facts sent before this
+                    // acknowledgement can be lost. Read the whole library before any card grades again.
+                    if feed == .primary {
+                        watchedPrimary(subscription.id)
+                        enqueue(.library)
+                    }
+                case let .fact(_, json, _):
+                    switch feed {
+                    case .tile: due = try SeerTile(json).review
+                    case .primary:
+                        receivedPrimary(json)
+                    }
+                case .pokeAck: break
+                }
+            }
+            if current(id) { await lost(feed) }
+        } catch {
+            if current(id) { await lost(feed, error: error) }
+        }
+        return false
+    }
+
+    private func lost(_ feed: Feed, error: (any Error)? = nil) async {
+        if feed == .tile { due = nil }
+        feedProblem = "Live updates stopped. " + (error.map(Self.describe) ?? "Try again to reconnect.")
+        if feed == .primary {
+            setPrimary(.stopped, watch: nil)
+            review.primaryStopped()
+        }
+        if let error, Self.incompatible(error) {
+            await handleReadError(error)
+        } else if feed == .tile, library.value != nil {
+            enqueue(.queue)
+        }
+    }
+
+    /// Facts sent before a new watch was established can be missing, so no earlier render proves a face.
+    private func watchedPrimary(_ watch: Subscription.ID) {
+        setPrimary(.watched, watch: watch)
+        review.primaryChanged(nil)
+    }
+
+    private func setPrimary(_ feed: PrimaryFeed, watch: Subscription.ID?) {
+        primaryFeed = feed
+        primaryWatch = watch
+        primaryGeneration += 1
+    }
+
+    private func primaryConsumerEnded(_ id: Int) {
+        guard id == retryID, !ended, handoff != .opened, primaryFeed != .stopped else { return }
+        setPrimary(.stopped, watch: nil)
+        if feedProblem == nil { feedProblem = "Live updates stopped. Try again to reconnect." }
+        review.primaryStopped()
+    }
+
+    private func receivedPrimary(_ delta: JSONValue) {
+        // A full GET in flight may have captured the state before this fact.
+        // Don't patch an older base and then overwrite it with that response.
+        guard !readingFull, pending != .library, !needsFullRetry, var next = staged ?? library.value else {
+            review.primaryChanged(nil)
+            enqueue(.library)
+            return
+        }
+        do {
+            let members = try next.apply(delta)
+            staged = next
+            review.primaryChanged(next, review: members)
+            enqueue(.queue)
+        } catch {
+            review.primaryChanged(nil)
+            enqueue(.library)
+        }
+    }
+
+    @discardableResult func refreshLibrary() async -> Bool { await refresh(.library) }
+    @discardableResult func refreshQueue() async -> Bool { await refresh(.queue) }
+
+    /// Wait for a fact's ordered reconciliation without scheduling another GET.
+    func awaitCurrentSnapshot() async -> Bool {
+        guard !Task.isCancelled, !ended, handoff != .opened else { return false }
+        if primaryGap == nil, reader == nil { return library.value != nil && readProblem == nil }
+        return await withCheckedContinuation { waiters.append($0) }
+    }
+
+    private func refresh(_ read: Read) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        return await withCheckedContinuation { enqueue(read, waiter: $0) }
+    }
+
+    private func enqueue(_ read: Read, waiter: CheckedContinuation<Bool, Never>? = nil) {
+        guard !ended, handoff != .opened else {
+            waiter?.resume(returning: false)
+            return
+        }
+        if let waiter { waiters.append(waiter) }
+        if pending != .library { pending = read }
+        if reader == nil, primaryGap == nil { reader = Task { await drainReads() } }
+    }
+
+    private func drainReads() async {
+        defer { reader = nil }
+        while primaryGap == nil, let demand = pending {
+            pending = nil
+            let full = demand == .library || needsFullRetry || (staged == nil && library.value == nil)
+            readingFull = full
+            let published = await readSnapshot(full: full)
+            readingFull = false
+            needsFullRetry = full && !published
+            if pending == nil {
+                for waiter in waiters { waiter.resume(returning: published) }
+                waiters.removeAll(keepingCapacity: true)
+            }
+        }
+    }
+
+    private func readSnapshot(full: Bool) async -> Bool {
+        guard !ended, handoff != .opened else { return false }
+        let generation = primaryGeneration
+        do {
+            let loaded: SeerLibrary
+            if !full {
+                let ordered = try await client.queue()
+                guard let base = staged ?? library.value else { return false }
+                loaded = base.replacingQueue(ordered)
+            } else {
+                loaded = try await client.library()
+            }
+            guard !ended, handoff != .opened, !Task.isCancelled else { return false }
+            // If another fact arrived, only its subsequent ordered read can
+            // publish. In particular, don't expose a transient head to Review.
+            if pending == nil {
+                staged = nil
+                readProblem = nil
+                library = .loaded(loaded)
+                // A full read made wholly under the current watch has what facts that watch missed before it existed.
+                if full, generation == primaryGeneration { reconciledGeneration = generation }
+                review.libraryChanged(loaded)
+            } else {
+                // Not the current order, but evidence against a render proved before or during this read.
+                review.orderedReplySuperseded(loaded)
+                if full, pending != .library { staged = loaded }
+            }
+            return true
+        } catch {
+            guard !ended, handoff != .opened, !Task.isCancelled else { return false }
+            // A newer read owns what is published, but this one was the reconciliation a proof waited on.
+            if pending == nil { review.snapshotFailed(Self.describe(error)) } else { review.orderedReadFailed() }
+            await handleReadError(error)
+            return false
+        }
+    }
+
+    func handleReadError(_ error: any Error) async {
+        guard !ended, !Task.isCancelled, !(error is CancellationError), handoff != .opened else { return }
+        let message = Self.describe(error)
+        readProblem = message
+        if Self.incompatible(error) {
+            handoff = .deferred
+            await finishDeferredHandoff()
+        } else if library.value == nil {
+            library = .failed(message)
+        }
+    }
+
+    func finishDeferredHandoff() async {
+        guard handoff == .deferred, !review.hasPendingIntent, !ended else { return }
+        handoff = .opened
+        await openWeb()
+    }
+
+    nonisolated private static func incompatible(_ error: any Error) -> Bool {
+        if error is SeerDecodeError { return true }
+        if case AeroError.invalidJSON = error { return true }
+        return false
+    }
+
+    nonisolated static func describe(_ error: any Error) -> String {
+        if incompatible(error) { return "This ship’s Seer data cannot be read in the app." }
+        switch error {
+        case AeroError.notAuthenticated, AeroError.unauthorized, AeroError.forbidden,
+             AeroError.http(status: 401, body: _), AeroError.http(status: 403, body: _):
+            return "This ship did not accept the saved sign-in. Sign in to the ship again."
+        case let error as AeroError where error.isCredentialRejection:
+            return "This ship did not accept the saved sign-in. Sign in to the ship again."
+        case AeroError.closed:
+            return "Seer closed."
+        default:
+            return "Seer could not be reached. Check your connection, then try again."
+        }
+    }
+}

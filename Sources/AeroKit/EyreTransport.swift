@@ -79,6 +79,16 @@ final class EyreTransport: Sendable {
             contentType: contentType,
             extra: extra
         )
+        return try await send(request, session: override, redirects: redirects, preserveNetworkError: preserveNetworkError)
+    }
+
+    /// Dispatches a request already built by `makeRequest`.
+    func send(
+        _ request: URLRequest,
+        session override: URLSession? = nil,
+        redirects: Bool = true,
+        preserveNetworkError: Bool = false
+    ) async throws -> HTTPResult {
         let client = redirects ? (override ?? session) : manifestSession
         let data: Data
         let response: URLResponse

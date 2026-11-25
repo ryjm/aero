@@ -1,0 +1,672 @@
+import Foundation
+import Testing
+@testable import Aero
+@testable import AeroKit
+
+/// An in-memory model of the answer routes, their separate copy message, and `[epoch operation]` receipts. With
+/// `checksAnswers`, it is the desk that checks answers (9aa0d9d): `/seer/stacks.json` and the review page return the
+/// head's `head-revision`, and `conditional-answer` grades only the head at that revision; otherwise it is the older
+/// desk, which has no such key and no such route (404, nothing recorded). On both, `answer` grades whatever card a
+/// form names and ignores the field.
+actor SeerTestShip: ShipAccess {
+    struct Post: Equatable, Sendable {
+        let route: String
+        let body: Data
+        var form: [String: String] { SeerTestShip.decode(body) }
+    }
+
+    enum Drop: Sendable {
+        /// The request never reaches the ship.
+        case beforeShip
+        /// The client times out; the original packet can still reach the ship later.
+        case delayed
+        case unauthorized
+        /// The ship applies the request but the response is lost.
+        case afterApply
+        /// A form validation page which retained no receipt.
+        case htmlWithoutReceipt
+        /// The transport refuses the form before any request exists (scope ended, session signed out).
+        case notAdmitted
+    }
+
+    enum Endpoint: Hashable, Sendable { case epoch, library, queue, render, postResponse, receipt, primaryWatch, tileWatch, primaryUnwatch }
+
+    enum ReceiptFault: Sendable {
+        case malformed, missingField, wrongOperation, wrongEpoch, wrongAction
+        case fields([String: String])
+    }
+
+    struct ReviewEntry: Equatable, Sendable {
+        let card: CardKey
+        let grade: SeerGrade
+        let shownAt: Int
+        let answeredAt: Int
+    }
+
+    private(set) var stacks: JSONValue
+    /// `sm2-reviews` (A:5602–5608): what the desk serves once predictions expire or while there are none.
+    private(set) var sm2: [CardKey]
+    /// `rwkv-queue` (A:142–159) while predictions are fresh, including an explicitly empty ranking; nil once expired.
+    private(set) var predicted: [CardKey]?
+    /// The order the desk serves now, `all-reviews` (A:5492–5513).
+    var queue: [CardKey] { predicted ?? sm2 }
+    private(set) var epoch: String
+    private(set) var posts: [Post] = []
+    private var delayed: Post?
+    private(set) var stamps = 0
+    private(set) var reads: [String] = []
+    var stacksRequestCount: Int { reads.filter { $0 == "/seer/stacks.json" }.count }
+    private(set) var primaryFacts: [JSONValue] = []
+    private(set) var subscriptions: [String] = []
+    private(set) var activeWatches: [UUID: String] = [:]
+    private(set) var revlog: [ReviewEntry] = []
+    private(set) var shownAt: [CardKey: Int] = [:]
+    private var clock = 0
+    private var copies: [(CardKey, JSONValue)] = []
+    private(set) var refusedCopies: [CardKey] = []
+    private var holds: Set<Endpoint> = []
+    private var held: [Endpoint: CheckedContinuation<Void, Never>] = [:]
+    private var failures: [Endpoint: AeroError] = [:]
+    private var receiptFault: ReceiptFault?
+    private var renderReply: ShipResponse?
+    private var queueResponse: JSONValue?
+    private var receipts: [String: JSONValue] = [:]
+    private var occupiedReceiptSlots = 0
+    var receiptCount: Int { receipts.count + occupiedReceiptSlots }
+    private var drops: [Drop] = []
+    private var refusals: [String: (status: String, reason: String)] = [:]
+    private var missingRoutes: Set<String> = []
+    private var tile: AsyncThrowingStream<ChannelEvent, Error>.Continuation?
+    private var primary: AsyncThrowingStream<ChannelEvent, Error>.Continuation?
+    /// The primary watch as the session knows it (`AeroSession.isLive`): the last primary subscription returned,
+    /// live until it is interrupted, finished or unsubscribed, and live again once rebound. A once-only form
+    /// naming any other watch, or none, is refused unsent.
+    private(set) var primaryWatch: Subscription.ID?
+    private var primaryLive = false
+    /// Forms the session refused unsent because the watch they named was not live.
+    private(set) var unsentForms = 0
+    private(set) var checksAnswers: Bool
+
+    init(stacks: JSONValue, epoch: String = "~2026.11.23..21.00.00", checksAnswers: Bool = false) throws {
+        self.stacks = stacks
+        let queue = try CardKey.queue(SeerCursor(stacks).field("review").value)
+        self.sm2 = queue
+        self.epoch = epoch
+        self.checksAnswers = checksAnswers
+        _ = Self.check(queue, in: stacks, maps: ["review-items"], "The snapshot's review queue cannot hold")
+    }
+
+    /// The ship goes back to the older desk, receipts and all: `/seer/stacks.json` loses `head-revision`, and the route
+    /// that checks answers answers 404 and records nothing.
+    func downgrade() { checksAnswers = false }
+    /// The ship gains the desk that checks answers, receipts and all: `/seer/stacks.json` serves `head-revision`, and
+    /// `conditional-answer` grades only the head at that revision. The plain route still grades whatever card a form names.
+    func upgrade() { checksAnswers = true }
+
+    /// `+review-revision` of the head (desk 9aa0d9d, `app/seer.hoon:5567–5591`), nil when nothing is due: opaque, and
+    /// changed by the idempotency epoch (a reinstall or an activity-history clear renews it), anything in the card's
+    /// row where it is read, the title of the stack it is read from, and every answer logged, a followed one
+    /// included. Reorders, stamps and receipts leave it alone.
+    var headRevision: String? { queue.first.map { revision(of: $0) } }
+
+    private func revision(of card: CardKey) -> String {
+        var hasher = Hasher()
+        hasher.combine(epoch)
+        hasher.combine(card)
+        hasher.combine(itemData(card))
+        hasher.combine(try? stackData(card)?.field("info").field("title").string())
+        hasher.combine(revlog.count)
+        return "0v" + String(UInt64(bitPattern: Int64(hasher.finalize())), radix: 32)
+    }
+
+    /// The stored receipt's status, reason and effect for an operation of the current epoch, if any.
+    func storedReceipt(_ operation: String) -> [String]? {
+        guard case let .object(receipt)? = receipts[epoch + "|" + operation] else { return nil }
+        return ["status", "reason", "effect"].map { name in
+            if case let .string(value)? = receipt[name] { return value }
+            return ""
+        }
+    }
+
+    /// An answer recorded elsewhere (another device, the CLI) to a followed card: it is logged, which moves every
+    /// revision, and changes nothing the review shows (A:2851–2892).
+    func logAnswerElsewhere(_ card: CardKey) {
+        clock += 1
+        revlog.append(ReviewEntry(card: card, grade: .good, shownAt: clock, answeredAt: clock))
+    }
+
+    func drop(_ drops: Drop...) { self.drops.append(contentsOf: drops) }
+
+    /// The delayed packet reaches the ship as it is now: a desk without its route records nothing.
+    func deliverDelayedPost() {
+        guard let delayed else { Issue.record("No delayed POST"); return }
+        self.delayed = nil
+        guard serves(delayed.route) else { return }
+        apply(delayed.route, form: delayed.form)
+        _ = render()
+    }
+    func refuse(_ route: String, status: String, reason: String) { refusals[route] = (status, reason) }
+    func remove(route: String) { missingRoutes.insert(route) }
+
+    /// Only the desk that checks answers has `conditional-answer` (desk 9aa0d9d, `app/seer.hoon:1196–1211`).
+    private func serves(_ route: String) -> Bool {
+        !missingRoutes.contains(route) && (route != "conditional-answer" || checksAnswers)
+    }
+    func retire(to epoch: String) { self.epoch = epoch; receipts.removeAll(); occupiedReceiptSlots = 0 }
+    func fillReceiptBudget(leaving slots: Int = 0) { occupiedReceiptSlots = 4_096 - receipts.count - slots }
+    /// Sets the SM-2 order (A:5602–5608): each review item of our stacks keyed by its author, so a followed key is
+    /// due only through our fork's review snapshot. It never repeats a key. A refused order is recorded and the
+    /// last valid one is kept. Fresh predictions still lead until `expirePredictions`.
+    func setQueue(_ queue: [CardKey]) {
+        guard Self.check(queue, in: stacks, maps: ["review-items"], "SM-2 cannot queue") else { return }
+        sm2 = queue
+    }
+
+    /// Fresh predictions: `rwkv-queue` ranks every item of our stacks by its author (`all-cards`, A:142–159,
+    /// 5558–5564), so a scored card can lead without being a review item, and a ranking that suppresses every due
+    /// card serves none. The SM-2 order is unchanged. A refused ranking is recorded and the last valid one is kept.
+    func predict(_ ranking: [CardKey]) {
+        guard Self.check(ranking, in: stacks, maps: ["items"], "A prediction cannot rank") else { return }
+        predicted = ranking
+    }
+
+    /// The predictions expire: the desk serves the SM-2 order again, without any fact (A:5498–5513).
+    func expirePredictions() { predicted = nil }
+
+    private static func check(_ queue: [CardKey], in stacks: JSONValue, maps: [String], _ refusal: String) -> Bool {
+        var seen: Set<CardKey> = []
+        var valid = true
+        for card in queue {
+            if !seen.insert(card).inserted {
+                Issue.record("\(refusal) \(card) twice")
+                valid = false
+            } else if !isQueueable(card, in: stacks, maps: maps) {
+                Issue.record("\(refusal) \(card): no \(maps.joined()) entry of our stack authored by that ship")
+                valid = false
+            }
+        }
+        return valid
+    }
+
+    /// An entry of `pubs[stack].<map>[item]` for each map, `review-items` (SM-2) or `items` (a prediction), authored
+    /// by the key's owner.
+    private static func isQueueable(_ card: CardKey, in stacks: JSONValue, maps: [String]) -> Bool {
+        maps.contains { map in
+            let author = try? SeerCursor(stacks).field("pubs").field(card.stack.rawValue).field(map)
+                .field(card.item.rawValue).field("content").field("author").string()
+            return author == card.owner.name
+        }
+    }
+
+    func emitTile(_ count: Int) { tile?.yield(.fact(id: 1, json: .object(["review": .int(Int64(count))]), mark: "json")) }
+    func emitPrimary(_ delta: JSONValue? = nil) {
+        let fact = delta ?? .object(["update-review": Self.encode(Array(queue.reversed()))])
+        primaryFacts.append(fact)
+        primary?.yield(.fact(id: 2, json: fact, mark: "seer-primary-delta"))
+    }
+    func replaceStacks(_ stacks: JSONValue) { self.stacks = stacks }
+    func setQueueResponse(_ value: JSONValue?) { queueResponse = value }
+    func emitTile(_ json: JSONValue) { tile?.yield(.fact(id: 1, json: json, mark: "json")) }
+
+    func finishFeed(_ path: String, with event: ChannelEvent? = nil) {
+        let continuation = path == "/seer-primary" ? primary : tile
+        if path == "/seer-primary" { primaryLive = false }
+        if let event { continuation?.yield(event) }
+        continuation?.finish()
+    }
+
+    func holdNext(_ endpoint: Endpoint) { holds.insert(endpoint) }
+    func release(_ endpoint: Endpoint) { held.removeValue(forKey: endpoint)?.resume() }
+    func failNext(_ endpoint: Endpoint, with error: AeroError = .http(status: 0, body: "")) { failures[endpoint] = error }
+    func nextReceipt(_ fault: ReceiptFault) { receiptFault = fault }
+    func nextRender(status: Int, html: String) {
+        renderReply = ShipResponse(status: status, contentType: "text/html", body: Data(html.utf8))
+    }
+
+    func waitUntilHeld(_ endpoint: Endpoint) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while held[endpoint] == nil {
+            guard ContinuousClock.now < deadline, !Task.isCancelled else {
+                Issue.record("No request held at \(endpoint)")
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private func arrive(_ endpoint: Endpoint) async throws {
+        if holds.remove(endpoint) != nil {
+            await withCheckedContinuation { held[endpoint] = $0 }
+        }
+        if let error = failures.removeValue(forKey: endpoint) { throw error }
+    }
+
+    func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
+        let path = "/" + route.segments.joined(separator: "/")
+        switch (request, path) {
+        case (.get, "/apps/seer/review"):
+            reads.append(path)
+            try await arrive(.render)
+            if let reply = renderReply { renderReply = nil; return reply }
+            return render()
+        case (.get, "/apps/seer/operation-result"):
+            reads.append(path)
+            try await arrive(.receipt)
+            let query = Dictionary(route.query.map { ($0.name, $0.value) }, uniquingKeysWith: { $1 })
+            var value = lookup(query)
+            if let fault = receiptFault, case var .object(fields) = value {
+                receiptFault = nil
+                switch fault {
+                case .malformed: return ShipResponse(status: 200, contentType: "application/json", body: Data("{".utf8))
+                case .missingField: fields["status"] = nil
+                case .wrongOperation: fields["operation_id"] = .string("someone-else")
+                case .wrongEpoch: fields["idempotency_epoch"] = .string("~2026.1.1")
+                case .wrongAction: fields["action"] = .string("new-stack")
+                case let .fields(overrides): for (key, value) in overrides { fields[key] = .string(value) }
+                }
+                value = .object(fields)
+            }
+            return ShipResponse(status: 200, contentType: "application/json", body: value.utf8())
+        case (.post, _) where path.hasPrefix("/apps/seer/actions/"):
+            Issue.record("A Seer form must be sent once: a transport resend after signing in again bypasses the receipt check")
+            return ShipResponse(status: 400, contentType: nil, body: Data())
+        case let (.postOnce(body, contentType, whileLive), _) where path.hasPrefix("/apps/seer/actions/"):
+            guard contentType == "application/x-www-form-urlencoded" else { return ShipResponse(status: 415, contentType: nil, body: Data()) }
+            guard let whileLive, whileLive == primaryWatch, primaryLive else {
+                unsentForms += 1
+                throw ShipRequestNotSent(reason: .watchNotLive)
+            }
+            let action = String(path.dropFirst("/apps/seer/actions/".count))
+            if drops.first == .notAdmitted {
+                drops.removeFirst()
+                throw ShipRequestNotSent(reason: .refused(.closed))
+            }
+            let post = Post(route: action, body: body)
+            posts.append(post)
+            let drop = drops.isEmpty ? nil : drops.removeFirst()
+            if drop == .beforeShip { throw AeroError.http(status: 0, body: "") }
+            if drop == .delayed { delayed = post; throw AeroError.http(status: 0, body: "") }
+            if drop == .unauthorized { throw AeroError.unauthorized }
+            // Eyre's answer for a route the agent lacks (`not-found:gen`): nothing is recorded.
+            guard serves(action) else { return ShipResponse(status: 404, contentType: nil, body: Data()) }
+            if drop == .htmlWithoutReceipt {
+                return ShipResponse(status: 200, contentType: "text/html", body: Data("<p>Check the form.</p>".utf8))
+            }
+            apply(action, form: post.form)
+            var page = render()
+            if refusedConditionally(action, post.form) { page = ShipResponse(status: 409, contentType: page.contentType, body: page.body) }
+            try await arrive(.postResponse)
+            if drop == .afterApply { throw AeroError.http(status: 0, body: "") }
+            return page
+        default:
+            reads.append(path)
+            return ShipResponse(status: 404, contentType: nil, body: Data())
+        }
+    }
+
+    func scry(app: Term, path: ShipPath) async throws -> JSONValue {
+        Issue.record("Expected a fixed JSON GET, not a redirect-following scry")
+        throw AeroError.http(status: 404, body: "")
+    }
+
+    func fetchJSON(path: ShipPath) async throws -> JSONValue {
+        reads.append(path.wire)
+        switch path.wire {
+        case "/~/scry/seer/agent-context.json":
+            try await arrive(.epoch)
+            return .object(["idempotency_epoch": .string(epoch)])
+        case "/seer/stacks.json":
+            let snapshot: JSONValue
+            if case var .object(root) = stacks {
+                root["review"] = Self.encode(queue)
+                // The key's presence is the capability; null when nothing is due (desk 9aa0d9d, `app/seer.hoon:5527`).
+                root["head-revision"] = checksAnswers ? (headRevision.map(JSONValue.string) ?? .null) : nil
+                snapshot = .object(root)
+            } else {
+                snapshot = stacks
+            }
+            try await arrive(.library)
+            return snapshot
+        case "/seer/update-review.json":
+            let snapshot = queueResponse ?? Self.encode(queue)
+            try await arrive(.queue)
+            return snapshot
+        default:
+            throw AeroError.http(status: 404, body: "")
+        }
+    }
+
+    /// Like `AeroSession`, the subscribe call itself carries the first acknowledgement; the stream
+    /// reports an acknowledgement only when the watch is rebound on a new channel.
+    func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription {
+        subscriptions.append(path.wire)
+        let (events, continuation) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
+        switch path.wire {
+        case "/seertile":
+            try await arrive(.tileWatch)
+            tile = continuation
+            continuation.yield(.fact(id: 1, json: .object(["review": .int(Int64(queue.count))]), mark: "json"))
+        case "/seer-primary":
+            try await arrive(.primaryWatch)
+            primary = continuation
+        default:
+            throw AeroError.subscribeRejected(path.wire)
+        }
+        let token = UUID()
+        activeWatches[token] = path.wire
+        let subscription = Subscription(events: events, token: token)
+        if path.wire == "/seer-primary" {
+            primaryWatch = subscription.id
+            primaryLive = true
+        }
+        return subscription
+    }
+
+    /// A primary watch for a client driven without a store: its forms name it.
+    func watchPrimary() async throws -> Subscription.ID {
+        try await subscribe(app: Term("seer"), path: ShipPath("/seer-primary"), ship: nil).id
+    }
+
+    func unsubscribe(_ subscription: Subscription) async throws {
+        if activeWatches[subscription.token] == "/seer-primary" { try await arrive(.primaryUnwatch) }
+        activeWatches.removeValue(forKey: subscription.token)
+        if subscription.id == primaryWatch { primaryLive = false }
+    }
+
+    /// The session replaced a reaped channel and rebound the primary watch; facts sent in between are lost.
+    func rebindPrimary() {
+        primaryLive = true
+        primary?.yield(.watchAck(id: 3, result: .ok))
+    }
+
+    /// The session retired the channel carrying the primary watch; the replacement is not acknowledged yet.
+    func interruptPrimary() {
+        primaryLive = false
+        primary?.yield(.interrupted(id: 2))
+    }
+
+    /// The session already knows the primary watch is interrupted, but its `.interrupted` event has not reached
+    /// the store: the store still believes the watch is live.
+    func interruptPrimaryUnheard() { primaryLive = false }
+
+    /// The session rebound the primary watch before the store heard of the interruption: nothing is delivered.
+    func restorePrimaryUnheard() { primaryLive = true }
+
+    private func stackData(_ card: CardKey) -> SeerCursor? {
+        let root = SeerCursor(stacks)
+        if card.owner.name == "~zod" { return try? root.field("pubs").field(card.stack.rawValue) }
+        return try? root.field("subs").field(card.owner.bare).field(card.stack.rawValue)
+    }
+
+    private func itemData(_ card: CardKey) -> JSONValue? {
+        try? stackData(card)?.field("items").field(card.item.rawValue).value
+    }
+
+    /// The desk's review page for the current head, with the card's current title, origin, box, prompt and answer.
+    private func render() -> ShipResponse {
+        stamps += 1
+        clock += 1
+        var card: SeerReviewDocument.Card?
+        if let head = queue.first {
+            if shownAt[head] == nil { shownAt[head] = clock }
+            if let item = itemData(head) {
+                let cursor = SeerCursor(item)
+                func text(_ path: String...) -> String {
+                    var field = cursor
+                    for name in path { guard let next = try? field.field(name) else { return "" }; field = next }
+                    return (try? field.string()) ?? ""
+                }
+                // `stack-title`, with ` · ~owner` for a followed stack (index.hoon:4749–4752, 6654–6659).
+                let title = (try? stackData(head)?.field("info").field("title").string()) ?? head.stack.rawValue
+                card = SeerReviewDocument.Card(owner: head.owner.name, stack: head.stack.rawValue, item: head.item.rawValue,
+                                               title: text("content", "title"),
+                                               origin: head.owner.name == "~zod" ? title : "\(title) · \(head.owner.name)",
+                                               front: SeerBody.text(text("content", "front")),
+                                               back: SeerBody.text(text("content", "back")), box: text("learn", "box"))
+            }
+        }
+        let page = SeerReviewDocument.render(remaining: queue.count, card: card, our: "~zod", epoch: epoch, stacks: 1, followed: 1,
+                                             headRevision: checksAnswers ? headRevision : nil)
+        return ShipResponse(status: 200, contentType: "text/html", body: Data(page.utf8))
+    }
+
+    /// The ship's `now`: `clock` whole seconds after ~2026.11.23..21.00.00.
+    private var now: Date { Date(timeIntervalSince1970: 1_795_467_600 + TimeInterval(clock)) }
+
+    /// Deliver the later local `%new-item` pokes (A:2758–2777). Their results are not part of the answer receipt.
+    func deliverCopies() throws {
+        let our = try #require(Ship("~zod"))
+        for (card, source) in copies {
+            // The poke names the followed item's `name` (A:2868–2877).
+            let name = try SeerCursor(source).field("name").string()
+            let localKey = CardKey(owner: our, stack: card.stack, item: try ItemName(name))
+            // `new-item` refuses an id our stack already has (A:2758–2762).
+            guard itemData(localKey) == nil else { refusedCopies.append(localKey); continue }
+            let content = try SeerCursor(source).field("content")
+            let item = Self.newItem(name, title: try content.field("title").string(), front: try content.field("front").string(),
+                                    back: try content.field("back").string(), by: our.name, at: now)
+            let local = ["pubs", card.stack.rawValue]
+            guard (try? SeerCursor(stacks).field("pubs").field(card.stack.rawValue)) != nil else {
+                // No stack of ours by that name: `create-stack` from the followed stack's info, owned by us and
+                // holding only the copy; `add-stack` neither adds a review item nor rereads the queue (A:699–710).
+                guard let sub = stackData(card) else { continue }
+                let info = try sub.field("info")
+                let stack: JSONValue = .object([
+                    "info": try seerReplacing(info.value, ["owner"], with: .string(our.name)),
+                    "items": .object([name: item]), "review-items": .object([:]),
+                    // The bunt: `?(%white %black)` defaults to its last member.
+                    "contributors": .object(["mod": .string("black"), "who": .array([])]), "subscribers": .array([]),
+                    "last-update": try info.field("last-modified").value,
+                ])
+                stacks = try seerReplacing(stacks, local, with: stack)
+                emitPrimary(.object(["add-stack": .object([our.name: .object([card.stack.rawValue: stack])])]))
+                continue
+            }
+            // `add-item`, then `add-review-item` (A:777–787, 801–810).
+            stacks = try seerReplacing(stacks, local + ["items", name], with: item)
+            emitPrimary(.object(["add-item": .object([our.name: .object([card.stack.rawValue: item])])]))
+            emitStack(localKey)
+            stacks = try seerReplacing(stacks, local + ["review-items", name], with: item)
+            emitStack(localKey)
+            if !sm2.contains(localKey) { sm2.append(localKey) }
+            emitPrimary()
+            emitTile(queue.count)
+        }
+        copies.removeAll()
+    }
+
+    /// `create-item` (`desk/lib/seer-effects.hoon:13–35`) as `item-to-json` serves it: `%new-item` rebuilds the item
+    /// rather than cloning the publisher's. Both sides get our front matter in place of any they had, both dates are
+    /// `now`, the snippet is the front's first body line, comments are empty and learn starts fresh.
+    private static func newItem(_ name: String, title: String, front: String, back: String, by actor: String, at now: Date) -> JSONValue {
+        let stamp = SeerDa.text(now)
+        // `front-to-wain` lists the map in `tap:by` order, descending `mug` of each key.
+        let matter = [("author", actor), ("last-modified", stamp), ("title", title), ("date-created", stamp)]
+        let header = ([":-  :~"] + matter.map { "  [%\($0.0) \(cord($0.1))]" } + ["    =="]).joined(separator: "\n")
+        // `add-front-matter`: the text from its first `;>`, else a body opened before all of it.
+        func dressed(_ udon: String) -> String {
+            let bytes = Array(udon.utf8)
+            let marker = bytes.indices.first { bytes[$0] == UInt8(ascii: ";") && $0 + 1 < bytes.count && bytes[$0 + 1] == UInt8(ascii: ">") }
+            return header + "\n" + (marker.map { String(decoding: bytes[$0...], as: UTF8.self) } ?? ";>\n" + udon)
+        }
+        let face = dressed(front)
+        // `form-snippet`: the first line of the front's body.
+        let snippet = String(decoding: SeerBody.text(face).utf8.prefix { $0 != UInt8(ascii: "\n") }, as: UTF8.self)
+        return .object([
+            "name": .string(name),
+            "content": .object([
+                "note-id": .string(name), "author": .string(actor), "title": .string(title),
+                "date-created": .int(Int64(now.timeIntervalSince1970 * 1_000)), "snippet": .string(snippet),
+                "front": .string(face), "back": .string(dressed(back)), "num-comments": .int(0), "comments": .array([]),
+                "read": .bool(true), "pending": .bool(false),
+            ]),
+            "learn": .object(["ease": .string(".2.5"), "interval": .string("~s0"), "box": .string("0")]),
+            "last-review": .null,
+        ])
+    }
+
+    /// A cord as `<…>` prints it (`dash`): quoted, with `'` and `\` escaped and control bytes as `\` and two hex digits.
+    private static func cord(_ text: String) -> String {
+        var bytes = [UInt8(ascii: "'")]
+        for byte in text.utf8 {
+            if byte == UInt8(ascii: "'") || byte == UInt8(ascii: "\\") {
+                bytes += [UInt8(ascii: "\\"), byte]
+            } else if byte >= 0x20 {
+                bytes.append(byte)
+            } else {
+                bytes += [UInt8(ascii: "\\")] + Array(String(format: "%02x", byte).utf8)
+            }
+        }
+        bytes.append(UInt8(ascii: "'"))
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private func emitStack(_ card: CardKey) {
+        let stack = stackData(card)!.value
+        emitPrimary(.object(["update-stack": .object([card.owner.name: .object([card.stack.rawValue: stack])])]))
+    }
+
+    private func localGrade(_ card: CardKey, _ grade: SeerGrade, source: JSONValue) throws {
+        let path = ["pubs", card.stack.rawValue]
+        // The review snapshot is keyed by author, not item name alone: a fork's item can share its name with the
+        // publisher's review entry, which stays due under the publisher's key (A:812–843, 5602–5608).
+        if Self.isQueueable(card, in: stacks, maps: ["review-items"]) {
+            stacks = try seerReplacing(stacks, path + ["review-items", card.item.rawValue], with: nil)
+        }
+        emitStack(card)
+        emitPrimary()
+        emitTile(queue.count)
+        let learn = try SeerCursor(source).field("learn")
+        let next = SeerGradeFixture.learn(after: grade.rawValue, box: try learn.field("box").string(),
+                                          ease: try learn.field("ease").string(), interval: try learn.field("interval").string())
+        var updated = try seerReplacing(source, ["learn"], with: .object(next.mapValues(JSONValue.string)))
+        updated = try seerReplacing(updated, ["last-review"], with: .int(Int64(clock)))
+        stacks = try seerReplacing(stacks, path + ["items", card.item.rawValue], with: updated)
+        emitStack(card)
+    }
+
+    private func apply(_ action: String, form: [String: String]) {
+        guard let operation = form["operation-id"], !operation.isEmpty, operation.utf8.count <= 128,
+              let sent = form["idempotency-epoch"], sent == epoch else { return }
+        let key = sent + "|" + operation
+        guard receipts[key] == nil, receiptCount < 4_096 else { return }
+        var status = "ok"
+        var reason = "ok"
+        var effect = "committed"
+        if let refusal = refusals[action] {
+            status = refusal.status
+            reason = refusal.reason
+            effect = "none"
+        } else if action == "answer" || action == "conditional-answer", let owner = form["owner"].flatMap(Ship.init),
+                  let stack = try? StackName(form["stack"] ?? ""), let item = try? ItemName(form["item"] ?? ""),
+                  let grade = form["answer"].flatMap(SeerGrade.init(rawValue:)) {
+            let card = CardKey(owner: owner, stack: stack, item: item)
+            if action == "answer", form["head-revision"] != nil {
+                Issue.record("A form citing head-revision went to the plain answer route, which grades it whatever its card is now")
+            }
+            // The conditional route reads a missing field as an empty one, which matches no revision.
+            if action == "conditional-answer", let refused = refusal(of: card, citing: form["head-revision"] ?? "") {
+                // The first statement of `%answered-item` (desk 9aa0d9d, `app/seer.hoon:2889–2893`): nothing is
+                // logged, no shown time is consumed, no learning changes and no copy is sent.
+                status = "conflict"
+                reason = refused
+                effect = "none"
+            } else if let source = itemData(card) {
+                clock += 1
+                revlog.append(ReviewEntry(card: card, grade: grade, shownAt: shownAt.removeValue(forKey: card) ?? clock, answeredAt: clock))
+                if owner.name == "~zod" {
+                    sm2.removeAll { $0 == card }
+                    predicted?.removeAll { $0 == card }
+                    do { try localGrade(card, grade, source: source) }
+                    catch { Issue.record("Invalid grade fixture: \(error)"); return }
+                } else {
+                    // Only the owner branch updates learn, and the queue derives from it; a followed
+                    // answer is logged and pokes a separate local copy (A:2851–2892, 5602–5608).
+                    copies.append((card, source))
+                    effect = "none"
+                }
+            } else {
+                status = "invalid"
+                reason = "action-trapped"
+                effect = "none"
+            }
+        } else {
+            return
+        }
+        receipts[key] = .object([
+            "schema_version": .int(3), "idempotency_epoch": .string(sent), "operation_id": .string(operation),
+            "payload_digest": .string("0x1"), "submission": .string("0x2"), "action": .string(Self.semantic(action)),
+            "status": .string(status), "reason": .string(reason), "effect": .string(effect), "authority": .string("operator"),
+            "work_ref": .null, "attempt": .null, "plan_digest": .null, "revision": .int(Int64(receipts.count + 1)),
+            "observed_at": .string(epoch), "before_count": .int(0), "after_count": .int(0), "retry_authorized": .bool(false),
+        ])
+    }
+
+    /// `+answer-refusal` and its last check, `+misaddressed-grade` (desk 44815e8, `app/seer.hoon:1762–1776`,
+    /// `lib/seer.hoon:442–466`): why a conditional answer citing `cited` may not grade `card`, in the desk's order. A
+    /// grade writes the row under the name the row holds, so a head whose row is missing or names another card is
+    /// refused. Grading one of our cards also clears the review slot under its name, which the queue reads as
+    /// `[author stack name]` (`+sm2-reviews`), so one whose slot holds another card is refused too.
+    private func refusal(of card: CardKey, citing cited: String) -> String? {
+        if queue.first != card { return "review-head-moved" }
+        if cited != revision(of: card) { return "review-card-changed" }
+        if itemData(card).flatMap({ try? SeerCursor($0).field("name").string() }) != card.item.rawValue { return "review-card-misfiled" }
+        if card.owner.name == "~zod", let slot = try? stackData(card)?.field("review-items").field(card.item.rawValue),
+           (try? slot.field("content").field("author").string()) != card.owner.name
+            || (try? slot.field("name").string()) != card.item.rawValue {
+            return "review-slot-taken"
+        }
+        return nil
+    }
+
+    /// A conditional answer gets a 409 whenever its operation's receipt is a conflict: the first delivery and every
+    /// replay alike (desk 9aa0d9d, `app/seer.hoon:1657–1661`).
+    private func refusedConditionally(_ action: String, _ form: [String: String]) -> Bool {
+        guard action == "conditional-answer", let operation = form["operation-id"], let sent = form["idempotency-epoch"],
+              case let .object(receipt)? = receipts[sent + "|" + operation] else { return false }
+        return receipt["status"] == .string("conflict")
+    }
+
+    private func lookup(_ query: [String: String]) -> JSONValue {
+        let asked = query["idempotency-epoch"] ?? ""
+        let operation = query["operation-id"] ?? ""
+        func miss(_ status: String, _ reason: String, _ effect: String) -> JSONValue {
+            .object([
+                "idempotency_epoch": .string(asked), "operation_id": .string(operation), "action": .string("unknown"),
+                "status": .string(status), "reason": .string(reason), "effect": .string(effect), "authority": .string("operator"),
+                "revision": .int(0), "observed_at": .null,
+            ])
+        }
+        guard asked == epoch else { return miss("replay-expired", "operation-epoch-expired", "unknown") }
+        if let receipt = receipts[asked + "|" + operation] { return receipt }
+        if receiptCount >= 4_096 { return miss("budget-exhausted", "receipt-limit", "none") }
+        return miss("outcome-unknown", "receipt-not-found", "unknown")
+    }
+
+    private static func semantic(_ route: String) -> String {
+        switch route {
+        case "answer", "conditional-answer": "answered-item"
+        case "import": "import"
+        default: route
+        }
+    }
+
+    static func encode(_ queue: [CardKey]) -> JSONValue {
+        .array(queue.map { .object(["who": .string($0.owner.name), "stack": .string($0.stack.rawValue), "item": .string($0.item.rawValue)]) })
+    }
+
+    static func decode(_ body: Data) -> [String: String] {
+        var fields: [String: String] = [:]
+        for pair in String(decoding: body, as: UTF8.self).split(separator: "&") {
+            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let name = String(parts[0]).removingPercentEncoding ?? ""
+            let value = parts.count > 1 ? String(parts[1]).removingPercentEncoding ?? "" : ""
+            fields[name] = value
+        }
+        return fields
+    }
+}
+
+func seerCard(_ owner: String, _ stack: String, _ item: String) throws -> CardKey {
+    CardKey(owner: try #require(Ship(owner)), stack: try StackName(stack), item: try ItemName(item))
+}

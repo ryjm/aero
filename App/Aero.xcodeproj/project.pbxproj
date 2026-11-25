@@ -65,6 +65,11 @@
 			path = AeroUITests;
 			sourceTree = "<group>";
 		};
+		A1E00000000000000000003F /* SeerTestSupport */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SeerTestSupport;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -102,6 +107,7 @@
 				A1E000000000000000000007 /* Aero */,
 				A1E000000000000000000008 /* AeroTests */,
 				A1E000000000000000000009 /* AeroUITests */,
+				A1E00000000000000000003F /* SeerTestSupport */,
 				A1E000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -158,6 +164,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				A1E000000000000000000008 /* AeroTests */,
+				A1E00000000000000000003F /* SeerTestSupport */,
 			);
 			name = AeroTests;
 			packageProductDependencies = (
@@ -183,6 +190,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				A1E000000000000000000009 /* AeroUITests */,
+				A1E00000000000000000003F /* SeerTestSupport */,
 			);
 			name = AeroUITests;
 			packageProductDependencies = (

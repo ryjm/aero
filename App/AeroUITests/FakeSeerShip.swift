@@ -31,6 +31,7 @@ final class FakeSeerShip: @unchecked Sendable {
         var actions: Set<Int> = []
         var deleted = false
         var seertileSubscriptions: Set<Int> = []
+        var primarySubscriptions: Set<Int> = []
     }
 
     let url: URL
@@ -50,7 +51,7 @@ final class FakeSeerShip: @unchecked Sendable {
     private var clients: Set<Int32> = []
     private var channels: [String: Channel] = [:]
     private var recordedActions: [ChannelAction] = []
-    private var recordedStacksRequests = 0
+    let seer: FakeSeerAgent
     private var recordedRequests: [String: Int] = [:]
     private let cookie: String
     private var rejectsLogin = false
@@ -72,6 +73,7 @@ final class FakeSeerShip: @unchecked Sendable {
         self.chargesJSON = chargesJSON
         self.workbenchRoutes = workbenchRoutes
         self.urgitRoutes = urgitRoutes
+        seer = FakeSeerAgent(stacksJSON: stacksJSON, our: shipName)
         #if canImport(Glibc)
         let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
         #else
@@ -128,11 +130,7 @@ final class FakeSeerShip: @unchecked Sendable {
         return channels.values.filter { !$0.deleted }.reduce(0) { $0 + $1.seertileSubscriptions.count }
     }
 
-    var stacksRequestCount: Int {
-        condition.lock()
-        defer { condition.unlock() }
-        return recordedStacksRequests
-    }
+    var stacksRequestCount: Int { requestCount("/seer/stacks.json") }
 
     func requestCount(_ path: String) -> Int {
         condition.lock()
@@ -157,8 +155,61 @@ final class FakeSeerShip: @unchecked Sendable {
         condition.broadcast()
     }
 
+    /// Delivers the local copy a followed grade poked; only an added copy publishes facts.
+    func deliverRemoteCopy() -> FakeSeerAgent.CopyOutcome? {
+        guard let copy = seer.deliverCopy() else { return nil }
+        publish(copy.facts)
+        return copy.outcome
+    }
+
+    /// Applies a direct %new-item copy of a followed card, not reached through a due head; see `FakeSeerAgent.copyFollowed`.
+    func copyFollowedCard(owner: String, stack: String, item: String) -> FakeSeerAgent.CopyOutcome? {
+        guard let copy = seer.copyFollowed(owner: owner, stack: stack, item: item) else { return nil }
+        publish(copy.facts)
+        return copy.outcome
+    }
+
+    /// Applies and publishes an edit of one of our cards' answers; see `FakeSeerAgent.editBack`.
+    func editBack(stack: String, item: String, back: String) {
+        publish(seer.editBack(stack: stack, item: item, back: back))
+    }
+
+    private func publish(_ facts: [String]) {
+        guard !facts.isEmpty else { return }
+        emitPrimary(facts)
+        emitReview(seer.queueCount)
+    }
+
+    func deleteStack(named name: String) {
+        emitPrimary(seer.deleteStack(named: name))
+        emitReview(seer.queueCount)
+    }
+
+    func emitPrimary(_ delta: String) { emitPrimary([delta]) }
+
+    private func emitPrimary(_ facts: [String]) {
+        condition.lock()
+        defer { condition.unlock() }
+        for uid in Array(channels.keys) {
+            guard var channel = channels[uid], !channel.deleted else { continue }
+            for id in channel.primarySubscriptions {
+                for delta in facts {
+                    enqueue(&channel, body: "{\"id\":\(id),\"response\":\"diff\",\"mark\":\"seer-primary-delta\",\"json\":\(delta)}")
+                }
+            }
+            channels[uid] = channel
+        }
+        condition.broadcast()
+    }
+
+    var primarySubscriptionCount: Int {
+        condition.lock()
+        defer { condition.unlock() }
+        return channels.values.filter { !$0.deleted }.reduce(0) { $0 + $1.primarySubscriptions.count }
+    }
+
     enum PageBehavior: Sendable {
-        case held, dropped, missing
+        case held, dropped, missing, serverError, malformedJSON
     }
 
     func setPage(_ path: String, _ behavior: PageBehavior?) {
@@ -275,6 +326,22 @@ final class FakeSeerShip: @unchecked Sendable {
             channelRequest(request, fd: fd)
             return
         }
+        if request.method == "GET" {
+            let path = String(request.path.prefix { $0 != "?" })
+            switch gate(path) {
+            case .dropped?: return
+            case .missing?: respond(fd, status: 404); return
+            case .serverError?: respond(fd, status: 500); return
+            case .malformedJSON?: respond(fd, contentType: "application/json", body: "{"); return
+            case .held?, nil: break
+            }
+        }
+        if let reply = seer.handle(method: request.method, target: request.path, body: request.body) {
+            if !reply.primary.isEmpty { emitPrimary(reply.primary) }
+            if let tile = reply.tile { emitReview(tile) }
+            respond(fd, status: reply.status, contentType: reply.contentType, body: reply.body)
+            return
+        }
         if workbenchRoutes {
             if request.method == "GET", ["/apps/obelisk/aero.json", "/apps/graph-viz/aero.json", "/heathcliff/aero.json"].contains(request.path) {
                 condition.lock()
@@ -314,15 +381,6 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, status: 404)
             return
         }
-        switch gate(request.path) {
-        case .dropped?:
-            return
-        case .missing?:
-            respond(fd, status: 404)
-            return
-        case .held?, nil:
-            break
-        }
         switch request.path {
         case "/~/scry/docket/charges.json":
             respond(fd, body: chargesJSON)
@@ -330,11 +388,6 @@ final class FakeSeerShip: @unchecked Sendable {
             let manifest = ["module": "seer", "minVersion": minVersion]
             guard let data = try? JSONSerialization.data(withJSONObject: manifest) else { return }
             respond(fd, body: String(decoding: data, as: UTF8.self))
-        case "/seer/stacks.json":
-            condition.lock()
-            recordedStacksRequests += 1
-            condition.unlock()
-            respond(fd, body: stacksJSON)
         case "/apps/talk", "/apps/talk/":
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.talkPage)
         case "/apps/slow", "/apps/slow/":
@@ -345,6 +398,8 @@ final class FakeSeerShip: @unchecked Sendable {
             respond(fd, contentType: "text/javascript", headers: "Cache-Control: public, max-age=31536000, immutable\r\n", body: Self.bundleScript)
         case "/apps/seer", "/apps/seer/":
             respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Fake Seer web</h1></body></html>")
+        case "/apps/seer/settings":
+            respond(fd, contentType: "text/html; charset=utf-8", body: "<!doctype html><html><body><h1>Seer settings</h1></body></html>")
         case "/apps/cover", "/apps/cover/":
             respond(fd, contentType: "text/html; charset=utf-8", body: Self.page("cover"))
         case "/apps/plain", "/apps/plain/":
@@ -389,12 +444,16 @@ final class FakeSeerShip: @unchecked Sendable {
                     channel.seertileSubscriptions.insert(id)
                     enqueue(&channel, body: "{\"id\":\(id),\"response\":\"subscribe\",\"ok\":\"ok\"}")
                     enqueue(&channel, body: "{\"id\":\(id),\"response\":\"diff\",\"json\":{\"review\":\(reviewCount)}}")
+                } else if action["app"] as? String == "seer", action["path"] as? String == "/seer-primary" {
+                    channel.primarySubscriptions.insert(id)
+                    enqueue(&channel, body: "{\"id\":\(id),\"response\":\"subscribe\",\"ok\":\"ok\"}")
                 } else {
                     enqueue(&channel, body: "{\"id\":\(id),\"response\":\"subscribe\",\"err\":\"unknown watch\"}")
                 }
             case "unsubscribe":
                 if let subscription = action["subscription"] as? Int {
                     channel.seertileSubscriptions.remove(subscription)
+                    channel.primarySubscriptions.remove(subscription)
                 }
             case "poke":
                 guard let id else { continue }
@@ -489,6 +548,8 @@ final class FakeSeerShip: @unchecked Sendable {
         case 204: reason = "No Content"
         case 400: reason = "Bad Request"
         case 403: reason = "Forbidden"
+        case 409: reason = "Conflict"
+        case 500: reason = "Internal Server Error"
         default: reason = "Not Found"
         }
         _ = sendAll(fd, "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\(headers)\r\n\(body)")
@@ -575,47 +636,5 @@ final class FakeSeerShip: @unchecked Sendable {
        "fileCount":0,"commitCount":0,"commitCountExact":true,"branchCount":0,"tagCount":0,"writeTokenSet":false,"writers":["~zod"],"readers":[],
        "pullRequests":[],"nativeIssues":[],"releases":[],"binding":{"bound":false},"peerOrigin":null,"githubOrigin":null}
     ]}
-    """#
-
-    static let stacks = #"""
-    {
-      "pubs": {
-        "practice": {
-          "info": {"owner":"~zod","title":"Practice"},
-          "items": {},
-          "review-items": {
-            "first": {
-              "name":"first",
-              "content":{"note-id":"first","author":"~zod","title":"First card","front":"First front","back":"First back"},
-              "learn":{"ease":".2.5","interval":"~s0","box":"0"},
-              "last-review":null
-            },
-            "second": {
-              "name":"second",
-              "content":{"note-id":"second","author":"~zod","title":"Second card","front":"Second front","back":"Second back"},
-              "learn":{"ease":".2.5","interval":"~s0","box":"0"},
-              "last-review":null
-            }
-          }
-        },
-        "secondary": {
-          "info": {"owner":"~zod","title":"Second stack"},
-          "items": {},
-          "review-items": {
-            "third": {
-              "name":"third",
-              "content":{"note-id":"third","author":"~zod","title":"Third card","front":"Third front","back":"Third back"},
-              "learn":{"ease":".2.5","interval":"~s0","box":"0"},
-              "last-review":null
-            }
-          }
-        }
-      },
-      "review":[
-        {"who":"~zod","stack":"practice","item":"first"},
-        {"who":"~zod","stack":"practice","item":"second"},
-        {"who":"~zod","stack":"secondary","item":"third"}
-      ]
-    }
     """#
 }

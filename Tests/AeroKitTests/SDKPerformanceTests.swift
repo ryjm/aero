@@ -148,17 +148,27 @@ final class SDKPerformanceTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(fake.pokeExecutions().count, 10)
             let reconnectGets = fake.requests().filter { $0.method == "GET" && $0.path.hasPrefix("/~/channel/") }.count
             start = .now
+            var current = 1
             for index in 0..<5 {
                 fake.dropStreams()
+                // The reopened stream renews the watch under a new id; it resumes on that subscription's ack.
+                let resumed = try await receive(2, from: subscription)
+                guard case let .watchAck(renewed, .ok)? = resumed.last else {
+                    XCTFail("expected the renewal ack, got \(resumed)")
+                    return
+                }
+                XCTAssertEqual(resumed, [.interrupted(id: current), .watchAck(id: renewed, result: .ok)])
+                XCTAssertGreaterThan(renewed, current)
                 fake.pushFact(.int(Int64(index)))
-                let received = try await receive(1, from: subscription)
-                XCTAssertEqual(received, [.fact(id: 1, json: .int(Int64(index)), mark: nil)])
+                let fact = try await receive(1, from: subscription)
+                XCTAssertEqual(fact, [.fact(id: renewed, json: .int(Int64(index)), mark: nil)])
+                current = renewed
             }
             record("reconnect_5", start: start, iteration: iteration, samples: &samples)
             let requests = fake.requests()
             XCTAssertEqual(requests.filter { $0.method == "GET" && $0.path.hasPrefix("/~/channel/") }.count, reconnectGets + 5)
             XCTAssertEqual(requests.filter { $0.path == "/~/login" }.count, 1)
-            XCTAssertEqual(requests.filter { $0.body.contains("\"action\":\"subscribe\"") }.count, 1)
+            XCTAssertEqual(requests.filter { $0.body.contains("\"action\":\"subscribe\"") }.count, 6)
             try await session.close()
             if iteration > 0 {
                 print("PERF transport.sample\(iteration).work facts=2000 pokes=10 reconnects=5 acks=\(requests.filter { $0.body.contains("\"action\":\"ack\"") }.count) errors=0")

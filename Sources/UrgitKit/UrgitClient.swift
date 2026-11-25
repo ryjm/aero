@@ -72,7 +72,7 @@ public struct UrgitClient: Sendable {
                     case .kick:
                         continuation.finish()
                         return
-                    case .pokeAck, .watchAck:
+                    case .pokeAck, .watchAck, .interrupted:
                         continue
                     }
                 }

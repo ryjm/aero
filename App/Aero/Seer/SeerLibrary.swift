@@ -1,0 +1,331 @@
+import Foundation
+import AeroKit
+
+struct StackKey: Hashable, Sendable {
+    let owner: Ship
+    let name: StackName
+}
+
+struct CardKey: Hashable, Sendable {
+    let owner: Ship
+    let stack: StackName
+    let item: ItemName
+
+    var stackKey: StackKey { StackKey(owner: owner, name: stack) }
+
+    init(owner: Ship, stack: StackName, item: ItemName) {
+        self.owner = owner
+        self.stack = stack
+        self.item = item
+    }
+
+    init(_ cursor: SeerCursor) throws(SeerDecodeError) {
+        owner = try cursor.field("who").ship()
+        stack = try cursor.field("stack").stackName()
+        item = try cursor.field("item").itemName()
+    }
+
+    static func queue(_ json: JSONValue) throws(SeerDecodeError) -> [CardKey] {
+        try queue(SeerCursor(json))
+    }
+
+    static func queue(_ cursor: SeerCursor) throws(SeerDecodeError) -> [CardKey] {
+        var keys: [CardKey] = []
+        for row in try cursor.array() {
+            keys.append(try CardKey(row))
+        }
+        return keys
+    }
+}
+
+/// The ship's `head-revision` for a review card: opaque, compared only for equality, never parsed or built, never
+/// empty (an empty field is a revision that never matches).
+struct SeerReviewRevision: Hashable, Sendable {
+    let rawValue: String
+
+    init?(_ rawValue: String) {
+        guard !rawValue.isEmpty else { return nil }
+        self.rawValue = rawValue
+    }
+}
+
+/// What `/seer/stacks.json` says about the head this library holds. A ship whose response has a top-level
+/// `head-revision` key grades an answer that cites a revision only while that card is still its review head at that
+/// revision, in the event that would record it; otherwise it records a `conflict` receipt and changes nothing.
+enum SeerHeadRevision: Equatable, Sendable {
+    /// No key: an older ship, which ignores the field and grades whatever card a form names.
+    case unsupported
+    /// The revision of this library's first review card, from the same response; nil when nothing is due.
+    case read(SeerReviewRevision?)
+    /// The ship checks answers, but a fact or a queue read changed this library after that response: it holds no
+    /// revision for its head. Facts and `/seer/update-review.json` carry none.
+    case unknown
+
+    var checksAnswers: Bool { self != .unsupported }
+}
+
+/// `GET /seer/stacks.json`, the agent's `state-to-json`: our stacks, the stacks we follow, and the review queue in the ship's order.
+struct SeerLibrary: Equatable, Sendable {
+    let our: Ship
+    private(set) var own: [StackName: SeerStack]
+    private(set) var followed: [StackKey: SeerStack]
+    let queue: [CardKey]
+    private(set) var headRevision: SeerHeadRevision
+
+    init(our: Ship, own: [StackName: SeerStack] = [:], followed: [StackKey: SeerStack] = [:], queue: [CardKey] = [],
+         headRevision: SeerHeadRevision = .unsupported) {
+        self.our = our
+        self.own = own
+        self.followed = followed
+        self.queue = queue
+        self.headRevision = headRevision
+    }
+
+    init(_ json: JSONValue, our: Ship) throws(SeerDecodeError) {
+        let root = SeerCursor(json)
+        self.our = our
+        var own: [StackName: SeerStack] = [:]
+        for (key, cursor) in try root.field("pubs").entries() {
+            let name = try StackName(key, path: cursor.path)
+            own[name] = try SeerStack(cursor, key: StackKey(owner: our, name: name))
+        }
+        var followed: [StackKey: SeerStack] = [:]
+        for (ship, stacks) in try root.field("subs").entries() {
+            guard let owner = Ship("~" + ship) else { throw stacks.error("expected a ship name without its sig") }
+            for (key, cursor) in try stacks.entries() {
+                let stack = StackKey(owner: owner, name: try StackName(key, path: cursor.path))
+                followed[stack] = try SeerStack(cursor, key: stack)
+            }
+        }
+        self.own = own
+        self.followed = followed
+        queue = try CardKey.queue(root.field("review"))
+        // `head-revision` (desk 9aa0d9d, `app/seer.hoon:5527,5556–5591`): a string for the first review card, null
+        // when nothing is due. Its presence, null included, is what says the ship checks answers.
+        if let value = try root.object()["head-revision"] {
+            let revision = SeerCursor(value, path: root.childPath("head-revision"))
+            if value == .null {
+                guard queue.isEmpty else { throw revision.error("expected a head revision for the first review card") }
+                headRevision = .read(nil)
+            } else {
+                guard let read = SeerReviewRevision(try revision.string()), !queue.isEmpty else {
+                    throw revision.error("expected a nonempty head revision, and only with a review card")
+                }
+                headRevision = .read(read)
+            }
+        } else {
+            headRevision = .unsupported
+        }
+    }
+
+    var ownStacks: [SeerStack] { own.values.sorted(by: SeerStack.displayOrder) }
+    var followedStacks: [SeerStack] { followed.values.sorted(by: SeerStack.displayOrder) }
+
+    func stack(_ key: StackKey) -> SeerStack? {
+        key.owner == our ? own[key.name] : followed[key]
+    }
+
+    func item(_ key: CardKey) -> SeerItem? {
+        stack(key.stackKey)?.items[key.item]
+    }
+
+    func due(in key: StackKey) -> Int {
+        queue.reduce(0) { $0 + ($1.stackKey == key ? 1 : 0) }
+    }
+
+    /// A queue read's order over this library's stacks: no revision describes its head.
+    func replacingQueue(_ queue: [CardKey]) -> SeerLibrary {
+        SeerLibrary(our: our, own: own, followed: followed, queue: queue, headRevision: headRevision.checksAnswers ? .unknown : .unsupported)
+    }
+
+    /// Primary facts carry stack contents, but `update-review` carries a set,
+    /// not the review order. Only the ordered GET replaces `queue`; the set is
+    /// returned so a reader can tell whether a card is still under review.
+    @discardableResult
+    mutating func apply(_ delta: JSONValue) throws(SeerDecodeError) -> Set<CardKey>? {
+        if headRevision.checksAnswers { headRevision = .unknown }
+        let (tag, payload) = try SeerCursor(delta).singleEntry()
+        switch tag {
+        case "update-review":
+            guard case let .array(rows) = payload.value else { throw payload.error("expected review set") }
+            var members: Set<CardKey> = []
+            for row in rows { members.insert(try CardKey(SeerCursor(row))) }
+            return members
+        case "add-stack", "update-stack", "add-item":
+            let (who, stacks) = try payload.singleEntry()
+            guard let owner = Ship(who) else { throw stacks.error("expected stack owner") }
+            let (name, value) = try stacks.singleEntry()
+            let key = StackKey(owner: owner, name: try StackName(name, path: value.path))
+            if tag == "add-item" {
+                guard var stack = stack(key) else { throw value.error("missing parent stack") }
+                let id = try value.field("name").itemName()
+                stack.items[id] = try SeerItem(value, name: id)
+                setStack(stack, for: key)
+            } else {
+                setStack(try SeerStack(value, key: key), for: key)
+            }
+        case "delete-stack":
+            let key = StackKey(owner: try payload.field("who").ship(), name: try payload.field("stack").stackName())
+            setStack(nil, for: key)
+        case "delete-item":
+            let card = try CardKey(payload)
+            guard var stack = stack(card.stackKey) else { throw payload.error("missing parent stack") }
+            stack.items.removeValue(forKey: card.item)
+            stack.queued.remove(card.item)
+            setStack(stack, for: card.stackKey)
+        default:
+            throw payload.error("unknown primary fact")
+        }
+        return nil
+    }
+
+    private mutating func setStack(_ stack: SeerStack?, for key: StackKey) {
+        if key.owner == our { own[key.name] = stack } else { followed[key] = stack }
+    }
+}
+
+private extension SeerCursor {
+    func singleEntry() throws(SeerDecodeError) -> (String, SeerCursor) {
+        let fields = try object()
+        guard fields.count == 1, let entry = fields.first else { throw error("expected one entry") }
+        return (entry.key, SeerCursor(entry.value, path: childPath(entry.key)))
+    }
+}
+
+enum SeerStackHeader: Equatable, Sendable {
+    case built(StackInfo)
+    case failed([String])
+}
+
+struct StackInfo: Equatable, Sendable {
+    let owner: Ship
+    let title: String
+    let created: Date?
+    let modified: Date?
+}
+
+struct SeerStack: Equatable, Sendable {
+    let key: StackKey
+    let header: SeerStackHeader
+    fileprivate(set) var items: [ItemName: SeerItem]
+    fileprivate(set) var queued: Set<ItemName>
+    let subscribers: [Ship]
+    let lastUpdate: Date?
+
+    init(key: StackKey, header: SeerStackHeader, items: [ItemName: SeerItem], queued: Set<ItemName> = [], subscribers: [Ship] = [], lastUpdate: Date? = nil) {
+        self.key = key
+        self.header = header
+        self.items = items
+        self.queued = queued
+        self.subscribers = subscribers
+        self.lastUpdate = lastUpdate
+    }
+
+    fileprivate init(_ cursor: SeerCursor, key: StackKey) throws(SeerDecodeError) {
+        self.key = key
+        let info = try cursor.field("info")
+        switch info.value {
+        case .object:
+            header = .built(StackInfo(
+                owner: try info.field("owner").ship(),
+                title: try info.field("title").string(),
+                created: try info.optional("date-created")?.milliseconds(),
+                modified: try info.optional("last-modified")?.milliseconds()
+            ))
+        case .array:
+            var lines: [String] = []
+            for line in try info.array() { lines.append(try line.string()) }
+            header = .failed(lines)
+        default:
+            throw info.error("expected stack info object or build failure lines")
+        }
+        var items: [ItemName: SeerItem] = [:]
+        for (name, item) in try cursor.field("items").entries() {
+            let itemName = try ItemName(name, path: item.path)
+            items[itemName] = try SeerItem(item, name: itemName)
+        }
+        self.items = items
+        var queued: Set<ItemName> = []
+        for (name, item) in try cursor.field("review-items").entries() {
+            queued.insert(try ItemName(name, path: item.path))
+        }
+        self.queued = queued
+        var subscribers: [Ship] = []
+        for ship in try cursor.optional("subscribers")?.array() ?? [] { subscribers.append(try ship.ship()) }
+        self.subscribers = subscribers
+        lastUpdate = try cursor.optional("last-update")?.milliseconds()
+    }
+
+    /// `stack-title` in the web renderer: the stack's title, or its name when the stack failed to build.
+    var title: String {
+        if case let .built(info) = header { return info.title }
+        return key.name.rawValue
+    }
+
+    /// The stack page lists cards sorted by id (`card-list`, `aor`).
+    var cards: [SeerItem] { items.values.sorted { $0.name < $1.name } }
+
+    static func displayOrder(_ lhs: SeerStack, _ rhs: SeerStack) -> Bool {
+        let order = lhs.title.localizedStandardCompare(rhs.title)
+        if order != .orderedSame { return order == .orderedAscending }
+        return lhs.key.name < rhs.key.name
+    }
+}
+
+struct SeerItem: Equatable, Sendable {
+    let name: ItemName
+    let content: SeerContent
+    let learn: SeerLearn
+    let lastReview: Date?
+
+    fileprivate init(_ cursor: SeerCursor, name: ItemName) throws(SeerDecodeError) {
+        self.name = name
+        content = try SeerContent(cursor.field("content"))
+        learn = try SeerLearn(cursor.field("learn"))
+        lastReview = try cursor.optional("last-review")?.milliseconds()
+    }
+
+    init(name: ItemName, content: SeerContent, learn: SeerLearn, lastReview: Date?) {
+        self.name = name
+        self.content = content
+        self.learn = learn
+        self.lastReview = lastReview
+    }
+}
+
+struct SeerContent: Equatable, Sendable {
+    let author: Ship
+    let title: String
+    let front: String
+    let back: String
+    let created: Date?
+
+    init(author: Ship, title: String, front: String, back: String, created: Date? = nil) {
+        self.author = author
+        self.title = title
+        self.front = front
+        self.back = back
+        self.created = created
+    }
+
+    fileprivate init(_ cursor: SeerCursor) throws(SeerDecodeError) {
+        author = try cursor.field("author").ship()
+        title = try cursor.field("title").string()
+        front = try cursor.field("front").string()
+        back = try cursor.field("back").string()
+        created = try cursor.optional("date-created")?.milliseconds()
+    }
+}
+
+enum SeerBody {
+    /// The web's `body-text`: everything after the first `;>` marker and the byte that follows it, else the whole text.
+    static func text(_ raw: String) -> String {
+        let bytes = Array(raw.utf8)
+        guard bytes.count >= 2,
+              let marker = (0..<(bytes.count - 1)).first(where: { bytes[$0] == UInt8(ascii: ";") && bytes[$0 + 1] == UInt8(ascii: ">") })
+        else { return raw }
+        let start = marker + 3
+        guard start < bytes.count else { return "" }
+        return String(decoding: bytes[start...], as: UTF8.self)
+    }
+}
