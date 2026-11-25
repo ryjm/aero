@@ -71,6 +71,15 @@ private func nest(_ raw: String) throws -> ChannelNest {
     #expect(QuotedPost.snippet(verses) == "Quote hello world ~zod Image Code")
 }
 
+@Test func snippetsSpaceLineAndBlockBoundaries() {
+    let verses: [Verse] = [
+        .inline([.text("A room should have light on two sides."), .lineBreak, .text("so the detail column")]),
+        .inline([.blockquote([.text("quoted")]), .text("after\nnext")]),
+        .inline([.text("last")]),
+    ]
+    #expect(QuotedPost.snippet(verses) == "A room should have light on two sides. so the detail column quoted after next last")
+}
+
 @Test func snippetsAreCapped() {
     let long = String(repeating: "lantern ", count: 60)
     let snippet = QuotedPost.snippet([.inline([.text(long)])])
