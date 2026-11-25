@@ -1,0 +1,53 @@
+{
+  "channel": {
+    "nest": "diary/~dister-littel-wolfur/notices",
+    "action": {
+      "post": {
+        "add": {
+          "content": [
+            {
+              "inline": [
+                "The lanterns are lit from ",
+                { "bold": ["dusk"] },
+                " until the last guest leaves.",
+                { "break": null },
+                "Ask ",
+                { "ship": "~sampel-palnet" },
+                " for a key."
+              ]
+            },
+            {
+              "block": {
+                "header": { "tag": "h2", "content": ["Rooms"] }
+              }
+            },
+            {
+              "block": {
+                "listing": {
+                  "list": {
+                    "type": "unordered",
+                    "items": [
+                      { "item": ["Front porch"] },
+                      { "item": ["Reading room"] }
+                    ],
+                    "contents": []
+                  }
+                }
+              }
+            }
+          ],
+          "author": "~sampel-palnet",
+          "sent": 1795545600123,
+          "kind": "/diary",
+          "meta": {
+            "title": "Lantern hours",
+            "description": "",
+            "image": "https://picsum.photos/id/1040/1600/900",
+            "cover": ""
+          },
+          "blob": null
+        }
+      }
+    }
+  }
+}

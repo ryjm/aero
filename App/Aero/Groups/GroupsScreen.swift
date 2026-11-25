@@ -1,5 +1,6 @@
 import AeroKit
 import SwiftUI
+import UIKit
 
 enum GroupsLayout: Equatable {
     case stack
@@ -64,14 +65,16 @@ enum GroupsToolbarItem: Equatable {
     case back
     case appSwitcher
     case shellMenu
+    case newNote
     case openWeb
 }
 
 enum GroupsToolbar {
-    static func folded(_ place: GroupsPlace, hosted: Bool) -> [GroupsToolbarItem] {
+    static func folded(_ place: GroupsPlace, hosted: Bool, writesNotes: Bool = false) -> [GroupsToolbarItem] {
         if hosted { return [.back, .appSwitcher, .shellMenu] }
         switch place {
         case .home: return [.openWeb]
+        case .channel where writesNotes: return [.back, .newNote, .openWeb]
         case .group, .channel, .thread: return [.back, .openWeb]
         }
     }
@@ -101,6 +104,7 @@ struct GroupsScreen: View {
     @State private var state: GroupsState
     @State private var threads: GroupsThreads
     @State private var quotes: GroupsQuotes
+    @State private var notes: GroupsNoteDesk
     @State private var selection: GroupsSelection
     @State private var width: CGFloat = 0
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -112,16 +116,25 @@ struct GroupsScreen: View {
         openWeb: @escaping @MainActor () async -> Void,
         selection: GroupsSelection = GroupsSelection(),
         now: @escaping @MainActor () -> Date = { Date() },
-        seed: @MainActor (GroupsThreads) -> Void = { _ in }
+        seed: @MainActor (GroupsThreads) -> Void = { _ in },
+        seedNotes: @MainActor (GroupsNoteDesk) -> Void = { _ in }
     ) {
         self.openWeb = openWeb
         self.now = now
         let client = GroupsClient(access)
         let threads = GroupsThreads(client: client, me: ship)
         seed(threads)
+        let notes = GroupsNoteDesk(
+            client: client,
+            me: ship,
+            landed: { nest in await threads.refresh(nest) },
+            announce: { text in UIAccessibility.post(notification: .announcement, argument: text) }
+        )
+        seedNotes(notes)
         let groups = GroupsState(client: client)
         _state = State(initialValue: groups)
         _threads = State(initialValue: threads)
+        _notes = State(initialValue: notes)
         _quotes = State(initialValue: GroupsQuotes(client: client, title: { nest in groups.phase.home?.channelTitle(nest) }))
         _selection = State(initialValue: selection)
     }
@@ -154,7 +167,7 @@ struct GroupsScreen: View {
 
     private var title: String {
         if layout == .stack, place == .thread {
-            return "Replies"
+            return openChannel?.nest.kind == .diary ? "Note" : "Replies"
         }
         if layout == .stack, let channel = openChannel {
             return channel.meta.title
@@ -170,8 +183,13 @@ struct GroupsScreen: View {
         }
     }
 
+    private var noteTarget: NoteSheet? {
+        guard threads.me != nil, place == .channel, let channel = openChannel, channel.nest.kind == .diary else { return nil }
+        return NoteSheet(nest: channel.nest, title: channel.meta.title)
+    }
+
     private var standaloneItems: [GroupsToolbarItem] {
-        GroupsToolbar.folded(place, hosted: false)
+        GroupsToolbar.folded(place, hosted: false, writesNotes: noteTarget != nil)
     }
 
     var body: some View {
@@ -187,32 +205,49 @@ struct GroupsScreen: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(place == .home ? .large : .inline)
             .navigationBarBackButtonHidden(chrome != nil || place != .home)
-            .toolbar {
-                if chrome == nil && standaloneItems.contains(.back) {
-                    ToolbarItem(placement: .navigation) {
-                        Button("Back to \(backTitle)", systemImage: "chevron.backward") { back() }
-                            .labelStyle(.iconOnly)
-                            .accessibilityIdentifier("groups-toolbar-back")
-                    }
-                }
-                if chrome == nil && standaloneItems.contains(.openWeb) {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("Open on web", systemImage: "safari") {
-                            Task { await openWeb() }
-                        }
-                        .labelStyle(.iconOnly)
-                        .accessibilityIdentifier("groups-toolbar-web")
-                    }
-                }
-            }
+            .toolbar { toolbarItems }
             .onChange(of: GroupsChromeKey(layout: layout, place: place, backTitle: backTitle), initial: true) { _, key in
                 let folded = key.layout == .stack && key.place != .home
                 chrome?.inner = folded ? InnerBack(title: key.backTitle, action: { back() }) : nil
             }
             .onDisappear { chrome?.inner = nil }
+            .onChange(of: current.channel) { old, _ in
+                if let old { state.leave(old) }
+            }
+            .modifier(NoteSheetHost(desk: notes))
             .environment(quotes)
             .environment(\.openQuote, { cite in openQuote(cite) })
             .task { await state.load() }
+    }
+
+    @ToolbarContentBuilder private var toolbarItems: some ToolbarContent {
+        if chrome == nil && standaloneItems.contains(.back) {
+            ToolbarItem(placement: .navigation) {
+                Button("Back to \(backTitle)", systemImage: "chevron.backward") { back() }
+                    .labelStyle(.iconOnly)
+                    .accessibilityIdentifier("groups-toolbar-back")
+            }
+        }
+        if chrome == nil && standaloneItems.contains(.newNote), let target = noteTarget {
+            ToolbarItem(placement: .primaryAction) {
+                NewNoteButton(target: target, desk: notes)
+                    .labelStyle(.iconOnly)
+            }
+        }
+        if chrome != nil, let target = noteTarget {
+            ToolbarItem(placement: .secondaryAction) {
+                NewNoteButton(target: target, desk: notes)
+            }
+        }
+        if chrome == nil && standaloneItems.contains(.openWeb) {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Open on web", systemImage: "safari") {
+                    Task { await openWeb() }
+                }
+                .labelStyle(.iconOnly)
+                .accessibilityIdentifier("groups-toolbar-web")
+            }
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -314,17 +349,27 @@ struct GroupsScreen: View {
         let date: Date = now()
         if let group = home.group(flag), let room = Self.room(nest, in: group, home: home, now: date) {
             let openReplies: (PostID) -> Void = { id in selection.openThread(id) }
+            let visit: ChannelVisit? = state.visit?.nest == nest ? state.visit : nil
+            let newNote: (@MainActor () -> Void)? = newNoteAction(nest, title: room.channel.meta.title)
             ThreadView(
                 room: room,
                 threads: threads,
                 layout: layout,
                 now: date,
+                visit: visit,
                 openWeb: openWeb,
+                newNote: newNote,
                 openReplies: openReplies
             )
             .id(nest)
-            .task(id: nest) { await state.markRead(nest, group: flag) }
+            .task(id: nest) { await state.enter(nest, group: flag) }
         }
+    }
+
+    private func newNoteAction(_ nest: ChannelNest, title: String) -> (@MainActor () -> Void)? {
+        guard ChannelThreshold.offersNewNote(nest.kind, signedIn: threads.me != nil) else { return nil }
+        let desk = notes
+        return { desk.open(nest, title: title) }
     }
 
     @ViewBuilder private func repliesPage(flag: GroupFlag, nest: ChannelNest, id: PostID, home: GroupsHome) -> some View {
@@ -332,13 +377,17 @@ struct GroupsScreen: View {
         if let group = home.group(flag), let room = Self.room(nest, in: group, home: home, now: date) {
             let back: (@MainActor () -> Void)? = replyBack()
             let key: GroupsPage = .replies(flag, nest, id)
+            let markRead: @MainActor (Ship) async -> Void = { author in
+                await state.markThreadRead(nest, group: flag, post: id, author: author)
+            }
             ReplyView(
                 room: room,
                 id: id,
                 threads: threads,
                 now: date,
                 openWeb: openWeb,
-                back: back
+                back: back,
+                markRead: markRead
             )
             .id(key)
         }

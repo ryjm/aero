@@ -68,6 +68,10 @@ struct GroupsClient: Sendable {
         try await poke(write)
     }
 
+    func note(nest: ChannelNest, essay: NoteEssay, author: Ship, sent: Date) async throws {
+        try await poke(GroupsWrites.note(nest: nest, essay: essay, author: author, sent: sent))
+    }
+
     func react(nest: ChannelNest, post: PostID, reply: PostID?, emoji: String, ship: Ship) async throws {
         try await poke(GroupsWrites.react(nest: nest, post: post, reply: reply, emoji: emoji, ship: ship))
     }
@@ -77,7 +81,19 @@ struct GroupsClient: Sendable {
     }
 
     func markRead(nest: ChannelNest, group: GroupFlag) async throws {
-        let write = GroupsWrites.readChannel(nest: nest, group: group)
+        try await read(GroupsWrites.readChannel(nest: nest, group: group))
+    }
+
+    func markThreadRead(nest: ChannelNest, group: GroupFlag, post: PostID, author: Ship) async throws {
+        try await read(GroupsWrites.readThread(nest: nest, group: group, post: post, author: author))
+    }
+
+    func threadUnreads(nest: ChannelNest, group: GroupFlag) async throws -> [PostID: Unread] {
+        let path = "/v6/activity/threads/\(group.wire)/\(nest.wire)"
+        return try GroupsWire.threads(try await scry("activity", path), in: nest)
+    }
+
+    private func read(_ write: GroupsWrite) async throws {
         if let known = await readMark.known {
             try await poke(write.marked(known))
             return

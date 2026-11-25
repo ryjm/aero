@@ -36,22 +36,52 @@ enum GroupsWrites {
 
     static func post(nest: ChannelNest, text: String, author: Ship, sent: Date) -> GroupsWrite? {
         guard let content = story(from: text) else { return nil }
-        return add(nest, content: content, author: author, sent: sent)
+        return add(nest, content: content, author: author, sent: sent, shape: .chat)
     }
 
     static func quote(nest: ChannelNest, cite: Cite, text: String, author: Ship, sent: Date) -> GroupsWrite? {
         guard let citation = GroupsCite.json(cite), case let .array(verses)? = story(from: text) else { return nil }
         let block: JSONValue = .object(["block": .object(["cite": citation])])
-        return add(nest, content: .array([block] + verses), author: author, sent: sent)
+        return add(nest, content: .array([block] + verses), author: author, sent: sent, shape: .chat)
     }
 
-    private static func add(_ nest: ChannelNest, content: JSONValue, author: Ship, sent: Date) -> GroupsWrite {
+    static func note(nest: ChannelNest, essay: NoteEssay, author: Ship, sent: Date) -> GroupsWrite {
+        add(nest, content: essay.story, author: author, sent: sent, shape: .note(title: essay.title, cover: essay.cover))
+    }
+
+    private enum EssayShape {
+        case chat
+        case note(title: String, cover: URL?)
+
+        var kind: String {
+            switch self {
+            case .chat: "/chat"
+            case .note: "/diary"
+            }
+        }
+
+        var meta: JSONValue {
+            switch self {
+            case .chat:
+                return .null
+            case let .note(title, cover):
+                return .object([
+                    "title": .string(title),
+                    "description": .string(""),
+                    "image": .string(cover?.absoluteString ?? ""),
+                    "cover": .string(""),
+                ])
+            }
+        }
+    }
+
+    private static func add(_ nest: ChannelNest, content: JSONValue, author: Ship, sent: Date, shape: EssayShape) -> GroupsWrite {
         let essay: JSONValue = .object([
             "content": content,
             "author": .string(author.name),
             "sent": .int(millis(sent)),
-            "kind": .string("/chat"),
-            "meta": .null,
+            "kind": .string(shape.kind),
+            "meta": shape.meta,
             "blob": .null,
         ])
         return channel(nest, .object(["post": .object(["add": essay])]))
@@ -91,11 +121,26 @@ enum GroupsWrites {
     }
 
     static func readChannel(nest: ChannelNest, group: GroupFlag) -> GroupsWrite {
+        read(.object(["channel": .object([
+            "nest": .string(nest.wire),
+            "group": .string(group.wire),
+        ])]))
+    }
+
+    static func readThread(nest: ChannelNest, group: GroupFlag, post: PostID, author: Ship) -> GroupsWrite {
+        read(.object(["thread": .object([
+            "key": .object([
+                "id": .string("\(author.name)/\(post.dotted)"),
+                "time": .string(post.dotted),
+            ]),
+            "channel": .string(nest.wire),
+            "group": .string(group.wire),
+        ])]))
+    }
+
+    private static func read(_ source: JSONValue) -> GroupsWrite {
         let json: JSONValue = .object(["read": .object([
-            "source": .object(["channel": .object([
-                "nest": .string(nest.wire),
-                "group": .string(group.wire),
-            ])]),
+            "source": source,
             "action": .object(["all": .object(["time": .null, "deep": .bool(false)])]),
         ])])
         return GroupsWrite(app: "activity", mark: readMarks[0], json: json)

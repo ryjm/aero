@@ -6,7 +6,9 @@ struct ThreadView: View {
     let threads: GroupsThreads
     let layout: GroupsLayout
     let now: Date
+    let visit: ChannelVisit?
     let openWeb: @MainActor () async -> Void
+    let newNote: (@MainActor () -> Void)?
     let openReplies: (PostID) -> Void
 
     private var nest: ChannelNest { room.channel.nest }
@@ -39,9 +41,12 @@ struct ThreadView: View {
     }
 
     @ViewBuilder private var bottomBar: some View {
-        if nest.kind == .chat, threads.me != nil {
+        switch nest.kind {
+        case .chat where threads.me != nil:
             GroupsComposer(placeholder: "Message \(room.channel.meta.title)", place: .channel(nest), threads: threads)
-        } else {
+        case .diary where threads.me != nil:
+            EmptyView()
+        default:
             ReadOnlyBar(openWeb: openWeb)
         }
     }
@@ -65,8 +70,8 @@ struct ThreadView: View {
         if thread.posts.isEmpty && thread.older == nil {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 20) {
-                    ChannelThreshold(room: room)
-                    Text("No posts yet.")
+                    ChannelThreshold(room: room, newNote: newNote)
+                    Text(nest.kind == .diary ? "No notes yet." : "No posts yet.")
                         .font(.body)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
@@ -96,6 +101,8 @@ struct ThreadView: View {
                     room: room,
                     thread: thread,
                     now: now,
+                    visit: visit,
+                    newNote: newNote,
                     loadOlder: { await threads.loadOlder(nest) },
                     openReplies: openReplies
                 )
@@ -122,6 +129,7 @@ struct ReplyView: View {
     let now: Date
     let openWeb: @MainActor () async -> Void
     let back: (@MainActor () -> Void)?
+    let markRead: @MainActor (Ship) async -> Void
 
     private var nest: ChannelNest { room.channel.nest }
 
@@ -137,13 +145,25 @@ struct ReplyView: View {
         .safeAreaInset(edge: .bottom) { bottomBar }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("groups-replies")
+        .task(id: author) {
+            guard let author else { return }
+            await markRead(author)
+        }
+    }
+
+    private var author: Ship? {
+        threads.post(nest: nest, id: id)?.author.ship
+    }
+
+    private var writable: Bool {
+        nest.kind != .heap && threads.me != nil
     }
 
     private var key: ThreadKey { ThreadKey(nest: nest, post: id) }
 
     @ViewBuilder private var bottomBar: some View {
-        if nest.kind == .chat, threads.me != nil {
-            GroupsComposer(placeholder: replyPrompt, place: .replies(key), threads: threads)
+        if writable {
+            GroupsComposer(placeholder: nest.kind == .diary ? "Comment" : replyPrompt, place: .replies(key), threads: threads)
         } else {
             ReadOnlyBar(openWeb: openWeb)
         }
@@ -155,7 +175,7 @@ struct ReplyView: View {
     }
 
     private var reacting: PostReacting? {
-        guard nest.kind == .chat, let me = threads.me else { return nil }
+        guard writable, let me = threads.me else { return nil }
         let store = threads
         let channel = nest
         let parent = id
@@ -170,14 +190,7 @@ struct ReplyView: View {
         if let post = threads.post(nest: nest, id: id) {
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    RunCard(
-                        run: AuthorRun(author: post.author, messages: [post.message]),
-                        heading: post.title,
-                        summaries: [:],
-                        now: now,
-                        openReplies: nil,
-                        reacting: reacting
-                    )
+                    lead(post)
                     replies(state)
                     pending
                 }
@@ -200,6 +213,24 @@ struct ReplyView: View {
         }
     }
 
+    @ViewBuilder private func lead(_ post: Post) -> some View {
+        if nest.kind == .diary {
+            NoteArticle(title: post.title, cover: post.cover, message: post.message, now: now, reacting: reacting)
+                .padding(.horizontal, 6)
+                .padding(.top, 6)
+                .padding(.bottom, 18)
+        } else {
+            RunCard(
+                run: AuthorRun(author: post.author, messages: [post.message]),
+                heading: post.title,
+                summaries: [:],
+                now: now,
+                openReplies: nil,
+                reacting: reacting
+            )
+        }
+    }
+
     @ViewBuilder private var pending: some View {
         let store = threads
         let target: ComposePlace = .replies(key)
@@ -213,7 +244,7 @@ struct ReplyView: View {
     @ViewBuilder private func replies(_ state: GroupsLoad<Post>?) -> some View {
         switch state {
         case let .loaded(full)?:
-            Text(full.thread.isEmpty ? "No replies yet" : ReplySummary(count: full.thread.count, lastRepliers: [], lastReply: nil).label)
+            Text(repliesLabel(full.thread.count))
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 6)
@@ -238,6 +269,11 @@ struct ReplyView: View {
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .accessibilityLabel("Loading replies")
         }
+    }
+
+    private func repliesLabel(_ count: Int) -> String {
+        if nest.kind == .diary { return NoteComments.label(count) }
+        return count == 0 ? "No replies yet" : ReplySummary(count: count, lastRepliers: [], lastReply: nil).label
     }
 }
 
@@ -268,35 +304,86 @@ private struct ColumnBack: View {
 
 struct ChannelThreshold: View {
     let room: RoomChannel
+    var newNote: (@MainActor () -> Void)? = nil
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    static func offersNewNote(_ kind: ChannelKind, signedIn: Bool) -> Bool {
+        kind == .diary && signedIn
+    }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            KindMark(kind: room.channel.nest.kind, lit: room.unread.tone != .unlit, size: 40)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(room.channel.meta.title)
-                    .font(.headline)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .accessibilityAddTraits(.isHeader)
-                if !room.channel.meta.description.isEmpty {
-                    Text(room.channel.meta.description)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                        .truncationMode(.tail)
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    mark
+                    words
+                    newNoteButton
                 }
-                if room.restricted {
-                    Label("Only some roles can read", systemImage: "lock")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+            } else {
+                HStack(alignment: .top, spacing: 12) {
+                    mark
+                    words
+                    Spacer(minLength: 0)
+                    newNoteButton
                 }
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(LitPanel(strength: 0.2, radius: 20))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("groups-channel-threshold")
+    }
+
+    private var mark: some View {
+        KindMark(kind: room.channel.nest.kind, lit: room.unread.tone != .unlit, size: 40)
+            .accessibilityHidden(true)
+    }
+
+    private var words: some View {
+        let large = typeSize.isAccessibilitySize
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(room.channel.meta.title)
+                .font(.headline)
+                .lineLimit(large ? nil : 2)
+                .truncationMode(.tail)
+                .accessibilityAddTraits(.isHeader)
+            if !room.channel.meta.description.isEmpty {
+                Text(room.channel.meta.description)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(large ? nil : 3)
+                    .truncationMode(.tail)
+            }
+            if room.restricted {
+                Label("Only some roles can read", systemImage: "lock")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var newNoteButton: some View {
+        if let newNote {
+            Button { newNote() } label: {
+                ViewThatFits(in: .horizontal) {
+                    if !typeSize.isAccessibilitySize {
+                        Label("New note", systemImage: "square.and.pencil")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    Image(systemName: "square.and.pencil")
+                }
+                .frame(minWidth: 44, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .tint(Lantern.color)
+            .fixedSize()
+            .accessibilityLabel("New note")
+            .accessibilityIdentifier("groups-new-note")
+        }
     }
 }
 
@@ -717,7 +804,7 @@ private struct AuthorLine: View {
     }
 }
 
-private struct MessageBody: View {
+struct MessageBody: View {
     let message: Message
     let replies: ReplySummary?
     let now: Date
@@ -1312,15 +1399,17 @@ private struct NotesList: View {
     let room: RoomChannel
     let thread: ChannelThread
     let now: Date
+    let visit: ChannelVisit?
+    let newNote: (@MainActor () -> Void)?
     let loadOlder: @MainActor () async -> Void
     let openReplies: (PostID) -> Void
 
     var body: some View {
         ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 14) {
-                ChannelThreshold(room: room)
+                ChannelThreshold(room: room, newNote: newNote)
                 ForEach(Array(thread.posts.reversed())) { post in
-                    NoteCard(post: post, now: now) { openReplies(post.id) }
+                    NoteCard(post: post, now: now, mark: visit?.mark(post.id) ?? NoteMark.none) { openReplies(post.id) }
                 }
                 if thread.older != nil {
                     OlderEdge(thread: thread, loadOlder: loadOlder) { EmptyView() }
@@ -1334,6 +1423,7 @@ private struct NotesList: View {
 private struct NoteCard: View {
     let post: Post
     let now: Date
+    let mark: NoteMark
     let open: () -> Void
 
     var body: some View {
@@ -1344,7 +1434,7 @@ private struct NoteCard: View {
                         .accessibilityHidden(true)
                 }
                 Text(title)
-                    .font(.title3.weight(.semibold))
+                    .font(NoteType.title)
                     .foregroundStyle(.primary)
                     .lineLimit(3)
                     .truncationMode(.tail)
@@ -1357,14 +1447,14 @@ private struct NoteCard: View {
                         .truncationMode(.tail)
                         .multilineTextAlignment(.leading)
                 }
-                Text(byline)
+                bylineText
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(3)
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(LitPanel(strength: Lantern.warmth(of: post.sent, now: now), radius: 20))
+            .background(LitPanel(strength: warmth, radius: 20))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1381,17 +1471,31 @@ private struct NoteCard: View {
         post.title ?? (paragraph.isEmpty ? "Untitled note" : paragraph)
     }
 
+    private var warmth: Double {
+        let base = Lantern.warmth(of: post.sent, now: now)
+        return mark == .none ? base : max(base, 0.55)
+    }
+
+    private var bylineText: Text {
+        let rest = Text(byline)
+        guard let label = mark.label else { return rest }
+        let lit = Text(label).fontWeight(.semibold).foregroundStyle(Lantern.color)
+        return Text("\(lit) · \(rest)")
+    }
+
     private var byline: String {
         var parts = [post.author.name, post.sent.formatted(date: .abbreviated, time: .omitted)]
-        if post.replies.count > 0 { parts.append(post.replies.label) }
+        if post.replies.count > 0 { parts.append(NoteComments.label(post.replies.count)) }
         return parts.joined(separator: " · ")
     }
 
     private var spoken: String {
-        var parts = ["Note", title, "by \(post.author.name)"]
+        var parts = ["Note", title]
+        if let label = mark.label { parts.append(label) }
+        parts.append("by \(post.author.name)")
         if let time = GroupsTime.spoken(post.sent, now: now) { parts.append(time) }
         if post.title != nil, !paragraph.isEmpty { parts.append(paragraph) }
-        if post.replies.count > 0 { parts.append(post.replies.label) }
+        if post.replies.count > 0 { parts.append(NoteComments.label(post.replies.count)) }
         return parts.joined(separator: ", ")
     }
 }

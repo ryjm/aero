@@ -139,6 +139,7 @@ struct ChannelHead: Hashable, Sendable {
 struct ActivityEntry: Hashable, Sendable {
     let unread: Unread
     let recency: Date?
+    var oldestUnread: PostID? = nil
 }
 
 struct GroupsActivity: Sendable {
@@ -194,10 +195,19 @@ struct GroupsHome: Sendable {
     }
 
     func markingRead(_ nest: ChannelNest) -> GroupsHome {
-        guard let entry = activity.channels[nest], entry.unread.count > 0 else { return self }
+        clearing(activity.channels[nest]?.unread.count ?? 0, from: nest)
+    }
+
+    func clearing(_ count: Int, from nest: ChannelNest) -> GroupsHome {
+        guard count > 0, let entry = activity.channels[nest], entry.unread.count > 0 else { return self }
         var home = self
-        let cleared = entry.unread.count
-        home.activity.channels[nest] = ActivityEntry(unread: .zero, recency: entry.recency)
+        let cleared = min(count, entry.unread.count)
+        let left = entry.unread.count - cleared
+        home.activity.channels[nest] = ActivityEntry(
+            unread: Unread(count: left, notify: left > 0 && entry.unread.notify),
+            recency: entry.recency,
+            oldestUnread: left > 0 ? entry.oldestUnread : nil
+        )
         var groups: [GroupSummary] = []
         for group in home.groups {
             guard group.channels[nest] != nil else {
@@ -205,8 +215,8 @@ struct GroupsHome: Sendable {
                 continue
             }
             var lowered = group
-            let left = max(0, group.unread.count - cleared)
-            lowered.unread = Unread(count: left, notify: left > 0 && group.unread.notify)
+            let rest = max(0, group.unread.count - cleared)
+            lowered.unread = Unread(count: rest, notify: rest > 0 && group.unread.notify)
             if let groupEntry = home.activity.groups[group.flag] {
                 home.activity.groups[group.flag] = ActivityEntry(unread: lowered.unread, recency: groupEntry.recency)
             }

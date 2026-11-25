@@ -1,0 +1,17 @@
+{
+  "read": {
+    "source": {
+      "thread": {
+        "key": {
+          "id": "~dister-littel-wolfur/170.141.184.508.151.640.521.238.865.797.726.601.216",
+          "time": "170.141.184.508.151.640.521.238.865.797.726.601.216"
+        },
+        "channel": "diary/~dister-littel-wolfur/notices",
+        "group": "~dister-littel-wolfur/tidepool"
+      }
+    },
+    "action": {
+      "all": { "time": null, "deep": false }
+    }
+  }
+}
