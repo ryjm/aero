@@ -245,18 +245,24 @@ final class SeerAuditPixelTests: XCTestCase {
         item.observe([try reading(["Clear stable"])], frame: frame, readable: readable, scale: 1)
         XCTAssertEqual(item.count, 2)
         // The next exposure starts two lines down: what lay between is unread.
-        var skipped = item
-        skipped.observe([try reading(["answer"])], frame: frame.offsetBy(dx: 0, dy: -80), readable: readable, scale: 1)
+        var skipped = item, abutting = item
+        skipped.observe([try crop(row("answer"))], frame: frame.offsetBy(dx: 0, dy: -80), readable: readable, scale: 1)
         XCTAssertEqual(skipped.count, 2)
-        item.observe([try reading(["answer"])], frame: frame.offsetBy(dx: 0, dy: -40), readable: readable, scale: 1)
+        // The crops only meet: the first one's cut edge may hide the top of a line it showed too little of.
+        abutting.observe([try crop(row("answer"))], frame: frame.offsetBy(dx: 0, dy: -40), readable: readable, scale: 1)
+        XCTAssertEqual(abutting.count, 2)
+        item.observe([try crop(row("answer", y: 10))], frame: frame.offsetBy(dx: 0, dy: -30), readable: readable, scale: 1)
         XCTAssertEqual(item.count, 3)
         XCTAssertFalse(item.finished, "The third line of the label has not been seen")
+        item.observe([try reading([])], frame: frame.offsetBy(dx: 0, dy: -70), readable: readable, scale: 1)
+        XCTAssertFalse(item.finished, "The crop's bottom still cuts the label")
         item.observe([try reading([])], frame: frame.offsetBy(dx: 0, dy: -80), readable: readable, scale: 1)
         XCTAssertTrue(item.finished, "Seen blank from `answer` down to the frame's bottom")
         var short = progress("Clear stable answer")
         let twoLines = CGRect(x: 0, y: 0, width: 400, height: 80)
         short.observe([try reading(["Clear stable"])], frame: twoLines, readable: readable, scale: 1)
-        short.observe([try reading(["answer"])], frame: twoLines.offsetBy(dx: 0, dy: -40), readable: readable, scale: 1)
+        short.observe([try crop(row("answer", y: 10))], frame: twoLines.offsetBy(dx: 0, dy: -30),
+                      readable: CGRect(x: 0, y: 0, width: 400, height: 50), scale: 1)
         XCTAssertTrue(short.finished)
     }
 
@@ -276,7 +282,8 @@ final class SeerAuditPixelTests: XCTestCase {
         // Without the middle line, `answer` lies directly below what was read.
         var direct = progress("Clear stable answer")
         direct.observe([try crop(row("Clear stable"))], frame: CGRect(x: 0, y: 0, width: 400, height: 80), readable: viewport, scale: 1)
-        direct.observe([try crop(row("answer"))], frame: CGRect(x: 0, y: -40, width: 400, height: 80), readable: viewport, scale: 1)
+        direct.observe([try crop(row("answer", y: 10))], frame: CGRect(x: 0, y: -30, width: 400, height: 80),
+                       readable: CGRect(x: 0, y: 0, width: 400, height: 50), scale: 1)
         XCTAssertTrue(direct.finished)
     }
 
@@ -289,32 +296,84 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertEqual(head.count, 3)
         XCTAssertFalse(head.finished, "Every word read, but not the end of the label")
         func scrolled(_ offset: CGFloat) -> CGRect { CGRect(x: 0, y: -offset, width: 400, height: 120) }
+        // From just below `answer` to the frame's bottom.
+        let rest = CGRect(x: 0, y: 0, width: 400, height: 90)
         var suffix = head, skipped = head, blank = head
-        suffix.observe([try crop(row("not really"))], frame: scrolled(40), readable: viewport, scale: 1)
+        suffix.observe([try crop(row("not really", y: 10))], frame: scrolled(30), readable: rest, scale: 1)
         suffix.observe([try crop([])], frame: scrolled(80), readable: viewport, scale: 1)
         XCTAssertFalse(suffix.finished, "A suffix below the first crop")
         skipped.observe([try crop([])], frame: scrolled(80), readable: viewport, scale: 1)
         XCTAssertFalse(skipped.finished, "The line between the two crops was never seen")
-        blank.observe([try crop([]), try crop([])], frame: scrolled(40), readable: viewport, scale: 1)
-        blank.observe([try crop([]), try crop([])], frame: scrolled(80), readable: viewport, scale: 1)
+        blank.observe([try crop([]), try crop([])], frame: scrolled(30), readable: rest, scale: 1)
         XCTAssertTrue(blank.finished, "Seen blank from `answer` down to the frame's bottom")
         // Clipped above: the 80 pt above it may hold a prefix.
         var tail = progress("Clear stable answer")
         tail.observe([whole], frame: CGRect(x: 0, y: -80, width: 400, height: 120), readable: viewport, scale: 1)
         XCTAssertEqual(tail.count, 0)
         XCTAssertFalse(tail.finished)
-        // Clipped by less than a line at either edge: no other line fits.
+        // Clipped by less than a line at either edge: that unseen margin may still hold smaller text.
         for frame in [CGRect(x: 0, y: 0, width: 400, height: 44), CGRect(x: 0, y: -4, width: 400, height: 44)] {
             var item = progress("Clear stable answer")
             item.observe([whole], frame: frame, readable: viewport, scale: 1)
-            XCTAssertTrue(item.finished, "\(frame)")
+            XCTAssertFalse(item.finished, "\(frame)")
         }
+        var shown = progress("Clear stable answer")
+        shown.observe([whole], frame: viewport, readable: viewport, scale: 1)
+        XCTAssertTrue(shown.finished, "Both edges of the label in the crop")
+    }
+
+    /// An 80 pt label read through crops of its top and bottom.
+    func testOnlyACropEdgeCutsARowOutOfAReading() throws {
+        let frame = CGRect(x: 0, y: 0, width: 400, height: 80)
+        func top(_ height: CGFloat) -> CGRect { CGRect(x: 0, y: 0, width: 400, height: height) }
+        let clearStable = try crop(row("Clear stable"))
+        // `NOT` at Y 32...42 lies wholly inside a crop of Y 0...45.
+        var negated = progress("Clear stable answer")
+        negated.observe([try crop(row("Clear stable") + [("not", CGRect(x: 10, y: 32, width: 80, height: 10), 21)])],
+                        frame: frame, readable: top(45), scale: 1)
+        XCTAssertEqual(negated.count, 0, "A fully seen row is part of the reading")
+        // Y 45...80, `answer` at 47...77.
+        negated.observe([try crop(row("answer", y: 2))], frame: frame.offsetBy(dx: 0, dy: -45), readable: top(35), scale: 1)
+        XCTAssertFalse(negated.finished, "`NOT` was read between `stable` and `answer`")
+        // Y 31...45 was never in a crop.
+        var gap = progress("Clear stable answer")
+        gap.observe([clearStable], frame: frame, readable: top(31), scale: 1)
+        XCTAssertEqual(gap.count, 2)
+        gap.observe([try crop(row("answer", y: 2))], frame: frame.offsetBy(dx: 0, dy: -45), readable: top(35), scale: 1)
+        XCTAssertFalse(gap.finished, "A line between the two crops was never seen")
+        // The crops meet at Y 45: a line cut there may show too little in either to be recognized.
+        var met = progress("Clear stable answer")
+        met.observe([clearStable], frame: frame, readable: top(45), scale: 1)
+        met.observe([try crop(row("answer", y: 2))], frame: frame.offsetBy(dx: 0, dy: -45), readable: top(35), scale: 1)
+        XCTAssertFalse(met.finished, "Neither crop shows Y 45 with a line of room on both sides")
+        // Y 30...80 overlaps the first crop: nothing lies between `stable` and `answer`.
+        var read = progress("Clear stable answer")
+        read.observe([clearStable], frame: frame, readable: top(45), scale: 1)
+        read.observe([try crop(row("answer", y: 17))], frame: frame.offsetBy(dx: 0, dy: -30), readable: top(50), scale: 1)
+        XCTAssertTrue(read.finished)
+        // `answer` at Y 42...72 showed the first crop only a 3 pt sliver at its cut edge.
+        var sliver = progress("Clear stable answer")
+        sliver.observe([clearStable], frame: frame, readable: top(45), scale: 1)
+        sliver.observe([try crop(row("answer", y: 12))], frame: frame.offsetBy(dx: 0, dy: -30), readable: top(50), scale: 1)
+        XCTAssertTrue(sliver.finished, "A line too little of which showed at the first crop's cut edge is newly exposed")
+    }
+
+    func testACropNarrowerThanTheLabelIsNoEvidence() throws {
+        let frame = CGRect(x: 0, y: 0, width: 400, height: 40)
+        // The label's right half may hold `not`.
+        var half = progress("Clear stable")
+        half.observe([try crop(row("Clear stable"))], frame: frame, readable: CGRect(x: 0, y: 0, width: 200, height: 40), scale: 1)
+        XCTAssertEqual(half.count, 0)
+        XCTAssertFalse(half.finished)
+        var whole = progress("Clear stable")
+        whole.observe([try crop(row("Clear stable"))], frame: frame, readable: frame, scale: 1)
+        XCTAssertTrue(whole.finished)
     }
 
     func testUnmovedPixelsNeverAdvanceTwice() throws {
-        // Two recognizers of the same clipped pixels place `stable` on the same glyphs.
+        // Two recognizers of the same pixels, cut at the bottom, place `stable` on the same glyphs.
         let accurate = try crop(row("Clear stable")), fast = try crop(row("stable answer", column: 1))
-        let frame = CGRect(x: 0, y: -10, width: 400, height: 120), viewport = CGRect(x: 0, y: 0, width: 400, height: 40)
+        let frame = CGRect(x: 0, y: 0, width: 400, height: 120), viewport = CGRect(x: 0, y: 0, width: 400, height: 40)
         var item = progress("Clear stable answer")
         var counts: [Int] = []
         for _ in 0..<2 {
@@ -322,6 +381,45 @@ final class SeerAuditPixelTests: XCTestCase {
             counts.append(item.count)
         }
         XCTAssertEqual(counts, [2, 2], "The second step read the same pixels again")
+    }
+
+    /// A 48 pt label whose glyphs all lie at Y 8...38: 40 pt crops a point apart show the same ink.
+    func testMovingABlankBorderExposesNoNewWord() throws {
+        let viewport = CGRect(x: 0, y: 0, width: 400, height: 40)
+        // The label's top cut off (the review's case), and in the crop.
+        for (offsets, expected) in [([4, 5], [0, 0]), ([0, 1], [2, 2])] as [([CGFloat], [Int])] {
+            var item = progress("Clear stable answer")
+            var counts: [Int] = []
+            for offset in offsets {
+                // The accurate reader reads `Clear stable`, the fast one `stable answer`, with one box for `stable`.
+                let y = 8 - offset
+                let accurate = try crop(row("Clear stable", y: y)), fast = try crop(row("stable answer", y: y, column: 1))
+                item.observe([accurate, fast], frame: CGRect(x: 0, y: -offset, width: 400, height: 48), readable: viewport, scale: 1)
+                counts.append(item.count)
+            }
+            XCTAssertEqual(counts, expected, "Offsets \(offsets): no word came into view")
+            XCTAssertFalse(item.finished, "Offsets \(offsets)")
+        }
+    }
+
+    /// Two words of a two-line label read, then a moved crop of the same line, its bottom still cut.
+    func testAShorterReReadNeitherTrapsNorAdvancesNorLosesEvidence() throws {
+        let frame = CGRect(x: 0, y: 0, width: 400, height: 80), viewport = CGRect(x: 0, y: 0, width: 400, height: 40)
+        // Only `Clear`, where it was read; an alternate as good that reads `stable` too, 34 pt tall.
+        let shorter = try crop(row("Clear"))
+        let longer = try crop(row("Clear") + [("stable", CGRect(x: 100, y: 0, width: 80, height: 34), 21)])
+        for (readings, heights) in [([shorter], [30, 30]), ([shorter, longer], [30, 34]), ([longer, shorter], [30, 34])] as [([ScreenPixels.Crop], [CGFloat])] {
+            var item = progress("Clear stable answer")
+            item.observe([try crop(row("Clear stable"))], frame: frame, readable: viewport, scale: 1)
+            XCTAssertEqual(item.count, 2)
+            item.observe(readings, frame: frame.offsetBy(dx: 5, dy: 0), readable: viewport.offsetBy(dx: 5, dy: 0), scale: 1)
+            XCTAssertEqual(item.count, 2, "No word was read beyond the two already read")
+            XCTAssertEqual(item.heights, heights, "The longer reading's measurement of `stable` is kept")
+            item.observe([try crop(row("answer", y: 10))], frame: frame.offsetBy(dx: 0, dy: -30),
+                         readable: CGRect(x: 0, y: 0, width: 400, height: 50), scale: 1)
+            XCTAssertTrue(item.finished)
+            XCTAssertEqual(item.heights, heights + [30])
+        }
     }
 
     func testAConflictingReadingKeepsItsMeasuredInk() throws {
@@ -332,6 +430,26 @@ final class SeerAuditPixelTests: XCTestCase {
         item.observe([accurate, try crop(row("Clear stable answer"))], frame: whole, readable: whole, scale: 1)
         XCTAssertTrue(item.finished, "The alternate reader spells the label")
         XCTAssertEqual(item.issues, ["Clear stable answer: clear measures 3.0:1"])
+    }
+
+    func testAMisreadDimWordStaysAFinding() throws {
+        let whole = CGRect(x: 0, y: 0, width: 400, height: 40)
+        // The accurate reader misspells the first word, measured at 3:1; the alternate spells it, at 21:1, in the same boxes.
+        let misread = try crop(row("cle4r", contrast: 3) + row("stable answer", column: 1))
+        var item = progress("Clear stable answer")
+        item.observe([misread, try crop(row("Clear stable answer"))], frame: whole, readable: whole, scale: 1)
+        XCTAssertTrue(item.finished, "The alternate reader spells the label")
+        XCTAssertEqual(item.issues, ["Clear stable answer: cle4r measures 3.0:1"])
+        // Later, alone, at the box an earlier reading placed `Clear` in.
+        var later = progress("Clear stable answer")
+        later.observe([try crop(row("Clear stable answer"))], frame: whole, readable: whole, scale: 1)
+        later.observe([try crop(row("cle4r", contrast: 3))], frame: whole, readable: whole, scale: 1)
+        XCTAssertEqual(later.issues, ["Clear stable answer: cle4r measures 3.0:1"])
+        // Dim ink at no word of the label is not its evidence.
+        var apart = progress("Clear stable answer")
+        apart.observe([try crop(row("Clear stable answer")), try crop(row("x", column: 3, contrast: 3))], frame: whole, readable: whole, scale: 1)
+        XCTAssertTrue(apart.finished)
+        XCTAssertEqual(apart.issues, [])
     }
 
     func testGrowthComparesEachWordOfEachNode() throws {
@@ -362,21 +480,35 @@ final class SeerAuditPixelTests: XCTestCase {
                        "Text not read at regular size has no baseline")
     }
 
+    /// Two rows labelled alike, A and B, discovered in opposite orders at the two sizes.
+    func testGrowthPairsLikeLabelledNodesByTreeOrder() {
+        let a = [0, 3, 1], b = [0, 3, 2]
+        func heights(_ nodes: [([Int], CGFloat)]) -> [String: [[CGFloat]]] {
+            SeerRecoveryAudit.heights(nodes.map { (label: "First card", path: $0.0, heights: [$0.1]) })
+        }
+        let regular = heights([(a, 20), (b, 40)])
+        XCTAssertEqual(SeerRecoveryAudit.ungrown(regular: regular, large: heights([(b, 40), (a, 80)])), ["First card"], "B stayed 40 pt")
+        XCTAssertEqual(SeerRecoveryAudit.ungrown(regular: regular, large: heights([(b, 80), (a, 40)])), [], "A and B both doubled")
+    }
+
     func testDiscoveryAddsEachUntrackedNodeOnce() {
         func node(_ y: CGFloat, _ id: String = "") -> SeerRecoveryAudit.Node {
             SeerRecoveryAudit.Node(type: .staticText, identifier: id, label: "First card", frame: CGRect(x: 16, y: y, width: 200, height: 30))
         }
         // The fixed label resolves, by its identifier, to the second of two identical labels.
-        let first = SeerRecoveryAudit.untracked([node(100), node(200, "seer-card")], tracked: [node(200, "seer-card")])
-        XCTAssertEqual(first.map { $0.index }, [0], "The other node with that label is still unread")
-        XCTAssertEqual(first.map { $0.ordinal }, [0])
-        XCTAssertEqual(SeerRecoveryAudit.untracked([node(100), node(200)], tracked: [node(200)]).map { $0.index }, [0])
+        XCTAssertEqual(SeerRecoveryAudit.untracked([node(100), node(200, "seer-card")], tracked: [node(200, "seer-card")]), [0],
+                       "The other node with that label is still unread")
+        XCTAssertEqual(SeerRecoveryAudit.untracked([node(100), node(200)], tracked: [node(200)]), [0])
         // Scrolled: both are tracked; a third identical label has come into view.
         let later = SeerRecoveryAudit.untracked([node(50), node(150, "seer-card"), node(250)],
                                                 tracked: [node(150, "seer-card"), node(50)])
-        XCTAssertEqual(later.map { $0.index }, [2])
-        XCTAssertEqual(later.map { $0.ordinal }, [1], "Addressed as the second unidentified node with that label")
-        XCTAssertEqual(SeerRecoveryAudit.untracked([node(50)], tracked: [nil]).map { $0.index }, [0], "An unresolved element tracks nothing")
+        XCTAssertEqual(later, [2])
+        XCTAssertEqual(SeerRecoveryAudit.untracked([node(50)], tracked: [nil]), [0], "An unresolved element tracks nothing")
+        // Its live element: of the elements labelled alike, the one unidentified peer in its frame.
+        XCTAssertEqual(SeerRecoveryAudit.resolve(node(250), among: [node(250, "seer-card"), node(50), node(250)]), 2,
+                       "An identified namesake in the same frame is not that node")
+        XCTAssertNil(SeerRecoveryAudit.resolve(node(250), among: [node(50), node(150)]), "A row elsewhere never stands in for it")
+        XCTAssertNil(SeerRecoveryAudit.resolve(node(250), among: [node(250), nil, node(250)]), "Two such elements are no identity")
     }
 
     func testACombinedLabelBreaksOnlyWhereItsLinesBreak() throws {
@@ -407,20 +539,26 @@ final class SeerAuditPixelTests: XCTestCase {
         let whole = CGRect(x: 0, y: 0, width: 400, height: 40)
         let crop = try reading(["Check result"])
         // The live node as `inspect` hands it over: spoken label, enabled state, hittability.
-        let refused: [(Control?, CGRect)] = [
-            (Control(label: "Check result", enabled: false, hittable: true), whole),
-            (Control(label: "Saving answer", enabled: true, hittable: true), whole),
-            (Control(label: "", enabled: true, hittable: true), whole),
-            (Control(label: "Check result", enabled: true, hittable: false), whole),
-            (nil, whole),
-            (Control(label: "Check result", enabled: true, hittable: true), CGRect(x: 0, y: -2, width: 400, height: 42)),
+        let refused: [Control?] = [
+            Control(label: "Check result", enabled: false, hittable: true),
+            Control(label: "Saving answer", enabled: true, hittable: true),
+            Control(label: "", enabled: true, hittable: true),
+            Control(label: "Check result", enabled: true, hittable: false),
+            nil,
         ]
-        for (control, frame) in refused {
+        for control in refused {
             var item = progress("Check result", action: true)
-            item.observe([crop], frame: frame, readable: whole, scale: 1, control: control)
+            item.observe([crop], frame: whole, readable: whole, scale: 1, control: control)
             XCTAssertEqual(item.count, 2)
-            XCTAssertFalse(item.finished, "\(String(describing: control)) in \(frame) was recorded as reached")
+            XCTAssertFalse(item.finished, "\(String(describing: control)) was recorded as reached")
         }
+        // Read whole while its frame is cut, then placed and ended while disabled: never reached.
+        var clipped = progress("Check result", action: true)
+        clipped.observe([crop], frame: CGRect(x: 0, y: -2, width: 400, height: 42), readable: whole, scale: 1,
+                        control: Control(label: "Check result", enabled: true, hittable: true))
+        clipped.observe([crop], frame: whole, readable: whole, scale: 1, control: Control(label: "Check result", enabled: false, hittable: true))
+        XCTAssertEqual(clipped.count, 2)
+        XCTAssertFalse(clipped.finished, "Reached in a frame the crop cut")
         var reached = progress("Check result", action: true)
         reached.observe([crop], frame: whole, readable: whole, scale: 1, control: Control(label: "Check result", enabled: true, hittable: true))
         XCTAssertTrue(reached.finished)
