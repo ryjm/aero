@@ -401,38 +401,52 @@ private struct ChatScroll: View {
     var body: some View {
         let items = ThreadLayout.items(thread.posts.map(\.message), now: now, calendar: .current)
         let summaries = Dictionary(thread.posts.map { ($0.id, $0.replies) }, uniquingKeysWith: { first, _ in first })
+        let tail = ChatTail.target(items: items, pending: pending)
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
-                VStack(spacing: 0) {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        OlderEdge(thread: thread, loadOlder: loadOlder) {
-                            ChannelThreshold(room: room)
-                        }
-                        ThreadItems(items: items, summaries: summaries, now: now, openReplies: openReplies, reacting: reacting)
-                        PendingRows(items: pending, retry: retry, discard: discard)
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    OlderEdge(thread: thread, loadOlder: loadOlder) {
+                        ChannelThreshold(room: room)
                     }
-                    .scrollTargetLayout()
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 12)
-                    Color.clear
-                        .frame(height: 1)
-                        .id(Self.end)
-                        .accessibilityHidden(true)
+                    ThreadItems(items: items, summaries: summaries, now: now, openReplies: openReplies, reacting: reacting)
+                    PendingRows(items: pending, retry: retry, discard: discard)
                 }
+                .scrollTargetLayout()
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
             }
             .scrollPosition(id: $anchor, anchor: .top)
             .defaultScrollAnchor(.bottom)
             .onAppear {
-                proxy.scrollTo(Self.end, anchor: .bottom)
+                Self.scroll(proxy, to: tail)
+            }
+            .onGeometryChange(for: Viewport.self) { geometry in
+                Viewport(size: geometry.size, bottom: geometry.safeAreaInsets.bottom)
+            } action: { _ in
+                Self.scroll(proxy, to: tail)
             }
             .onChange(of: pending.count) { old, new in
                 guard new > old else { return }
-                withAnimation { proxy.scrollTo(Self.end, anchor: .bottom) }
+                withAnimation { Self.scroll(proxy, to: tail) }
             }
         }
     }
 
-    private static let end = "groups-end"
+    private struct Viewport: Equatable {
+        let size: CGSize
+        let bottom: CGFloat
+    }
+
+    private static func scroll(_ proxy: ScrollViewProxy, to tail: ChatTail?) {
+        switch tail {
+        case let .pending(id)?:
+            proxy.scrollTo(id, anchor: .bottom)
+        case let .item(id)?:
+            proxy.scrollTo(id, anchor: .bottom)
+        case nil:
+            break
+        }
+    }
 }
 
 private struct OlderEdge<Start: View>: View {

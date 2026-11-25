@@ -666,6 +666,17 @@ enum ThreadItem: Hashable, Sendable, Identifiable {
     }
 }
 
+enum ChatTail: Hashable, Sendable {
+    case pending(UUID)
+    case item(String)
+
+    static func target(items: [ThreadItem], pending: [PendingPost]) -> ChatTail? {
+        if let last = pending.last { return .pending(last.id) }
+        if let last = items.last { return .item(last.id) }
+        return nil
+    }
+}
+
 enum ThreadLayout {
     static let runWindow: TimeInterval = 5 * 60
 
