@@ -401,27 +401,34 @@ private struct ChatScroll: View {
     var body: some View {
         let items = ThreadLayout.items(thread.posts.map(\.message), now: now, calendar: .current)
         let summaries = Dictionary(thread.posts.map { ($0.id, $0.replies) }, uniquingKeysWith: { first, _ in first })
-        ScrollView(.vertical) {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                OlderEdge(thread: thread, loadOlder: loadOlder) {
-                    ChannelThreshold(room: room)
+        ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                VStack(spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        OlderEdge(thread: thread, loadOlder: loadOlder) {
+                            ChannelThreshold(room: room)
+                        }
+                        ThreadItems(items: items, summaries: summaries, now: now, openReplies: openReplies, reacting: reacting)
+                        PendingRows(items: pending, retry: retry, discard: discard)
+                    }
+                    .scrollTargetLayout()
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 12)
+                    Color.clear
+                        .frame(height: 1)
+                        .id(Self.end)
+                        .accessibilityHidden(true)
                 }
-                ThreadItems(items: items, summaries: summaries, now: now, openReplies: openReplies, reacting: reacting)
-                PendingRows(items: pending, retry: retry, discard: discard)
-                Color.clear
-                    .frame(height: 1)
-                    .id(Self.end)
-                    .accessibilityHidden(true)
             }
-            .scrollTargetLayout()
-            .padding(.horizontal, 12)
-            .padding(.vertical, 12)
-        }
-        .scrollPosition(id: $anchor, anchor: .top)
-        .defaultScrollAnchor(.bottom)
-        .onChange(of: pending.count) { old, new in
-            guard new > old else { return }
-            withAnimation { anchor = Self.end }
+            .scrollPosition(id: $anchor, anchor: .top)
+            .defaultScrollAnchor(.bottom)
+            .onAppear {
+                proxy.scrollTo(Self.end, anchor: .bottom)
+            }
+            .onChange(of: pending.count) { old, new in
+                guard new > old else { return }
+                withAnimation { proxy.scrollTo(Self.end, anchor: .bottom) }
+            }
         }
     }
 
