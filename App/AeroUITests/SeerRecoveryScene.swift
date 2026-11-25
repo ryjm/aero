@@ -60,11 +60,11 @@ enum SeerRecoveryScene: String {
         return SeerRecoveryAudit.Inventory(expected: expected(in: app), page: "seer-screen", combined: combined)
     }
 
-    /// The card rows of `FakeSeerShip.stacks`' practice stack, both queued: a title over `/name · due`.
+    /// The card rows of `FakeSeerShip.stacks`' practice stack, both queued: a title over `name · due`.
     private var combined: [SeerRecoveryAudit.Combined] {
         guard self == .stack else { return [] }
-        return [.init(id: "seer-card-first", parts: ["First card", "/first · due"]),
-                .init(id: "seer-card-second", parts: ["Second card", "/second · due"])]
+        return [.init(id: "seer-card-first", parts: ["First card", "first · due"]),
+                .init(id: "seer-card-second", parts: ["Second card", "second · due"])]
     }
 
     private func expected(in app: XCUIApplication) -> [SeerRecoveryAudit.Text] {

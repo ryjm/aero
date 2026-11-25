@@ -91,7 +91,7 @@ struct SeerStackScreen: View {
     }
 }
 
-/// A card on the stack page: its title over `/name` (with `· due` when queued), a button that shows or hides the card's
+/// A card on the stack page: its title over its id (with `· due` when queued), a button that shows or hides the card's
 /// front, back and schedule below it. The button carries the row's identifier, speaks the two lines as one label and
 /// spans only them; the chevron beside it is decoration, and a tap anywhere on the row toggles too.
 struct SeerCardRow: View {
@@ -101,7 +101,9 @@ struct SeerCardRow: View {
     @Binding var expanded: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var path: String { queued ? "/\(item.name.rawValue) · due" : "/\(item.name.rawValue)" }
+    /// The web prefixes the id with a slash (`/name`, `W:5690`). Here it is the bare name: text recognition read the
+    /// slash before `second` as an `i` in both a monospaced and a proportional face.
+    private var path: String { queued ? "\(item.name.rawValue) · due" : item.name.rawValue }
 
     private func toggle() {
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { expanded.toggle() }
@@ -115,9 +117,8 @@ struct SeerCardRow: View {
                         Text(item.content.title)
                             .font(.body.weight(.semibold))
                             .fixedSize(horizontal: false, vertical: true)
-                        // Proportional: in the monospaced face, text recognition read the slash of `/second` as an `i`.
                         Text(path)
-                            .font(.subheadline)
+                            .font(.footnote.monospaced())
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .multilineTextAlignment(.leading)
