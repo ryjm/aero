@@ -100,6 +100,7 @@ struct GroupsScreen: View {
     private let now: @MainActor () -> Date
     @State private var state: GroupsState
     @State private var threads: GroupsThreads
+    @State private var quotes: GroupsQuotes
     @State private var selection: GroupsSelection
     @State private var width: CGFloat = 0
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -118,8 +119,10 @@ struct GroupsScreen: View {
         let client = GroupsClient(access)
         let threads = GroupsThreads(client: client, me: ship)
         seed(threads)
-        _state = State(initialValue: GroupsState(client: client))
+        let groups = GroupsState(client: client)
+        _state = State(initialValue: groups)
         _threads = State(initialValue: threads)
+        _quotes = State(initialValue: GroupsQuotes(client: client, title: { nest in groups.phase.home?.channelTitle(nest) }))
         _selection = State(initialValue: selection)
     }
 
@@ -207,6 +210,8 @@ struct GroupsScreen: View {
                 chrome?.inner = folded ? InnerBack(title: key.backTitle, action: { back() }) : nil
             }
             .onDisappear { chrome?.inner = nil }
+            .environment(quotes)
+            .environment(\.openQuote, { cite in openQuote(cite) })
             .task { await state.load() }
     }
 
@@ -352,6 +357,15 @@ struct GroupsScreen: View {
             Text(message)
         }
         .accessibilityIdentifier("groups-detail")
+    }
+
+    private func openQuote(_ cite: Cite) {
+        switch QuoteRoute.tap(cite, selection: current, home: state.phase.home) {
+        case let .open(next):
+            selection = next
+        case .web:
+            Task { await openWeb() }
+        }
     }
 
     private func back() {

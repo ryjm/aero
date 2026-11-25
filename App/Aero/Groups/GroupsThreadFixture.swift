@@ -166,10 +166,10 @@ enum GroupsThreadFixture {
             tagged("break", .null),
             tagged("task", .object(["checked": .bool(false), "content": .array([.string("gallery grid")])])),
         ])]),
-        Line(minutes: 1_550, author: nocsyx, content: [block("cite", .object(["chan": .object([
-            "nest": .string("diary/~dister-littel-wolfur/notices"),
-            "where": .string("/note/170141184508151640521238865797726601216"),
-        ])])), text("the notice about rooms, for reference")]),
+        Line(minutes: 1_550, author: nocsyx, content: [
+            cite(notices, notes[0]),
+            text("the notice about rooms, for reference"),
+        ]),
         Line(minutes: 1_500, author: sampel, content: [block("rule", .null), text("end of the review pass")]),
         Line(minutes: 1_490, author: hastuc, content: [block("poll", .object(["question": .string("ship it?")])), text("a poll, from a newer client")]),
         Line(minutes: 1_480, author: ritpub, content: [link(
@@ -237,6 +237,33 @@ enum GroupsThreadFixture {
         Line(minutes: 2_000, author: palfun, content: [image(1019, width: 1000, height: 1000, alt: "Dark mode")], title: "Night"),
     ]
 
+    static let porch = "chat/~dister-littel-wolfur/porch"
+
+    static func cite(_ nest: String, _ line: Line, reply: Line? = nil) -> JSONValue {
+        cite(nest, id: id(line), reply: reply.map(id))
+    }
+
+    static func cite(_ nest: String, id: String, reply: String? = nil) -> JSONValue {
+        let segment = ChannelNest(nest).map { GroupsCite.segment($0.kind) } ?? "msg"
+        let path = "/\(segment)/\(id)" + (reply.map { "/\($0)" } ?? "")
+        return block("cite", .object(["chan": .object(["nest": .string(nest), "where": .string(path)])]))
+    }
+
+    static var quotes: [Line] {
+        let lit = workshop.first { $0.minutes == 1_880 }
+        let thread = workshop.first { $0.minutes == 1_860 }
+        var lines: [Line] = []
+        if let lit {
+            lines.append(Line(minutes: 2.5, author: hastuc, content: [cite(GroupsFixture.workshop, lit), text("this, for the split view")]))
+        }
+        if let thread, thread.replies.count > 1 {
+            lines.append(Line(minutes: 2, author: palfun, content: [cite(GroupsFixture.workshop, thread, reply: thread.replies[1]), text("answered here")]))
+        }
+        lines.append(Line(minutes: 1.5, author: ritpub, content: [cite(GroupsFixture.workshop, id: "1000"), text("was deleted, I think")]))
+        lines.append(Line(minutes: 1, author: nocsyx, content: [cite(porch, id: "2000"), text("from the porch")]))
+        return lines
+    }
+
     static func millis(_ minutes: Double) -> Int64 {
         Int64((GroupsFixture.now.timeIntervalSince1970 - minutes * 60) * 1000)
     }
@@ -253,9 +280,9 @@ enum GroupsThreadFixture {
         "/" + (nest.split(separator: "/").first.map(String.init) ?? "chat")
     }
 
-    static func lines(_ nest: String) -> [Line]? {
+    static func lines(_ nest: String, quoting: Bool = false) -> [Line]? {
         switch nest {
-        case GroupsFixture.workshop: workshop.sorted { $0.minutes > $1.minutes }
+        case GroupsFixture.workshop: (quoting ? workshop + quotes : workshop).sorted { $0.minutes > $1.minutes }
         case notices: notes.sorted { $0.minutes > $1.minutes }
         case screens: gallery.sorted { $0.minutes > $1.minutes }
         default: nil
@@ -337,11 +364,11 @@ enum GroupsThreadFixture {
         ])
     }
 
-    static func respond(_ path: ShipPath) throws -> JSONValue {
+    static func respond(_ path: ShipPath, quoting: Bool = false) throws -> JSONValue {
         let knots = path.knots
         guard knots.count >= 6, knots[0] == "v5", knots[4] == "posts" else { throw AeroError.closed }
         let nest = knots[1...3].joined(separator: "/")
-        guard let all = lines(nest) else { throw AeroError.closed }
+        guard let all = lines(nest, quoting: quoting) else { throw AeroError.closed }
         let mark = kind(nest)
         switch knots[5] {
         case "newest":
@@ -357,7 +384,7 @@ enum GroupsThreadFixture {
         case "post":
             guard knots.count >= 7, let target = PostID(knots[6]),
                   let line = all.first(where: { PostID(id($0)) == target }), !line.deleted
-            else { throw AeroError.closed }
+            else { throw AeroError.http(status: 404, body: "") }
             return post(line, kind: mark, withReplies: true)
         default:
             throw AeroError.closed

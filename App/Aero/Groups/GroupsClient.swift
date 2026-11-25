@@ -58,6 +58,11 @@ struct GroupsClient: Sendable {
         try await poke(write)
     }
 
+    func quote(nest: ChannelNest, cite: Cite, text: String, author: Ship, sent: Date) async throws {
+        guard let write = GroupsWrites.quote(nest: nest, cite: cite, text: text, author: author, sent: sent) else { throw GroupsWriteError.empty }
+        try await poke(write)
+    }
+
     func reply(nest: ChannelNest, parent: PostID, text: String, author: Ship, sent: Date) async throws {
         guard let write = GroupsWrites.reply(nest: nest, parent: parent, text: text, author: author, sent: sent) else { throw GroupsWriteError.empty }
         try await poke(write)

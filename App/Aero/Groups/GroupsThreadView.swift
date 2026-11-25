@@ -624,9 +624,13 @@ private struct MessageBody: View {
     }
 
     var body: some View {
+        let lead = CiteView.leading(message.content)
         VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(lead.enumerated()), id: \.offset) { _, cite in
+                CiteView(cite: cite)
+            }
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(message.content.enumerated()), id: \.offset) { _, verse in
+                ForEach(Array(message.content.dropFirst(lead.count).enumerated()), id: \.offset) { _, verse in
                     VerseView(verse: verse)
                 }
                 if !message.reactions.isEmpty {
@@ -977,8 +981,8 @@ private struct BlockView: View {
         switch block {
         case let .image(src, width, height, alt):
             ImageBlock(src: src, ratio: ImageBlock.ratio(width: width, height: height), alt: alt)
-        case let .cite(target):
-            CiteChip(target: target)
+        case let .cite(cite):
+            CiteView(cite: cite)
         case let .listing(listing):
             ListingView(rows: listing.rows)
         case let .header(level, content):
@@ -1134,30 +1138,6 @@ private struct LinkCard: View {
                 .fill(Color(.tertiarySystemGroupedBackground))
                 .overlay { shape.strokeBorder(Lantern.color.opacity(0.2), lineWidth: 1) }
         }
-    }
-}
-
-private struct CiteChip: View {
-    let target: String
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "quote.bubble")
-                .foregroundStyle(Lantern.color)
-            Text("Quoted post")
-                .font(.footnote.weight(.semibold))
-            if !target.isEmpty {
-                Text(target)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Capsule().fill(Color(.tertiarySystemFill)))
-        .accessibilityElement(children: .combine)
     }
 }
 
