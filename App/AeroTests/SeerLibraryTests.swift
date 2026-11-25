@@ -290,11 +290,11 @@ func seerImportedReviewHeadCanRevealButCannotGrade(_ stackID: String, _ itemID: 
     let visit = UUID()
     review.enter(store, visit: visit)
     try await seerUntil {
-        if case let .card(face, false) = review.page { return face.key.stack.rawValue == stackID && face.key.item.rawValue == itemID }
+        if case let .card(face, false, _) = review.page { return face.key.stack.rawValue == stackID && face.key.item.rawValue == itemID }
         return false
     }
     review.flip(from: review.page, visit: visit)
-    guard case let .card(face, true) = review.page else {
+    guard case let .card(face, true, _) = review.page else {
         Issue.record("The imported card did not reveal its back.")
         return
     }
