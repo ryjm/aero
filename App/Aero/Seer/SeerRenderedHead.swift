@@ -2,9 +2,12 @@ import Foundation
 import AeroKit
 
 /// The text a review render shows for its card, decoded from the page: the article's label (the card
-/// title), the prompt and the answer, both as the desk's `body-text` (index.hoon:4753–4778).
+/// title), its origin and box pill, and the prompt and answer as the desk's `body-text`
+/// (index.hoon:4749–4778).
 struct SeerRenderedText: Equatable, Sendable {
     let title: String
+    let origin: String
+    let box: String
     let front: String
     let back: String
 }
@@ -15,11 +18,26 @@ enum SeerRenderedHead: Equatable, Sendable {
     case empty, missing
     case card(CardKey, SeerRenderedText)
 
-    /// True only when this render is `face` as the learner reads it: the same key, title, prompt and answer.
+    /// True only when this render is `face` as the learner reads it: the same key, title, origin, box, prompt
+    /// and answer. The desk prints the origin as the stack title, followed by ` · ~owner` for a followed stack.
     func shows(_ face: SeerReviewFace) -> Bool {
         let content = face.item.content
-        return self == .card(face.key, SeerRenderedText(title: content.title, front: SeerBody.text(content.front),
-                                                        back: SeerBody.text(content.back)))
+        let origin = face.followedOwner.map { "\(face.stackTitle) · \($0.name)" } ?? face.stackTitle
+        return self == .card(face.key, SeerRenderedText(title: content.title, origin: origin,
+                                                        box: "box \(Self.decimal(face.item.learn.box))",
+                                                        front: SeerBody.text(content.front), back: SeerBody.text(content.back)))
+    }
+
+    /// An atom as Hoon prints `@ud`: groups of three digits joined by dots (`1.000`).
+    static func decimal(_ value: Int) -> String {
+        var digits = String(value)
+        var groups: [Substring] = []
+        while digits.count > 3 {
+            groups.insert(digits.suffix(3), at: 0)
+            digits.removeLast(3)
+        }
+        groups.insert(Substring(digits), at: 0)
+        return groups.joined(separator: ".")
     }
 
     private static let invalid = SeerDecodeError(path: "/apps/seer/review", reason: "unrecognized review page")
@@ -41,6 +59,8 @@ enum SeerRenderedHead: Equatable, Sendable {
         var cardDepth: Int?
         var front: String?
         var back: String?
+        var origin: String?
+        var box: String?
 
         while let open = source.firstIndex(of: UInt8(ascii: "<")) {
             source = source[source.index(after: open)...]
@@ -88,7 +108,8 @@ enum SeerRenderedHead: Equatable, Sendable {
                 } else { value = source.prefix(0) }
                 if ((tag == "article" || tag == "section") && attr.starts(with: "data-".utf8))
                     || (tag == "article" && attr.elementsEqual("aria-label".utf8))
-                    || (tag == "div" && (sectionDepth == stack.count || cardDepth != nil) && attr.elementsEqual("class".utf8)) {
+                    || (tag == "div" && (sectionDepth == stack.count || cardDepth != nil) && attr.elementsEqual("class".utf8))
+                    || (tag == "span" && cardDepth != nil && attr.elementsEqual("class".utf8)) {
                     guard attrs.updateValue(String(decoding: value, as: UTF8.self), forKey: String(decoding: attr, as: UTF8.self)) == nil else { throw invalid }
                 }
             }
@@ -115,6 +136,19 @@ enum SeerRenderedHead: Equatable, Sendable {
                 } else {
                     guard back == nil else { throw invalid }
                     back = value
+                }
+            }
+            if tag == "span", cardDepth != nil, let part = attrs["class"], part == "review-stack" || part == "pill" {
+                // The origin and the box pill are one escaped text node each too (index.hoon:4761–4763).
+                let content = source.prefix { $0 != UInt8(ascii: "<") }
+                guard source[content.endIndex...].starts(with: "</span>".utf8) else { throw invalid }
+                let value = try text(content)
+                if part == "review-stack" {
+                    guard origin == nil else { throw invalid }
+                    origin = value
+                } else {
+                    guard box == nil else { throw invalid }
+                    box = value
                 }
             }
             if tag == "section", attrs["data-review"] != nil {
@@ -144,8 +178,8 @@ enum SeerRenderedHead: Equatable, Sendable {
         }
         guard stack.isEmpty, let empty else { throw invalid }
         if let card {
-            guard !empty, let front, let back else { throw invalid }
-            return .card(card.key, SeerRenderedText(title: card.title, front: front, back: back))
+            guard !empty, let front, let back, let origin, let box else { throw invalid }
+            return .card(card.key, SeerRenderedText(title: card.title, origin: origin, box: box, front: front, back: back))
         }
         guard empty == (head == nil) else { throw invalid }
         return head ?? .empty

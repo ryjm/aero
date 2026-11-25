@@ -85,8 +85,16 @@ final class SeerReviewSession {
     private var renderMismatch = false
     @ObservationIgnored private var proved: SeerReviewFace?
     @ObservationIgnored private var faceGeneration = 0
-    @ObservationIgnored private var snapshotRevision = 0
+    /// Advances each time the primary feed reports a fact or a change in what it can see, so a reader can tell
+    /// that a delivered fact was consumed.
+    @ObservationIgnored private(set) var snapshotRevision = 0
     @ObservationIgnored private var presentations = 0
+    /// A ship render showed something other than the library's face for its card: the library is stale (a fact
+    /// can be lost, or late while the event stream reconnects), so the next render first reads all of it.
+    @ObservationIgnored private var renderDisagreed = false
+    /// The back a pending render may reopen after an unsent or refused answer. Any evidence that the head was
+    /// another card or other text since then withdraws it, even while no render proves a face.
+    @ObservationIgnored private var reopening: (face: SeerReviewFace, proof: Int)?
 
     init(now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
          pause: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
@@ -157,7 +165,11 @@ final class SeerReviewSession {
     /// Otherwise the card needs a new render and reveal, even if a later snapshot compares equal.
     /// The card stays on screen while the fact is reconciled.
     func primaryChanged(_ staged: SeerLibrary?, review members: Set<CardKey>? = nil) {
-        if let proved, staged.flatMap({ SeerReviewFace(proved.key, in: $0) }) != proved || members?.contains(proved.key) == false {
+        func unchanged(_ face: SeerReviewFace) -> Bool {
+            staged.flatMap({ SeerReviewFace(face.key, in: $0) }) == face && members?.contains(face.key) != false
+        }
+        if let reopening, !unchanged(reopening.face) { self.reopening = nil }
+        if let proved, !unchanged(proved) {
             self.proved = nil
             faceGeneration += 1
         }
@@ -188,6 +200,7 @@ final class SeerReviewSession {
     func snapshotFailed(_ reason: String) {
         ordered = false
         proved = nil
+        reopening = nil
         faceGeneration += 1
         guard visible, !hasPendingIntent else { return }
         switch page {
@@ -218,10 +231,22 @@ final class SeerReviewSession {
 
     /// An ordered reply that a later fact superseded never becomes the head, but it is evidence about the
     /// head while it was read: if it shows another card, or the proved card changed, the render no longer
-    /// proves the face, even when the next reply restores the same order.
+    /// proves the face, even when the next reply restores the same order. Nor may a pending render reopen
+    /// a back it shows changed or gone.
     func orderedReplySuperseded(_ library: SeerLibrary) {
-        guard let proved, Head(library) != .face(proved) else { return }
+        let shown = Head(library)
+        if let reopening, shown != .face(reopening.face) { self.reopening = nil }
+        guard let proved, shown != .face(proved) else { return }
         self.proved = nil
+        faceGeneration += 1
+    }
+
+    /// An ordered read failed while a newer read was already due. The newer read owns what is published, but
+    /// the failed read was the reconciliation the proof waited on, so no earlier render proves the face.
+    func orderedReadFailed() {
+        reopening = nil
+        guard proved != nil else { return }
+        proved = nil
         faceGeneration += 1
     }
 
@@ -238,12 +263,13 @@ final class SeerReviewSession {
     }
 
     /// `previous` reopens the back only for the face whose grade was admitted under the current proof
-    /// generation: after any invalidation the learner reveals the card again.
+    /// generation, and only while no evidence withdrew it: otherwise the learner reveals the card again.
     private func readHead(refreshQueue: Bool, revealing previous: (face: SeerReviewFace, proof: Int)? = nil) {
         guard visible, !ended, let store else { return }
         reader?.cancel()
         page = .loading
         proved = nil
+        reopening = previous
         emptyReadFailed = false
         reader = Task {
             if refreshQueue, !(await store.refreshQueue()) {
@@ -251,9 +277,12 @@ final class SeerReviewSession {
                 return
             }
             guard !Task.isCancelled else { return }
-            if head.needsLibrary, !(await store.refreshLibrary()) {
-                if !Task.isCancelled { page = .unavailable(store.readProblem ?? "Could not load this card.") }
-                return
+            if head.needsLibrary || renderDisagreed {
+                guard await store.refreshLibrary() else {
+                    if !Task.isCancelled { page = .unavailable(store.readProblem ?? "Could not load this card.") }
+                    return
+                }
+                renderDisagreed = false
             }
             guard !Task.isCancelled, ordered else { return }
             switch head {
@@ -276,12 +305,14 @@ final class SeerReviewSession {
                     // The render must show this face's text too: a followed card can change under the same key
                     // without a local fact (A:5354–5364), and the page shows what the ship has now.
                     guard rendered.shows(face) else {
+                        renderDisagreed = true
                         page = .unavailable("The review queue changed. Refresh to see the current card.")
                         return
                     }
                     proved = face
                     presentations += 1
-                    let reopen = previous.map { $0.face == face && $0.proof == generation } ?? false
+                    let reopen = reopening.map { $0.face == face && $0.proof == generation } ?? false
+                    reopening = nil
                     page = .card(face, revealed: reopen, presentation: presentations)
                 } catch {
                     guard !Task.isCancelled else { return }
@@ -304,7 +335,7 @@ final class SeerReviewSession {
     }
 
     func flip(from presented: Page, visit: UUID) {
-        guard self.visit == visit, page == presented, case let .card(face, revealed, presentation) = page else { return }
+        guard self.visit == visit, page == presented, case let .card(face, revealed, _) = page else { return }
         settler?.cancel()
         settled = false
         if revealed {
@@ -317,7 +348,10 @@ final class SeerReviewSession {
                 if gradeAfter == after { settled = true }
             }
         }
-        page = .card(face, revealed: !revealed, presentation: presentation)
+        // Each showing of a side is its own presentation: a control kept from an earlier showing of this back
+        // must not grade after the back was hidden and shown again.
+        presentations += 1
+        page = .card(face, revealed: !revealed, presentation: presentations)
     }
 
     @discardableResult
@@ -347,6 +381,20 @@ final class SeerReviewSession {
                     return
                 }
                 guard ordered, generation == faceGeneration, proved == face, head == .face(face) else {
+                    await finish(store, message: "The card changed. No answer was sent.")
+                    return
+                }
+                // The order does not show the card's content. While the event stream is down or reconnecting,
+                // a fact can be lost or late, and the ship can have changed the shown card's text, origin or
+                // box before these reads (A:789–798, 2813–2819). Its current render must show this face.
+                let rendered = try await store.client.renderedHead()
+                guard !Task.isCancelled else { return }
+                guard store.primaryFeed == .watched else {
+                    await finish(store, message: "Live updates were interrupted. No answer was sent.")
+                    return
+                }
+                guard ordered, generation == faceGeneration, proved == face, head == .face(face), rendered.shows(face) else {
+                    if !rendered.shows(face) { renderDisagreed = true }
                     await finish(store, message: "The card changed. No answer was sent.")
                     return
                 }
@@ -421,6 +469,7 @@ final class SeerReviewSession {
             // The same key with other text is another card: the ship can import an edit to a followed card
             // between the read and this render without a local fact (A:5354–5364).
             renderMismatch = !rendered.shows(submission.face)
+            if renderMismatch { renderDisagreed = true }
             if renderMismatch { message = "The card changed. Check the original result." }
             return !renderMismatch
         } catch {

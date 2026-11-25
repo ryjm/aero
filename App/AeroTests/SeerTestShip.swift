@@ -25,7 +25,7 @@ actor SeerTestShip: ShipAccess {
         case notAdmitted
     }
 
-    enum Endpoint: Hashable, Sendable { case epoch, library, queue, render, postResponse, receipt, primaryWatch, tileWatch }
+    enum Endpoint: Hashable, Sendable { case epoch, library, queue, render, postResponse, receipt, primaryWatch, tileWatch, primaryUnwatch }
 
     enum ReceiptFault: Sendable {
         case malformed, missingField, wrongOperation, wrongEpoch, wrongAction
@@ -264,6 +264,7 @@ actor SeerTestShip: ShipAccess {
     }
 
     func unsubscribe(_ subscription: Subscription) async throws {
+        if activeWatches[subscription.token] == "/seer-primary" { try await arrive(.primaryUnwatch) }
         activeWatches.removeValue(forKey: subscription.token)
     }
 
@@ -283,7 +284,7 @@ actor SeerTestShip: ShipAccess {
         try? stackData(card)?.field("items").field(card.item.rawValue).value
     }
 
-    /// The desk's review page for the current head, with the card's current title, prompt and answer.
+    /// The desk's review page for the current head, with the card's current title, origin, box, prompt and answer.
     private func render() -> ShipResponse {
         stamps += 1
         clock += 1
@@ -297,8 +298,11 @@ actor SeerTestShip: ShipAccess {
                     for name in path { guard let next = try? field.field(name) else { return "" }; field = next }
                     return (try? field.string()) ?? ""
                 }
+                // `stack-title`, with ` · ~owner` for a followed stack (index.hoon:4749–4752, 6654–6659).
+                let title = (try? stackData(head)?.field("info").field("title").string()) ?? head.stack.rawValue
                 card = SeerReviewDocument.Card(owner: head.owner.name, stack: head.stack.rawValue, item: head.item.rawValue,
-                                               title: text("content", "title"), origin: head.stack.rawValue,
+                                               title: text("content", "title"),
+                                               origin: head.owner.name == "~zod" ? title : "\(title) · \(head.owner.name)",
                                                front: SeerBody.text(text("content", "front")),
                                                back: SeerBody.text(text("content", "back")), box: text("learn", "box"))
             }

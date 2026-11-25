@@ -397,7 +397,8 @@ func seerReadsCardAndEmptyDocumentsWithTheDeskShell() async throws {
     let epoch = await ship.epoch
     let expected = try seerCard("~nec", "shared", "remote")
     await ship.nextRender(status: 200, html: SeerReviewDocument.render(remaining: 1, card: card, our: "~zod", epoch: epoch, stacks: 1, followed: 1))
-    #expect(try await seer.renderedHead() == .card(expected, SeerRenderedText(title: "Review <&> \"quoted\"", front: "What is <foo>?",
+    #expect(try await seer.renderedHead() == .card(expected, SeerRenderedText(title: "Review <&> \"quoted\"", origin: "Shared · ~nec",
+                                                                             box: "box 4", front: "What is <foo>?",
                                                                              back: "It's an element.")))
     await ship.nextRender(status: 200, html: SeerReviewDocument.render(remaining: 0, card: nil, our: "~zod", epoch: epoch, stacks: 1, followed: 1))
     #expect(try await seer.renderedHead() == .empty)
@@ -410,15 +411,18 @@ func seerRenderedIdentityIsAnArticleNotPageTextOrAnAttributeSubstring() throws {
     let decoy = "<article data-review-card data-key-item='review|~nec|remote|decoy'></article>"
     let prompt = "<div class=\"review-prompt\">Q &amp; A</div>"
     let answer = "<details class=\"flip\"><summary>Show</summary><div class=\"review-answer\">It&#39;s &lt;b&gt;</div></details>"
-    let actual = "<article aria-label=\"\u{301}Title > \(decoy)\" data-key-item='review|~zod|practice|new-card' data-review-card=''>\(prompt)\(answer)</article>"
+    func top(_ origin: String = "<span class=\"review-stack\">Practice &amp; co</span>", box: String = "<span class=\"pill\">box 1.000</span>") -> String {
+        "<header class=\"review-top\"><div class=\"review-origin\"><strong class=\"review-title\">T</strong>\(origin)</div>\(box)</header>"
+    }
+    let actual = "<article aria-label=\"\u{301}Title > \(decoy)\" data-key-item='review|~zod|practice|new-card' data-review-card=''>\(top())\(prompt)\(answer)</article>"
     let html = """
         <!DOCTYPE html><html><head><title>\(decoy)</title><style>/* \(decoy) */</style>
         <script>const template = "\(decoy)";</script></head><body><!-- \(decoy) -->
         <section data-review="" data-remaining="1"><div>\(actual)</div></section></body></html>
         """
     let expected = try localCard()
-    #expect(try SeerRenderedHead.read(Data(html.utf8)) == .card(expected, SeerRenderedText(title: "\u{301}Title > \(decoy)", front: "Q & A",
-                                                                                         back: "It's <b>")))
+    #expect(try SeerRenderedHead.read(Data(html.utf8)) == .card(expected, SeerRenderedText(title: "\u{301}Title > \(decoy)", origin: "Practice & co",
+                                                                                         box: "box 1.000", front: "Q & A", back: "It's <b>")))
     func article(_ inner: String, label: String = " aria-label='T'") -> String {
         "<article data-review-card=''\(label) data-key-item='review|~zod|practice|new-card'>\(inner)</article>"
     }
@@ -431,15 +435,21 @@ func seerRenderedIdentityIsAnArticleNotPageTextOrAnAttributeSubstring() throws {
         "<div><div class='empty'>This review points to a card that is no longer available.</div></div>",
         "<div class='empty'>This review points to a card that is no longer available.</div>" + actual,
         // The card's text must be read, once each, as Sail writes it; otherwise the page proves no face.
-        article(prompt), article(answer), article(prompt + prompt + answer), article(prompt + answer, label: ""),
-        article("<div class=\"review-prompt\">Q <b>bold</b></div>" + answer),
-        article("<div class=\"review-prompt\">Q&nbsp;A</div>" + answer),
+        article(top() + prompt), article(top() + answer), article(top() + prompt + prompt + answer), article(top() + prompt + answer, label: ""),
+        article(top() + "<div class=\"review-prompt\">Q <b>bold</b></div>" + answer),
+        article(top() + "<div class=\"review-prompt\">Q&nbsp;A</div>" + answer),
+        // So must its origin and box: missing, repeated or holding markup, the page proves no face.
+        article(top("") + prompt + answer), article(top(box: "") + prompt + answer),
+        article(top() + top() + prompt + answer), article(top(box: "<span class=\"pill\">box <b>1</b></span>") + prompt + answer),
+        article(top("<span class=\"review-stack\">Practice &middot; ~nec</span>") + prompt + answer),
     ] {
         let page = "<section data-review data-remaining='1'>\(fragment)</section>"
         #expect(throws: SeerDecodeError.self) { try SeerRenderedHead.read(Data(page.utf8)) }
     }
-    #expect(try SeerRenderedHead.read(Data("<section data-review data-remaining='1'>\(article(prompt + answer))</section>".utf8))
-        == .card(expected, SeerRenderedText(title: "T", front: "Q & A", back: "It's <b>")))
+    #expect(try SeerRenderedHead.read(Data("<section data-review data-remaining='1'>\(article(top() + prompt + answer))</section>".utf8))
+        == .card(expected, SeerRenderedText(title: "T", origin: "Practice & co", box: "box 1.000", front: "Q & A", back: "It's <b>")))
+    #expect(SeerRenderedHead.decimal(0) == "0" && SeerRenderedHead.decimal(999) == "999"
+        && SeerRenderedHead.decimal(1_000) == "1.000" && SeerRenderedHead.decimal(12_345_678) == "12.345.678")
 }
 
 @Test(.timeLimit(.minutes(1)))

@@ -43,8 +43,6 @@ final class SeerStore {
     @ObservationIgnored private var staged: SeerLibrary?
     @ObservationIgnored private var primaryGap: Int?
     @ObservationIgnored private var waiters: [CheckedContinuation<Bool, Never>] = []
-    /// Primary facts handled so far, so a reader can tell that a delivered fact was consumed.
-    @ObservationIgnored private(set) var primaryFactsHandled = 0
 
     init(client: SeerClient, review: SeerReviewSession = SeerReviewSession(), openWeb: @escaping @MainActor () async -> Void) {
         self.review = review
@@ -103,6 +101,9 @@ final class SeerStore {
                 }
             } else {
                 group.cancelAll()
+                // The primary consumer ends with this group, but its cleanup can wait on an unsubscribe. Say
+                // so in this turn: until then a refresh must restart both feeds, not read a library nothing watches.
+                primaryConsumerEnded(id)
                 if let tile = subscriptions.0 { try? await client.access.unsubscribe(tile) }
             }
         }
@@ -231,7 +232,6 @@ final class SeerStore {
     }
 
     private func receivedPrimary(_ delta: JSONValue) {
-        primaryFactsHandled += 1
         // A full GET in flight may have captured the state before this fact.
         // Don't patch an older base and then overwrite it with that response.
         guard !readingFull, pending != .library, !needsFullRetry, var next = staged ?? library.value else {
@@ -318,7 +318,8 @@ final class SeerStore {
             return true
         } catch {
             guard !ended, handoff != .opened, !Task.isCancelled else { return false }
-            if pending == nil { review.snapshotFailed(Self.describe(error)) }
+            // A newer read owns what is published, but this one was the reconciliation a proof waited on.
+            if pending == nil { review.snapshotFailed(Self.describe(error)) } else { review.orderedReadFailed() }
             await handleReadError(error)
             return false
         }
