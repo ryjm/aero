@@ -491,6 +491,44 @@ func seerReplayCheckThatLosesTheWatchStampsNoCard() async throws {
     #expect(await desk.ship.posts.count == 1, "only the delayed original")
 }
 
+/// Another card reaching the head after a replay's check read, with the watch live and that card cached with the
+/// text a render would show, never takes the page from the pending answer: the replay goes out with the original
+/// envelope and its result is received, so the answer counts once even when the delayed original also arrives.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerHeadChangeAfterTheReplayCheckKeepsTheAnswerUntilItsResult() async throws {
+    let desk = try await ReviewDesk(twoCards: true)
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    let cached = try #require(desk.store.library.value.flatMap { $0.item(desk.next) })
+    await desk.ship.drop(.delayed)
+    await desk.ship.holdNext(.receipt)
+    let write = try #require(desk.grade(.hard))
+    await desk.ship.waitUntilHeld(.receipt)
+    guard case let .saving(submission) = desk.review.page else {
+        Issue.record("Expected the answer in flight: \(desk.review.page)"); return
+    }
+    await desk.ship.holdNext(.library)
+    await desk.ship.release(.receipt)
+    // The check's read has taken its snapshot: the graded card is still at its head.
+    await desk.ship.waitUntilHeld(.library)
+    await desk.ship.setQueue([desk.next, desk.first])
+    await desk.ship.release(.library)
+    await write.value
+    #expect(desk.store.primaryFeed == .watched)
+    #expect(desk.store.library.value?.item(desk.next) == cached, "the new head is cached with the text the ship shows")
+    if case let .card(face, _, _) = desk.review.page, face.key == desk.next {
+        #expect(desk.review.hasPendingIntent || desk.review.done > 0, "the next card replaced the unresolved answer")
+    }
+    #expect(desk.review.done == 1)
+    let posts = await desk.ship.posts
+    #expect(posts.count == 2, "the delayed original and one replay")
+    #expect(posts.allSatisfy { $0.body == submission.envelope.body })
+    await desk.ship.deliverDelayedPost()
+    #expect(await desk.ship.revlog.map(\.card) == [desk.first])
+    #expect(await desk.ship.posts.count == 2)
+    #expect(desk.review.done == 1)
+}
+
 /// The store hears of an interruption only when its event is consumed, so its `.watched` is no fence: the form names
 /// the primary watch, and the session refuses it unsent once it knows that watch is not live.
 @Test(.timeLimit(.minutes(1))) @MainActor
