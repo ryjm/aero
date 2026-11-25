@@ -472,6 +472,7 @@ private struct SeerCardSections<Note: View>: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(question.plainText)
+                .accessibilityIdentifier("seer-card-question")
                 .seerReadingSection("question", order: 1)
         }
     }
@@ -490,6 +491,7 @@ private struct SeerCardSections<Note: View>: View {
             Text(card.item.content.title)
                 .font(.title2.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("seer-card-title")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

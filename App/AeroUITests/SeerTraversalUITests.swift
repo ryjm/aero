@@ -23,44 +23,53 @@ final class SeerTraversalUITests: XCTestCase {
         queue: [("~zod", "practice", "long")]
     )
 
+    /// A short question over the long answer: the test is about the answer's page.
+    private static let longAnswer = FakeSeerShip.libraryJSON(
+        own: [FakeSeerDeck(owner: "~zod", name: "practice", title: "Practice", cards: [
+            FakeSeerCard(id: "long", title: "Long card", front: "Which words follow?", back: paragraphs(backWords)),
+        ])],
+        queue: [("~zod", "practice", "long")]
+    )
+
     // MARK: VoiceOver order and exposure
 
-    /// On a long answer scrolled to its middle, the page's elements are exposed in the order they are
-    /// displayed, none at a frame displaced far outside the window, none twice.
+    /// On a long answer scrolled to its middle and to its end, the page's elements are exposed in the
+    /// order they are displayed, none at a frame displaced far outside the window, none twice: the
+    /// answer, its stack, its title, the question, then the grades.
     func testLongAnswerExposesItsElementsInDisplayOrderAtLargestText() throws {
-        try withShip(reviewCount: 1, stacksJSON: Self.longCard, arguments: Self.largest) { app, _ in
+        try withShip(reviewCount: 1, stacksJSON: Self.longAnswer, arguments: Self.largest) { app, _ in
             openSeer(app, due: 1)
             start(app)
             let show = element("seer-show-answer", in: app)
-            scroll(app, toReach: show)
+            drive(page(containing: "seer-show-answer", in: app), toReach: show, "long-answer-front")
             show.tap()
             let good = element("seer-grade-good", in: app)
             waitFor(good.exists && good.isEnabled, "The long answer's grades never became ready")
-            let viewport = app.scrollViews.firstMatch
+            let viewport = page(containing: "seer-card-back", in: app)
             XCTAssertTrue(viewport.exists)
+            let order = ["seer-card-back", "seer-card-origin", "seer-card-title", "seer-card-question",
+                         "seer-grade-again", "seer-grade-hard", "seer-grade-good", "seer-grade-easy"]
             // Leave content wholly above and wholly below the viewport.
             drag(viewport)
             drag(viewport)
-            try assertTraversal(app, scene: "long-answer-middle")
-            for _ in 0..<12 where !good.isHittable { drag(viewport) }
-            XCTAssertTrue(good.isHittable)
-            try assertTraversal(app, scene: "long-answer-end", expect: ["seer-grade-again", "seer-grade-hard", "seer-grade-good", "seer-grade-easy"])
+            try assertTraversal(app, root: viewport, scene: "long-answer-middle", expect: order)
+            drive(viewport, toReach: good, "long-answer-back")
+            try assertTraversal(app, root: viewport, scene: "long-answer-end", expect: order)
             returnToApps(app)
         }
     }
 
-    /// The receipt-limit page at its end: heading, both sentences and both actions, in display order.
+    /// The receipt-limit page at its top and at its end: heading, both sentences and both actions, in
+    /// display order, read from the page's own scroll view.
     func testReceiptLimitExposesHeadingTextAndActionsInDisplayOrderAtLargestText() throws {
         try withShip(reviewCount: 3, stacksJSON: FakeSeerShip.stacks, arguments: Self.largest) { app, ship in
             openSeer(app, due: 3)
             SeerRecoveryScene.receiptLimit.open(in: app, ship: ship)
             let order = ["seer-receipt-limit", "seer-review-problem", "seer-review-problem-2", "seer-open-settings", "seer-current-queue"]
-            try assertTraversal(app, scene: "receipt-limit-top", expect: order)
-            let queue = element("seer-current-queue", in: app)
-            let viewport = app.scrollViews.firstMatch
-            for _ in 0..<12 where !queue.isHittable { drag(viewport) }
-            XCTAssertTrue(queue.isHittable, "Review current queue never came into reach")
-            try assertTraversal(app, scene: "receipt-limit-end", expect: order)
+            let viewport = page(containing: "seer-receipt-limit", in: app)
+            try assertTraversal(app, root: viewport, scene: "receipt-limit-top", expect: order)
+            drive(viewport, toReach: element("seer-current-queue", in: app), "receipt-limit")
+            try assertTraversal(app, root: viewport, scene: "receipt-limit-end", expect: order)
             returnToApps(app)
         }
     }
@@ -69,9 +78,8 @@ final class SeerTraversalUITests: XCTestCase {
     /// displayed, and the expected identifiers appear once each, in this order; (b) no leaf sits far
     /// outside the window or a window's height past its neighbour, as a frame moved 10,000 pt would;
     /// (c) no label is exposed twice at overlapping frames.
-    private func assertTraversal(_ app: XCUIApplication, scene: String, expect: [String] = []) throws {
-        let page = element("seer-review", in: app)
-        XCTAssertTrue(page.exists, scene)
+    private func assertTraversal(_ app: XCUIApplication, root page: XCUIElement, scene: String, expect: [String] = []) throws {
+        XCTAssertTrue(page.exists, "\(scene): no page")
         var leaves: [(type: XCUIElement.ElementType, id: String, label: String, frame: CGRect)] = []
         func visit(_ node: XCUIElementSnapshot) {
             if node.children.isEmpty {
@@ -357,11 +365,27 @@ final class SeerTraversalUITests: XCTestCase {
         XCTAssertTrue(element("seer-card-front", in: app).waitForExistence(timeout: 10))
     }
 
-    private func scroll(_ app: XCUIApplication, toReach control: XCUIElement) {
-        XCTAssertTrue(control.waitForExistence(timeout: 10))
-        let viewport = app.scrollViews.firstMatch
-        for _ in 0..<12 where !control.isHittable { drag(viewport) }
-        XCTAssertTrue(control.isHittable, "\(control.identifier) never scrolled into reach")
+    /// The innermost scroll view holding `identifier`: the page a finger drags and VoiceOver reads.
+    private func page(containing identifier: String, in app: XCUIApplication) -> XCUIElement {
+        XCTAssertTrue(element(identifier, in: app).waitForExistence(timeout: 10), "\(identifier) does not exist")
+        let pages = app.scrollViews.containing(.any, identifier: identifier).allElementsBoundByIndex
+        let area = { (page: XCUIElement) in page.frame.width * page.frame.height }
+        return pages.min { area($0) < area($1) } ?? app.scrollViews.firstMatch
+    }
+
+    /// Drags `page` until `control` is in reach. A drag that leaves the control's frame where it was
+    /// means the page stopped short of it, which fails here rather than counting as one more try.
+    private func drive(_ page: XCUIElement, toReach control: XCUIElement, _ scene: String) {
+        XCTAssertTrue(control.waitForExistence(timeout: 10), "\(scene): \(control.identifier) does not exist")
+        var frame = control.frame
+        var drags = 0
+        while !control.isHittable, drags < 100 {
+            drag(page)
+            drags += 1
+            guard control.frame != frame else { break }
+            frame = control.frame
+        }
+        XCTAssertTrue(control.isHittable, "\(scene): \(control.identifier) never came into reach; after \(drags) drags it stopped at \(control.frame) in \(page.frame)")
     }
 
     /// Drag the content up by about half the viewport, slowly, so it stops where the finger does.
