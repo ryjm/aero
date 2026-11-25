@@ -259,10 +259,14 @@ final class GroupsThreads {
         }
     }
 
-    func show(_ page: GroupsPage) async {
+    func show(_ page: GroupsPage, latest: Date? = nil) async {
         switch page {
         case let .channel(_, nest):
-            await load(nest)
+            if let latest, let tail = channels[nest]?.value?.posts.last?.message.sent, latest > tail {
+                await refresh(nest)
+            } else {
+                await load(nest)
+            }
         case let .replies(_, nest, id):
             await loadReplies(nest: nest, id: id)
         case .rail, .home, .group, .pickChannel:

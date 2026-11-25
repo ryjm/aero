@@ -37,6 +37,11 @@ enum GroupsPage: Hashable {
     case pickChannel
 }
 
+struct GroupsShow: Hashable {
+    let page: GroupsPage
+    let latest: Date?
+}
+
 enum GroupsPages {
     static func visible(selection: GroupsSelection, layout: GroupsLayout) -> [GroupsPage] {
         let middle: GroupsPage = selection.group.map { .group($0) } ?? .home
@@ -280,7 +285,7 @@ struct GroupsScreen: View {
             case .stack:
                 ForEach(pages, id: \.self) { item in
                     page(item, home: home)
-                        .task(id: item) { await threads.show(item) }
+                        .task(id: GroupsShow(page: item, latest: Self.latest(item, home: home))) { await threads.show(item, latest: Self.latest(item, home: home)) }
                 }
             case .split:
                 HStack(spacing: 0) {
@@ -289,11 +294,16 @@ struct GroupsScreen: View {
                         let column = Self.column(item, total: width)
                         page(item, home: home)
                             .frame(minWidth: column.min, maxWidth: column.max, maxHeight: .infinity)
-                            .task(id: item) { await threads.show(item) }
+                            .task(id: GroupsShow(page: item, latest: Self.latest(item, home: home))) { await threads.show(item, latest: Self.latest(item, home: home)) }
                     }
                 }
             }
         }
+    }
+
+    private static func latest(_ item: GroupsPage, home: GroupsHome) -> Date? {
+        guard case let .channel(_, nest) = item else { return nil }
+        return home.heads.channels[nest]?.recency
     }
 
     @ViewBuilder private func page(_ item: GroupsPage, home: GroupsHome) -> some View {
