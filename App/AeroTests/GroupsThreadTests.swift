@@ -506,3 +506,84 @@ private struct RecordingAccess: ShipAccess {
 @Test func anEmptyChatHasNoTail() {
     #expect(ChatTail.target(items: [], pending: []) == nil)
 }
+
+private final class NewestPage: @unchecked Sendable {
+    private let lock = NSLock()
+    private var posts: [(id: Int, sent: Date, text: String)]
+
+    init(_ posts: [(id: Int, sent: Date, text: String)]) {
+        self.posts = posts
+    }
+
+    func set(_ posts: [(id: Int, sent: Date, text: String)]) {
+        lock.withLock { self.posts = posts }
+    }
+
+    var json: JSONValue {
+        let posts = lock.withLock { self.posts }
+        var entries: [String: JSONValue] = [:]
+        for post in posts {
+            guard let id = PostID(String(post.id)) else { continue }
+            entries[id.dotted] = .object([
+                "revision": .string("0"),
+                "seal": .object([
+                    "id": .string(String(post.id)),
+                    "replies": .object([:]),
+                    "reacts": .object([:]),
+                    "seq": .int(Int64(post.id)),
+                    "meta": .object(["replyCount": .int(0), "lastReply": .null, "lastRepliers": .array([])]),
+                ]),
+                "essay": .object([
+                    "author": .string("~ricsul-bilwyt"),
+                    "sent": .int(Int64((post.sent.timeIntervalSince1970 * 1000).rounded())),
+                    "kind": .string("/chat"),
+                    "blob": .null,
+                    "content": .array([.object(["inline": .array([.string(post.text)])])]),
+                    "meta": .object(["image": .string(""), "title": .string(""), "cover": .string(""), "description": .string("")]),
+                ]),
+                "type": .string("post"),
+            ])
+        }
+        return .object([
+            "newest": .int(Int64(posts.count)),
+            "posts": .object(entries),
+            "total": .int(Int64(posts.count)),
+            "newer": .null,
+            "older": .null,
+        ])
+    }
+}
+
+@MainActor
+@Test func reopeningAChannelWhoseHeadIsNewerFetchesTheNewPost() async throws {
+    let flag = try #require(GroupFlag("~zod/catacombs"))
+    let nest = try #require(ChannelNest("chat/~zod/news"))
+    let morning = threadNow.addingTimeInterval(-4 * 3600)
+    let newest = NewestPage([
+        (id: 1001, sent: morning, text: "I don't like this"),
+        (id: 1002, sent: morning.addingTimeInterval(36 * 60), text: "can't deport human aliens but no problem blowing up ETs. smdh"),
+    ])
+    let log = ScryLog()
+    let access = RecordingAccess(log: log) { _ in newest.json }
+    let threads = GroupsThreads(client: GroupsClient(access))
+    let tail = morning.addingTimeInterval(36 * 60)
+    await threads.show(.channel(flag, nest), latest: tail)
+    #expect(await log.paths.count == 1)
+    await threads.show(.channel(flag, nest), latest: tail)
+    await threads.show(.channel(flag, nest))
+    #expect(await log.paths.count == 1)
+    let fresh = threadNow.addingTimeInterval(-6 * 60)
+    newest.set([
+        (id: 1002, sent: tail, text: "can't deport human aliens but no problem blowing up ETs. smdh"),
+        (id: 1003, sent: fresh, text: "What did he do now?"),
+    ])
+    await threads.show(.channel(flag, nest), latest: fresh)
+    let paths = await log.paths
+    #expect(paths.count == 2)
+    #expect(paths.last?.contains("/posts/newest/") == true)
+    let posts = try #require(threads.channel(nest)?.value?.posts)
+    #expect(posts.map { Story.plain($0.content) }.last == "What did he do now?")
+    #expect(posts.map(\.id.digits) == ["1001", "1002", "1003"])
+    await threads.show(.channel(flag, nest), latest: fresh)
+    #expect(await log.paths.count == 2)
+}
