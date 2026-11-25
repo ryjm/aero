@@ -7,6 +7,13 @@ public struct Subscription: Sendable {
     public let events: AsyncThrowingStream<ChannelEvent, Error>
     let token: UUID
 
+    /// Names this subscription to a form that may be sent only while it is live (`ShipRequest.postOnce`).
+    public var id: ID { ID(token: token) }
+
+    public struct ID: Hashable, Sendable {
+        let token: UUID
+    }
+
     public init(events: AsyncThrowingStream<ChannelEvent, Error>) {
         self.init(events: events, token: UUID())
     }
@@ -142,7 +149,7 @@ public actor AeroSession {
             method = "POST"
             body = json.utf8()
             contentType = "application/json"
-        case let .post(data, type), let .postOnce(data, type):
+        case let .post(data, type), let .postOnce(data, type, _):
             method = "POST"
             body = data
             contentType = type
@@ -157,7 +164,14 @@ public actor AeroSession {
         }
         let target = route.target
         let once: Bool
-        if case .postOnce = request { once = true } else { once = false }
+        let requiredWatch: Subscription.ID?
+        if case let .postOnce(_, _, watch) = request {
+            once = true
+            requiredWatch = watch
+        } else {
+            once = false
+            requiredWatch = nil
+        }
         return try await withReauth(preservingCancellation: true, sendingOnce: once) { auth, attempt in
             let response: HTTPResult
             do {
@@ -169,6 +183,7 @@ public actor AeroSession {
                     redirects: false,
                     preserveNetworkError: true,
                     sendingOnce: once,
+                    requiring: requiredWatch,
                     auth: auth
                 )
             } catch let error as AeroError {
@@ -543,17 +558,31 @@ public actor AeroSession {
         redirects: Bool = true,
         preserveNetworkError: Bool = false,
         sendingOnce: Bool = false,
+        requiring watch: Subscription.ID? = nil,
         auth: Auth
     ) async throws -> HTTPResult {
         let request: URLRequest
         do {
             try admit()
             if sendingOnce { try Task.checkCancellation() }
+            // Checked in the turn that sends: an interruption this session already knows of refuses the
+            // form, however long its watcher takes to hear of it.
+            if let watch, !isLive(watch) { throw ShipRequestNotSent(reason: .watchNotLive) }
             request = try transport.makeRequest(path: path, method: method, cookie: auth.cookie, body: body, contentType: contentType)
         } catch {
             throw sendingOnce ? Self.notSent(error) : error
         }
         return try await transport.send(request, redirects: redirects, preserveNetworkError: preserveNetworkError)
+    }
+
+    /// Whether `id`'s watch is live by everything this session has read: acknowledged by a subscription made
+    /// since its channel's stream last ended, on the live channel whose stream is open, not interrupted and
+    /// not being removed.
+    private func isLive(_ id: Subscription.ID) -> Bool {
+        guard let watch = watches[id.token], !watch.finished, !watch.dropping, watch.acknowledged, !watch.interrupted,
+              let (channel, _) = watch.bound, live === channel, !channel.retired, !channel.lost, channel.streaming
+        else { return false }
+        return true
     }
 
     /// Marks a refusal raised before any URL request exists, so a once-only form is known to be unsent.

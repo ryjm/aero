@@ -210,7 +210,7 @@ actor SeerTestShip: ShipAccess {
         case (.post, _) where path.hasPrefix("/apps/seer/actions/"):
             Issue.record("A Seer form must be sent once: a transport resend after signing in again bypasses the receipt check")
             return ShipResponse(status: 400, contentType: nil, body: Data())
-        case let (.postOnce(body, contentType), _) where path.hasPrefix("/apps/seer/actions/"):
+        case let (.postOnce(body, contentType, _), _) where path.hasPrefix("/apps/seer/actions/"):
             guard contentType == "application/x-www-form-urlencoded" else { return ShipResponse(status: 415, contentType: nil, body: Data()) }
             let action = String(path.dropFirst("/apps/seer/actions/".count))
             if drops.first == .notAdmitted {

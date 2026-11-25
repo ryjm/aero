@@ -642,6 +642,44 @@ private func assertSameChannelReconnect(failingFirst status: Int?) async throws 
     try await session.close()
 }
 
+/// A once-only form that names a watch is sent only while the session holds that watch live. An outage
+/// the session has already seen refuses the form unsent, though nothing has read the event that reports
+/// it; once the subscription made after the outage is acknowledged, the form is sent.
+@Test func onceOnlyFormIsRefusedUnsentWhileItsWatchIsInterrupted() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer {
+        fake.releaseStreamHeaders()
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let saved = ShipResponse(status: 200, contentType: "text/html", body: Data("saved".utf8))
+    fake.scriptRoute("/apps/seer/actions/answer", method: "POST", responses: [saved, saved])
+    let path = try ShipPath("/apps/seer/actions/answer")
+    let form = ShipRequest.postOnce(Data("answer=good".utf8), contentType: "application/x-www-form-urlencoded", whileLive: subscription.id)
+    func forms() -> Int { fake.requests().filter { $0.path == "/apps/seer/actions/answer" }.count }
+    #expect(try await session.request(form, path: path) == saved)
+    #expect(forms() == 1)
+    fake.holdNextStreamHeaders(1)
+    fake.dropStreams()
+    // The session has read the drop once it reconnects; no event is read from the subscription here.
+    try await waitFor { fake.heldStreamHeaderCount() == 1 }
+    await #expect(throws: ShipRequestNotSent(reason: .watchNotLive)) { try await session.request(form, path: path) }
+    #expect(forms() == 1)
+    // A subscription the session does not hold is not live either.
+    let foreign = Subscription(events: AsyncThrowingStream { $0.finish() })
+    await #expect(throws: ShipRequestNotSent(reason: .watchNotLive)) {
+        try await session.request(.postOnce(Data("answer=good".utf8), contentType: "application/x-www-form-urlencoded",
+                                            whileLive: foreign.id), path: path)
+    }
+    #expect(forms() == 1)
+    fake.releaseStreamHeaders()
+    #expect(try await firstEvent(subscription) == .interrupted(id: 1))
+    #expect(try await firstEvent(subscription) == .watchAck(id: 2, result: .ok))
+    #expect(try await session.request(form, path: path) == saved)
+    #expect(forms() == 2)
+    try await session.close()
+}
+
 /// Removal starts, the stream drops (before or during the removal) and reopens while the unsubscribe PUT
 /// is outstanding, and that PUT fails. The restored watch has heard its interruption, by the time the
 /// removal fails at the latest, gets nothing of the subscription it was leaving, resumes on its

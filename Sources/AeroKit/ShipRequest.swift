@@ -7,7 +7,9 @@ public enum ShipRequest: Equatable, Sendable {
     /// A POST sent at most once. An expired sign-in is reported as `unauthorized` or `forbidden`
     /// instead of signing in again and resending the same bytes: the caller must first find out
     /// whether the first copy applied. A refusal before any URL request exists throws `ShipRequestNotSent`.
-    case postOnce(Data, contentType: String)
+    /// With `whileLive`, the session sends the form only if that subscription is live by what it has read
+    /// in the turn that would send it, and otherwise refuses it unsent (`.watchNotLive`).
+    case postOnce(Data, contentType: String, whileLive: Subscription.ID? = nil)
     case delete
     case deleteJSON(JSONValue)
 }
@@ -20,6 +22,8 @@ public struct ShipRequestNotSent: Error, Equatable, Sendable {
         case refused(AeroError)
         /// The calling task was cancelled before dispatch.
         case cancelled
+        /// The subscription the form required was not live when it would have been sent.
+        case watchNotLive
     }
 
     /// Why the request was not sent.
