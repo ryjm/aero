@@ -14,10 +14,14 @@ import Testing
         try await waitFor {
             fake.requests().filter { $0.method == "GET" && $0.path == path }.count == reconnect + 1
         }
-        #expect(try await firstEvent(subscription) == .interrupted(id: 1))
+        // Each reopen renews the watch: one PUT subscribes under the next id and unsubscribes the old one.
+        let previous = max(1, 2 * (reconnect - 1))
+        let renewed = 2 * reconnect
+        #expect(try await firstEvent(subscription) == .interrupted(id: previous))
+        try await waitFor { fake.subscriptionIDs() == [renewed] }
         fake.pushFact(.int(Int64(reconnect)))
-        #expect(try await firstEvent(subscription) == .watchAck(id: 1, result: .ok))
-        #expect(try await firstEvent(subscription) == .fact(id: 1, json: .int(Int64(reconnect)), mark: nil))
+        #expect(try await firstEvent(subscription) == .watchAck(id: renewed, result: .ok))
+        #expect(try await firstEvent(subscription) == .fact(id: renewed, json: .int(Int64(reconnect)), mark: nil))
         try await waitFor { await session.invalidatedEventSessions == reconnect }
     }
     try await session.close()

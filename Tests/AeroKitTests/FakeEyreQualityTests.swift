@@ -141,6 +141,27 @@ func fakeDeleteKeepsStreamsOpenAndSilencesAcksAcrossRegistration(deleteBeforeReg
     #expect(try stream.isClosed())
 }
 
+@Test func fakeBodyGateSendsHeadersThenWithholdsEventsUntilReleased() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let cookie = try await fakeCookie(fake)
+    let uid = UUID().uuidString
+    try fakePut(fake, cookie, uid, #"[{"action":"subscribe","id":7}]"#)
+    fake.holdNextStreamBodies(1)
+    let stream = try IndependentEyreWireClient(fake.url)
+    defer { stream.disconnect() }
+    try stream.request("GET", path: "/~/channel/\(uid)", cookie: cookie)
+    #expect(try stream.status() == 200)
+    try stream.consumeInitialComment()
+    try await fakeEventually { fake.heldStreamBodyCount() == 1 }
+    #expect(try stream.isQuiet())
+    fake.releaseStreamBodies()
+    #expect(try stream.event().response == "subscribe")
+    #expect(fake.heldStreamBodyCount() == 0)
+    fake.dropStreams()
+    #expect(try stream.isClosed())
+}
+
 @Test func fakeStopUnblocksSocketOwnersAndMakesLateReleasesSafe() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }

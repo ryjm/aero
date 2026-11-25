@@ -29,6 +29,8 @@ final class FakeEyre: @unchecked Sendable {
     private var clients: Set<Int32> = []
     private var streamHeadersToHold = 0
     private var heldStreamHeaders: Set<Int32> = []
+    private var streamBodiesToHold = 0
+    private var heldStreamBodies: Set<Int32> = []
     private var registrationsToHold = 0
     private var heldRegistrations: Set<Int32> = []
     private var channels: [String: Channel] = [:]
@@ -128,6 +130,7 @@ final class FakeEyre: @unchecked Sendable {
             close(exchange.fd)
         }
         heldStreamHeaders.removeAll()
+        heldStreamBodies.removeAll()
         heldRegistrations.removeAll()
         lock.broadcast()
     }
@@ -162,6 +165,26 @@ final class FakeEyre: @unchecked Sendable {
     func releaseStreamHeaders() {
         lock.lock()
         heldStreamHeaders.removeAll()
+        lock.broadcast()
+        lock.unlock()
+    }
+
+    /// The next streams send their 200 headers, then hold every event until released.
+    func holdNextStreamBodies(_ count: Int) {
+        lock.lock()
+        streamBodiesToHold += count
+        lock.unlock()
+    }
+
+    func heldStreamBodyCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return heldStreamBodies.count
+    }
+
+    func releaseStreamBodies() {
+        lock.lock()
+        heldStreamBodies.removeAll()
         lock.broadcast()
         lock.unlock()
     }
@@ -988,6 +1011,15 @@ final class FakeEyre: @unchecked Sendable {
         guard canWrite else { return }
         let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n:\n"
         if !writeAll(fd, Data(header.utf8)) { return }
+        lock.lock()
+        if streamBodiesToHold > 0 {
+            streamBodiesToHold -= 1
+            heldStreamBodies.insert(fd)
+            while !stopped && heldStreamBodies.contains(fd),
+                  openStreams.contains(where: { $0.fd == fd }) { lock.wait() }
+            heldStreamBodies.remove(fd)
+        }
+        lock.unlock()
         var cursor = plan.cursor
         var needResend = plan.resend && plan.cursor >= 0
         while true {
