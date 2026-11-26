@@ -31,7 +31,7 @@ final class SeerLibraryMutations {
         let envelope: SeerEnvelope
         let postCompleted: Bool
         /// A lookup found the operation's epoch retired. The ship ignores a delivery under a retired epoch, so the form
-        /// can no longer apply, though whether it ran before is still unknown (desk `31c3f8f`, `app/seer.hoon:2586–2591`).
+        /// can no longer apply, though whether it ran before is still unknown (desk `31c3f8f`, `app/seer.hoon:2586–2592`).
         var retired = false
 
         /// Whether the form can still reach the ship and move the head a plain grade names.

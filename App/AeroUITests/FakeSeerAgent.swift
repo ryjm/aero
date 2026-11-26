@@ -178,7 +178,7 @@ final class FakeSeerAgent: @unchecked Sendable {
     }
 
     /// Another device deletes one of our cards and makes a new one under its ID: `%delete-item`, then `%new-item`, which
-    /// files the new row under the ID and puts it in the review slot there (`desk/app/seer.hoon:769–787,804–813`).
+    /// files the new row under the ID and puts it in the review slot there (`desk/app/seer.hoon:769–790,804–813`).
     /// Returns the facts both push.
     func replaceCard(stack name: String, with card: FakeSeerCard) -> [String] {
         locked {
