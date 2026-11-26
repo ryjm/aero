@@ -2070,3 +2070,55 @@ func seerCheckedGradeOvertakenByADeleteThatMovesTheHeadIsRefusedByTheShip() asyn
     guard case .confirmed = await deleting.value else { Issue.record("The delivered delete was not confirmed"); return }
     #expect(await desk.ship.posts.map(\.route) == ["delete-item", "conditional-answer"])
 }
+
+/// A ship that grades plain writes a graded row back under the name the row holds, not the key it is filed under (desk
+/// `47720e2`, `app/seer.hoon:812–843,2840–2892`). In `s1`, `a`'s row holds the name `b` and `c`'s holds `a`. Review next
+/// on `c` and on `a` left `a` and `b` due, `b` first, and no card is filed under `b`, so Review stops there. A card
+/// added under `b` would let Review grade it, then `a`, whose grade the ship would write over the new card. So Add sends
+/// nothing for `b`, Review still grades nothing, and nothing is written under `b`. An unrelated ID is added.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerAddSendsNothingUnderTheNameAnotherCardsGradeIsWrittenUnder() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    let root = await desk.ship.stacks
+    let practice = try SeerCursor(root).field("pubs").field("practice")
+    let template = try practice.field("items").field("new-card").value
+    func row(_ name: String, front: String) throws -> JSONValue {
+        try seerReplacing(try seerReplacing(template, ["name"], with: .string(name)), ["content", "front"], with: .string(front))
+    }
+    let filedA = try row("b", front: "front a"), filedC = try row("a", front: "front c")
+    var deck = try seerReplacing(practice.value, ["items"], with: .object(["a": filedA, "c": filedC]))
+    // Each raised row took the review slot under the name it holds (`+add-review-item`).
+    deck = try seerReplacing(deck, ["review-items"], with: .object(["a": filedC, "b": filedA]))
+    deck = try seerReplacing(deck, ["info", "filename"], with: .string("s1"))
+    await desk.ship.replaceStacks(try seerReplacing(root, ["pubs", "s1"], with: deck))
+    let a = try seerCard("~zod", "s1", "a"), b = try seerCard("~zod", "s1", "b")
+    await desk.ship.setQueue([b, a])
+    #expect(await desk.store.refreshLibrary())
+    let s1 = try StackName("s1")
+    let add = try #require(desk.store.submit(.newItem(stack: s1, id: b.item, title: "Mine", front: "My front", back: "My back"),
+                                             chosen: desk.store.choice(of: s1)))
+    #expect(await add.value == .notSent("Not sent. Card a’s row holds the name b. Grading card a on this ship would overwrite this card."))
+    #expect(await desk.ship.posts.isEmpty)
+    // The learner reviews. Review stops at the missing `b`; had Add been sent, it would grade the new `b`, then `a`.
+    desk.review.enter(desk.store, visit: desk.visit)
+    try await seerUntil { desk.face() != nil || desk.review.page == .missing }
+    if desk.face() != nil {
+        for card in [b, a] {
+            try await reveal(card, in: desk)
+            let grading = try #require(desk.grade(.good))
+            await grading.value
+        }
+    }
+    #expect(desk.review.page == .missing)
+    #expect(await desk.ship.revlog.isEmpty)
+    let stacks = await desk.ship.stacks
+    let filed = try? SeerCursor(stacks).field("pubs").field("s1").field("items").field("b").field("content").field("front").string()
+    #expect((filed.map(SeerBody.text) ?? "My front") == "My front", "a grade of card a was written over the card added under b")
+    let fresh = try ItemName("fresh")
+    let free = try #require(desk.store.submit(.newItem(stack: s1, id: fresh, title: "Fresh", front: "Front", back: "Back"),
+                                              chosen: desk.store.choice(of: s1)))
+    guard case .confirmed(_, true) = await free.value else { Issue.record("A free ID was not added"); return }
+    #expect(await desk.ship.posts.map { $0.form["name"] } == ["fresh"])
+    #expect(desk.store.library.value?.own[s1]?.item(named: fresh) != nil)
+}

@@ -545,12 +545,18 @@ actor SeerTestShip: ShipAccess {
         emitPrimary(.object(["update-stack": .object([card.owner.name: .object([card.stack.rawValue: stack])])]))
     }
 
+    /// `update-learn` (desk `47720e2`, `app/seer.hoon:812–843`; `31c3f8f`, `:815–846`): the graded row is written back
+    /// under the name the row holds, not the key it is filed under (`edit-item`, `47720e2` `:789–798`), and the review
+    /// slot under that name is cleared. So grading a row that holds another card's name writes over that card.
     private func localGrade(_ card: CardKey, _ grade: SeerGrade, source: JSONValue) throws {
         let path = ["pubs", card.stack.rawValue]
+        let name = try SeerCursor(source).field("name").string()
+        let named = CardKey(owner: card.owner, stack: card.stack, item: try ItemName(stored: name))
         // The review snapshot is keyed by author, not item name alone: a fork's item can share its name with the
         // publisher's review entry, which stays due under the publisher's key (A:812–843, 5602–5608).
-        if Self.isQueueable(card, in: stacks, maps: ["review-items"]) {
-            stacks = try seerReplacing(stacks, path + ["review-items", card.item.rawValue], with: nil)
+        if Self.isQueueable(named, in: stacks, maps: ["review-items"]) {
+            stacks = try seerReplacing(stacks, path + ["review-items", name], with: nil)
+            sm2.removeAll { $0 == named }
         }
         emitStack(card)
         emitPrimary()
@@ -560,7 +566,7 @@ actor SeerTestShip: ShipAccess {
                                           ease: try learn.field("ease").string(), interval: try learn.field("interval").string())
         var updated = try seerReplacing(source, ["learn"], with: .object(next.mapValues(JSONValue.string)))
         updated = try seerReplacing(updated, ["last-review"], with: .int(Int64(clock)))
-        stacks = try seerReplacing(stacks, path + ["items", card.item.rawValue], with: updated)
+        stacks = try seerReplacing(stacks, path + ["items", name], with: updated)
         emitStack(card)
     }
 

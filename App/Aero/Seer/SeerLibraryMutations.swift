@@ -170,9 +170,11 @@ final class SeerLibraryMutations {
     /// rows, each under its own key, so it replaces every slot that has a row and drops every one that has none
     /// (`+review-stack`; desk `31c3f8f`, `app/seer.hoon:759–778,804–813`). An older desk's Add looks for its ID only among
     /// the rows, then files the new card in the slot under that ID as well (desk `47720e2`, `app/seer.hoon:2758–2777,
-    /// 777–787,801–810`). So a form goes only while its key still holds the card the learner chose (`shown`), the row
-    /// stands for that card, and no slot it would replace or remove holds another card, such as the publisher's card in
-    /// a copy of a followed stack, or a card with no row.
+    /// 777–787,801–810`). A ship that grades plain writes a graded row back under the row's own name, not the key it is
+    /// filed under (`47720e2`, `app/seer.hoon:789–798,812–843,2840–2892`). So a form goes only while its key still holds
+    /// the card the learner chose (`shown`), the row stands for that card, no slot it would replace or remove holds
+    /// another card, such as the publisher's card in a copy of a followed stack, or a card with no row, and, on a ship that
+    /// grades plain, no other row's grade would be written over the card it adds.
     static func refusal(of action: SeerAction, shown: SeerItem?, in library: SeerLibrary) -> String? {
         switch action {
         case let .deleteItem(name, id), let .raiseItem(name, id):
@@ -204,6 +206,11 @@ final class SeerLibraryMutations {
             guard let stack = library.own[name] else { return "This stack is no longer in your library." }
             if let slot = stack.slots[id], slot != CardKey(owner: library.our, stack: name, item: id) {
                 return "\(slot.address) is due under this card’s ID. Adding this card would take it out of your review queue."
+            }
+            // A ship that checks answers refuses a grade of a row that holds another card's name (`31c3f8f`,
+            // `lib/seer.hoon:442–466`); one that grades plain would write it over the card added here.
+            if !library.headRevision.checksAnswers, let other = stack.cards.first(where: { $0.rowName == id && $0.name != id }) {
+                return "Card \(other.name.rawValue)’s row holds the name \(id.rawValue). Grading card \(other.name.rawValue) on this ship would overwrite this card."
             }
             return nil
         case let .deleteStack(name):
