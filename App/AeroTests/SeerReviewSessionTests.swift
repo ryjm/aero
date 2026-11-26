@@ -1895,3 +1895,177 @@ func seerTestShipOwnedGradeKeepsAnotherAuthorsReviewEntry() async throws {
     await ship.setQueue([followed])
     #expect(await ship.sm2 == [followed])
 }
+
+/// A second stack of ours, `field-notes`, holding copies of `practice`'s cards, none of them due.
+@MainActor private func addFieldNotes(to desk: ReviewDesk) async throws -> StackName {
+    let notes = try StackName("field-notes")
+    let root = await desk.ship.stacks
+    var other = try SeerCursor(root).field("pubs").field("practice").value
+    other = try seerReplacing(other, ["info", "filename"], with: .string(notes.rawValue))
+    other = try seerReplacing(other, ["review-items"], with: .object([:]))
+    await desk.ship.replaceStacks(try seerReplacing(root, ["pubs", notes.rawValue], with: other))
+    #expect(await desk.store.refreshLibrary())
+    return notes
+}
+
+/// Reveals `card`, the head, and waits until it can be graded.
+@MainActor private func reveal(_ card: CardKey, in desk: ReviewDesk) async throws {
+    desk.review.enter(desk.store, visit: desk.visit)
+    try await desk.waitForFace(card)
+    desk.flip()
+    try await desk.waitForFace(card, revealed: true)
+    desk.clock.settle()
+    try await seerUntil { desk.review.canGrade }
+}
+
+/// A raise whose delivery is unknown can still reach the ship and put another card first, and a ship that does not check
+/// answers grades the card a plain answer names whatever the head is then. So grading waits for the raise until its
+/// receipt says what happened: while it is unconfirmed, after Stop waiting, and while a check finds nothing. Here the
+/// raise is delayed past the answer that would otherwise have been sent, and lands first.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerUnconfirmedRaiseHoldsPlainGradesUntilItsReceiptIsFound() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    // `new-card` is the only due card; `reviewed`, which the desk lists first once it is due, is not.
+    let root = await desk.ship.stacks
+    await desk.ship.replaceStacks(try seerReplacing(root, ["pubs", "practice", "review-items", "reviewed"], with: nil))
+    await desk.ship.setQueue([desk.next])
+    #expect(await desk.store.refreshLibrary())
+    try await reveal(desk.next, in: desk)
+
+    await desk.ship.drop(.delayed)
+    await desk.ship.deliverDelayedPost(beforeNext: "answer")
+    let row = try #require(desk.store.library.value?.item(desk.first))
+    let raise = try #require(desk.store.submit(.raiseItem(stack: desk.first.stack, item: desk.first.item), shown: row))
+    #expect(await raise.value == .unknown)
+    #expect(desk.review.libraryHold == .unconfirmed)
+    let attempt = desk.grade(.good)
+    await attempt?.value
+    #expect(attempt == nil)
+    #expect(await desk.ship.revlog.isEmpty)
+
+    desk.store.stopWaitingForMutation()
+    try await seerUntil { desk.store.acceptsLibraryWrites }
+    #expect(desk.review.libraryHold == .unconfirmed)
+    #expect(!desk.review.canGrade)
+    let miss = try #require(desk.store.checkMutation())
+    #expect(await miss.value == .unknown)
+    #expect(desk.review.libraryHold == .unconfirmed)
+    #expect(desk.grade(.good) == nil)
+
+    await desk.ship.deliverDelayedPost()
+    let found = try #require(desk.store.checkMutation())
+    guard case .confirmed = await found.value else { Issue.record("The raise's receipt did not settle it"); return }
+    #expect(desk.review.libraryHold == nil)
+    try await desk.waitForFace(desk.first)
+    desk.flip()
+    try await desk.waitForFace(desk.first, revealed: true)
+    desk.clock.settle()
+    try await seerUntil { desk.review.canGrade }
+    let grade = try #require(desk.grade(.good))
+    await grade.value
+    #expect(await desk.ship.revlog.map(\.card) == [desk.first])
+    #expect(await desk.ship.posts.map(\.route) == ["raise-item", "answer"])
+}
+
+/// With fresh predictions the head is the card they rank first. A delete anywhere in the library that takes an answered
+/// card out makes them stale, and the ship serves SM-2's head instead (desk `31c3f8f`, `app/seer.hoon:5563–5567,
+/// 5611–5664`; `tests/seer.hoon:1117–1154`). A plain answer grades the card it names whatever the head is when it
+/// arrives, so grading waits while a delete in any stack is sent. Here the delete reaches the ship just before the
+/// answer that would otherwise have been sent.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerDeleteInAnotherStackHoldsPlainGradesWhileItIsSent() async throws {
+    let desk = try await ReviewDesk(twoCards: true)
+    defer { desk.running.cancel() }
+    let notes = try await addFieldNotes(to: desk)
+    let answered = CardKey(owner: desk.first.owner, stack: notes, item: desk.first.item)
+    await desk.ship.logAnswerElsewhere(answered)
+    await desk.ship.predict([desk.next, desk.first])
+    #expect(await desk.store.refreshLibrary())
+    #expect(desk.store.library.value?.queue == [desk.next, desk.first])
+    try await reveal(desk.next, in: desk)
+
+    await desk.ship.drop(.delayed)
+    await desk.ship.deliverDelayedPost(beforeNext: "answer")
+    await desk.ship.holdNext(.receipt)
+    let row = try #require(desk.store.library.value?.item(answered))
+    let deleting = try #require(desk.store.submit(.deleteItem(stack: notes, item: answered.item), shown: row))
+    await desk.ship.waitUntilHeld(.receipt)
+    #expect(desk.review.libraryHold == .sending)
+    let attempt = desk.grade(.good)
+    await attempt?.value
+    #expect(attempt == nil)
+    #expect(await desk.ship.revlog.map(\.card) == [answered])
+    await desk.ship.release(.receipt)
+    #expect(await deleting.value == .unknown)
+
+    await desk.ship.deliverDelayedPost()
+    #expect(await desk.ship.queue == [desk.first, desk.next])
+    let check = try #require(desk.store.checkMutation())
+    guard case .confirmed = await check.value else { Issue.record("The delete's receipt did not settle it"); return }
+    try await desk.waitForFace(desk.first)
+    desk.flip()
+    try await desk.waitForFace(desk.first, revealed: true)
+    desk.clock.settle()
+    try await seerUntil { desk.review.canGrade }
+    let grade = try #require(desk.grade(.good))
+    await grade.value
+    #expect(await desk.ship.revlog.map(\.card) == [answered, desk.first])
+    #expect(await desk.ship.posts.map(\.route) == ["delete-item", "answer"])
+}
+
+/// Copying a followed stack, or deleting another stack, holds a plain grade while it is sent, as a card delete does.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerCopyAndStackDeleteElsewhereHoldPlainGradesWhileSent() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    let notes = try await addFieldNotes(to: desk)
+    try await desk.openAndReveal()
+    let actions: [SeerAction] = [.deleteStack(notes), .copyStack(StackKey(owner: try #require(Ship("~nec")), name: try StackName("remote")))]
+    for action in actions {
+        #expect(desk.review.canGrade)
+        await desk.ship.holdNext(.epoch)
+        let sending = try #require(desk.store.submit(action))
+        await desk.ship.waitUntilHeld(.epoch)
+        #expect(desk.review.libraryHold == .sending, "\(action.route) can move the head of another stack")
+        #expect(desk.grade(.easy) == nil, "Admitted a grade during \(action.route)")
+        await desk.ship.failNext(.epoch)
+        await desk.ship.release(.epoch)
+        guard case .notSent = await sending.value else { Issue.record("\(action.route) was sent"); return }
+    }
+    #expect(desk.review.canGrade)
+    #expect(await desk.ship.posts.isEmpty)
+}
+
+/// On a ship that checks answers the same delete holds nothing: the answer cites the head's revision, and the ship
+/// refuses it in the event that would record it once the head has moved (desk `31c3f8f`, `app/seer.hoon:1762–1776`).
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerCheckedGradeOvertakenByADeleteThatMovesTheHeadIsRefusedByTheShip() async throws {
+    let desk = try await ReviewDesk(twoCards: true, checksAnswers: true)
+    defer { desk.running.cancel() }
+    let notes = try await addFieldNotes(to: desk)
+    let answered = CardKey(owner: desk.first.owner, stack: notes, item: desk.first.item)
+    await desk.ship.logAnswerElsewhere(answered)
+    await desk.ship.predict([desk.next, desk.first])
+    #expect(await desk.store.refreshLibrary())
+    try await reveal(desk.next, in: desk)
+
+    await desk.ship.drop(.delayed)
+    await desk.ship.deliverDelayedPost(beforeNext: "conditional-answer")
+    await desk.ship.holdNext(.receipt)
+    let row = try #require(desk.store.library.value?.item(answered))
+    let deleting = try #require(desk.store.submit(.deleteItem(stack: notes, item: answered.item), shown: row))
+    await desk.ship.waitUntilHeld(.receipt)
+    #expect(desk.review.libraryHold == nil)
+    let grade = try #require(desk.grade(.good))
+    await grade.value
+    #expect(await desk.ship.revlog.map(\.card) == [answered])
+    let answer = try #require(await desk.ship.posts.last)
+    #expect(answer.route == "conditional-answer")
+    #expect(await desk.ship.storedReceipt(try #require(answer.form["operation-id"])) == ["conflict", "review-head-moved", "none"])
+    #expect(desk.review.message == SeerReviewSession.cardChanged)
+    try await desk.waitForFace(desk.first)
+    await desk.ship.release(.receipt)
+    guard case .confirmed = await deleting.value else { Issue.record("The delivered delete was not confirmed"); return }
+    #expect(await desk.ship.posts.map(\.route) == ["delete-item", "conditional-answer"])
+}

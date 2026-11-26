@@ -56,6 +56,7 @@ actor SeerTestShip: ShipAccess {
     private(set) var epoch: String
     private(set) var posts: [Post] = []
     private var delayed: Post?
+    private var deliverBefore: String?
     private(set) var stamps = 0
     private(set) var reads: [String] = []
     private(set) var receiptQueries: [[String: String]] = []
@@ -145,10 +146,16 @@ actor SeerTestShip: ShipAccess {
     func deliverDelayedPost() {
         guard let delayed else { Issue.record("No delayed POST"); return }
         self.delayed = nil
+        deliverBefore = nil
         guard serves(delayed.route) else { return }
         apply(delayed.route, form: delayed.form)
         if delayed.route == "answer" || delayed.route == "review-stack" { _ = render() }
     }
+
+    /// The delayed packet reaches the ship just before the next form sent to `route`, as one the network delayed past it
+    /// would: the ship applies it first, and the app hears its facts only after that form is applied.
+    func deliverDelayedPost(beforeNext route: String) { deliverBefore = route }
+
     func refuse(_ route: String, status: String, reason: String) { refusals[route] = (status, reason) }
     func remove(route: String) { missingRoutes.insert(route) }
 
@@ -285,6 +292,7 @@ actor SeerTestShip: ShipAccess {
                     throw ShipRequestNotSent(reason: .watchNotLive)
                 }
             }
+            if let route = deliverBefore, route == action, delayed != nil { deliverDelayedPost() }
             if drops.first == .notAdmitted {
                 drops.removeFirst()
                 throw ShipRequestNotSent(reason: .refused(.closed))
@@ -697,6 +705,10 @@ actor SeerTestShip: ShipAccess {
             stacks = try seerReplacing(stacks, ["pubs", name, "items", id], with: nil)
             stacks = try seerReplacing(stacks, ["pubs", name, "review-items", id], with: nil)
             sm2.removeAll { $0.stack == card.stack && $0.item == card.item }
+            // A card's answers leave the replay that predictions are made from once it is deleted (`+live-revlog`, desk
+            // `31c3f8f`, `app/seer.hoon:5632–5664`), so predictions made with them are stale (`+live-predictions`) and the
+            // desk serves SM-2's order again, whichever stack the card was in.
+            if revlog.contains(where: { $0.card == card }) { predicted = nil }
             predicted?.removeAll { $0.stack == card.stack && $0.item == card.item }
             emitPrimary(.object(["delete-item": .object(["who": .string("~zod"), "stack": .string(name), "item": .string(id)])]))
             emitStack(card)

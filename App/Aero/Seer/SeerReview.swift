@@ -141,12 +141,19 @@ final class SeerReviewSession {
 
     /// What every control shows: true exactly when a grade from the presented card is accepted. A ship that checks
     /// answers refuses one for a card that is no longer its head at the cited revision, so only an older ship's
-    /// grades also wait for the current order.
+    /// grades also wait for the current order, and for every library change that can move the head until its outcome
+    /// is known.
     var canGrade: Bool {
-        guard store?.primaryAuthority != nil, case let .card(face, true, _) = page, let proved, proved.face == face,
-              face.key.isFormAddressable, store?.mutationBlocksGrade(of: face.key) == false,
+        guard let store, store.primaryAuthority != nil, case let .card(face, true, _) = page, let proved, proved.face == face,
+              face.key.isFormAddressable, store.mutationGradeHold(of: face.key, checked: proved.revision != nil) == nil,
               proved != notGradable, ordered || proved.revision != nil, let gradeAfter else { return false }
         return settled || now() >= gradeAfter
+    }
+
+    /// Why the revealed card's grades wait for a library change, while they do.
+    var libraryHold: SeerGradeHold? {
+        guard let store, case let .card(face, true, _) = page, let proved, proved.face == face else { return nil }
+        return store.mutationGradeHold(of: face.key, checked: proved.revision != nil)
     }
 
     var canLeaveUnconfirmed: Bool {

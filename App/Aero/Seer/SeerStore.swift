@@ -60,7 +60,7 @@ final class SeerStore {
         return mutations.message
     }
     func didPresentMutationOutcome() { mutations.outcomePresented = true }
-    func mutationBlocksGrade(of card: CardKey) -> Bool { mutations.blocksGrade(of: card) }
+    func mutationGradeHold(of card: CardKey, checked: Bool) -> SeerGradeHold? { mutations.gradeHold(of: card, checked: checked) }
     var mutationNeedsSettings: Bool { mutations.needsSettings }
     var mutationFormPresented = false
 

@@ -197,6 +197,12 @@ struct SeerReviewScreen: View {
                 .font(.subheadline)
                 .foregroundStyle(Color(uiColor: .label))
                 .accessibilityIdentifier("seer-grade-unavailable")
+        } else if revealed, let hold = session.libraryHold {
+            VStack(spacing: 12) {
+                SeerGradeRow { grade($0, from: presented) }
+                    .disabled(!session.canGrade)
+                libraryHold(hold)
+            }
         } else if revealed {
             SeerGradeRow { grade($0, from: presented) }
                 .disabled(!session.canGrade)
@@ -204,6 +210,24 @@ struct SeerReviewScreen: View {
             Button("Show answer") { flip(from: presented) }
                 .buttonStyle(SeerCapsuleStyle(prominent: true))
                 .accessibilityIdentifier("seer-show-answer")
+        }
+    }
+
+    /// A library change that can move the head holds grades until its outcome is known. Says so, and offers to read the
+    /// unconfirmed change's receipt.
+    private func libraryHold(_ hold: SeerGradeHold) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(hold.reason)
+                .font(.subheadline)
+                .foregroundStyle(Color(uiColor: .label))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("seer-grade-library-hold")
+            if hold == .unconfirmed {
+                Button("Check result") { _ = store.checkMutation() }
+                    .buttonStyle(SeerSecondaryButtonStyle())
+                    .accessibilityIdentifier("seer-grade-check-library")
+            }
         }
     }
 

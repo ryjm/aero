@@ -8,20 +8,45 @@ enum SeerMutationOutcome: Equatable, Sendable {
     case notSent(String)
 }
 
+/// Why grades of the presented card wait for a library change.
+enum SeerGradeHold: Equatable, Sendable {
+    /// A change that can move the review head is being sent, or its result read.
+    case sending
+    /// Its outcome is unknown, so it can still reach the ship and apply. Check result reads its receipt.
+    case unconfirmed
+
+    var reason: String {
+        switch self {
+        case .sending: "Grading waits for your library change to finish. It can change which card comes next."
+        case .unconfirmed:
+            "Grading waits for your last library change. Seer can’t tell whether it ran, and if it did, another card may come first. Check its result to go on."
+        }
+    }
+}
+
 /// One intent for this module open. Leaving a sheet or a stack does not release it.
 @MainActor @Observable
 final class SeerLibraryMutations {
     private struct Submission {
         let envelope: SeerEnvelope
         let postCompleted: Bool
+        /// A lookup found the operation's epoch retired. The ship ignores a delivery under a retired epoch, so the form
+        /// can no longer apply, though whether it ran before is still unknown (desk `31c3f8f`, `app/seer.hoon:2586–2591`).
+        var retired = false
+
+        /// Whether the form can still reach the ship and move the head a plain grade names.
+        var holdsGrades: Bool { envelope.action.movesReviewHead && !retired }
     }
 
     private enum State {
         case idle(String?), awaitingReload(String), receiptLimit(String)
-        case working(SeerAction, String), checking, unknown(Submission, String), ended
+        case working(SeerAction, String), checking(Submission), unknown(Submission, String), ended
     }
 
     private var state = State.idle(nil)
+    /// Forms whose outcome was unknown when the learner stopped waiting for them, and which can still move the head.
+    /// Stop waiting releases the library for another change, not grades: each stays here until a receipt settles it.
+    private var abandoned: [Submission] = []
     var outcomePresented = false
     @ObservationIgnored private var worker: Task<SeerMutationOutcome, Never>?
 
@@ -44,15 +69,37 @@ final class SeerLibraryMutations {
         }
     }
 
-    func blocksGrade(of card: CardKey) -> Bool {
-        guard case let .working(action, _) = state else { return false }
+    /// What holds a grade of `card`, if anything. A plain grade, to a ship that does not check answers, grades the card
+    /// it names whatever the head is when it arrives, so it waits for every form that can move the head until that
+    /// form's outcome is known: one being sent or checked, one unconfirmed, and one the learner stopped waiting for. A
+    /// checked grade cites the head's revision, and the ship refuses it in the event that would record it if the head
+    /// has moved; it waits only while a form that can move it is being sent.
+    func gradeHold(of card: CardKey, checked: Bool) -> SeerGradeHold? {
+        switch state {
+        case .ended: return nil
+        case let .working(action, _):
+            if checked ? Self.canMoveCheckedHead(action, of: card) : action.movesReviewHead { return .sending }
+        case let .checking(submission):
+            if !checked, submission.holdsGrades { return .sending }
+        case let .unknown(submission, _):
+            if !checked, submission.holdsGrades { return .unconfirmed }
+        case .idle, .awaitingReload, .receiptLimit: break
+        }
+        guard !checked, abandoned.contains(where: \.holdsGrades) else { return nil }
+        switch state {
+        case .idle, .receiptLimit, .unknown: return .unconfirmed
+        case .working, .checking, .awaitingReload, .ended: return .sending
+        }
+    }
+
+    private static func canMoveCheckedHead(_ action: SeerAction, of card: CardKey) -> Bool {
         switch action {
-        case .answer, .newStack, .follow: return false
+        case .answer, .newStack, .follow: false
         // These forms can enqueue a new head, even from another stack.
-        case .newItem, .raiseItem, .reviewStack: return true
-        case let .deleteItem(stack, item): return card.stack == stack && card.item == item
-        case let .deleteStack(stack): return card.stack == stack
-        case let .copyStack(source): return card.stack == source.name
+        case .newItem, .raiseItem, .reviewStack: true
+        case let .deleteItem(stack, item): card.stack == stack && card.item == item
+        case let .deleteStack(stack): card.stack == stack
+        case let .copyStack(source): card.stack == source.name
         }
     }
 
@@ -77,15 +124,25 @@ final class SeerLibraryMutations {
         return worker
     }
 
+    /// Reads the original receipt of the unconfirmed form, or else of the first form the learner stopped waiting for
+    /// that still holds grades. Nothing is sent.
     func check(in store: SeerStore) -> Task<SeerMutationOutcome, Never>? {
-        guard case let .unknown(submission, _) = state else { return nil }
-        state = .checking
+        let submission: Submission
+        switch state {
+        case let .unknown(pending, _): submission = pending
+        case .idle, .receiptLimit:
+            guard !abandoned.isEmpty else { return nil }
+            submission = abandoned.removeFirst()
+        case .working, .checking, .awaitingReload, .ended: return nil
+        }
+        state = .checking(submission)
         worker = Task { await lookup(submission, in: store) }
         return worker
     }
 
     func stopWaiting() -> Bool {
-        guard case .unknown = state else { return false }
+        guard case let .unknown(submission, _) = state else { return false }
+        if submission.holdsGrades { abandoned.append(submission) }
         state = .awaitingReload("Seer cannot tell whether this action ran. Check the related stack before submitting it again.")
         outcomePresented = false
         return true
@@ -97,6 +154,7 @@ final class SeerLibraryMutations {
 
     func endScope() {
         state = .ended
+        abandoned.removeAll()
         worker?.cancel()
         worker = nil
     }
@@ -227,7 +285,9 @@ final class SeerLibraryMutations {
                 return retain(submission, message: "No result was found. Seer cannot tell whether this action ran.")
             }
             if receipt?.isExpired == true {
-                return retain(submission, message: "This activity history was cleared. Seer cannot tell whether this action ran.")
+                var retired = submission
+                retired.retired = true
+                return retain(retired, message: "This activity history was cleared. Seer cannot tell whether this action ran.")
             }
             return retain(submission, message: receipt?.outcome ?? "The result does not match this request. Seer cannot tell whether this action ran.")
         case .notSent, .cardChanged, .cardNotGradable, .lookupUnavailable, .checkLost:

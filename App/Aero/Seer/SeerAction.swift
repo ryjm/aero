@@ -69,6 +69,18 @@ enum SeerAction: Equatable, Sendable {
         }
     }
 
+    /// Whether this form can change which card a ship that does not check answers serves first, and so the card a plain
+    /// grade names. A new card and Review next queue cards and Start review sets a stack's queue; anywhere in the library,
+    /// a delete takes cards and their answers out of the replay that keeps predictions fresh, and a copy adds cards that
+    /// predictions can rank (desk `31c3f8f`, `app/seer.hoon:142–159,5563–5567,5632–5672`). Follow and a new, empty stack
+    /// change no stack of ours.
+    var movesReviewHead: Bool {
+        switch self {
+        case .newItem, .raiseItem, .reviewStack, .deleteItem, .deleteStack, .copyStack: true
+        case .answer, .newStack, .follow: false
+        }
+    }
+
     /// `apply-command` sets %committed only for changed card/stack entity keys.
     /// A move (queue publication, import watch, etc.) can succeed without changing one.
     func acceptsSuccess(reason: String, effect: String) -> Bool {
