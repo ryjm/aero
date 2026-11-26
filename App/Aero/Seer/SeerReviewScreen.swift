@@ -99,7 +99,7 @@ struct SeerReviewScreen: View {
                                 noteText($0, of: face, revealed: revealed, from: presented)
                             }
                             if let message = session.message { problemBar(message).id(message) }
-                            controls(revealed: revealed, from: presented)
+                            controls(for: face, revealed: revealed, from: presented)
                                 .seerReadingSection("controls", order: 3)
                         }
                         .id(reading)
@@ -114,7 +114,7 @@ struct SeerReviewScreen: View {
                         }
                         .id(face.key)
                         if let message = session.message { problemBar(message) }
-                        controls(revealed: revealed, from: presented)
+                        controls(for: face, revealed: revealed, from: presented)
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
@@ -189,14 +189,45 @@ struct SeerReviewScreen: View {
         }
     }
 
-    @ViewBuilder private func controls(revealed: Bool, from presented: SeerReviewSession.Page) -> some View {
-        if revealed {
+    @ViewBuilder private func controls(for face: SeerReviewFace, revealed: Bool, from presented: SeerReviewSession.Page) -> some View {
+        if revealed, !face.key.isFormAddressable {
+            Text(face.key.stack.isFormAddressable
+                 ? "Seer can’t grade this card because its ID starts with a digit."
+                 : "Seer can’t grade this card because its stack ID “\(face.key.stack.rawValue)” doesn’t start with a lowercase letter.")
+                .font(.subheadline)
+                .foregroundStyle(Color(uiColor: .label))
+                .accessibilityIdentifier("seer-grade-unavailable")
+        } else if revealed, let hold = session.libraryHold {
+            VStack(spacing: 12) {
+                SeerGradeRow { grade($0, from: presented) }
+                    .disabled(!session.canGrade)
+                libraryHold(hold)
+            }
+        } else if revealed {
             SeerGradeRow { grade($0, from: presented) }
                 .disabled(!session.canGrade)
         } else {
             Button("Show answer") { flip(from: presented) }
                 .buttonStyle(SeerCapsuleStyle(prominent: true))
                 .accessibilityIdentifier("seer-show-answer")
+        }
+    }
+
+    /// A library change that can move the head holds grades until its outcome is known. Says so, and offers to read the
+    /// unconfirmed change's receipt.
+    private func libraryHold(_ hold: SeerGradeHold) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(hold.reason)
+                .font(.subheadline)
+                .foregroundStyle(Color(uiColor: .label))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("seer-grade-library-hold")
+            if hold == .unconfirmed {
+                Button("Check result") { _ = store.checkMutation() }
+                    .buttonStyle(SeerSecondaryButtonStyle())
+                    .accessibilityIdentifier("seer-grade-check-library")
+            }
         }
     }
 
@@ -264,6 +295,7 @@ struct SeerReviewScreen: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("seer-unconfirmed-card")
             SeerStateDescription(text: message, id: "seer-review-problem")
             if receipt?.isExpired == true {
                 SeerStateButton(title: "Review current queue") { session.reviewAfterExpiry(from: presented, visit: visit) }

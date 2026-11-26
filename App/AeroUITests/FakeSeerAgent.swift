@@ -42,6 +42,7 @@ final class FakeSeerAgent: @unchecked Sendable {
     private var grades: [Grade] = []
     private var copies: [(owner: String, stack: String, source: [String: Any])] = []
     private var queueAfterFailure: [String: String]?
+    private var requestedImports: [String: Set<String>] = [:]
     private var lookupIDs: [String] = []
     private var mismatchedReceipt = false
     private var skipNextCommand = false
@@ -176,6 +177,29 @@ final class FakeSeerAgent: @unchecked Sendable {
         }
     }
 
+    /// Another device deletes one of our cards and makes a new one under its ID: `%delete-item`, then `%new-item`, which
+    /// files the new row under the ID and puts it in the review slot there (`desk/app/seer.hoon:769–790,804–813`).
+    /// Returns the facts both push.
+    func replaceCard(stack name: String, with card: FakeSeerCard) -> [String] {
+        locked {
+            guard var pubs = root["pubs"] as? [String: [String: Any]], var stack = pubs[name],
+                  var items = stack["items"] as? [String: Any], items[card.id] != nil else {
+                XCTFail("No card \(card.id) in our \(name)"); return []
+            }
+            let row = card.encoded(owner: our)
+            items[card.id] = row
+            stack["items"] = items
+            var due = stack["review-items"] as? [String: Any] ?? [:]
+            due[card.id] = row
+            stack["review-items"] = due
+            pubs[name] = stack
+            root["pubs"] = pubs
+            predicted = nil
+            let deleted = json(["delete-item": ["who": our, "stack": name, "item": card.id]]).body
+            return [deleted, stackFact(owner: our, name: name, stack: stack), reviewFact()]
+        }
+    }
+
     init(stacksJSON: String, our: String) {
         self.our = our
         let parsed = (try? JSONSerialization.jsonObject(with: Data(stacksJSON.utf8))) as? [String: Any] ?? [:]
@@ -198,7 +222,10 @@ final class FakeSeerAgent: @unchecked Sendable {
         return predicted.filter { due.contains($0) || owns($0) }
     }
 
-    /// `sm2-reviews` (`desk/app/seer.hoon:5602–5608`): every review item of our own stacks, keyed by its author.
+    /// `sm2-reviews` (desk 31c3f8f, `app/seer.hoon:5710–5716`): every review item of our own stacks, keyed by its author.
+    /// The desk keeps no queue position: `%raise-item` and `%review-stack` only fill the stack's `review-items` map
+    /// (`:759–767,804–813`), and the queue lists our stacks, then each stack's review items, in map order. The fixture's
+    /// `review` stands in for that order for the keys it names; any other due key follows them in the desk's order.
     private var sm2: [[String: String]] {
         var due: Set<[String: String]> = []
         for (name, stack) in root["pubs"] as? [String: [String: Any]] ?? [:] {
@@ -209,7 +236,53 @@ final class FakeSeerAgent: @unchecked Sendable {
         }
         var seen: Set<[String: String]> = []
         let ordered = order.filter { due.contains($0) && seen.insert($0).inserted }
-        return ordered + due.subtracting(ordered).sorted { Self.id($0) < Self.id($1) }
+        return ordered + due.subtracting(ordered).sorted { a, b in
+            let (s, t) = (a["stack"] ?? "", b["stack"] ?? "")
+            return s != t ? Self.listsFirst(s, t) : Self.listsFirst(a["item"] ?? "", b["item"] ?? "")
+        }
+    }
+
+    /// Whether `~(val by map)` lists key `a` before key `b`: by descending `mug` (`gor`), and for equal mugs the larger
+    /// atom first (`dor`). A cord's atom is its UTF-8 bytes, least significant first.
+    static func listsFirst(_ a: String, _ b: String) -> Bool {
+        let (x, y) = (mug(a), mug(b))
+        if x != y { return x > y }
+        let (p, q) = (Array(a.utf8.reversed()), Array(b.utf8.reversed()))
+        return p.count != q.count ? p.count > q.count : q.lexicographicallyPrecedes(p)
+    }
+
+    /// `mug` of a cord: 32-bit murmur3 of its bytes with seed 0xcafebabe, folded to 31 bits; a zero fold takes the next
+    /// seed.
+    static func mug(_ cord: String) -> UInt32 {
+        let bytes = Array(cord.utf8)
+        var seed: UInt32 = 0xcafe_babe
+        for _ in 0..<8 {
+            let hash = murmur3(bytes, seed: seed)
+            let folded = (hash >> 31) ^ (hash & 0x7fff_ffff)
+            if folded != 0 { return folded }
+            seed &+= 1
+        }
+        return 0x7fff
+    }
+
+    private static func murmur3(_ bytes: [UInt8], seed: UInt32) -> UInt32 {
+        func rotl(_ x: UInt32, _ r: UInt32) -> UInt32 { x << r | x >> (32 - r) }
+        func scramble(_ k: UInt32) -> UInt32 { rotl(k &* 0xcc9e_2d51, 15) &* 0x1b87_3593 }
+        var h = seed
+        let whole = bytes.count / 4 * 4
+        for i in stride(from: 0, to: whole, by: 4) {
+            let k = UInt32(bytes[i]) | UInt32(bytes[i + 1]) << 8 | UInt32(bytes[i + 2]) << 16 | UInt32(bytes[i + 3]) << 24
+            h = rotl(h ^ scramble(k), 13) &* 5 &+ 0xe654_6b64
+        }
+        var tail: UInt32 = 0
+        for (offset, byte) in bytes[whole...].enumerated() { tail |= UInt32(byte) << (8 * UInt32(offset)) }
+        if whole < bytes.count { h ^= scramble(tail) }
+        h ^= UInt32(truncatingIfNeeded: bytes.count)
+        h ^= h >> 16
+        h = h &* 0x85eb_ca6b
+        h ^= h >> 13
+        h = h &* 0xc2b2_ae35
+        return h ^ h >> 16
     }
 
     /// An item of our own stack keyed by its author, as `all-cards` keys it (`desk/app/seer.hoon:5558–5564`).
@@ -253,12 +326,49 @@ final class FakeSeerAgent: @unchecked Sendable {
     func expireNextCommand() { locked { retireAfterCommand = true } }
     func exhaustNextCommand() { locked { fillBudgetOnCommand = true } }
 
-    func deleteStack(named name: String) -> String {
+    func deleteStack(named name: String) -> [String] {
         locked {
-            var pubs = root["pubs"] as! [String: Any]
+            var pubs = root["pubs"] as! [String: [String: Any]]
             pubs.removeValue(forKey: name)
             root["pubs"] = pubs
-            return json(["delete-stack": ["who": our, "stack": name]]).body
+            return [json(["delete-stack": ["who": our, "stack": name]]).body, reviewFact()]
+        }
+    }
+
+    /// Another device deletes one of our stacks and makes another under its name: `%delete-stack`, then `%new-stack`
+    /// and the new stack's cards (`desk/app/seer.hoon:702–747`). Returns the facts both push.
+    func remakeStack(_ deck: FakeSeerDeck) -> [String] {
+        locked {
+            var pubs = root["pubs"] as! [String: [String: Any]]
+            let stack = deck.encoded()
+            pubs[deck.name] = stack
+            root["pubs"] = pubs
+            return [json(["delete-stack": ["who": our, "stack": deck.name]]).body,
+                    json(["add-stack": [our: [deck.name: stack]]]).body, reviewFact()]
+        }
+    }
+
+    /// Install a concurrent writer's destination without advancing the UI's last snapshot.
+    func createLocalDestination(_ deck: FakeSeerDeck) {
+        locked {
+            var pubs = root["pubs"] as! [String: [String: Any]]
+            precondition(deck.owner == our && pubs[deck.name] == nil && deck.queuedIDs.isEmpty)
+            pubs[deck.name] = deck.encoded()
+            root["pubs"] = pubs
+        }
+    }
+
+    /// The import POST only sends a watch. This separate peer fact supplies the publication.
+    func receivePublication(_ deck: FakeSeerDeck) -> String? {
+        locked {
+            guard requestedImports[deck.owner]?.remove(deck.name) != nil else { return nil }
+            var subs = root["subs"] as? [String: [String: [String: Any]]] ?? [:]
+            let peer = String(deck.owner.dropFirst())
+            guard subs[peer]?[deck.name] == nil else { return nil }
+            let stack = deck.encoded()
+            subs[peer, default: [:]][deck.name] = stack
+            root["subs"] = subs
+            return json(["add-stack": [deck.owner: [deck.name: stack]]]).body
         }
     }
 
@@ -512,22 +622,30 @@ final class FakeSeerAgent: @unchecked Sendable {
         if route == "answer", fields["head-revision"] != nil {
             XCTFail("A form citing head-revision went to the plain answer route, which grades it whatever its card is now")
         }
+        guard ["answer", "conditional-answer", "new-stack", "new-item", "delete-stack", "delete-item", "raise-item",
+               "review-stack", "import", "copy-stack"].contains(route) else {
+            return Reply(status: 404, contentType: "text/plain", body: "Unknown action")
+        }
         if skipNextCommand {
             skipNextCommand = false
             return Reply(status: 200, contentType: "text/html", body: "<p>No operation was applied.</p>")
         }
-        guard let operation = fields["operation-id"], !operation.isEmpty, fields["idempotency-epoch"] == currentEpoch else { return render() }
+        func landingPage() -> Reply {
+            if route == "answer" || route == "conditional-answer" || route == "review-stack" { return render() }
+            return Reply(status: 200, contentType: "text/html", body: "<!doctype html><title>Seer</title>")
+        }
+        guard let operation = fields["operation-id"], !operation.isEmpty, fields["idempotency-epoch"] == currentEpoch else { return landingPage() }
         let key = currentEpoch + "|" + operation
-        guard receipts[key] == nil else { return render() }
+        guard receipts[key] == nil else { return landingPage() }
         if fillBudgetOnCommand {
             fillBudgetOnCommand = false
             occupiedReceiptSlots = 4_096 - receipts.count
         }
-        guard receipts.count + occupiedReceiptSlots < 4_096 else { return render() }
+        guard receipts.count + occupiedReceiptSlots < 4_096 else { return landingPage() }
         if changeHeadOnMiss {
             changeHeadOnMiss = false
             if let head = queue.first { dropReview(head) }
-            var reply = render()
+            var reply = landingPage()
             reply.primary = [reviewFact()]
             reply.tile = queue.count
             return reply
@@ -536,6 +654,7 @@ final class FakeSeerAgent: @unchecked Sendable {
         var reason = "ok"
         var effect = "committed"
         var primary: [String] = []
+        var sendsTile = false
         if let refusal = refusals[route] {
             // The refusal is global and precedes any key check, so a form naming another card would be refused all the
             // same. Hold the refused form to the head the page renders (`render`), like the accepted path's lookup.
@@ -563,6 +682,8 @@ final class FakeSeerAgent: @unchecked Sendable {
             let now = DispatchTime.now().uptimeNanoseconds
             grades.append(Grade(key: card, answer: answer, shownAt: shown.removeValue(forKey: card) ?? now, answeredAt: now))
             if owner == our {
+                // Only the owner branch publishes facts, and only then does the desk send a tile.
+                sendsTile = true
                 var pubs = root["pubs"] as! [String: [String: Any]]
                 var deck = pubs[stack]!
                 var due = deck["review-items"] as! [String: Any]
@@ -589,9 +710,12 @@ final class FakeSeerAgent: @unchecked Sendable {
                 effect = "none"
             }
         } else {
-            status = "rejected"
-            reason = "invalid-request"
-            effect = "none"
+            let mutation = applyLibrary(route, fields)
+            status = mutation.status
+            reason = mutation.reason
+            effect = mutation.effect
+            primary = mutation.facts
+            sendsTile = mutation.updatesReview
         }
         receipts[key] = [
             "schema_version": 3, "idempotency_epoch": currentEpoch, "operation_id": operation, "payload_digest": "0x1",
@@ -605,10 +729,104 @@ final class FakeSeerAgent: @unchecked Sendable {
             receipts.removeAll()
             occupiedReceiptSlots = 0
         }
-        var reply = render()
+        var reply = landingPage()
         reply.primary = primary
-        if !primary.isEmpty { reply.tile = queue.count }
+        if sendsTile { reply.tile = queue.count }
         return reply
+    }
+
+    private struct LibraryMutation {
+        var status = "ok"
+        var reason = "ok"
+        var effect = "committed"
+        var facts: [String] = []
+        var updatesReview = false
+
+        static func refused(_ reason: String, status: String = "invalid") -> Self {
+            Self(status: status, reason: reason, effect: "none")
+        }
+    }
+
+    private func applyLibrary(_ route: String, _ fields: [String: String]) -> LibraryMutation {
+        var pubs = root["pubs"] as? [String: [String: Any]] ?? [:]
+        if route == "new-stack", let name = fields["name"], let title = fields["title"] {
+            guard pubs[name] == nil else { return .refused("stack-id-in-use", status: "conflict") }
+            let stack = FakeSeerDeck(owner: our, name: name, title: title, cards: []).encoded()
+            pubs[name] = stack
+            root["pubs"] = pubs
+            return LibraryMutation(facts: [json(["add-stack": [our: [name: stack]]]).body])
+        }
+        guard let name = fields["stack"] else { return .refused("invalid-command") }
+        if route == "import", let owner = fields["ship"] {
+            requestedImports[owner, default: []].insert(name)
+            return LibraryMutation(effect: "none")
+        }
+        if route == "copy-stack", let owner = fields["owner"] {
+            guard var copy = deck(owner: owner, name: name), owner != our,
+                  var info = copy["info"] as? [String: Any],
+                  var items = copy["items"] as? [String: [String: Any]] else { return .refused("action-trapped") }
+            info["owner"] = our
+            for (id, item) in items {
+                var content = item["content"] as! [String: Any]
+                content["author"] = our
+                items[id]?["content"] = content
+            }
+            copy["info"] = info
+            copy["items"] = items
+            // update-owner replaces an existing destination before add-stack reads it.
+            let previous = pubs.updateValue(copy, forKey: name)
+            root["pubs"] = pubs
+            let update = stackFact(owner: our, name: name, stack: copy)
+            return LibraryMutation(facts: previous != nil ? [update, update] : [json(["add-stack": [our: [name: copy]]]).body])
+        }
+        guard var stack = pubs[name] else {
+            return route == "new-item" ? .refused("action-not-applicable", status: "blocked") : .refused("action-trapped")
+        }
+        if route == "delete-stack" {
+            pubs[name] = nil
+            root["pubs"] = pubs
+            return LibraryMutation(facts: [json(["delete-stack": ["who": our, "stack": name]]).body, reviewFact()], updatesReview: true)
+        }
+        var items = stack["items"] as! [String: [String: Any]]
+        var due = stack["review-items"] as! [String: [String: Any]]
+        var facts: [String] = []
+        var changed = true
+        switch route {
+        case "new-item":
+            guard let id = fields["name"], let title = fields["title"], let front = fields["front"], let back = fields["back"]
+            else { return .refused("invalid-command") }
+            guard items[id] == nil else { return .refused("card-id-in-use", status: "conflict") }
+            let item = FakeSeerCard(id: id, title: title, front: front, back: back).encoded(owner: our)
+            items[id] = item
+            stack["items"] = items
+            facts = [json(["add-item": [our: [name: item]]]).body, stackFact(owner: our, name: name, stack: stack)]
+            due[id] = item
+        case "raise-item":
+            guard let id = fields["item"], let item = items[id] else { return .refused("action-trapped") }
+            changed = due[id] == nil
+            due[id] = item
+        case "review-stack":
+            changed = Set(due.keys) != Set(items.keys)
+            due = items
+        case "delete-item":
+            guard let id = fields["item"] else { return .refused("invalid-command") }
+            let removed = items.removeValue(forKey: id) != nil
+            due[id] = nil
+            stack["items"] = items
+            stack["review-items"] = due
+            pubs[name] = stack
+            root["pubs"] = pubs
+            // No update-review or tile accompanies delete-item.
+            let deleted = json(["delete-item": ["who": our, "stack": name, "item": id]]).body
+            return LibraryMutation(effect: removed ? "committed" : "none", facts: [deleted, stackFact(owner: our, name: name, stack: stack)])
+        default:
+            return .refused("invalid-command")
+        }
+        stack["review-items"] = due
+        pubs[name] = stack
+        root["pubs"] = pubs
+        facts += [stackFact(owner: our, name: name, stack: stack), reviewFact()]
+        return LibraryMutation(effect: changed ? "committed" : "none", facts: facts, updatesReview: true)
     }
 
     private func lookup(_ query: [String: String]) -> [String: Any] {

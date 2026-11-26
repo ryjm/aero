@@ -703,6 +703,65 @@ func seerShipThatGainsTheCheckBeforeAPlainReplayGetsNone(_ read: String) async t
     #expect(desk.review.done == 1)
 }
 
+/// An older desk's plain answer is delayed on the way, and the ship gains the check before it is sent again, so the
+/// learner may leave it unconfirmed, as before. It can still arrive, and the plain route grades the card it names
+/// whatever the head is then. So no library change that can move the head is sent until a lookup settles the answer:
+/// here Review next would put `reviewed` ahead of `new-card`, the card answered. Follow, which moves no card, still
+/// goes. Once the delayed answer lands (`delivered`), or its epoch retires (`retired`), Review next goes.
+@Test(.timeLimit(.minutes(1)), arguments: ["delivered", "retired"]) @MainActor
+func seerPlainAnswerLeftUnconfirmedHoldsLibraryChangesThatMoveTheHeadUntilItSettles(_ settled: String) async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    // `new-card` is the only due card; `reviewed`, which the desk lists first once it is due, is not.
+    let root = await desk.ship.stacks
+    await desk.ship.replaceStacks(try seerReplacing(root, ["pubs", "practice", "review-items", "reviewed"], with: nil))
+    await desk.ship.setQueue([desk.next])
+    #expect(await desk.store.refreshLibrary())
+    desk.review.enter(desk.store, visit: desk.visit)
+    try await desk.waitForFace(desk.next)
+    desk.flip()
+    try await desk.waitForFace(desk.next, revealed: true)
+    desk.clock.settle()
+    try await seerUntil { desk.review.canGrade }
+    await desk.ship.drop(.delayed)
+    await desk.ship.holdNext(.receipt)
+    let write = try #require(desk.grade(.good))
+    await desk.ship.waitUntilHeld(.receipt)
+    await desk.ship.upgrade()
+    await desk.ship.release(.receipt)
+    await write.value
+    guard case let .unknown(_, miss?) = desk.review.page, miss.isLookupMiss else {
+        Issue.record("Expected an unconfirmed answer: \(desk.review.page)"); return
+    }
+    #expect(desk.review.canLeaveUnconfirmed)
+    desk.leaveUnconfirmed()
+    try await desk.waitForFace(desk.next)
+    #expect(desk.store.acceptsLibraryWrites)
+    let row = try #require(desk.store.library.value?.item(desk.first))
+    let raise = SeerAction.raiseItem(stack: desk.first.stack, item: desk.first.item)
+    let held = try #require(desk.store.submit(raise, chosen: desk.store.choice(of: desk.first.stack, row: row)))
+    #expect(await held.value == .notSent(SeerLibraryMutations.leftAnswerWait))
+    let nec = try #require(Ship("~nec"))
+    let follow = try #require(desk.store.submit(.follow(ship: nec, stack: try StackName("shared"))))
+    guard case .confirmed = await follow.value else { Issue.record("Follow waited for the answer"); return }
+    #expect(await desk.ship.posts.map(\.route) == ["answer", "import"])
+    #expect(await desk.ship.queue == [desk.next])
+    if settled == "delivered" {
+        await desk.ship.deliverDelayedPost()
+        #expect(await desk.ship.revlog.map(\.card) == [desk.next], "the answer graded its card while it was first")
+    } else {
+        await desk.ship.retire(to: "~2026.11.24")
+    }
+    let sent = try #require(desk.store.submit(raise, chosen: desk.store.choice(of: desk.first.stack, row: row)))
+    guard case .confirmed = await sent.value else { Issue.record("Review next still waited once the answer was settled"); return }
+    #expect(await desk.ship.posts.map(\.route) == ["answer", "import", "raise-item"])
+    #expect(await desk.ship.queue.first == desk.first)
+    if settled == "retired" {
+        await desk.ship.deliverDelayedPost()
+        #expect(await desk.ship.revlog.isEmpty, "the ship ignores a form of a retired epoch")
+    }
+}
+
 /// A checked answer's response is lost, and while its lookup is out the store hears that the primary watch was
 /// interrupted, or Try again withdraws it. The transport can already hold that watch live again; the store has not
 /// heard so. The matched miss sends nothing again: a replay goes out only under the watch the store follows, as the

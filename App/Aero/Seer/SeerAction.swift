@@ -30,6 +30,14 @@ enum SeerAction: Equatable, Sendable {
     /// grades the form only while the card is its review head at that revision. Nil for an older ship, which has no
     /// route that checks the field, so the form omits it there and never sends it empty.
     case answer(CardKey, SeerGrade, headRevision: SeerReviewRevision? = nil)
+    case newStack(id: StackName, title: String)
+    case deleteStack(StackName)
+    case newItem(stack: StackName, id: ItemName, title: String, front: String, back: String)
+    case deleteItem(stack: StackName, item: ItemName)
+    case raiseItem(stack: StackName, item: ItemName)
+    case reviewStack(StackName)
+    case follow(ship: Ship, stack: StackName)
+    case copyStack(StackKey)
 
     /// An answer that cites a revision goes only to the route that checks it. The plain route grades whatever card
     /// a form names and ignores the field, and a desk without the checking route answers it 404 and records nothing
@@ -38,26 +46,61 @@ enum SeerAction: Equatable, Sendable {
     var route: String {
         switch self {
         case let .answer(_, _, revision): revision == nil ? "answer" : "conditional-answer"
+        case .newStack: "new-stack"
+        case .deleteStack: "delete-stack"
+        case .newItem: "new-item"
+        case .deleteItem: "delete-item"
+        case .raiseItem: "raise-item"
+        case .reviewStack: "review-stack"
+        case .follow: "import"
+        case .copyStack: "copy-stack"
         }
     }
 
     var receiptAction: String {
-        switch self {
-        case .answer: "answered-item"
-        }
+        if case .answer = self { return "answered-item" }
+        return route
     }
 
-    /// Only routes that go through `apply-command`'s [epoch operation] fence may replay a missing command.
-    fileprivate var supportsCommandReplay: Bool {
+    var isGrade: Bool {
         switch self {
         case .answer: true
+        case .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: false
         }
     }
 
-    /// A remote grade can emit a copy without changing the tracked card in this event.
-    func acceptsSuccess(reason: String, effect: String) -> Bool {
+    /// Whether this form can change which card a ship that does not check answers serves first, and so the card a plain
+    /// grade names. A new card and Review next queue cards and Start review sets a stack's queue; anywhere in the library,
+    /// a delete takes cards and their answers out of the replay that keeps predictions fresh, and a copy adds cards that
+    /// predictions can rank (desk `31c3f8f`, `app/seer.hoon:142–159,5563–5567,5632–5672`). Follow and a new, empty stack
+    /// change no stack of ours.
+    var movesReviewHead: Bool {
         switch self {
-        case .answer: reason == "ok" && (effect == "committed" || effect == "none")
+        case .newItem, .raiseItem, .reviewStack, .deleteItem, .deleteStack, .copyStack: true
+        case .answer, .newStack, .follow: false
+        }
+    }
+
+    /// The stack this form stands for, which must still be the one the learner chose it on: the stack of ours it
+    /// changes, or the followed stack it copies.
+    func chosenStack(our: Ship) -> StackKey? {
+        switch self {
+        case let .deleteStack(stack), let .reviewStack(stack), let .newItem(stack, _, _, _, _), let .deleteItem(stack, _),
+             let .raiseItem(stack, _):
+            StackKey(owner: our, name: stack)
+        case let .copyStack(source): source
+        case .answer, .newStack, .follow: nil
+        }
+    }
+
+    /// `apply-command` sets %committed only for changed card/stack entity keys.
+    /// A move (queue publication, import watch, etc.) can succeed without changing one.
+    func acceptsSuccess(reason: String, effect: String) -> Bool {
+        guard reason == "ok" else { return false }
+        switch self {
+        case .newStack, .newItem, .deleteStack: return effect == "committed"
+        case .follow: return effect == "none"
+        case .answer, .deleteItem, .raiseItem, .reviewStack, .copyStack: return effect == "committed" || effect == "none"
         }
     }
 
@@ -65,6 +108,7 @@ enum SeerAction: Equatable, Sendable {
     var headRevision: SeerReviewRevision? {
         switch self {
         case let .answer(_, _, revision): revision
+        case .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: nil
         }
     }
 
@@ -79,7 +123,51 @@ enum SeerAction: Equatable, Sendable {
             ] + (revision.map { [("head-revision", $0.rawValue)] } ?? []) + [
                 ("answer", grade.rawValue),
             ])
+        case let .newStack(id, title):
+            SeerForm([("name", id.rawValue), ("title", title)])
+        case let .deleteStack(stack), let .reviewStack(stack):
+            SeerForm([("stack", stack.rawValue)])
+        case let .newItem(stack, id, title, front, back):
+            SeerForm([("stack", stack.rawValue), ("name", id.rawValue), ("title", title), ("front", front), ("back", back)])
+        case let .deleteItem(stack, item), let .raiseItem(stack, item):
+            SeerForm([("stack", stack.rawValue), ("item", item.rawValue)])
+        case let .follow(ship, stack):
+            SeerForm([("ship", ship.name), ("stack", stack.rawValue)])
+        case let .copyStack(key):
+            SeerForm([("owner", key.owner.name), ("stack", key.name.rawValue)])
         }
+    }
+
+    fileprivate var isFormAddressable: Bool {
+        switch self {
+        case let .answer(card, _, _): card.isFormAddressable
+        case let .newItem(stack, item, _, _, _), let .deleteItem(stack, item), let .raiseItem(stack, item):
+            stack.isFormAddressable && item.isFormAddressable
+        case let .newStack(stack, _), let .deleteStack(stack), let .reviewStack(stack), let .follow(_, stack):
+            stack.isFormAddressable
+        case let .copyStack(key): key.name.isFormAddressable
+        }
+    }
+}
+
+enum SeerFormError: Error { case unaddressableID }
+
+enum SeerSlug {
+    static func make(from title: String, fallback: String) -> String {
+        var slug = ""
+        var dash = false
+        for scalar in title.lowercased().folding(options: .diacriticInsensitive, locale: nil).unicodeScalars {
+            if ("a"..."z").contains(scalar) || ("0"..."9").contains(scalar) {
+                if dash, !slug.isEmpty { slug.append("-") }
+                slug.unicodeScalars.append(scalar)
+                dash = false
+            } else {
+                dash = true
+            }
+            if slug.utf8.count >= 48 { break }
+        }
+        if let first = slug.utf8.first, first < UInt8(ascii: "a") { return fallback + "-" + slug }
+        return slug.isEmpty ? fallback : slug
     }
 }
 
@@ -178,6 +266,7 @@ struct SeerEnvelope: Equatable, Sendable {
     let lookupRoute: ShipRoute
 
     init(action: SeerAction, epoch: SeerEpoch) throws {
+        guard action.isFormAddressable else { throw SeerFormError.unaddressableID }
         self.action = action
         self.epoch = epoch
         postRoute = try ShipRoute(ShipPath("/apps/seer/actions")).appending(action.route)
@@ -188,7 +277,8 @@ struct SeerEnvelope: Equatable, Sendable {
     }
 
     func canReplay(after receipt: SeerReceipt?) -> Bool {
-        guard action.supportsCommandReplay, let receipt else { return false }
+        // Only a grade can replay, after proving the same presented face.
+        guard action.isGrade, let receipt else { return false }
         return receipt.epoch == epoch.rawValue && receipt.operation == operation.rawValue && receipt.isLookupMiss
     }
 }

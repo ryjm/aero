@@ -50,6 +50,23 @@ final class SeerStore {
         return PrimaryAuthority(watch: primaryWatch, generation: primaryGeneration)
     }
 
+    private let mutations = SeerLibraryMutations()
+    /// What the store has seen of our stacks and cards and of the stacks we follow: a library command goes only for the
+    /// lifetime it was chosen in.
+    private let lineage = SeerLineage()
+
+    var mutationPending: Bool { mutations.pending }
+    var mutationUnknown: Bool { mutations.unknown }
+    var mutationMessage: String? { mutations.message }
+    var pendingMutationAnnouncement: String? {
+        guard !mutationFormPresented, !mutations.outcomePresented, mutations.outcomeMessage != nil else { return nil }
+        return mutations.message
+    }
+    func didPresentMutationOutcome() { mutations.outcomePresented = true }
+    func mutationGradeHold(of card: CardKey, checked: Bool) -> SeerGradeHold? { mutations.gradeHold(of: card, checked: checked) }
+    var mutationNeedsSettings: Bool { mutations.needsSettings }
+    var mutationFormPresented = false
+
     private enum Feed: String { case tile = "/seertile", primary = "/seer-primary" }
     private enum Read { case queue, library }
     private enum Handoff { case native, deferred, opened }
@@ -62,6 +79,7 @@ final class SeerStore {
     @ObservationIgnored private var needsFullRetry = false
     @ObservationIgnored private var readingFull = false
     @ObservationIgnored private var staged: SeerLibrary?
+    @ObservationIgnored private var tileRevision = 0
     @ObservationIgnored private var primaryGap: Int?
     @ObservationIgnored private var waiters: [CheckedContinuation<Bool, Never>] = []
 
@@ -72,6 +90,48 @@ final class SeerStore {
     }
 
     var our: Ship { client.our }
+
+    var libraryWritesInScope: Bool { !ended && handoff == .native }
+    var acceptsLibraryWrites: Bool { libraryWritesInScope && !review.hasPendingIntent && !mutations.requiresReload }
+
+    /// The stack, or the card row in it, as the library last published has it: what a page shows now, whatever the
+    /// store has heard since (`SeerLineage.publish`). A page takes this when it shows the stack, and its commands carry it.
+    func choice(of stack: StackKey, row: SeerItem? = nil) -> SeerChoice { lineage.choice(of: stack, row: row) }
+    /// One of our stacks, or a card row in it.
+    func choice(of stack: StackName, row: SeerItem? = nil) -> SeerChoice { choice(of: StackKey(owner: our, name: stack), row: row) }
+
+    /// Why `action`, chosen as `chosen`, must not go to the ship as `library` has it, or nil: the library refuses it
+    /// (`SeerLibraryMutations.refusal`), or the stack or card the learner chose was seen gone or replaced since.
+    func refusal(of action: SeerAction, chosen: SeerChoice?, in library: SeerLibrary) -> String? {
+        SeerLibraryMutations.refusal(of: action, shown: chosen?.row, in: library) ?? chosen.flatMap { lineage.problem(with: $0) }
+    }
+
+    /// `chosen` is the stack, or card, the learner chose the command on: a command goes only while the library still
+    /// holds that stack in that lifetime and, for a card, that row. Without one, the stack the form names as the library
+    /// last published has it.
+    @discardableResult
+    func submit(_ action: SeerAction, chosen: SeerChoice? = nil) -> Task<SeerMutationOutcome, Never>? {
+        guard acceptsLibraryWrites else { return nil }
+        return mutations.submit(action, chosen: chosen ?? action.chosenStack(our: our).map { choice(of: $0) }, in: self)
+    }
+
+    @discardableResult
+    func checkMutation() -> Task<SeerMutationOutcome, Never>? {
+        guard !ended, handoff != .opened else { return nil }
+        return mutations.check(in: self)
+    }
+
+    func stopWaitingForMutation() {
+        guard mutations.stopWaiting() else { return }
+        enqueue(.library)
+        if handoff == .deferred { Task { await finishDeferredHandoff() } }
+    }
+
+    /// A known primary change may still be waiting for its ordered read.
+    var settledLibrary: SeerLibrary? {
+        guard !ended, handoff == .native, primaryGap == nil, reader == nil, readProblem == nil else { return nil }
+        return library.value
+    }
 
     func retry() {
         retryID += 1
@@ -93,6 +153,7 @@ final class SeerStore {
         ended = true
         primaryWatch = nil
         primaryGeneration += 1
+        mutations.endScope()
         review.endScope()
         reader?.cancel()
         pending = nil
@@ -213,7 +274,9 @@ final class SeerStore {
                     }
                 case let .fact(_, json, _):
                     switch feed {
-                    case .tile: due = try SeerTile(json).review
+                    case .tile:
+                        due = try SeerTile(json).review
+                        tileRevision += 1
                     case .primary:
                         receivedPrimary(json)
                     }
@@ -264,6 +327,7 @@ final class SeerStore {
         // A full GET in flight may have captured the state before this fact.
         // Don't patch an older base and then overwrite it with that response.
         guard !readingFull, pending != .library, !needsFullRetry, var next = staged ?? library.value else {
+            lineage.hear(delta)
             review.primaryChanged(nil)
             enqueue(.library)
             return
@@ -271,9 +335,11 @@ final class SeerStore {
         do {
             let members = try next.apply(delta)
             staged = next
+            lineage.observe(next)
             review.primaryChanged(next, review: members)
             enqueue(.queue)
         } catch {
+            lineage.hear(delta)
             review.primaryChanged(nil)
             enqueue(.library)
         }
@@ -300,7 +366,7 @@ final class SeerStore {
             return
         }
         if let waiter { waiters.append(waiter) }
-        if pending != .library { pending = read }
+        if pending != .library { pending = mutations.requiresReload ? .library : read }
         if reader == nil, primaryGap == nil { reader = Task { await drainReads() } }
     }
 
@@ -323,6 +389,7 @@ final class SeerStore {
     private func readSnapshot(full: Bool) async -> Bool {
         guard !ended, handoff != .opened else { return false }
         let generation = primaryGeneration
+        let tileAtStart = tileRevision
         do {
             let loaded: SeerLibrary
             if !full {
@@ -333,14 +400,19 @@ final class SeerStore {
                 loaded = try await client.library()
             }
             guard !ended, handoff != .opened, !Task.isCancelled else { return false }
+            lineage.observe(loaded)
             // If another fact arrived, only its subsequent ordered read can
             // publish. In particular, don't expose a transient head to Review.
             if pending == nil {
                 staged = nil
                 readProblem = nil
                 library = .loaded(loaded)
+                // The pages show this library now: their commands take its lifetimes, not those of facts heard later.
+                lineage.publish()
                 // A full read made wholly under the current watch has what facts that watch missed before it existed.
                 if full, generation == primaryGeneration { reconciledGeneration = generation }
+                if full { mutations.libraryReloaded() }
+                if due != nil, tileRevision == tileAtStart { due = loaded.queue.count }
                 review.libraryChanged(loaded)
             } else {
                 // Not the current order, but evidence against a render proved before or during this read.
@@ -370,29 +442,17 @@ final class SeerStore {
     }
 
     func finishDeferredHandoff() async {
-        guard handoff == .deferred, !review.hasPendingIntent, !ended else { return }
+        guard handoff == .deferred, !review.hasPendingIntent, !mutationPending, !ended else { return }
         handoff = .opened
         await openWeb()
     }
 
     nonisolated private static func incompatible(_ error: any Error) -> Bool {
-        if error is SeerDecodeError { return true }
-        if case AeroError.invalidJSON = error { return true }
-        return false
+        SeerRequestProblem(error) == .format
     }
 
     nonisolated static func describe(_ error: any Error) -> String {
-        if incompatible(error) { return "This ship’s Seer data cannot be read in the app." }
-        switch error {
-        case AeroError.notAuthenticated, AeroError.unauthorized, AeroError.forbidden,
-             AeroError.http(status: 401, body: _), AeroError.http(status: 403, body: _):
-            return "This ship did not accept the saved sign-in. Sign in to the ship again."
-        case let error as AeroError where error.isCredentialRejection:
-            return "This ship did not accept the saved sign-in. Sign in to the ship again."
-        case AeroError.closed:
-            return "Seer closed."
-        default:
-            return "Seer could not be reached. Check your connection, then try again."
-        }
+        if error is SeerFormError { return "The ship’s form cannot address this imported ID." }
+        return SeerRequestProblem(error).message
     }
 }

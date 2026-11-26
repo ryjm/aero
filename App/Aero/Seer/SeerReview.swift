@@ -9,7 +9,7 @@ struct SeerReviewFace: Equatable {
     let followedOwner: Ship?
 
     fileprivate init?(_ key: CardKey, in library: SeerLibrary) {
-        guard let stack = library.stack(key.stackKey), let item = stack.items[key.item] else { return nil }
+        guard let stack = library.stack(key.stackKey), let item = stack.item(named: key.item) else { return nil }
         self.key = key
         self.item = item
         stackTitle = stack.title
@@ -120,6 +120,10 @@ final class SeerReviewSession {
     /// Advances each time the primary feed reports a fact or a change in what it can see, so a reader can tell
     /// that a delivered fact was consumed.
     @ObservationIgnored private(set) var snapshotRevision = 0
+    /// Plain answers the learner left unconfirmed. Each can still reach the ship, whose plain route grades the card it
+    /// names whatever the head is when it arrives, so a library change that can move the head waits until a lookup settles
+    /// it (`SeerLibraryMutations`). Leaving changes nothing else: the page, a replay and grading are as before.
+    @ObservationIgnored private(set) var leftAnswers: [SeerEnvelope] = []
     @ObservationIgnored private var presentations = 0
     /// A ship render showed something other than the library's face for its card: the library is stale (a fact
     /// can be lost, or late while the event stream reconnects), so the next render first reads all of it.
@@ -141,11 +145,19 @@ final class SeerReviewSession {
 
     /// What every control shows: true exactly when a grade from the presented card is accepted. A ship that checks
     /// answers refuses one for a card that is no longer its head at the cited revision, so only an older ship's
-    /// grades also wait for the current order.
+    /// grades also wait for the current order, and for every library change that can move the head until its outcome
+    /// is known.
     var canGrade: Bool {
-        guard store?.primaryAuthority != nil, case let .card(face, true, _) = page, let proved, proved.face == face,
+        guard let store, store.primaryAuthority != nil, case let .card(face, true, _) = page, let proved, proved.face == face,
+              face.key.isFormAddressable, store.mutationGradeHold(of: face.key, checked: proved.revision != nil) == nil,
               proved != notGradable, ordered || proved.revision != nil, let gradeAfter else { return false }
         return settled || now() >= gradeAfter
+    }
+
+    /// Why the revealed card's grades wait for a library change, while they do.
+    var libraryHold: SeerGradeHold? {
+        guard let store, case let .card(face, true, _) = page, let proved, proved.face == face else { return nil }
+        return store.mutationGradeHold(of: face.key, checked: proved.revision != nil)
     }
 
     var canLeaveUnconfirmed: Bool {
@@ -676,10 +688,15 @@ final class SeerReviewSession {
     }
 
     func leaveUnconfirmed(from presented: Page, visit: UUID) {
-        guard self.visit == visit, page == presented, !ended, canLeaveUnconfirmed, let store else { return }
+        guard self.visit == visit, page == presented, !ended, canLeaveUnconfirmed, case let .unknown(submission, _) = page,
+              let store else { return }
+        if submission.envelope.action.headRevision == nil { leftAnswers.append(submission.envelope) }
         page = .loading
         writer = Task { await finish(store, message: "The original answer may still be recorded. It was not counted here.") }
     }
+
+    /// A lookup showed that `answer`, left unconfirmed, can no longer apply.
+    func forgetLeftAnswer(_ answer: SeerEnvelope) { leftAnswers.removeAll { $0 == answer } }
 
     private func finish(_ store: SeerStore, message: String? = nil, revealing face: (proof: Proof, generation: Int)? = nil) async {
         guard !ended, !Task.isCancelled else { return }

@@ -12,6 +12,8 @@ struct CardKey: Hashable, Sendable {
     let item: ItemName
 
     var stackKey: StackKey { StackKey(owner: owner, name: stack) }
+    var isFormAddressable: Bool { stack.isFormAddressable && item.isFormAddressable }
+    var address: String { "\(owner.name)/\(stack.rawValue)/\(item.rawValue)" }
 
     init(owner: Ship, stack: StackName, item: ItemName) {
         self.owner = owner
@@ -86,14 +88,14 @@ struct SeerLibrary: Equatable, Sendable {
         self.our = our
         var own: [StackName: SeerStack] = [:]
         for (key, cursor) in try root.field("pubs").entries() {
-            let name = try StackName(key, path: cursor.path)
+            let name = try StackName(stored: key, path: cursor.path)
             own[name] = try SeerStack(cursor, key: StackKey(owner: our, name: name))
         }
         var followed: [StackKey: SeerStack] = [:]
         for (ship, stacks) in try root.field("subs").entries() {
             guard let owner = Ship("~" + ship) else { throw stacks.error("expected a ship name without its sig") }
             for (key, cursor) in try stacks.entries() {
-                let stack = StackKey(owner: owner, name: try StackName(key, path: cursor.path))
+                let stack = StackKey(owner: owner, name: try StackName(stored: key, path: cursor.path))
                 followed[stack] = try SeerStack(cursor, key: stack)
             }
         }
@@ -126,7 +128,7 @@ struct SeerLibrary: Equatable, Sendable {
     }
 
     func item(_ key: CardKey) -> SeerItem? {
-        stack(key.stackKey)?.items[key.item]
+        stack(key.stackKey)?.item(named: key.item)
     }
 
     func due(in key: StackKey) -> Int {
@@ -155,11 +157,11 @@ struct SeerLibrary: Equatable, Sendable {
             let (who, stacks) = try payload.singleEntry()
             guard let owner = Ship(who) else { throw stacks.error("expected stack owner") }
             let (name, value) = try stacks.singleEntry()
-            let key = StackKey(owner: owner, name: try StackName(name, path: value.path))
+            let key = StackKey(owner: owner, name: try StackName(stored: name, path: value.path))
             if tag == "add-item" {
                 guard var stack = stack(key) else { throw value.error("missing parent stack") }
                 let id = try value.field("name").itemName()
-                stack.items[id] = try SeerItem(value, name: id)
+                stack.put(try SeerItem(value, name: id))
                 setStack(stack, for: key)
             } else {
                 setStack(try SeerStack(value, key: key), for: key)
@@ -170,8 +172,7 @@ struct SeerLibrary: Equatable, Sendable {
         case "delete-item":
             let card = try CardKey(payload)
             guard var stack = stack(card.stackKey) else { throw payload.error("missing parent stack") }
-            stack.items.removeValue(forKey: card.item)
-            stack.queued.remove(card.item)
+            stack.remove(card.item)
             setStack(stack, for: card.stackKey)
         default:
             throw payload.error("unknown primary fact")
@@ -207,19 +208,16 @@ struct StackInfo: Equatable, Sendable {
 struct SeerStack: Equatable, Sendable {
     let key: StackKey
     let header: SeerStackHeader
-    fileprivate(set) var items: [ItemName: SeerItem]
-    fileprivate(set) var queued: Set<ItemName>
+    /// Sorted by stored ID, as in the desk's `card-list`; queue order is independent.
+    private(set) var cards: [SeerItem]
+    /// `review-items`, by the key each slot is filed under: the card the queue reads the slot as, `[author stack name]`
+    /// from the slot's own snapshot (`+sm2-reviews`). A copy of a followed stack keeps the publisher's slots, still
+    /// authored by the publisher, under the keys of our copies of its cards (`+update-owner` re-owns only `items`).
+    private(set) var slots: [ItemName: CardKey]
     let subscribers: [Ship]
     let lastUpdate: Date?
 
-    init(key: StackKey, header: SeerStackHeader, items: [ItemName: SeerItem], queued: Set<ItemName> = [], subscribers: [Ship] = [], lastUpdate: Date? = nil) {
-        self.key = key
-        self.header = header
-        self.items = items
-        self.queued = queued
-        self.subscribers = subscribers
-        self.lastUpdate = lastUpdate
-    }
+    var queued: Set<ItemName> { Set(slots.keys) }
 
     fileprivate init(_ cursor: SeerCursor, key: StackKey) throws(SeerDecodeError) {
         self.key = key
@@ -239,17 +237,26 @@ struct SeerStack: Equatable, Sendable {
         default:
             throw info.error("expected stack info object or build failure lines")
         }
-        var items: [ItemName: SeerItem] = [:]
-        for (name, item) in try cursor.field("items").entries() {
-            let itemName = try ItemName(name, path: item.path)
-            items[itemName] = try SeerItem(item, name: itemName)
+        let itemMap = try cursor.field("items")
+        let fields = try itemMap.object()
+        var cards: [SeerItem] = []
+        cards.reserveCapacity(fields.count)
+        for (raw, value) in fields {
+            let item = SeerCursor(value, path: itemMap.childPath(raw))
+            let name = try ItemName(stored: raw, path: item.path)
+            cards.append(try SeerItem(item, name: name))
         }
-        self.items = items
-        var queued: Set<ItemName> = []
-        for (name, item) in try cursor.field("review-items").entries() {
-            queued.insert(try ItemName(name, path: item.path))
+        cards.sort { $0.name < $1.name }
+        self.cards = cards
+        var slots: [ItemName: CardKey] = [:]
+        let reviewItems = try cursor.field("review-items")
+        for (raw, value) in try reviewItems.object() {
+            let slot = SeerCursor(value, path: reviewItems.childPath(raw))
+            let name = try ItemName(stored: raw, path: slot.path)
+            slots[name] = CardKey(owner: try slot.field("content").field("author").ship(), stack: key.name,
+                                  item: try slot.field("name").itemName())
         }
-        self.queued = queued
+        self.slots = slots
         var subscribers: [Ship] = []
         for ship in try cursor.optional("subscribers")?.array() ?? [] { subscribers.append(try ship.ship()) }
         self.subscribers = subscribers
@@ -262,8 +269,52 @@ struct SeerStack: Equatable, Sendable {
         return key.name.rawValue
     }
 
-    /// The stack page lists cards sorted by id (`card-list`, `aor`).
-    var cards: [SeerItem] { items.values.sorted { $0.name < $1.name } }
+    func matchingCards(_ query: String) -> [SeerItem] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return cards }
+        func matches(_ text: String) -> Bool {
+            text.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+        return cards.filter {
+            matches($0.content.title) || matches($0.name.rawValue) || matches($0.content.frontText) || matches($0.content.backText)
+        }
+    }
+
+    func item(named name: ItemName) -> SeerItem? {
+        let index = insertionIndex(for: name)
+        return index < cards.count && cards[index].name == name ? cards[index] : nil
+    }
+
+    /// The card the desk queues for `item`: the row's own `[author stack name]`, whatever key it is filed under
+    /// (`+add-review-item`, `+sm2-reviews`).
+    func queueKey(of item: SeerItem) -> CardKey {
+        CardKey(owner: item.content.author, stack: key.name, item: item.rowName)
+    }
+
+    fileprivate mutating func put(_ item: SeerItem) {
+        let index = insertionIndex(for: item.name)
+        if index < cards.count && cards[index].name == item.name {
+            cards[index] = item
+        } else {
+            cards.insert(item, at: index)
+        }
+    }
+
+    fileprivate mutating func remove(_ name: ItemName) {
+        let index = insertionIndex(for: name)
+        if index < cards.count && cards[index].name == name { cards.remove(at: index) }
+        slots[name] = nil
+    }
+
+    private func insertionIndex(for name: ItemName) -> Int {
+        var low = 0
+        var high = cards.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if cards[mid].name < name { low = mid + 1 } else { high = mid }
+        }
+        return low
+    }
 
     static func displayOrder(_ lhs: SeerStack, _ rhs: SeerStack) -> Bool {
         let order = lhs.title.localizedStandardCompare(rhs.title)
@@ -273,23 +324,21 @@ struct SeerStack: Equatable, Sendable {
 }
 
 struct SeerItem: Equatable, Sendable {
+    /// The key the row is filed under in its stack's `items`, which forms address.
     let name: ItemName
+    /// The `name` the row itself holds. The desk queues and grades a row under this name, not its key: a row filed
+    /// under another card's key stands for that card (desk `31c3f8f`, `tests/seer.hoon:3146–3167`).
+    let rowName: ItemName
     let content: SeerContent
     let learn: SeerLearn
     let lastReview: Date?
 
     fileprivate init(_ cursor: SeerCursor, name: ItemName) throws(SeerDecodeError) {
         self.name = name
+        rowName = try cursor.field("name").itemName()
         content = try SeerContent(cursor.field("content"))
         learn = try SeerLearn(cursor.field("learn"))
         lastReview = try cursor.optional("last-review")?.milliseconds()
-    }
-
-    init(name: ItemName, content: SeerContent, learn: SeerLearn, lastReview: Date?) {
-        self.name = name
-        self.content = content
-        self.learn = learn
-        self.lastReview = lastReview
     }
 }
 
@@ -298,6 +347,8 @@ struct SeerContent: Equatable, Sendable {
     let title: String
     let front: String
     let back: String
+    let frontText: String
+    let backText: String
     let created: Date?
 
     init(author: Ship, title: String, front: String, back: String, created: Date? = nil) {
@@ -305,27 +356,29 @@ struct SeerContent: Equatable, Sendable {
         self.title = title
         self.front = front
         self.back = back
+        frontText = SeerBody.text(front)
+        backText = SeerBody.text(back)
         self.created = created
     }
 
     fileprivate init(_ cursor: SeerCursor) throws(SeerDecodeError) {
-        author = try cursor.field("author").ship()
-        title = try cursor.field("title").string()
-        front = try cursor.field("front").string()
-        back = try cursor.field("back").string()
-        created = try cursor.optional("date-created")?.milliseconds()
+        try self.init(author: cursor.field("author").ship(), title: cursor.field("title").string(),
+                      front: cursor.field("front").string(), back: cursor.field("back").string(),
+                      created: cursor.optional("date-created")?.milliseconds())
     }
 }
 
 enum SeerBody {
     /// The web's `body-text`: everything after the first `;>` marker and the byte that follows it, else the whole text.
     static func text(_ raw: String) -> String {
-        let bytes = Array(raw.utf8)
-        guard bytes.count >= 2,
-              let marker = (0..<(bytes.count - 1)).first(where: { bytes[$0] == UInt8(ascii: ";") && bytes[$0 + 1] == UInt8(ascii: ">") })
-        else { return raw }
-        let start = marker + 3
-        guard start < bytes.count else { return "" }
-        return String(decoding: bytes[start...], as: UTF8.self)
+        let bytes = raw.utf8
+        var rest = bytes[...]
+        while let marker = rest.firstIndex(of: UInt8(ascii: ";")) {
+            rest = rest[rest.index(after: marker)...]
+            if rest.first == UInt8(ascii: ">") {
+                return String(decoding: rest.dropFirst(2), as: UTF8.self)
+            }
+        }
+        return raw
     }
 }

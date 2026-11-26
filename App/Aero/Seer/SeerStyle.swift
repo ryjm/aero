@@ -26,6 +26,7 @@ struct SeerPalette {
 /// Grade inks on the adaptive capsule fill.
 enum SeerTone {
     static let danger = adaptive(light: (0xA1, 0x1B, 0x12), dark: (0xFF, 0x8A, 0x80))
+    static let destructiveFill = Color(red: 161 / 255.0, green: 27 / 255.0, blue: 18 / 255.0)
     static let warn = adaptive(light: (0x66, 0x40, 0x00), dark: (0xD9, 0xA9, 0x4E))
     static let ok = adaptive(light: (0x0F, 0x5E, 0x27), dark: (0x7E, 0xC4, 0x88))
 
@@ -75,10 +76,7 @@ struct SeerStackPile: View {
                 .font(.title3.weight(.semibold))
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(facts.joined(separator: " · "))
-                .font(.subheadline.weight(.medium))
-                .monospacedDigit()
-                .fixedSize(horizontal: false, vertical: true)
+            SeerReadingLabel(text: facts.joined(separator: " · "), textStyle: .subheadline, alignment: .left)
         }
         .foregroundStyle(palette.ink(scheme))
         .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
@@ -217,7 +215,8 @@ private struct SeerStateActionKey: LayoutValueKey {
 }
 
 /// Stacks a state page. When it scrolls, room opens above the actions so that the end of the page
-/// starts on a whole paragraph, and no action straddles the edge of the first screen.
+/// starts on a whole paragraph, or on the first action when the paragraph before it and the actions
+/// are more than a screen, and no action straddles the edge of the first screen.
 private struct SeerStateLayout: Layout {
     let viewport: CGFloat
     private let spacing: CGFloat = 16
@@ -264,6 +263,12 @@ private struct SeerStateLayout: Layout {
             room = ([tops[k] - margin - end] + ([lowest] + pushes).sorted()).first {
                 $0 >= lowest && $0 <= highest && !straddles($0)
             }
+        }
+        // The end starts on the first action, a little below the bottom of the paragraph above it,
+        // when the actions fit on a screen but no paragraph boundary above them can be the end's top.
+        if room == nil, first < tops.count, end <= tops[first] - margin {
+            let lowest = max(0, tops[first] - spacing - end) + spacing / 2
+            room = ([lowest] + pushes).sorted().first { $0 >= lowest && !straddles($0) }
         }
         let gap = room ?? (straddles(0) ? viewport - tops[first] : 0)
         return (tops.indices.map { tops[$0] + ($0 >= first ? gap : 0) }, natural + gap)
@@ -543,6 +548,46 @@ struct SeerStateDescription: View {
     }
 }
 
+/// Use the same native glyph bounds for self-sizing, scrolling and VoiceOver.
+struct SeerReadingLabel: UIViewRepresentable {
+    let text: String
+    var id: String? = nil
+    var heading = false
+    var textStyle: UIFont.TextStyle = .body
+    var alignment: NSTextAlignment = .center
+    var ink: UIColor = .label
+    var monospaced = false
+
+    func makeUIView(context: Context) -> UILabel {
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.adjustsFontForContentSizeCategory = true
+        return label
+    }
+
+    func updateUIView(_ label: UILabel, context: Context) {
+        label.text = text
+        label.textAlignment = alignment
+        label.textColor = ink
+        let font = UIFont.preferredFont(forTextStyle: heading ? .title2 : textStyle, compatibleWith: label.traitCollection)
+        if heading, let bold = font.fontDescriptor.withSymbolicTraits(.traitBold) {
+            label.font = UIFont(descriptor: bold, size: 0)
+        } else if monospaced, let mono = font.fontDescriptor.withDesign(.monospaced) {
+            label.font = UIFont(descriptor: mono, size: 0)
+        } else {
+            label.font = font
+        }
+        label.accessibilityTraits = heading ? [.staticText, .header] : .staticText
+        label.accessibilityIdentifier = id
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0, width.isFinite else { return nil }
+        let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        return CGSize(width: width, height: ceil(height))
+    }
+}
+
 struct SeerStateButton: View {
     let title: String
     let action: () -> Void
@@ -564,6 +609,23 @@ struct SeerStateButton: View {
         .foregroundStyle(Color(uiColor: .label))
         .seerReadingSection(title)
         .layoutValue(key: SeerStateActionKey.self, value: true)
+    }
+}
+
+struct SeerSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body)
+            .lineLimit(nil)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(minHeight: 44)
+            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+            .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.65)
     }
 }
 

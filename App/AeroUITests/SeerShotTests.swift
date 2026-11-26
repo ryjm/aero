@@ -13,6 +13,289 @@ final class SeerShotTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testLibraryEditingSurfaces() throws {
+        var findings: [String] = []
+        let deck = FakeSeerShip.libraryJSON(
+            own: [FakeSeerDeck(owner: "~zod", name: "my-notes", title: "Field notes", cards: [
+                FakeSeerCard(id: "waning", title: "Waning moon", front: "Which side is lit?", back: "Look for the western edge.")
+            ])], followed: [FakeSeerDeck(owner: "~nec", name: "night-sky", title: "Field notes", cards: [
+                FakeSeerCard(id: "new-moon", title: "New moon", front: "Where is the Moon?", back: "Between the Earth and Sun.", box: 3)
+            ])], queue: [])
+        try appearances { scheme, large, suffix in
+            try session(scheme, large: large, reviewCount: 0, stacksJSON: deck) { app, ship in
+                @MainActor func show(_ id: String) -> XCUIElement {
+                    let target = element(id, app)
+                    for _ in 0..<8 where !target.isHittable { app.swipeUp() }
+                    XCTAssertTrue(target.isHittable, "Cannot reach \(id) at \(suffix)")
+                    return target
+                }
+                // A live query for an absent keyboard can retry inside one poll.
+                // Read the keyboard and its sheet anchor from one hierarchy instead.
+                @MainActor func waitForKeyboard(_ shown: Bool, at id: String, value: String? = nil) {
+                    let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                        guard let tree = try? app.snapshot() else { return false }
+                        var hasKeyboard = false, hasAnchor = false
+                        func visit(_ node: XCUIElementSnapshot) {
+                            if node.elementType == .keyboard { hasKeyboard = true }
+                            if node.identifier == id, !node.frame.isEmpty,
+                               value == nil || node.value as? String == value { hasAnchor = true }
+                            for child in node.children { visit(child) }
+                        }
+                        visit(tree)
+                        return hasAnchor && hasKeyboard == shown
+                    }, object: nil)
+                    XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 10), .completed,
+                                   "\(suffix): expected \(id) with keyboard \(shown ? "shown" : "hidden")")
+                }
+                @MainActor func finishEditing(_ field: XCUIElement, value: String) {
+                    waitForKeyboard(true, at: field.identifier, value: value)
+                    field.typeText("\n")
+                    // A swipe to reveal the next field could dismiss the keyboard itself.
+                    waitForKeyboard(false, at: "seer-form-confirm")
+                }
+                @MainActor func audit(_ scene: String, visible target: XCUIElement, value: String? = nil) throws {
+                    XCTAssertTrue(target.isHittable, "\(scene) must be on screen")
+                    waitForKeyboard(false, at: target.identifier, value: value)
+                    settle(target)
+                    findings += try SeerAuditEvidence.audit(app, scene: "\(scene)-\(suffix)", test: self)
+                }
+                @MainActor func assertVisibleID(_ field: XCUIElement, _ expected: String) throws {
+                    let screen = try SeerAuditEvidence.pixels(XCUIScreen.main.screenshot(), in: app)
+                    let crop = try XCTUnwrap(screen.read(field.frame.intersection(app.frame)))
+                    let text = crop.words.map(\.text).joined().filter { !$0.isWhitespace }
+                    XCTAssertTrue(text.contains(expected), "ID \(expected) not fully visible: \(text)")
+                }
+                @MainActor func confirmation(_ scene: String, button: String) throws {
+                    let consequence = element("seer-confirm-consequence", app)
+                    XCTAssertTrue(consequence.waitForExistence(timeout: 5))
+                    try audit(scene, visible: consequence)
+                    shot("\(scene)-\(suffix)")
+                    let action = element(button, app)
+                    if !action.isHittable { try audit("\(scene)-action", visible: show(button)) }
+                }
+                @MainActor func discardDraft(auditing: Bool = false) throws {
+                    app.buttons["Cancel"].tap()
+                    let discard = element("seer-discard-draft", app)
+                    XCTAssertTrue(discard.waitForExistence(timeout: 5))
+                    if auditing { try confirmation("library-discard-warning", button: "seer-discard-draft") }
+                    discard.tap()
+                }
+                show("seer-new-stack").tap()
+                let title = element("seer-new-stack-title", app)
+                XCTAssertTrue(title.waitForExistence(timeout: 5))
+                title.tap()
+                title.typeText("Moon journal")
+                XCTAssertEqual(element("seer-new-stack-id", app).value as? String, "moon-journal")
+                finishEditing(title, value: "Moon journal")
+                try audit("library-create", visible: show("seer-new-stack-id"), value: "moon-journal")
+                if large { try assertVisibleID(element("seer-new-stack-id", app), "moon-journal") }
+                shot("library-create-\(suffix)")
+                try discardDraft(auditing: true)
+
+                show("seer-stack-my-notes").tap()
+                let header = element("seer-stack-header", app)
+                XCTAssertTrue(header.waitForExistence(timeout: 10))
+                shot("library-owned-\(suffix)")
+                show("seer-stack-actions").tap()
+                app.buttons["Add a card"].firstMatch.tap()
+                XCTAssertTrue(element("seer-card-title", app).waitForExistence(timeout: 5))
+                let cardTitle = element("seer-card-title", app)
+                cardTitle.tap()
+                cardTitle.typeText("Autumn equinox")
+                finishEditing(cardTitle, value: "Autumn equinox")
+                let cardID = show("seer-card-id")
+                XCTAssertEqual(cardID.value as? String, "autumn-equinox")
+                try audit("library-add", visible: cardID, value: "autumn-equinox")
+                if large { try assertVisibleID(cardID, "autumn-equinox") }
+                shot("library-add-\(suffix)")
+                for field in ["seer-card-front-field", "seer-card-back-field"] {
+                    let face = element(field, app)
+                    if !face.isHittable { try audit("library-add-\(field)", visible: show(field)) }
+                }
+                try discardDraft()
+                show("seer-stack-actions").tap()
+                app.buttons["Delete stack"].firstMatch.tap()
+                try confirmation("library-delete-stack-warning", button: "seer-confirm-delete-stack")
+                app.buttons["Cancel"].tap()
+                show("seer-card-waning").press(forDuration: 1)
+                let delete = app.buttons["Delete card"].firstMatch
+                XCTAssertTrue(delete.waitForExistence(timeout: 5) && delete.isHittable)
+                if scheme == "dark" { shot("library-card-menu-\(suffix)") }
+                delete.tap()
+                try confirmation("library-delete-card-warning", button: "seer-confirm-delete-card")
+                app.buttons["Cancel"].tap()
+                show("seer-card-waning").tap()
+                let answer = app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label CONTAINS %@", "western edge")).firstMatch
+                var readToEnd = false
+                for _ in 0..<8 {
+                    if answer.exists {
+                        let screen = try SeerAuditEvidence.pixels(XCUIScreen.main.screenshot(), in: app)
+                        if let crop = try screen.read(answer.frame.intersection(app.frame)),
+                           crop.words.map(\.text).joined(separator: " ").contains("western edge") {
+                            readToEnd = true
+                            break
+                        }
+                    }
+                    app.swipeUp(velocity: .slow)
+                }
+                XCTAssertTrue(readToEnd, "Could not scroll the end of the answer clear of search at \(suffix)")
+                shot("library-answer-\(suffix)")
+                element("chrome-back", app).tap()
+
+                show("seer-follow").tap()
+                let owner = element("seer-follow-ship", app)
+                XCTAssertTrue(owner.waitForExistence(timeout: 5))
+                try audit("library-follow-empty", visible: owner)
+                shot("library-follow-empty-\(suffix)")
+                owner.tap()
+                owner.typeText("invalid")
+                let id = element("seer-follow-stack", app)
+                id.tap()
+                id.typeText("night-sky")
+                XCTAssertTrue(app.staticTexts["Enter a valid ship name, such as ~nec."].exists)
+                XCTAssertTrue(ship.seer.formPosts.isEmpty)
+                finishEditing(id, value: "night-sky")
+                try audit("library-follow", visible: show("seer-follow-stack"), value: "night-sky")
+                shot("library-follow-\(suffix)")
+                try discardDraft()
+
+                show("seer-followed-nec-night-sky").tap()
+                let copy = show("seer-copy-stack")
+                shot("library-copy-\(suffix)")
+                copy.tap()
+                XCTAssertTrue(element("seer-confirm-consequence", app).waitForExistence(timeout: 5))
+                try audit("library-copy-warning", visible: element("seer-confirm-consequence", app))
+                shot("library-copy-warning-\(suffix)")
+                XCTAssertTrue(show("seer-confirm-copy-stack").label.contains("~zod/night-sky"))
+                try audit("library-copy-action", visible: element("seer-confirm-copy-stack", app))
+                XCTAssertTrue(ship.seer.formPosts.isEmpty, "Opening the confirmation must not write")
+            }
+        }
+        XCTAssertTrue(findings.isEmpty, findings.joined(separator: "\n"))
+    }
+
+    func testLibraryRequestRecoveryAndCardCommandsAtAX5() throws {
+        let deck = FakeSeerShip.libraryJSON(
+            own: [FakeSeerDeck(owner: "~zod", name: "notes", title: "Notes", cards: [
+                FakeSeerCard(id: "moon", title: "Moon", front: "Phase?", back: "Full.")
+            ])],
+            followed: [FakeSeerDeck(owner: "~nec", name: "stars", title: "Stars", cards: [])],
+            queue: [])
+        var findings: [String] = []
+        try appearances { scheme, large, suffix in
+            guard large else { return }
+            try session(scheme, large: true, reviewCount: 0, stacksJSON: deck) { app, ship in
+                typealias Reading = SeerRecoveryAudit.Text
+                // Scrolls toward `id` the way given first and then the other way, as a reader looks for a command:
+                // where it lies depends on how far an audit scrolled the page.
+                @MainActor func reach(_ id: String, up: Bool = true) -> XCUIElement {
+                    let target = element(id, app)
+                    for toward in [up, !up] {
+                        for _ in 0..<14 where !target.exists || !target.isHittable {
+                            if toward { app.swipeUp(velocity: .slow) } else { app.swipeDown(velocity: .slow) }
+                        }
+                    }
+                    XCTAssertTrue(target.isHittable, "\(suffix): cannot reach \(id)")
+                    return target
+                }
+                @MainActor func action(_ label: String, _ id: String) -> Reading {
+                    Reading(label: label, element: element(id, app), action: true)
+                }
+                @MainActor func inspect(_ scene: String, _ inventory: [Reading]) throws {
+                    let name = "library-\(scene)-\(suffix)"
+                    let journey = SeerRecoveryAudit(app: app, test: self, scene: name)
+                    findings += try journey.inspect(inventory).findings
+                    shot(name)
+                }
+                // The notice takes its room from the page and leaves the page where it was scrolled, which can cut a
+                // line at the page's top edge. A reader who keeps reading comes to rest on the page's last screen,
+                // which cuts none (`SeerCardPageLayout`), and the notice is audited there.
+                @MainActor func restAtEnd() {
+                    let header = element("seer-stack-header", app)
+                    for _ in 0..<8 where header.exists {
+                        let before = header.frame
+                        app.swipeUp(velocity: .slow)
+                        settle(header)
+                        if header.frame == before { break }
+                    }
+                }
+                @MainActor func notice(_ scene: String, title: String, reason: String, actions: [Reading]) throws {
+                    let details = element("seer-library-status-details", app)
+                    wait { details.isHittable && details.label == title }
+                    settle(details)
+                    restAtEnd()
+                    findings += try SeerAuditEvidence.audit(app, scene: "library-\(scene)-summary-\(suffix)", test: self)
+                    shot("library-\(scene)-summary-\(suffix)")
+                    details.tap()
+                    let message = element("seer-notice", app)
+                    XCTAssertTrue(message.waitForExistence(timeout: 5))
+                    XCTAssertEqual(message.label, reason)
+                    settle(actions[0].element)
+                    shot("library-\(scene)-actions-\(suffix)")
+                    try inspect(scene, actions + [Reading(label: reason, element: message)])
+                }
+
+                XCTAssertTrue(element("seer-due", app).waitForExistence(timeout: 10))
+                reach("seer-stack-notes").tap()
+                let card = reach("seer-card-moon")
+                card.tap()
+                wait { card.value as? String == "Expanded" }
+                _ = reach("seer-raise-moon")
+                _ = reach("seer-delete-moon")
+                // Each command speaks what it shows; their group names the card they act on.
+                XCTAssertEqual(element("seer-card-commands-moon", app).label, "Moon")
+                try inspect("expanded-commands", [
+                    action("Review next", "seer-raise-moon"), action("Delete", "seer-delete-moon")
+                ])
+                ship.seer.mismatchReceipt(true)
+                reach("seer-raise-moon", up: false).tap()
+                try notice("unknown", title: "Unconfirmed request",
+                           reason: "The result does not match this request. Seer cannot tell whether this action ran.",
+                           actions: [action("Check result", "seer-check-mutation"), action("Stop waiting", "seer-stop-waiting")])
+                let original = try XCTUnwrap(ship.seer.formPosts.first?.fields["operation-id"])
+                let lookups = ship.seer.lookupOperations.count
+                reach("seer-check-mutation", up: false).tap()
+                let stop = element("seer-stop-waiting", app)
+                wait { ship.seer.lookupOperations.count > lookups && stop.exists && stop.isEnabled }
+                reach("seer-stop-waiting", up: false).tap()
+                XCTAssertEqual(Set(ship.seer.lookupOperations), [original])
+                XCTAssertEqual(ship.seer.formPosts.map(\.route), ["raise-item"])
+                reach("seer-library-dismiss", up: false).tap()
+                wait { !stop.exists && !app.buttons["Close"].exists }
+                element("chrome-back", app).tap()
+
+                ship.seer.mismatchReceipt(false)
+                reach("seer-followed-nec-stars").tap()
+                let copy = reach("seer-copy-stack")
+                wait { copy.isEnabled }
+                try inspect("followed-copy", [action("Copy to my library", "seer-copy-stack")])
+                ship.seer.exhaustNextCommand()
+                copy.tap()
+                reach("seer-confirm-copy-stack").tap()
+                try notice("receipt-limit", title: "Receipt limit",
+                           reason: "Not applied. Activity history is full, and no saved result is available for this request. Review outstanding tasks before clearing activity history in Settings.",
+                           actions: [action("Open Settings", "seer-library-settings"), action("Dismiss", "seer-library-dismiss")])
+                reach("seer-library-settings", up: false).tap()
+                XCTAssertTrue(app.webViews.staticTexts["Seer settings"].waitForExistence(timeout: 10))
+                XCTAssertEqual(ship.seer.formPosts.map(\.route), ["raise-item", "copy-stack"])
+            }
+        }
+        XCTAssertTrue(findings.isEmpty, findings.joined(separator: "\n"))
+    }
+
+    private func appearances(_ visit: (String, Bool, String) throws -> Void) rethrows {
+        let device = XCUIDevice.shared
+        let previous = device.appearance
+        defer { device.appearance = previous }
+        for scheme in ["light", "dark"] {
+            device.appearance = scheme == "dark" ? .dark : .light
+            for large in [false, true] {
+                try visit(scheme, large, scheme + (large ? "-ax5" : ""))
+            }
+        }
+    }
+
     func testLibraryAndReviewShots() throws {
         try library("light", large: false)
         try library("dark", large: false)

@@ -132,7 +132,7 @@ func seerCopyWithNoStackOfOursCreatesTheStackWithoutQueueingTheCopy() async thro
     guard case let .built(info) = stack.header else { Issue.record("The created stack has no info"); return }
     #expect(info.owner == Ship("~zod"))
     #expect(info.title == "Remote")
-    #expect(stack.items.keys.sorted() == [copy.item])
+    #expect(stack.cards.map(\.name) == [copy.item])
     #expect(stack.queued.isEmpty)
     #expect(after.item(copy)?.content.author == Ship("~zod"))
     #expect(SeerBody.text(after.item(copy)?.content.back ?? "") == "Remote back")

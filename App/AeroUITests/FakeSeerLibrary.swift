@@ -10,6 +10,19 @@ struct FakeSeerCard {
     var interval = "~s0"
     var ease = ".2.5"
     var lastReview: Int64?
+
+    func encoded(owner: String) -> [String: Any] {
+        [
+            "name": id,
+            "content": [
+                "note-id": id, "author": author ?? owner, "title": title, "date-created": 1_762_000_000_000,
+                "snippet": String(front.prefix(40)), "front": front, "back": back,
+                "num-comments": 0, "comments": [Any](), "read": true, "pending": false,
+            ] as [String: Any],
+            "learn": ["ease": ease, "interval": interval, "box": String(box)],
+            "last-review": lastReview.map { $0 as Any } ?? NSNull(),
+        ]
+    }
 }
 
 struct FakeSeerDeck {
@@ -22,6 +35,24 @@ struct FakeSeerDeck {
     /// A fork sets it explicitly: `%copy-stack` copies the publisher's `review-items` with their authors, while
     /// `update-owner` rewrites only `items[*].content.author` to us (`desk/app/seer.hoon:852–865,2826–2839`).
     var review: [FakeSeerCard]?
+    // A subscription can have review snapshots even when it contributes nothing to our queue.
+    var queuedIDs: Set<String> = []
+
+    /// `review-items` is `review` when set, else the snapshots of the cards named in `queuedIDs` or `alsoQueued`.
+    func encoded(alsoQueued: Set<String> = []) -> [String: Any] {
+        let items = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0.encoded(owner: owner)) })
+        let snapshots = review.map { Dictionary(uniqueKeysWithValues: $0.map { ($0.id, $0.encoded(owner: owner)) }) }
+        return [
+            "info": [
+                "owner": owner, "title": title, "allow-edit": "none", "date-created": 1_762_000_000_000,
+                "last-modified": 1_763_800_000_000, "filename": name,
+            ] as [String: Any],
+            "items": items,
+            "review-items": snapshots ?? items.filter { queuedIDs.contains($0.key) || alsoQueued.contains($0.key) },
+            "contributors": ["mod": "black", "who": [String]()] as [String: Any],
+            "subscribers": [String](), "last-update": 1_763_800_000_000,
+        ]
+    }
 }
 
 /// `/seer/stacks.json` as `state-to-json` writes it (`desk/lib/seer-json.hoon`). The desk derives its queue from our own
@@ -31,45 +62,16 @@ struct FakeSeerDeck {
 extension FakeSeerShip {
     static func libraryJSON(own: [FakeSeerDeck], followed: [FakeSeerDeck] = [], queue: [(String, String, String)]) -> String {
         let queued = Set(queue.map { "\($0.0)|\($0.1)|\($0.2)" })
-        func item(_ card: FakeSeerCard, owner: String) -> [String: Any] {
-            [
-                "name": card.id,
-                "content": [
-                    "note-id": card.id, "author": card.author ?? owner, "title": card.title, "date-created": 1_762_000_000_000,
-                    "snippet": String(card.front.prefix(40)), "front": card.front, "back": card.back,
-                    "num-comments": 0, "comments": [Any](), "read": true, "pending": false,
-                ] as [String: Any],
-                "learn": ["ease": card.ease, "interval": card.interval, "box": String(card.box)],
-                "last-review": card.lastReview.map { $0 as Any } ?? NSNull(),
-            ]
-        }
-        func stack(_ deck: FakeSeerDeck, own: Bool) -> [String: Any] {
-            var items: [String: Any] = [:]
-            for card in deck.cards { items[card.id] = item(card, owner: deck.owner) }
-            var review: [String: Any] = [:]
-            if let snapshots = deck.review {
-                for card in snapshots { review[card.id] = item(card, owner: deck.owner) }
-            } else if own {
-                for card in deck.cards where queued.contains("\(card.author ?? deck.owner)|\(deck.name)|\(card.id)") {
-                    review[card.id] = items[card.id]
-                }
-            }
-            return [
-                "info": [
-                    "owner": deck.owner, "title": deck.title, "allow-edit": "none", "date-created": 1_762_000_000_000,
-                    "last-modified": 1_763_800_000_000, "filename": deck.name,
-                ] as [String: Any],
-                "items": items, "review-items": review,
-                "contributors": ["mod": "black", "who": [String]()] as [String: Any],
-                "subscribers": [String](), "last-update": 1_763_800_000_000,
-            ]
+        func ownedStack(_ deck: FakeSeerDeck) -> [String: Any] {
+            let due = deck.cards.lazy.filter { queued.contains("\($0.author ?? deck.owner)|\(deck.name)|\($0.id)") }
+            return deck.encoded(alsoQueued: Set(due.map(\.id)))
         }
         var subs: [String: [String: Any]] = [:]
         for deck in followed {
-            subs[String(deck.owner.dropFirst()), default: [:]][deck.name] = stack(deck, own: false)
+            subs[String(deck.owner.dropFirst()), default: [:]][deck.name] = deck.encoded()
         }
         let root: [String: Any] = [
-            "pubs": Dictionary(uniqueKeysWithValues: own.map { ($0.name, stack($0, own: true)) }),
+            "pubs": Dictionary(uniqueKeysWithValues: own.map { ($0.name, ownedStack($0)) }),
             "subs": subs,
             "review": queue.map { ["who": $0.0, "stack": $0.1, "item": $0.2] },
         ]

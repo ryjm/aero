@@ -8,6 +8,7 @@ import Testing
 /// head's `head-revision`, and `conditional-answer` grades only the head at that revision; otherwise it is the older
 /// desk, which has no such key and no such route (404, nothing recorded). On both, `answer` grades whatever card a
 /// form names and ignores the field.
+/// It also applies the library forms the store tests exercise (`applyLibrary`), which name no watch.
 actor SeerTestShip: ShipAccess {
     struct Post: Equatable, Sendable {
         let route: String
@@ -21,6 +22,8 @@ actor SeerTestShip: ShipAccess {
         /// The client times out; the original packet can still reach the ship later.
         case delayed
         case unauthorized
+        case forbiddenResponse
+        case badGateway
         /// The ship applies the request but the response is lost.
         case afterApply
         /// A form validation page which retained no receipt.
@@ -53,8 +56,10 @@ actor SeerTestShip: ShipAccess {
     private(set) var epoch: String
     private(set) var posts: [Post] = []
     private var delayed: Post?
+    private var deliverBefore: String?
     private(set) var stamps = 0
     private(set) var reads: [String] = []
+    private(set) var receiptQueries: [[String: String]] = []
     var stacksRequestCount: Int { reads.filter { $0 == "/seer/stacks.json" }.count }
     private(set) var primaryFacts: [JSONValue] = []
     private(set) var subscriptions: [String] = []
@@ -141,10 +146,16 @@ actor SeerTestShip: ShipAccess {
     func deliverDelayedPost() {
         guard let delayed else { Issue.record("No delayed POST"); return }
         self.delayed = nil
+        deliverBefore = nil
         guard serves(delayed.route) else { return }
         apply(delayed.route, form: delayed.form)
-        _ = render()
+        if delayed.route == "answer" || delayed.route == "review-stack" { _ = render() }
     }
+
+    /// The delayed packet reaches the ship just before the next form sent to `route`, as one the network delayed past it
+    /// would: the ship applies it first, and the app hears its facts only after that form is applied.
+    func deliverDelayedPost(beforeNext route: String) { deliverBefore = route }
+
     func refuse(_ route: String, status: String, reason: String) { refusals[route] = (status, reason) }
     func remove(route: String) { missingRoutes.insert(route) }
 
@@ -251,8 +262,9 @@ actor SeerTestShip: ShipAccess {
             return render()
         case (.get, "/apps/seer/operation-result"):
             reads.append(path)
-            try await arrive(.receipt)
             let query = Dictionary(route.query.map { ($0.name, $0.value) }, uniquingKeysWith: { $1 })
+            receiptQueries.append(query)
+            try await arrive(.receipt)
             var value = lookup(query)
             if let fault = receiptFault, case var .object(fields) = value {
                 receiptFault = nil
@@ -261,7 +273,7 @@ actor SeerTestShip: ShipAccess {
                 case .missingField: fields["status"] = nil
                 case .wrongOperation: fields["operation_id"] = .string("someone-else")
                 case .wrongEpoch: fields["idempotency_epoch"] = .string("~2026.1.1")
-                case .wrongAction: fields["action"] = .string("new-stack")
+                case .wrongAction: fields["action"] = fields["action"] == .string("new-stack") ? .string("answered-item") : .string("new-stack")
                 case let .fields(overrides): for (key, value) in overrides { fields[key] = .string(value) }
                 }
                 value = .object(fields)
@@ -272,11 +284,15 @@ actor SeerTestShip: ShipAccess {
             return ShipResponse(status: 400, contentType: nil, body: Data())
         case let (.postOnce(body, contentType, whileLive), _) where path.hasPrefix("/apps/seer/actions/"):
             guard contentType == "application/x-www-form-urlencoded" else { return ShipResponse(status: 415, contentType: nil, body: Data()) }
-            guard let whileLive, whileLive == primaryWatch, primaryLive else {
-                unsentForms += 1
-                throw ShipRequestNotSent(reason: .watchNotLive)
-            }
             let action = String(path.dropFirst("/apps/seer/actions/".count))
+            // An answer form must name the live primary watch. A library form names none; one that does is held to it.
+            if action.hasSuffix("answer") || whileLive != nil {
+                guard let whileLive, whileLive == primaryWatch, primaryLive else {
+                    unsentForms += 1
+                    throw ShipRequestNotSent(reason: .watchNotLive)
+                }
+            }
+            if let route = deliverBefore, route == action, delayed != nil { deliverDelayedPost() }
             if drops.first == .notAdmitted {
                 drops.removeFirst()
                 throw ShipRequestNotSent(reason: .refused(.closed))
@@ -289,11 +305,14 @@ actor SeerTestShip: ShipAccess {
             if drop == .unauthorized { throw AeroError.unauthorized }
             // Eyre's answer for a route the agent lacks (`not-found:gen`): nothing is recorded.
             guard serves(action) else { return ShipResponse(status: 404, contentType: nil, body: Data()) }
+            if drop == .forbiddenResponse { return ShipResponse(status: 403, contentType: nil, body: Data()) }
+            if drop == .badGateway { return ShipResponse(status: 502, contentType: "text/html", body: Data("Bad Gateway".utf8)) }
             if drop == .htmlWithoutReceipt {
                 return ShipResponse(status: 200, contentType: "text/html", body: Data("<p>Check the form.</p>".utf8))
             }
             apply(action, form: post.form)
-            var page = render()
+            var page = action == "answer" || action == "conditional-answer" || action == "review-stack"
+                ? render() : ShipResponse(status: 200, contentType: "text/html", body: Data())
             if refusedConditionally(action, post.form) { page = ShipResponse(status: 409, contentType: page.contentType, body: page.body) }
             try await arrive(.postResponse)
             if drop == .afterApply { throw AeroError.http(status: 0, body: "") }
@@ -526,12 +545,18 @@ actor SeerTestShip: ShipAccess {
         emitPrimary(.object(["update-stack": .object([card.owner.name: .object([card.stack.rawValue: stack])])]))
     }
 
+    /// `update-learn` (desk `47720e2`, `app/seer.hoon:812–843`; `31c3f8f`, `:815–846`): the graded row is written back
+    /// under the name the row holds, not the key it is filed under (`edit-item`, `47720e2` `:789–798`), and the review
+    /// slot under that name is cleared. So grading a row that holds another card's name writes over that card.
     private func localGrade(_ card: CardKey, _ grade: SeerGrade, source: JSONValue) throws {
         let path = ["pubs", card.stack.rawValue]
+        let name = try SeerCursor(source).field("name").string()
+        let named = CardKey(owner: card.owner, stack: card.stack, item: try ItemName(stored: name))
         // The review snapshot is keyed by author, not item name alone: a fork's item can share its name with the
         // publisher's review entry, which stays due under the publisher's key (A:812–843, 5602–5608).
-        if Self.isQueueable(card, in: stacks, maps: ["review-items"]) {
-            stacks = try seerReplacing(stacks, path + ["review-items", card.item.rawValue], with: nil)
+        if Self.isQueueable(named, in: stacks, maps: ["review-items"]) {
+            stacks = try seerReplacing(stacks, path + ["review-items", name], with: nil)
+            sm2.removeAll { $0 == named }
         }
         emitStack(card)
         emitPrimary()
@@ -541,7 +566,7 @@ actor SeerTestShip: ShipAccess {
                                           ease: try learn.field("ease").string(), interval: try learn.field("interval").string())
         var updated = try seerReplacing(source, ["learn"], with: .object(next.mapValues(JSONValue.string)))
         updated = try seerReplacing(updated, ["last-review"], with: .int(Int64(clock)))
-        stacks = try seerReplacing(stacks, path + ["items", card.item.rawValue], with: updated)
+        stacks = try seerReplacing(stacks, path + ["items", name], with: updated)
         emitStack(card)
     }
 
@@ -591,7 +616,10 @@ actor SeerTestShip: ShipAccess {
                 effect = "none"
             }
         } else {
-            return
+            do {
+                guard let applied = try applyLibrary(action, form: form) else { return }
+                (status, reason, effect) = applied
+            } catch { Issue.record("Invalid library fixture: \(error)"); return }
         }
         receipts[key] = .object([
             "schema_version": .int(3), "idempotency_epoch": .string(sent), "operation_id": .string(operation),
@@ -625,6 +653,149 @@ actor SeerTestShip: ShipAccess {
         guard action == "conditional-answer", let operation = form["operation-id"], let sent = form["idempotency-epoch"],
               case let .object(receipt)? = receipts[sent + "|" + operation] else { return false }
         return receipt["status"] == .string("conflict")
+    }
+
+    // Model the edits exercised by the store tests. An unimplemented route never creates a success receipt.
+    private func applyLibrary(_ action: String, form: [String: String]) throws -> (String, String, String)? {
+        switch action {
+        case "raise-item":
+            // `add-review-item` (desk `31c3f8f`, `app/seer.hoon:804–813,2882–2887`): the row filed under `item` takes the
+            // review slot under the row's own name, which the queue reads as the row's `[author stack name]`, whatever
+            // that slot held. The desk keeps no queue position. SM-2 lists a stack's slots in map order (`+sm2-reviews`),
+            // in which `reviewed` comes before `new-card` (`mug` 1767699075 > 1729285730), so a newly queued key leads
+            // here. Predictions stay fresh, and rank as they did.
+            guard let name = form["stack"], let id = form["item"] else { return nil }
+            guard let row = try? SeerCursor(stacks).field("pubs").field(name).field("items").field(id) else {
+                return ("invalid", "action-trapped", "none")
+            }
+            let key = try seerCard(try row.field("content").field("author").string(), name, try row.field("name").string())
+            let slots = try SeerCursor(stacks).field("pubs").field(name).field("review-items")
+            let previous = try? slots.field(key.item.rawValue)
+            if let previous, let occupant = try? seerCard(previous.field("content").field("author").string(), name,
+                                                         previous.field("name").string()), occupant != key {
+                sm2.removeAll { $0 == occupant }
+                predicted?.removeAll { $0 == occupant }
+            }
+            stacks = try seerReplacing(stacks, ["pubs", name, "review-items", key.item.rawValue], with: row.value)
+            if !sm2.contains(key) { sm2.insert(key, at: 0) }
+            emitStack(try seerCard("~zod", name, id))
+            emitPrimary()
+            emitTile(queue.count)
+            return ("ok", "ok", previous?.value == row.value ? "none" : "committed")
+        case "new-stack":
+            guard let name = form["name"], let title = form["title"] else { return nil }
+            let pubs = try SeerCursor(stacks).field("pubs").object()
+            guard pubs[name] == nil else { return ("conflict", "stack-id-in-use", "none") }
+            let stack: JSONValue = .object([
+                "info": .object(["owner": .string("~zod"), "title": .string(title), "filename": .string(name)]),
+                "items": .object([:]), "review-items": .object([:]), "subscribers": .array([]),
+            ])
+            stacks = try seerReplacing(stacks, ["pubs", name], with: stack)
+            emitPrimary(.object(["add-stack": .object(["~zod": .object([name: stack])])]))
+            return ("ok", "ok", "committed")
+        case "delete-stack":
+            guard let name = form["stack"] else { return nil }
+            guard try SeerCursor(stacks).field("pubs").object()[name] != nil else { return ("invalid", "action-trapped", "none") }
+            stacks = try seerReplacing(stacks, ["pubs", name], with: nil)
+            sm2.removeAll { $0.stack.rawValue == name }
+            predicted?.removeAll { $0.stack.rawValue == name }
+            emitPrimary(.object(["delete-stack": .object(["who": .string("~zod"), "stack": .string(name)])]))
+            emitPrimary()
+            emitTile(queue.count)
+            return ("ok", "ok", "committed")
+        case "delete-item":
+            guard let name = form["stack"], let id = form["item"] else { return nil }
+            let card = try seerCard("~zod", name, id)
+            guard stackData(card) != nil else { return ("invalid", "action-trapped", "none") }
+            let existed = itemData(card) != nil
+            stacks = try seerReplacing(stacks, ["pubs", name, "items", id], with: nil)
+            stacks = try seerReplacing(stacks, ["pubs", name, "review-items", id], with: nil)
+            sm2.removeAll { $0.stack == card.stack && $0.item == card.item }
+            // A card's answers leave the replay that predictions are made from once it is deleted (`+live-revlog`, desk
+            // `31c3f8f`, `app/seer.hoon:5632–5664`), so predictions made with them are stale (`+live-predictions`) and the
+            // desk serves SM-2's order again, whichever stack the card was in.
+            if revlog.contains(where: { $0.card == card }) { predicted = nil }
+            predicted?.removeAll { $0.stack == card.stack && $0.item == card.item }
+            emitPrimary(.object(["delete-item": .object(["who": .string("~zod"), "stack": .string(name), "item": .string(id)])]))
+            emitStack(card)
+            return ("ok", "ok", existed ? "committed" : "none")
+        case "new-item":
+            // The older desk's `%new-item` (desk `47720e2`, `app/seer.hoon:2758–2777`): it refuses an ID among the stack's
+            // rows, then `add-item` files the new card under that ID and `add-review-item` takes the review slot under it,
+            // whatever card that slot held (`777–787,801–810`). Without a stack of that name it does nothing. A newly
+            // queued key goes last here.
+            guard let name = form["stack"], let id = form["name"], let title = form["title"], let front = form["front"],
+                  let back = form["back"] else { return nil }
+            guard (try? SeerCursor(stacks).field("pubs").field(name)) != nil else { return ("ok", "ok", "none") }
+            let key = try seerCard("~zod", name, id)
+            guard itemData(key) == nil else { return ("conflict", "card-id-in-use", "none") }
+            let item = Self.newItem(id, title: title, front: front, back: back, by: "~zod", at: now)
+            if let previous = try? SeerCursor(stacks).field("pubs").field(name).field("review-items").field(id),
+               let occupant = try? seerCard(previous.field("content").field("author").string(), name, previous.field("name").string()),
+               occupant != key {
+                sm2.removeAll { $0 == occupant }
+                predicted?.removeAll { $0 == occupant }
+            }
+            stacks = try seerReplacing(stacks, ["pubs", name, "items", id], with: item)
+            emitPrimary(.object(["add-item": .object(["~zod": .object([name: item])])]))
+            emitStack(key)
+            stacks = try seerReplacing(stacks, ["pubs", name, "review-items", id], with: item)
+            emitStack(key)
+            if !sm2.contains(key) { sm2.append(key) }
+            emitPrimary()
+            emitTile(queue.count)
+            return ("ok", "ok", "committed")
+        case "review-stack":
+            // `+review-stack` (desk `31c3f8f`, `app/seer.hoon:759–767`): the stack's review slots become its rows, each
+            // under its own key, so a slot with no row under its key is dropped. The receipt tracks each row and whether it
+            // has a slot (`lib/seer.hoon:655–674`), so a dropped slot alone changes nothing it reports.
+            guard let name = form["stack"] else { return nil }
+            guard let stack = try? SeerCursor(stacks).field("pubs").field(name) else { return ("invalid", "action-trapped", "none") }
+            let rows = try stack.field("items").object()
+            let slots = try stack.field("review-items").object()
+            func card(_ value: JSONValue) throws -> CardKey {
+                let row = SeerCursor(value)
+                return try seerCard(try row.field("content").field("author").string(), name, try row.field("name").string())
+            }
+            let kept = try rows.sorted(by: { $0.key < $1.key }).map { try card($0.value) }
+            for value in slots.values {
+                let occupant = try card(value)
+                guard !kept.contains(occupant) else { continue }
+                sm2.removeAll { $0 == occupant }
+                predicted?.removeAll { $0 == occupant }
+            }
+            for key in kept where !sm2.contains(key) { sm2.append(key) }
+            stacks = try seerReplacing(stacks, ["pubs", name, "review-items"], with: .object(rows))
+            emitPrimary(.object(["update-stack": .object(["~zod": .object([name: try SeerCursor(stacks).field("pubs").field(name).value])])]))
+            emitPrimary()
+            emitTile(queue.count)
+            return ("ok", "ok", rows.keys.contains { slots[$0] == nil } ? "committed" : "none")
+        case "copy-stack":
+            // `%copy-stack` as the web form sends it, keeping what was learned (desk `31c3f8f`, `app/seer.hoon:1589–1596,
+            // 2888–2901`): the followed stack is re-owned, its rows ours and its review slots still the publisher's
+            // (`+update-owner`, `:855–868`), and put under its name among our stacks, over any stack there (`:702–712,
+            // 749–756`). The slots it brings are due as the publisher's cards.
+            guard let owner = form["owner"].flatMap(Ship.init), let name = form["stack"] else { return nil }
+            guard let source = try? SeerCursor(stacks).field("subs").field(owner.bare).field(name) else {
+                return ("invalid", "action-trapped", "none")
+            }
+            var copy = try seerReplacing(source.value, ["info", "owner"], with: .string("~zod"))
+            for id in try source.field("items").object().keys {
+                copy = try seerReplacing(copy, ["items", id, "content", "author"], with: .string("~zod"))
+            }
+            let replaced = (try? SeerCursor(stacks).field("pubs").field(name)) != nil
+            stacks = try seerReplacing(stacks, ["pubs", name], with: copy)
+            for slot in try source.field("review-items").object().values {
+                let row = SeerCursor(slot)
+                let key = try seerCard(try row.field("content").field("author").string(), name, try row.field("name").string())
+                if !sm2.contains(key) { sm2.append(key) }
+            }
+            emitPrimary(.object([replaced ? "update-stack" : "add-stack": .object(["~zod": .object([name: copy])])]))
+            return ("ok", "ok", "committed")
+        case "import":
+            return ("ok", "ok", "none")
+        default: return nil
+        }
     }
 
     private func lookup(_ query: [String: String]) -> JSONValue {

@@ -174,15 +174,33 @@ final class FakeSeerShip: @unchecked Sendable {
         publish(seer.editBack(stack: stack, item: item, back: back))
     }
 
+    /// Applies and publishes another device's delete of one of our cards and a new card made under its ID; see
+    /// `FakeSeerAgent.replaceCard`.
+    func replaceCard(stack: String, with card: FakeSeerCard) {
+        publish(seer.replaceCard(stack: stack, with: card))
+    }
+
     private func publish(_ facts: [String]) {
         guard !facts.isEmpty else { return }
         emitPrimary(facts)
         emitReview(seer.queueCount)
     }
 
+    func deliverPublication(_ deck: FakeSeerDeck) -> Bool {
+        guard let fact = seer.receivePublication(deck) else { return false }
+        emitPrimary(fact)
+        return true
+    }
+
     func deleteStack(named name: String) {
         emitPrimary(seer.deleteStack(named: name))
         emitReview(seer.queueCount)
+    }
+
+    /// Applies and publishes another device's delete of one of our stacks and a new stack made under its name; see
+    /// `FakeSeerAgent.remakeStack`.
+    func remakeStack(_ deck: FakeSeerDeck) {
+        publish(seer.remakeStack(deck))
     }
 
     func emitPrimary(_ delta: String) { emitPrimary([delta]) }
@@ -326,7 +344,7 @@ final class FakeSeerShip: @unchecked Sendable {
             channelRequest(request, fd: fd)
             return
         }
-        if request.method == "GET" {
+        if request.method == "GET" || (request.method == "POST" && request.path.hasPrefix("/apps/seer/actions/")) {
             let path = String(request.path.prefix { $0 != "?" })
             switch gate(path) {
             case .dropped?: return
