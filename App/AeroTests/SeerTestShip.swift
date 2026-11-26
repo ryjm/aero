@@ -644,6 +644,30 @@ actor SeerTestShip: ShipAccess {
     // Model the edits exercised by the store tests. An unimplemented route never creates a success receipt.
     private func applyLibrary(_ action: String, form: [String: String]) throws -> (String, String, String)? {
         switch action {
+        case "raise-item":
+            // `add-review-item` (desk `31c3f8f`, `app/seer.hoon:804–813,2882–2887`): the row filed under `item` takes the
+            // review slot under the row's own name, which the queue reads as the row's `[author stack name]`, whatever
+            // that slot held. The desk keeps no queue position. SM-2 lists a stack's slots in map order (`+sm2-reviews`),
+            // in which `reviewed` comes before `new-card` (`mug` 1767699075 > 1729285730), so a newly queued key leads
+            // here. Predictions stay fresh, and rank as they did.
+            guard let name = form["stack"], let id = form["item"] else { return nil }
+            guard let row = try? SeerCursor(stacks).field("pubs").field(name).field("items").field(id) else {
+                return ("invalid", "action-trapped", "none")
+            }
+            let key = try seerCard(try row.field("content").field("author").string(), name, try row.field("name").string())
+            let slots = try SeerCursor(stacks).field("pubs").field(name).field("review-items")
+            let previous = try? slots.field(key.item.rawValue)
+            if let previous, let occupant = try? seerCard(previous.field("content").field("author").string(), name,
+                                                         previous.field("name").string()), occupant != key {
+                sm2.removeAll { $0 == occupant }
+                predicted?.removeAll { $0 == occupant }
+            }
+            stacks = try seerReplacing(stacks, ["pubs", name, "review-items", key.item.rawValue], with: row.value)
+            if !sm2.contains(key) { sm2.insert(key, at: 0) }
+            emitStack(try seerCard("~zod", name, id))
+            emitPrimary()
+            emitTile(queue.count)
+            return ("ok", "ok", previous?.value == row.value ? "none" : "committed")
         case "new-stack":
             guard let name = form["name"], let title = form["title"] else { return nil }
             let pubs = try SeerCursor(stacks).field("pubs").object()

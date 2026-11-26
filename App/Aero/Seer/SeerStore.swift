@@ -91,10 +91,12 @@ final class SeerStore {
     var libraryWritesInScope: Bool { !ended && handoff == .native }
     var acceptsLibraryWrites: Bool { libraryWritesInScope && !review.hasPendingIntent && !mutations.requiresReload }
 
+    /// `shown` is the card the learner chose, as the library showed it: a delete or Review next goes only while its key
+    /// still holds that card.
     @discardableResult
-    func submit(_ action: SeerAction) -> Task<SeerMutationOutcome, Never>? {
+    func submit(_ action: SeerAction, shown: SeerItem? = nil) -> Task<SeerMutationOutcome, Never>? {
         guard acceptsLibraryWrites else { return nil }
-        return mutations.submit(action, in: self)
+        return mutations.submit(action, shown: shown, in: self)
     }
 
     @discardableResult

@@ -95,15 +95,24 @@ struct SeerStackScreen: View {
         case let .deleteCard(item):
             SeerConfirmation(title: "Delete card", message: "Delete \(item.content.title) at \(key.address)/\(item.name.rawValue)?",
                              action: "Delete card", identifier: "seer-confirm-delete-card",
-                             disabledReason: item.name.isFormAddressable ? stackEditProblem : "This card is read-only.", cancel: cancel) {
+                             disabledReason: deleteProblem(item), cancel: cancel) {
                 cancel()
-                run(.deleteItem(stack: key.name, item: item.name))
+                run(.deleteItem(stack: key.name, item: item.name), shown: item)
             }
         }
     }
 
     private var stackEditProblem: String? {
         owned && key.name.isFormAddressable ? libraryLockReason : "This stack is read-only."
+    }
+
+    /// The confirmation stands for the card it names. Once the library holds another card under that ID, or none, or
+    /// the delete would also take another card out of the review queue, it deletes nothing.
+    private func deleteProblem(_ item: SeerItem) -> String? {
+        guard item.name.isFormAddressable else { return "This card is read-only." }
+        if let problem = stackEditProblem { return problem }
+        guard let library = store.library.value else { return "Reload the library before deleting." }
+        return SeerLibraryMutations.refusal(of: .deleteItem(stack: key.name, item: item.name), shown: item, in: library)
     }
 
     private var libraryLockReason: String? {
@@ -179,7 +188,7 @@ struct SeerStackScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("seer-stack-header")
-            if owned { ownerActions(stack) }
+            if owned { ownerActions(stack, library: library) }
         }
         .padding(16)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
@@ -189,6 +198,14 @@ struct SeerStackScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("seer-imported-stack-read-only")
+        }
+        if owned, key.name.isFormAddressable, stack.cards.contains(where: { $0.name.isFormAddressable }),
+           let problem = SeerLibraryMutations.refusal(of: .reviewStack(key.name), shown: nil, in: library) {
+            Text(problem)
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("seer-review-stack-unavailable")
         }
         if !owned { followedActions(stack, library: library) }
         cardSearch
@@ -246,12 +263,13 @@ struct SeerStackScreen: View {
         }
     }
 
-    private func ownerActions(_ stack: SeerStack) -> some View {
+    private func ownerActions(_ stack: SeerStack, library: SeerLibrary) -> some View {
         Menu {
             Button("Add a card") { adding = true }
                 .accessibilityIdentifier("seer-add-card")
             if stack.cards.contains(where: { $0.name.isFormAddressable }) {
                 Button("Start review") { run(.reviewStack(key.name)) { open(.review) } }
+                    .disabled(SeerLibraryMutations.refusal(of: .reviewStack(key.name), shown: nil, in: library) != nil)
                     .accessibilityHint("Adds every card in this stack to the review queue")
                     .accessibilityIdentifier("seer-review-stack")
             }
@@ -299,14 +317,20 @@ struct SeerStackScreen: View {
     @ViewBuilder private func row(_ item: SeerItem, library: SeerLibrary) -> some View {
         let card = CardKey(owner: key.owner, stack: key.name, item: item.name)
         let writableID = owned && key.name.isFormAddressable && item.name.isFormAddressable
-        let actionable = writableID && !store.libraryActionsDisabled
-        let raise = { run(.raiseItem(stack: key.name, item: item.name)) }
-        let remove = { confirmation = .deleteCard(item) }
+        // A command that would queue, overwrite or remove another card is not offered; the note below the row says why.
+        let raiseProblem = writableID ? SeerLibraryMutations.refusal(of: .raiseItem(stack: key.name, item: item.name), shown: nil, in: library) : nil
+        let deleteProblem = writableID ? SeerLibraryMutations.refusal(of: .deleteItem(stack: key.name, item: item.name), shown: nil, in: library) : nil
+        let raise: (() -> Void)? = writableID && raiseProblem == nil ? { run(.raiseItem(stack: key.name, item: item.name), shown: item) } : nil
+        let remove: (() -> Void)? = writableID && deleteProblem == nil ? { confirmation = .deleteCard(item) } : nil
+        let unlocked = !store.libraryActionsDisabled
+        let actions: [(name: String, run: () -> Void)] = unlocked
+            ? [raise.map { (name: "Review next", run: $0) }, remove.map { (name: "Delete card", run: $0) }].compactMap { $0 }
+            : []
         let disclosure = SeerCardRow(item: item, stackName: key.name.rawValue, queued: library.queue.contains(card), expanded: Binding(
             get: { expanded.contains(item.name) },
             set: { if $0 { expanded.insert(item.name) } else { expanded.remove(item.name) } }
-        ), actions: actionable ? [("Review next", raise), ("Delete card", remove)] : [])
-        commands(disclosure, raise: raise, remove: remove, available: actionable)
+        ), actions: actions)
+        commands(disclosure, raise: unlocked ? raise : nil, remove: unlocked ? remove : nil)
             .layoutValue(key: SeerCardPageRole.self, value: .section)
         if owned, key.name.isFormAddressable, !item.name.isFormAddressable {
             Text("This imported ID cannot be used to queue or delete this card.")
@@ -314,19 +338,31 @@ struct SeerStackScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .layoutValue(key: SeerCardPageRole.self, value: .section)
         }
+        if let problem = raiseProblem ?? deleteProblem {
+            Text(problem)
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("seer-card-unavailable-\(item.name.rawValue)")
+                .layoutValue(key: SeerCardPageRole.self, value: .section)
+        }
         if expanded.contains(item.name) {
             SeerCardFaces(item: item)
         }
         // The row's gestures and accessibility ID belong to its toggle, not to the two independently tappable controls
         // below the open card. Each speaks what it shows; their group names the card they act on.
-        if expanded.contains(item.name), writableID {
+        if expanded.contains(item.name), raise != nil || remove != nil {
             let title = item.content.title.isEmpty ? item.name.rawValue : item.content.title
             VStack(alignment: .leading, spacing: 8) {
-                Button("Review next", action: raise)
-                    .accessibilityIdentifier("seer-raise-\(item.name.rawValue)")
-                Button("Delete", action: remove)
-                    .foregroundStyle(SeerTone.danger)
-                    .accessibilityIdentifier("seer-delete-\(item.name.rawValue)")
+                if let raise {
+                    Button("Review next", action: raise)
+                        .accessibilityIdentifier("seer-raise-\(item.name.rawValue)")
+                }
+                if let remove {
+                    Button("Delete", action: remove)
+                        .foregroundStyle(SeerTone.danger)
+                        .accessibilityIdentifier("seer-delete-\(item.name.rawValue)")
+                }
             }
             .buttonStyle(SeerSecondaryButtonStyle())
             .disabled(store.libraryActionsDisabled)
@@ -337,21 +373,20 @@ struct SeerStackScreen: View {
         }
     }
 
-    /// A writable card's long-press menu. A followed, imported or locked card has none.
-    @ViewBuilder private func commands(_ row: SeerCardRow, raise: @escaping () -> Void, remove: @escaping () -> Void,
-                                       available: Bool) -> some View {
-        if available {
+    /// A writable card's long-press menu, with the commands it can take. A followed, imported or locked card has none.
+    @ViewBuilder private func commands(_ row: SeerCardRow, raise: (() -> Void)?, remove: (() -> Void)?) -> some View {
+        if raise != nil || remove != nil {
             row.contextMenu {
-                Button("Review next", systemImage: "arrow.uturn.up", action: raise)
-                Button("Delete card", systemImage: "trash", action: remove)
+                if let raise { Button("Review next", systemImage: "arrow.uturn.up", action: raise) }
+                if let remove { Button("Delete card", systemImage: "trash", action: remove) }
             }
         } else {
             row
         }
     }
 
-    private func run(_ action: SeerAction, then: @escaping () -> Void = {}) {
-        guard let task = store.submit(action) else { return }
+    private func run(_ action: SeerAction, shown: SeerItem? = nil, then: @escaping () -> Void = {}) {
+        guard let task = store.submit(action, shown: shown) else { return }
         if case .deleteStack = action { requestedDeletion = true }
         Task {
             switch await task.value {

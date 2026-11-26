@@ -523,3 +523,105 @@ func seerLibraryCancellationBeforeAndAfterDispatchHaveDifferentRecovery(_ dispat
         #expect(await ship.posts.isEmpty)
     }
 }
+
+/// A delete goes only for the card the learner chose. One deleted and made again under its ID before Confirm, or while
+/// the form's epoch is read, is another card, and so is none at all: nothing is sent, and the learner is told why.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerDeleteSendsNothingOnceTheChosenCardIsReplacedOrGone() async throws {
+    let root = try seerFixture("stacks-synthetic.json")
+    let ship = try SeerTestShip(stacks: root)
+    let store = try libraryStore(ship)
+    let practice = try StackName("practice"), id = try ItemName("new-card")
+    let delete = SeerAction.deleteItem(stack: practice, item: id)
+    #expect(await store.refreshLibrary())
+    let chosen = try #require(store.library.value?.own[practice]?.item(named: id))
+    #expect(SeerLibraryMutations.refusal(of: delete, shown: chosen, in: try #require(store.library.value)) == nil)
+    func recreated(_ title: String, at created: Int64) throws -> JSONValue {
+        let row = ["pubs", "practice", "items", "new-card", "content"]
+        let renamed = try seerReplacing(root, row + ["title"], with: .string(title))
+        return try seerReplacing(renamed, row + ["date-created"], with: .int(created))
+    }
+    // Deleted and made again on another device; the app has read it before Confirm.
+    await ship.replaceStacks(try recreated("Made again", at: 1_800_000_000_000))
+    #expect(await store.refreshLibrary())
+    let library = try #require(store.library.value)
+    #expect(SeerLibraryMutations.refusal(of: delete, shown: chosen, in: library) == "This card changed since you chose it.")
+    let confirmed = try #require(store.submit(delete, shown: chosen))
+    #expect(await confirmed.value == .notSent("Not sent. This card changed since you chose it."))
+    // Chosen as it is now, then made again while the form's epoch is read.
+    let current = try #require(library.own[practice]?.item(named: id))
+    await ship.holdNext(.epoch)
+    let racing = try #require(store.submit(delete, shown: current))
+    await ship.waitUntilHeld(.epoch)
+    await ship.replaceStacks(try recreated("Made again twice", at: 1_800_000_000_001))
+    await ship.release(.epoch)
+    #expect(await racing.value == .notSent("Not sent. This card changed since you chose it."))
+    // Deleted, with nothing made in its place.
+    await ship.replaceStacks(try seerReplacing(root, ["pubs", "practice", "items", "new-card"], with: nil))
+    #expect(await store.refreshLibrary())
+    let gone = try #require(store.submit(delete, shown: current))
+    #expect(await gone.value == .notSent("Not sent. This card is no longer in your library."))
+    #expect(await ship.posts.isEmpty)
+}
+
+/// The desk queues a row under the name the row holds, not the key it is filed under: raising `c`, whose row is `a`'s,
+/// queues `a` (desk `31c3f8f`, `tests/seer.hoon:3146–3167,3182–3186`). Review next and Start review send nothing for a
+/// row that stands for another card, and are not redirected to that card. A row filed under its own name queues.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerReviewNextAndStartReviewSendNothingForARowFiledUnderAnotherCard() async throws {
+    let root = try seerFixture("stacks-synthetic.json")
+    let practice = try SeerCursor(root).field("pubs").field("practice")
+    let template = try practice.field("items").field("new-card").value
+    func row(_ name: String, front: String) throws -> JSONValue {
+        try seerReplacing(try seerReplacing(template, ["name"], with: .string(name)), ["content", "front"], with: .string(front))
+    }
+    var deck = try seerReplacing(practice.value, ["items"], with: .object([
+        "a": try row("b", front: "front a"), "b": try row("b", front: "front b"), "c": try row("a", front: "front c"),
+    ]))
+    deck = try seerReplacing(deck, ["review-items"], with: .object([:]))
+    deck = try seerReplacing(deck, ["info", "filename"], with: .string("s1"))
+    let ship = try SeerTestShip(stacks: try seerReplacing(root, ["pubs", "s1"], with: deck))
+    let store = try libraryStore(ship)
+    #expect(await store.refreshLibrary())
+    let s1 = try StackName("s1")
+    let stack = try #require(store.library.value?.own[s1])
+    let c = try #require(stack.item(named: try ItemName("c")))
+    #expect(c.rowName == (try ItemName("a")))
+    #expect(stack.queueKey(of: c) == (try seerCard("~zod", "s1", "a")))
+    let raise = try #require(store.submit(.raiseItem(stack: s1, item: c.name), shown: c))
+    #expect(await raise.value == .notSent("Not sent. Review next would queue ~zod/s1/a, not this card."))
+    let review = try #require(store.submit(.reviewStack(s1)))
+    #expect(await review.value == .notSent("Not sent. Start review would queue ~zod/s1/b for card a."))
+    #expect(await ship.posts.isEmpty)
+    let b = try #require(stack.item(named: try ItemName("b")))
+    let own = try #require(store.submit(.raiseItem(stack: s1, item: b.name), shown: b))
+    guard case .confirmed(_, true) = await own.value else { Issue.record("A row filed under its own name was not queued"); return }
+    #expect(await ship.posts.map(\.route) == ["raise-item"])
+    #expect(await ship.posts.first?.form["item"] == "b")
+    #expect(store.library.value?.queue.contains(try seerCard("~zod", "s1", "b")) == true)
+}
+
+/// A copy of a followed stack keeps the publisher's review slot under the key of our copy of its card (desk `31c3f8f`,
+/// `tests/seer.hoon:2776–2789,3205–3221`). Deleting or queueing our card, or Start review, would take the publisher's
+/// card out of the learner's review queue, so nothing is sent.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerCardCommandsSendNothingWhereTheyWouldTakeAPublishersCardOutOfTheQueue() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let store = try libraryStore(ship)
+    #expect(await store.refreshLibrary())
+    let remote = try StackName("remote"), id = try ItemName("reviewed")
+    let theirs = try seerCard("~nec", "remote", "reviewed")
+    let fork = try #require(store.library.value?.own[remote])
+    let ours = try #require(fork.item(named: id))
+    #expect(fork.queueKey(of: ours) == CardKey(owner: store.our, stack: remote, item: id))
+    #expect(fork.slots == [id: theirs])
+    let slot = "~nec/remote/reviewed is due under this card’s ID. Queueing or deleting this card would take it out of your review queue."
+    for action in [SeerAction.deleteItem(stack: remote, item: id), .raiseItem(stack: remote, item: id)] {
+        let task = try #require(store.submit(action, shown: ours))
+        #expect(await task.value == .notSent("Not sent. " + slot), "\(action.route)")
+    }
+    let review = try #require(store.submit(.reviewStack(remote)))
+    #expect(await review.value == .notSent("Not sent. ~nec/remote/reviewed is due in this stack. Start review would take it out of your review queue."))
+    #expect(await ship.posts.isEmpty)
+    #expect(try await store.client.library().own[remote]?.slots[id] == theirs)
+}

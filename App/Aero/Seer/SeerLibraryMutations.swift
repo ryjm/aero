@@ -65,14 +65,15 @@ final class SeerLibraryMutations {
         }
     }
 
-    func submit(_ action: SeerAction, in store: SeerStore) -> Task<SeerMutationOutcome, Never>? {
+    /// `shown` is the card the learner chose to delete or queue, as the library showed it.
+    func submit(_ action: SeerAction, shown: SeerItem? = nil, in store: SeerStore) -> Task<SeerMutationOutcome, Never>? {
         switch state {
         case .idle, .receiptLimit: break
         case .working, .checking, .unknown, .awaitingReload, .ended: return nil
         }
         if case .answer = action { return nil }
         state = .working(action, "Sending to Seer…")
-        worker = Task { await send(action, in: store) }
+        worker = Task { await send(action, shown: shown, in: store) }
         return worker
     }
 
@@ -104,7 +105,41 @@ final class SeerLibraryMutations {
         "Cards queued in \(source.address) would stay due in \(destination.address) even after review."
     }
 
-    private func send(_ action: SeerAction, in store: SeerStore) async -> SeerMutationOutcome {
+    /// Why `action` must not go to the ship as `library` has it, or nil. A delete or Review next names a card by the key
+    /// its row is filed under, and the desk acts on whatever is filed there when the form arrives: a delete removes that
+    /// row and the review slot under the key (`+delete-item`); Review next queues the row under the row's own name and
+    /// author, replacing the slot under that name (`+add-review-item`); Start review replaces every slot of the stack with
+    /// its rows (`+review-stack`; desk `31c3f8f`, `app/seer.hoon:759–778,804–813`). So a form goes only while its key
+    /// still holds the card the learner chose (`shown`), the row stands for that card, and no slot it would replace or
+    /// remove holds another card, such as the publisher's card in a copy of a followed stack.
+    static func refusal(of action: SeerAction, shown: SeerItem?, in library: SeerLibrary) -> String? {
+        switch action {
+        case let .deleteItem(name, id), let .raiseItem(name, id):
+            guard let stack = library.own[name], let row = stack.item(named: id) else { return "This card is no longer in your library." }
+            if let shown, row != shown { return "This card changed since you chose it." }
+            let card = CardKey(owner: library.our, stack: name, item: id)
+            if let slot = stack.slots[id], slot != card {
+                return "\(slot.address) is due under this card’s ID. Queueing or deleting this card would take it out of your review queue."
+            }
+            if case .raiseItem = action, stack.queueKey(of: row) != card {
+                return "Review next would queue \(stack.queueKey(of: row).address), not this card."
+            }
+            return nil
+        case let .reviewStack(name):
+            guard let stack = library.own[name] else { return "This stack is no longer in your library." }
+            for (id, slot) in stack.slots.sorted(by: { $0.key < $1.key }) where slot != CardKey(owner: library.our, stack: name, item: id) {
+                return "\(slot.address) is due in this stack. Start review would take it out of your review queue."
+            }
+            for row in stack.cards where stack.queueKey(of: row) != CardKey(owner: library.our, stack: name, item: row.name) {
+                return "Start review would queue \(stack.queueKey(of: row).address) for card \(row.name.rawValue)."
+            }
+            return nil
+        case .answer, .newStack, .deleteStack, .newItem, .follow, .copyStack:
+            return nil
+        }
+    }
+
+    private func send(_ action: SeerAction, shown: SeerItem?, in store: SeerStore) async -> SeerMutationOutcome {
         let envelope: SeerEnvelope
         do {
             envelope = try await store.client.prepare(action)
@@ -114,7 +149,8 @@ final class SeerLibraryMutations {
             return await finish(.notSent("Not sent. " + SeerStore.describe(error)), in: store)
         }
 
-        if case let .copyStack(key) = action {
+        switch action {
+        case let .copyStack(key):
             // A remote subscription can change without a local primary fact. Read both
             // stacks again; the desk still cannot fence a change at delivery.
             guard await store.refreshLibrary(), let library = store.settledLibrary else {
@@ -131,9 +167,19 @@ final class SeerLibraryMutations {
             guard source.queued.isEmpty else {
                 return await finish(.notSent("Copy not sent. " + Self.queuedCopyRisk(from: key, to: destination)), in: store)
             }
-        }
-        if case let .follow(ship, _) = action, ship == store.our {
+        case .deleteItem, .raiseItem, .reviewStack:
+            // The card can be replaced under its key, or its slot taken, between the learner's choice and now. Read the
+            // library again after preparation; the desk still cannot fence a change between this read and delivery.
+            guard await store.refreshLibrary(), let library = store.settledLibrary else {
+                return await finish(.notSent("Not sent. Reload the library and try again."), in: store)
+            }
+            if let refusal = Self.refusal(of: action, shown: shown, in: library) {
+                return await finish(.notSent("Not sent. " + refusal), in: store)
+            }
+        case .follow(let ship, _) where ship == store.our:
             return await finish(.notSent("You cannot follow your own ship."), in: store)
+        case .answer, .newStack, .deleteStack, .newItem, .follow:
+            break
         }
         guard !Task.isCancelled, store.libraryWritesInScope else {
             return await finish(.notSent("The request was stopped before sending."), in: store)
