@@ -713,6 +713,57 @@ actor SeerTestShip: ShipAccess {
             emitPrimary(.object(["delete-item": .object(["who": .string("~zod"), "stack": .string(name), "item": .string(id)])]))
             emitStack(card)
             return ("ok", "ok", existed ? "committed" : "none")
+        case "new-item":
+            // The older desk's `%new-item` (desk `47720e2`, `app/seer.hoon:2758–2777`): it refuses an ID among the stack's
+            // rows, then `add-item` files the new card under that ID and `add-review-item` takes the review slot under it,
+            // whatever card that slot held (`777–787,801–810`). Without a stack of that name it does nothing. A newly
+            // queued key goes last here.
+            guard let name = form["stack"], let id = form["name"], let title = form["title"], let front = form["front"],
+                  let back = form["back"] else { return nil }
+            guard (try? SeerCursor(stacks).field("pubs").field(name)) != nil else { return ("ok", "ok", "none") }
+            let key = try seerCard("~zod", name, id)
+            guard itemData(key) == nil else { return ("conflict", "card-id-in-use", "none") }
+            let item = Self.newItem(id, title: title, front: front, back: back, by: "~zod", at: now)
+            if let previous = try? SeerCursor(stacks).field("pubs").field(name).field("review-items").field(id),
+               let occupant = try? seerCard(previous.field("content").field("author").string(), name, previous.field("name").string()),
+               occupant != key {
+                sm2.removeAll { $0 == occupant }
+                predicted?.removeAll { $0 == occupant }
+            }
+            stacks = try seerReplacing(stacks, ["pubs", name, "items", id], with: item)
+            emitPrimary(.object(["add-item": .object(["~zod": .object([name: item])])]))
+            emitStack(key)
+            stacks = try seerReplacing(stacks, ["pubs", name, "review-items", id], with: item)
+            emitStack(key)
+            if !sm2.contains(key) { sm2.append(key) }
+            emitPrimary()
+            emitTile(queue.count)
+            return ("ok", "ok", "committed")
+        case "review-stack":
+            // `+review-stack` (desk `31c3f8f`, `app/seer.hoon:759–767`): the stack's review slots become its rows, each
+            // under its own key, so a slot with no row under its key is dropped. The receipt tracks each row and whether it
+            // has a slot (`lib/seer.hoon:655–674`), so a dropped slot alone changes nothing it reports.
+            guard let name = form["stack"] else { return nil }
+            guard let stack = try? SeerCursor(stacks).field("pubs").field(name) else { return ("invalid", "action-trapped", "none") }
+            let rows = try stack.field("items").object()
+            let slots = try stack.field("review-items").object()
+            func card(_ value: JSONValue) throws -> CardKey {
+                let row = SeerCursor(value)
+                return try seerCard(try row.field("content").field("author").string(), name, try row.field("name").string())
+            }
+            let kept = try rows.sorted(by: { $0.key < $1.key }).map { try card($0.value) }
+            for value in slots.values {
+                let occupant = try card(value)
+                guard !kept.contains(occupant) else { continue }
+                sm2.removeAll { $0 == occupant }
+                predicted?.removeAll { $0 == occupant }
+            }
+            for key in kept where !sm2.contains(key) { sm2.append(key) }
+            stacks = try seerReplacing(stacks, ["pubs", name, "review-items"], with: .object(rows))
+            emitPrimary(.object(["update-stack": .object(["~zod": .object([name: try SeerCursor(stacks).field("pubs").field(name).value])])]))
+            emitPrimary()
+            emitTile(queue.count)
+            return ("ok", "ok", rows.keys.contains { slots[$0] == nil } ? "committed" : "none")
         case "import":
             return ("ok", "ok", "none")
         default: return nil
