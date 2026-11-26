@@ -264,7 +264,11 @@ func seerConfirmedLibraryChangeSaysWhatTheShipDidEvenWhenNothingChanged() async 
     #expect(await ship.posts.map(\.route) == ["raise-item", "raise-item", "delete-item"])
 }
 
-@Test(.timeLimit(.minutes(1)), arguments: ["collision", "queued", "gone", "failed-read"]) @MainActor
+/// Copy goes only while ~nec's publication is still the one the learner confirmed and our stack under its name is still
+/// absent, as the library read again after preparation has them. A publication seen gone since, then published again
+/// under the name, made at another time with another card, is another: nothing is sent or copied, and confirming the
+/// publication now shown copies it.
+@Test(.timeLimit(.minutes(1)), arguments: ["collision", "queued", "gone", "gone-and-back", "failed-read"]) @MainActor
 func seerCopyRechecksBothKeysAfterPreparation(_ change: String) async throws {
     // Without our fork of ~nec's `remote`, so the copy's destination is free when it is prepared.
     let root = try seerReplacing(seerFixture("stacks-synthetic.json"), ["pubs", "remote"], with: nil)
@@ -273,9 +277,10 @@ func seerCopyRechecksBothKeysAfterPreparation(_ change: String) async throws {
     let key = StackKey(owner: try #require(Ship("~nec")), name: try StackName("remote"))
     #expect(await store.refreshLibrary())
     await ship.holdNext(.epoch)
-    let submit = try #require(store.submit(.copyStack(key)))
+    let submit = try #require(store.submit(.copyStack(key), chosen: store.choice(of: key)))
     await ship.waitUntilHeld(.epoch)
     let practice = try SeerCursor(root).field("pubs").field("practice")
+    let gone = try seerReplacing(root, ["subs", "nec", "remote"], with: nil)
     let changed: JSONValue
     switch change {
     case "collision": changed = try seerReplacing(root, ["pubs", "remote"], with: practice.value)
@@ -283,21 +288,41 @@ func seerCopyRechecksBothKeysAfterPreparation(_ change: String) async throws {
     case "failed-read":
         changed = root
         await ship.failNext(.library)
-    default: changed = try seerReplacing(root, ["subs", "nec", "remote"], with: nil)
+    case "gone-and-back":
+        // The library is read with the subscription gone. Then a follow on another device brings ~nec's stack of that
+        // name made again, at another time and with another card. Neither publication has a card due.
+        await ship.replaceStacks(gone)
+        #expect(await store.refreshLibrary())
+        #expect(store.library.value?.followed[key] == nil)
+        let published = try SeerCursor(root).field("subs").field("nec").field("remote")
+        var card = try seerReplacing(try published.field("items").field("reviewed").value, ["name"], with: .string("remade"))
+        card = try seerReplacing(card, ["content", "title"], with: .string("Remade card"))
+        var remade = try seerReplacing(published.value, ["info", "date-created"], with: .int(1_800_000_000_000))
+        remade = try seerReplacing(remade, ["items"], with: .object(["remade": card]))
+        changed = try seerReplacing(root, ["subs", "nec", "remote"], with: remade)
+    default: changed = gone
     }
     await ship.replaceStacks(changed)
     await ship.release(.epoch)
-    guard case let .notSent(message) = await submit.value else { Issue.record("Ineligible copy reached dispatch"); return }
-    if change == "collision" {
-        #expect(message.contains("~zod/remote"))
-    } else if change == "queued" {
+    let outcome = await submit.value
+    #expect(await ship.posts.isEmpty)
+    #expect(await ship.stacksRequestCount == (change == "gone-and-back" ? 3 : 2))
+    #expect(await ship.stacks == changed)
+    guard case let .notSent(message) = outcome else { Issue.record("Ineligible copy reached dispatch"); return }
+    switch change {
+    case "collision": #expect(message.contains("~zod/remote"))
+    case "queued":
         for fact in ["~nec/remote", "~zod/remote", "queued", "stay due"] {
             #expect(message.localizedCaseInsensitiveContains(fact))
         }
+    case "gone-and-back": #expect(message == "Copy not sent. This stack was deleted and made again since you chose it.")
+    default: break
     }
-    #expect(await ship.posts.isEmpty)
-    #expect(await ship.stacksRequestCount == 2)
-    #expect(await ship.stacks == changed)
+    guard change == "gone-and-back" else { return }
+    let again = try #require(store.submit(.copyStack(key), chosen: store.choice(of: key)))
+    guard case .confirmed(_, true) = await again.value else { Issue.record("The publication shown was not copied"); return }
+    #expect(await ship.posts.map(\.route) == ["copy-stack"])
+    #expect(store.library.value?.own[key.name]?.cards.map(\.content.title) == ["Remade card"])
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor

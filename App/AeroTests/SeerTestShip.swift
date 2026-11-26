@@ -764,6 +764,28 @@ actor SeerTestShip: ShipAccess {
             emitPrimary()
             emitTile(queue.count)
             return ("ok", "ok", rows.keys.contains { slots[$0] == nil } ? "committed" : "none")
+        case "copy-stack":
+            // `%copy-stack` as the web form sends it, keeping what was learned (desk `31c3f8f`, `app/seer.hoon:1589–1596,
+            // 2888–2901`): the followed stack is re-owned, its rows ours and its review slots still the publisher's
+            // (`+update-owner`, `:855–868`), and put under its name among our stacks, over any stack there (`:702–712,
+            // 749–756`). The slots it brings are due as the publisher's cards.
+            guard let owner = form["owner"].flatMap(Ship.init), let name = form["stack"] else { return nil }
+            guard let source = try? SeerCursor(stacks).field("subs").field(owner.bare).field(name) else {
+                return ("invalid", "action-trapped", "none")
+            }
+            var copy = try seerReplacing(source.value, ["info", "owner"], with: .string("~zod"))
+            for id in try source.field("items").object().keys {
+                copy = try seerReplacing(copy, ["items", id, "content", "author"], with: .string("~zod"))
+            }
+            let replaced = (try? SeerCursor(stacks).field("pubs").field(name)) != nil
+            stacks = try seerReplacing(stacks, ["pubs", name], with: copy)
+            for slot in try source.field("review-items").object().values {
+                let row = SeerCursor(slot)
+                let key = try seerCard(try row.field("content").field("author").string(), name, try row.field("name").string())
+                if !sm2.contains(key) { sm2.append(key) }
+            }
+            emitPrimary(.object([replaced ? "update-stack" : "add-stack": .object(["~zod": .object([name: copy])])]))
+            return ("ok", "ok", "committed")
         case "import":
             return ("ok", "ok", "none")
         default: return nil

@@ -20,7 +20,7 @@ struct SeerStackScreen: View {
     private enum Confirmation: Identifiable {
         case deleteStack(SeerChoice)
         case deleteCard(SeerChoice)
-        case copy
+        case copy(SeerChoice)
 
         var id: String {
             switch self {
@@ -78,13 +78,13 @@ struct SeerStackScreen: View {
     @ViewBuilder private func decision(_ choice: Confirmation) -> some View {
         let cancel = { confirmation = nil }
         switch choice {
-        case .copy:
+        case let .copy(chosen):
             SeerConfirmation(title: "Copy stack",
                              message: "Copy \(key.address) to \(local.address)? If a stack is created there before the copy arrives, the copy replaces that stack and its cards.",
                              action: "Copy to \(local.address)", identifier: "seer-confirm-copy-stack",
-                             disabledReason: copyConfirmationProblem, cancel: cancel) {
+                             disabledReason: copyConfirmationProblem(chosen), cancel: cancel) {
                 cancel()
-                run(.copyStack(key))
+                run(.copyStack(key), chosen: chosen)
             }
         case let .deleteStack(chosen):
             SeerConfirmation(title: "Delete stack", message: "Delete \(key.address) and every card in it?",
@@ -135,11 +135,14 @@ struct SeerStackScreen: View {
         return "Library changes are unavailable in this session."
     }
 
-    private var copyConfirmationProblem: String? {
+    /// The confirmation stands for the publication it was opened on. Once the library no longer holds it, or holds one
+    /// published again under its name, it copies nothing.
+    private func copyConfirmationProblem(_ chosen: SeerChoice) -> String? {
         if let problem = libraryLockReason { return problem }
         guard !owned, let library = store.library.value, let source = library.followed[key] else {
             return "This followed stack is unavailable."
         }
+        if let problem = store.refusal(of: .copyStack(key), chosen: chosen, in: library) { return problem }
         if library.own[key.name] != nil { return "A stack already exists at \(local.address)." }
         if let problem = copyProblem(source) { return problem }
         return source.queued.isEmpty ? nil : SeerLibraryMutations.queuedCopyRisk(from: key, to: local)
@@ -314,7 +317,7 @@ struct SeerStackScreen: View {
 
     private func copyControl(explanation: String, available: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button("Copy to my library") { confirmation = .copy }
+            Button("Copy to my library") { confirmation = .copy(store.choice(of: key)) }
                 .buttonStyle(SeerSecondaryButtonStyle())
                 .disabled(store.libraryActionsDisabled || !available)
                 .accessibilityIdentifier("seer-copy-stack")

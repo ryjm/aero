@@ -81,13 +81,15 @@ enum SeerAction: Equatable, Sendable {
         }
     }
 
-    /// The stack of ours this form changes, which must still be the one the learner chose it on.
-    var ownStack: StackName? {
+    /// The stack this form stands for, which must still be the one the learner chose it on: the stack of ours it
+    /// changes, or the followed stack it copies.
+    func chosenStack(our: Ship) -> StackKey? {
         switch self {
         case let .deleteStack(stack), let .reviewStack(stack), let .newItem(stack, _, _, _, _), let .deleteItem(stack, _),
              let .raiseItem(stack, _):
-            stack
-        case .answer, .newStack, .follow, .copyStack: nil
+            StackKey(owner: our, name: stack)
+        case let .copyStack(source): source
+        case .answer, .newStack, .follow: nil
         }
     }
 

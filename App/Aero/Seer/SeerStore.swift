@@ -51,7 +51,8 @@ final class SeerStore {
     }
 
     private let mutations = SeerLibraryMutations()
-    /// What the store has seen of our stacks and cards: a library command goes only for the lifetime it was chosen in.
+    /// What the store has seen of our stacks and cards and of the stacks we follow: a library command goes only for the
+    /// lifetime it was chosen in.
     private let lineage = SeerLineage()
 
     var mutationPending: Bool { mutations.pending }
@@ -94,7 +95,9 @@ final class SeerStore {
     var acceptsLibraryWrites: Bool { libraryWritesInScope && !review.hasPendingIntent && !mutations.requiresReload }
 
     /// The stack, or the card row in it, the learner chooses now.
-    func choice(of stack: StackName, row: SeerItem? = nil) -> SeerChoice { lineage.choice(of: stack, row: row) }
+    func choice(of stack: StackKey, row: SeerItem? = nil) -> SeerChoice { lineage.choice(of: stack, row: row) }
+    /// One of our stacks, or a card row in it.
+    func choice(of stack: StackName, row: SeerItem? = nil) -> SeerChoice { choice(of: StackKey(owner: our, name: stack), row: row) }
 
     /// Why `action`, chosen as `chosen`, must not go to the ship as `library` has it, or nil: the library refuses it
     /// (`SeerLibraryMutations.refusal`), or the stack or card the learner chose was seen gone or replaced since.
@@ -102,12 +105,12 @@ final class SeerStore {
         SeerLibraryMutations.refusal(of: action, shown: chosen?.row, in: library) ?? chosen.flatMap { lineage.problem(with: $0) }
     }
 
-    /// `chosen` is the stack, or card, the learner chose the command on: a command on a stack of ours goes only while the
-    /// library still holds it in that lifetime and, for a card, that row. Without one, the stack as it is now.
+    /// `chosen` is the stack, or card, the learner chose the command on: a command goes only while the library still
+    /// holds that stack in that lifetime and, for a card, that row. Without one, the stack the form names as it is now.
     @discardableResult
     func submit(_ action: SeerAction, chosen: SeerChoice? = nil) -> Task<SeerMutationOutcome, Never>? {
         guard acceptsLibraryWrites else { return nil }
-        return mutations.submit(action, chosen: chosen ?? action.ownStack.map { choice(of: $0) }, in: self)
+        return mutations.submit(action, chosen: chosen ?? action.chosenStack(our: our).map { choice(of: $0) }, in: self)
     }
 
     @discardableResult

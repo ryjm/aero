@@ -248,14 +248,18 @@ final class SeerLibraryMutations {
 
         switch action {
         case let .copyStack(key):
-            // A remote subscription can change without a local primary fact. Read both
-            // stacks again; the desk still cannot fence a change at delivery.
+            // A remote subscription can change without a local primary fact. Read both stacks again; the desk still
+            // cannot fence a change at delivery. The copy stands for the publication the learner confirmed it on: one
+            // seen gone since, or published again under its name, is another.
             guard await store.refreshLibrary(), let library = store.settledLibrary else {
                 return await finish(.notSent("Copy not sent. Reload the library before copying."), in: store)
             }
             guard key.owner != library.our, let source = library.followed[key],
                   case let .built(info) = source.header, info.owner == key.owner else {
                 return await finish(.notSent("Copy not sent. This followed stack is unavailable."), in: store)
+            }
+            if let refusal = store.refusal(of: action, chosen: chosen, in: library) {
+                return await finish(.notSent("Copy not sent. " + refusal), in: store)
             }
             let destination = StackKey(owner: library.our, name: key.name)
             guard library.own[key.name] == nil else {

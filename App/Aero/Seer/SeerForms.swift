@@ -329,7 +329,7 @@ struct SeerAddCardSheet: View {
         let display = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let name, !display.isEmpty, !front.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !back.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return .newItem(stack: chosen.stack, id: name, title: display, front: front, back: back)
+        return .newItem(stack: chosen.stack.name, id: name, title: display, front: front, back: back)
     }
 
     var body: some View {
