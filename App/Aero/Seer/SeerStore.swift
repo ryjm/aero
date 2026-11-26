@@ -138,12 +138,23 @@ final class SeerStore {
 
     /// A review visit supplies inference; the module owns its single delivery.
     /// Neither the POST nor a missing receipt creates a learner intent.
+    ///
+    /// A plain answer that can still reach the ship grades the card it names whatever the head is when it arrives, and an
+    /// accepted batch can put another card first. So no batch goes while an answer is pending, and none until a lookup,
+    /// which sends nothing, settles each plain answer the learner left unconfirmed, as for a library change that can move
+    /// the head (`SeerLibraryMutations`). A batch not sent is dropped; the loader runs again on the review's next request.
     func submitPredictions(_ batch: SeerPredictionBatch) -> Task<Void, Never>? {
-        guard libraryWritesInScope, predictionDelivery == nil, predictions == .idle else { return nil }
+        guard libraryWritesInScope, predictionDelivery == nil, predictions == .idle, !review.hasPendingIntent else { return nil }
         let delivery = Task {
             defer { predictionDelivery = nil }
+            for answer in review.leftAnswers {
+                let result = await client.lookup(answer)
+                guard !Task.isCancelled, libraryWritesInScope, SeerLibraryMutations.settles(result) else { return }
+                review.forgetLeftAnswer(answer)
+            }
             guard let envelope = try? await client.prepare(.rwkvPredictions(batch)),
-                  !Task.isCancelled, libraryWritesInScope, predictions == .idle else { return }
+                  !Task.isCancelled, libraryWritesInScope, predictions == .idle,
+                  !review.hasPendingIntent, review.leftAnswers.isEmpty else { return }
             predictions = .sending
             await settle(envelope, await client.deliver(predictions: envelope))
         }

@@ -153,3 +153,58 @@ func seerPredictionBatchOnTheWayHoldsNoCheckedGrade() async throws {
     await sending.value
     #expect(desk.store.predictions == .idle)
 }
+
+/// A plain answer that can still reach the ship grades the card it names whatever the head is when it arrives, and an
+/// accepted batch can put another card first: here it would rank `reviewed` ahead of `new-card`, the card answered. So no
+/// batch goes while the answer is pending (`pending`: its receipt is being read), nor while one the learner left
+/// unconfirmed, delayed on the way, is unsettled (`left`). Once the answer lands, a batch made from the new replay input
+/// goes.
+@Test(.timeLimit(.minutes(1)), arguments: ["pending", "left"]) @MainActor
+func seerPredictionsWaitForAPlainAnswerThatCanStillLand(_ answer: String) async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    // `new-card` is the only due card; an accepted batch would put `reviewed` first.
+    let root = await desk.ship.stacks
+    await desk.ship.replaceStacks(try seerReplacing(root, ["pubs", "practice", "review-items", "reviewed"], with: nil))
+    await desk.ship.setQueue([desk.next])
+    await desk.ship.rankAcceptedBatches([desk.first, desk.next])
+    #expect(await desk.store.refreshLibrary())
+    desk.review.enter(desk.store, visit: desk.visit)
+    try await desk.waitForFace(desk.next)
+    desk.flip()
+    try await desk.waitForFace(desk.next, revealed: true)
+    desk.clock.settle()
+    try await seerUntil { desk.review.canGrade }
+    await desk.ship.drop(.delayed)
+    await desk.ship.holdNext(.receipt)
+    let write = try #require(desk.grade(.good))
+    await desk.ship.waitUntilHeld(.receipt)
+    let early = try await batch(on: desk.ship)
+    if answer == "left" {
+        await desk.ship.upgrade()
+        await desk.ship.release(.receipt)
+        await write.value
+        guard case let .unknown(_, miss?) = desk.review.page, miss.isLookupMiss else {
+            Issue.record("Expected an unconfirmed answer: \(desk.review.page)"); return
+        }
+        desk.leaveUnconfirmed()
+        try await desk.waitForFace(desk.next)
+        #expect(desk.review.leftAnswers.count == 1)
+    }
+    let held = desk.store.submitPredictions(early)
+    await held?.value
+    #expect(await desk.ship.posts.map(\.route) == ["answer"], "a batch went while the answer could still land")
+    #expect(await desk.ship.queue == [desk.next])
+    await desk.ship.deliverDelayedPost()
+    #expect(await desk.ship.revlog.map(\.card) == [desk.next], "the answer graded its card while it was first")
+    if answer == "pending" {
+        await desk.ship.release(.receipt)
+        await write.value
+        #expect(desk.review.done == 1)
+    }
+    let sent = try #require(desk.store.submitPredictions(try await batch(on: desk.ship)))
+    await sent.value
+    #expect(await desk.ship.posts.map(\.route) == ["answer", "rwkv-predictions"])
+    #expect(desk.review.leftAnswers.isEmpty)
+    #expect(await desk.ship.queue.first == desk.first)
+}
