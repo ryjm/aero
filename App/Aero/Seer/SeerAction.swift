@@ -81,6 +81,16 @@ enum SeerAction: Equatable, Sendable {
         }
     }
 
+    /// The stack of ours this form changes, which must still be the one the learner chose it on.
+    var ownStack: StackName? {
+        switch self {
+        case let .deleteStack(stack), let .reviewStack(stack), let .newItem(stack, _, _, _, _), let .deleteItem(stack, _),
+             let .raiseItem(stack, _):
+            stack
+        case .answer, .newStack, .follow, .copyStack: nil
+        }
+    }
+
     /// `apply-command` sets %committed only for changed card/stack entity keys.
     /// A move (queue publication, import watch, etc.) can succeed without changing one.
     func acceptsSuccess(reason: String, effect: String) -> Bool {

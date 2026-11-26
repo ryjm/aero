@@ -112,15 +112,15 @@ final class SeerLibraryMutations {
         }
     }
 
-    /// `shown` is the card the learner chose to delete or queue, as the library showed it.
-    func submit(_ action: SeerAction, shown: SeerItem? = nil, in store: SeerStore) -> Task<SeerMutationOutcome, Never>? {
+    /// `chosen` is the stack, or card, the learner chose the command on (`SeerStore.submit`).
+    func submit(_ action: SeerAction, chosen: SeerChoice?, in store: SeerStore) -> Task<SeerMutationOutcome, Never>? {
         switch state {
         case .idle, .receiptLimit: break
         case .working, .checking, .unknown, .awaitingReload, .ended: return nil
         }
         if case .answer = action { return nil }
         state = .working(action, "Sending to Seer…")
-        worker = Task { await send(action, shown: shown, in: store) }
+        worker = Task { await send(action, chosen: chosen, in: store) }
         return worker
     }
 
@@ -166,10 +166,13 @@ final class SeerLibraryMutations {
     /// Why `action` must not go to the ship as `library` has it, or nil. A delete or Review next names a card by the key
     /// its row is filed under, and the desk acts on whatever is filed there when the form arrives: a delete removes that
     /// row and the review slot under the key (`+delete-item`); Review next queues the row under the row's own name and
-    /// author, replacing the slot under that name (`+add-review-item`); Start review replaces every slot of the stack with
-    /// its rows (`+review-stack`; desk `31c3f8f`, `app/seer.hoon:759–778,804–813`). So a form goes only while its key
-    /// still holds the card the learner chose (`shown`), the row stands for that card, and no slot it would replace or
-    /// remove holds another card, such as the publisher's card in a copy of a followed stack.
+    /// author, replacing the slot under that name (`+add-review-item`); Start review makes the stack's review slots its
+    /// rows, each under its own key, so it replaces every slot that has a row and drops every one that has none
+    /// (`+review-stack`; desk `31c3f8f`, `app/seer.hoon:759–778,804–813`). An older desk's Add looks for its ID only among
+    /// the rows, then files the new card in the slot under that ID as well (desk `47720e2`, `app/seer.hoon:2758–2777,
+    /// 777–787,801–810`). So a form goes only while its key still holds the card the learner chose (`shown`), the row
+    /// stands for that card, and no slot it would replace or remove holds another card, such as the publisher's card in
+    /// a copy of a followed stack, or a card with no row.
     static func refusal(of action: SeerAction, shown: SeerItem?, in library: SeerLibrary) -> String? {
         switch action {
         case let .deleteItem(name, id), let .raiseItem(name, id):
@@ -185,19 +188,55 @@ final class SeerLibraryMutations {
             return nil
         case let .reviewStack(name):
             guard let stack = library.own[name] else { return "This stack is no longer in your library." }
-            for (id, slot) in stack.slots.sorted(by: { $0.key < $1.key }) where slot != CardKey(owner: library.our, stack: name, item: id) {
-                return "\(slot.address) is due in this stack. Start review would take it out of your review queue."
+            for (id, slot) in stack.slots.sorted(by: { $0.key < $1.key }) {
+                if slot != CardKey(owner: library.our, stack: name, item: id) {
+                    return "\(slot.address) is due in this stack. Start review would take it out of your review queue."
+                }
+                if stack.item(named: id) == nil {
+                    return "\(slot.address) is due, but this stack has no card \(id.rawValue). Start review would take it out of your review queue."
+                }
             }
             for row in stack.cards where stack.queueKey(of: row) != CardKey(owner: library.our, stack: name, item: row.name) {
                 return "Start review would queue \(stack.queueKey(of: row).address) for card \(row.name.rawValue)."
             }
             return nil
-        case .answer, .newStack, .deleteStack, .newItem, .follow, .copyStack:
+        case let .newItem(name, id, _, _, _):
+            guard let stack = library.own[name] else { return "This stack is no longer in your library." }
+            if let slot = stack.slots[id], slot != CardKey(owner: library.our, stack: name, item: id) {
+                return "\(slot.address) is due under this card’s ID. Adding this card would take it out of your review queue."
+            }
+            return nil
+        case let .deleteStack(name):
+            return library.own[name] == nil ? "This stack is no longer in your library." : nil
+        case .answer, .newStack, .follow, .copyStack:
             return nil
         }
     }
 
-    private func send(_ action: SeerAction, shown: SeerItem?, in store: SeerStore) async -> SeerMutationOutcome {
+    static let leftAnswerWait = "Not sent. Your last answer may still reach your ship. If this change arrives first, it could put another card ahead of the one you answered. Try again later."
+
+    /// Whether a grade's lookup shows it can no longer apply: its receipt says what the ship did, or the ship cannot take
+    /// it any more, its activity history being full or its epoch retired (desk `31c3f8f`, `app/seer.hoon:2586–2592`).
+    private static func settles(_ lookup: SeerWriteResult) -> Bool {
+        switch lookup {
+        case .confirmed, .refused, .cardChanged, .cardNotGradable, .receiptLimit: true
+        case let .unknown(receipt): receipt?.isExpired == true
+        case .notSent, .lookupUnavailable, .checkLost: false
+        }
+    }
+
+    private func send(_ action: SeerAction, chosen: SeerChoice?, in store: SeerStore) async -> SeerMutationOutcome {
+        // A plain answer the learner left unconfirmed can still reach the ship, whose plain route grades the card it names
+        // whatever the head is when it arrives. A form that can move the head goes only once a lookup settles each one.
+        if action.movesReviewHead {
+            for answer in store.review.leftAnswers {
+                let result = await store.client.lookup(answer)
+                if case .ended = state { return .notSent("Seer closed before sending.") }
+                guard Self.settles(result) else { return await finish(.notSent(Self.leftAnswerWait), in: store) }
+                store.review.forgetLeftAnswer(answer)
+            }
+        }
+
         let envelope: SeerEnvelope
         do {
             envelope = try await store.client.prepare(action)
@@ -225,18 +264,19 @@ final class SeerLibraryMutations {
             guard source.queued.isEmpty else {
                 return await finish(.notSent("Copy not sent. " + Self.queuedCopyRisk(from: key, to: destination)), in: store)
             }
-        case .deleteItem, .raiseItem, .reviewStack:
-            // The card can be replaced under its key, or its slot taken, between the learner's choice and now. Read the
-            // library again after preparation; the desk still cannot fence a change between this read and delivery.
+        case .deleteItem, .raiseItem, .reviewStack, .deleteStack, .newItem:
+            // The stack can be deleted and made again under its name, the card replaced under its key, or a slot taken,
+            // between the learner's choice and now. Read the library again after preparation; the desk still cannot
+            // fence a change between this read and delivery.
             guard await store.refreshLibrary(), let library = store.settledLibrary else {
                 return await finish(.notSent("Not sent. Reload the library and try again."), in: store)
             }
-            if let refusal = Self.refusal(of: action, shown: shown, in: library) {
+            if let refusal = store.refusal(of: action, chosen: chosen, in: library) {
                 return await finish(.notSent("Not sent. " + refusal), in: store)
             }
         case .follow(let ship, _) where ship == store.our:
             return await finish(.notSent("You cannot follow your own ship."), in: store)
-        case .answer, .newStack, .deleteStack, .newItem, .follow:
+        case .answer, .newStack, .follow:
             break
         }
         guard !Task.isCancelled, store.libraryWritesInScope else {
@@ -322,9 +362,10 @@ final class SeerLibraryMutations {
     }
 
     /// What a confirmed form did. The receipt says whether a card or stack changed: a form can succeed with moves alone
-    /// (`effect` none), as deleting a card that is already gone or queueing one that is already queued does, and is still
-    /// confirmed. Queue membership comes only from the library read back after it (`library`), in the order the ship
-    /// serves, which fresh predictions can keep a queued card out of (desk `31c3f8f`, `app/seer.hoon:142–159`).
+    /// (`effect` none), as deleting a card that is already gone does, and is still confirmed. The receipt tracks each row
+    /// and whether it has a slot, not the slots themselves (desk `31c3f8f`, `lib/seer.hoon:655–674`), so it does not say
+    /// whether the queue changed. Queue membership comes only from the library read back after it (`library`), in the
+    /// order the ship serves, which fresh predictions can keep a queued card out of (`app/seer.hoon:142–159`).
     static func outcome(of receipt: SeerReceipt, for action: SeerAction, readBack library: SeerLibrary?) -> String {
         let changed = receipt.effect == "committed"
         switch action {
@@ -339,12 +380,11 @@ final class SeerLibraryMutations {
             guard library.queue.contains(CardKey(owner: library.our, stack: name, item: id)) else {
                 return "Seer ran the request, but the card isn’t in your review queue now."
             }
-            return changed ? "The card is in your review queue." : "The card was already in your review queue."
+            return "The card is in your review queue."
         case let .reviewStack(name):
             guard let library, let stack = library.own[name] else { return "Seer ran the request." }
             let queued = stack.cards.filter { library.queue.contains(CardKey(owner: library.our, stack: name, item: $0.name)) }.count
-            let count = "\(queued) of \(SeerHome.cards(stack.cards.count)) in this stack \(queued == 1 ? "is" : "are") in your review queue."
-            return changed ? count : "Nothing changed. " + count
+            return "\(queued) of \(SeerHome.cards(stack.cards.count)) in this stack \(queued == 1 ? "is" : "are") in your review queue."
         case .copyStack:
             return changed ? receipt.outcome : "Nothing changed. Your library already had this copy."
         case .answer, .newStack, .newItem, .deleteStack:

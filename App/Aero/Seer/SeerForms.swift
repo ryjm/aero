@@ -8,6 +8,8 @@ struct SeerFormSheet<Fields: View>: View {
     let confirm: String
     let action: SeerAction?
     let dirty: Bool
+    /// The stack the draft was started on: the form goes only to that stack, as the learner chose it.
+    var chosen: SeerChoice? = nil
     var done: (SeerReceipt, Bool) -> Void = { _, _ in }
     @ViewBuilder let fields: Fields
     @Environment(\.dismiss) private var dismiss
@@ -110,7 +112,7 @@ struct SeerFormSheet<Fields: View>: View {
     private var submitButton: some View {
         Button {
             guard !observing, let action else { return }
-            observe(store.submit(action))
+            observe(store.submit(action, chosen: chosen))
         } label: {
             Label(confirm, systemImage: "checkmark")
                 .labelStyle(.iconOnly)
@@ -312,9 +314,10 @@ struct SeerFollowSheet: View {
     }
 }
 
+/// A draft on the stack it was started on (`chosen`).
 struct SeerAddCardSheet: View {
     let store: SeerStore
-    let stack: StackName
+    let chosen: SeerChoice
     @State private var title = ""
     @State private var id = ""
     @State private var editedID = false
@@ -326,12 +329,12 @@ struct SeerAddCardSheet: View {
         let display = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let name, !display.isEmpty, !front.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !back.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return .newItem(stack: stack, id: name, title: display, front: front, back: back)
+        return .newItem(stack: chosen.stack, id: name, title: display, front: front, back: back)
     }
 
     var body: some View {
         SeerFormSheet(store: store, title: "Add a card", confirm: "Add", action: action,
-                      dirty: !title.isEmpty || !id.isEmpty || !front.isEmpty || !back.isEmpty) {
+                      dirty: !title.isEmpty || !id.isEmpty || !front.isEmpty || !back.isEmpty, chosen: chosen) {
             Section {
                 SeerField(label: "Title") {
                     SeerSingleLineField(text: $title)

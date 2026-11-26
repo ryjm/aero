@@ -120,6 +120,10 @@ final class SeerReviewSession {
     /// Advances each time the primary feed reports a fact or a change in what it can see, so a reader can tell
     /// that a delivered fact was consumed.
     @ObservationIgnored private(set) var snapshotRevision = 0
+    /// Plain answers the learner left unconfirmed. Each can still reach the ship, whose plain route grades the card it
+    /// names whatever the head is when it arrives, so a library change that can move the head waits until a lookup settles
+    /// it (`SeerLibraryMutations`). Leaving changes nothing else: the page, a replay and grading are as before.
+    @ObservationIgnored private(set) var leftAnswers: [SeerEnvelope] = []
     @ObservationIgnored private var presentations = 0
     /// A ship render showed something other than the library's face for its card: the library is stale (a fact
     /// can be lost, or late while the event stream reconnects), so the next render first reads all of it.
@@ -684,10 +688,15 @@ final class SeerReviewSession {
     }
 
     func leaveUnconfirmed(from presented: Page, visit: UUID) {
-        guard self.visit == visit, page == presented, !ended, canLeaveUnconfirmed, let store else { return }
+        guard self.visit == visit, page == presented, !ended, canLeaveUnconfirmed, case let .unknown(submission, _) = page,
+              let store else { return }
+        if submission.envelope.action.headRevision == nil { leftAnswers.append(submission.envelope) }
         page = .loading
         writer = Task { await finish(store, message: "The original answer may still be recorded. It was not counted here.") }
     }
+
+    /// A lookup showed that `answer`, left unconfirmed, can no longer apply.
+    func forgetLeftAnswer(_ answer: SeerEnvelope) { leftAnswers.removeAll { $0 == answer } }
 
     private func finish(_ store: SeerStore, message: String? = nil, revealing face: (proof: Proof, generation: Int)? = nil) async {
         guard !ended, !Task.isCancelled else { return }

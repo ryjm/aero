@@ -10,21 +10,22 @@ struct SeerStackScreen: View {
     @Environment(\.scenePhase) private var phase
     @State private var query = ""
     @FocusState private var searchFocused: Bool
-    @State private var adding = false
+    @State private var adding: SeerChoice?
     @State private var confirmation: Confirmation?
     @State private var requestedDeletion = false
     @State private var removals = 0
     @State private var errors = 0
 
+    /// Each decision holds the stack, or card, it was opened on (`SeerChoice`).
     private enum Confirmation: Identifiable {
-        case deleteStack
-        case deleteCard(SeerItem)
+        case deleteStack(SeerChoice)
+        case deleteCard(SeerChoice)
         case copy
 
         var id: String {
             switch self {
             case .deleteStack: "delete-stack"
-            case let .deleteCard(item): "delete-card/\(item.name.rawValue)"
+            case let .deleteCard(chosen): "delete-card/\(chosen.row?.name.rawValue ?? "")"
             case .copy: "copy"
             }
         }
@@ -65,7 +66,7 @@ struct SeerStackScreen: View {
         .task(id: phase) {
             if !owned, phase == .active { await store.refreshLibrary() }
         }
-        .sheet(isPresented: $adding) { SeerAddCardSheet(store: store, stack: key.name) }
+        .sheet(item: $adding) { chosen in SeerAddCardSheet(store: store, chosen: chosen) }
         .sensoryFeedback(.success, trigger: removals)
         .sensoryFeedback(.error, trigger: errors)
         .sheet(item: $confirmation) { choice in
@@ -85,19 +86,21 @@ struct SeerStackScreen: View {
                 cancel()
                 run(.copyStack(key))
             }
-        case .deleteStack:
+        case let .deleteStack(chosen):
             SeerConfirmation(title: "Delete stack", message: "Delete \(key.address) and every card in it?",
                              action: "Delete stack", identifier: "seer-confirm-delete-stack",
-                             disabledReason: stackEditProblem, cancel: cancel) {
+                             disabledReason: deleteStackProblem(chosen), cancel: cancel) {
                 cancel()
-                run(.deleteStack(key.name))
+                run(.deleteStack(key.name), chosen: chosen)
             }
-        case let .deleteCard(item):
-            SeerConfirmation(title: "Delete card", message: "Delete \(item.content.title) at \(key.address)/\(item.name.rawValue)?",
-                             action: "Delete card", identifier: "seer-confirm-delete-card",
-                             disabledReason: deleteProblem(item), cancel: cancel) {
-                cancel()
-                run(.deleteItem(stack: key.name, item: item.name), shown: item)
+        case let .deleteCard(chosen):
+            if let item = chosen.row {
+                SeerConfirmation(title: "Delete card", message: "Delete \(item.content.title) at \(key.address)/\(item.name.rawValue)?",
+                                 action: "Delete card", identifier: "seer-confirm-delete-card",
+                                 disabledReason: deleteProblem(chosen, item: item), cancel: cancel) {
+                    cancel()
+                    run(.deleteItem(stack: key.name, item: item.name), chosen: chosen)
+                }
             }
         }
     }
@@ -106,13 +109,21 @@ struct SeerStackScreen: View {
         owned && key.name.isFormAddressable ? libraryLockReason : "This stack is read-only."
     }
 
-    /// The confirmation stands for the card it names. Once the library holds another card under that ID, or none, or
-    /// the delete would also take another card out of the review queue, it deletes nothing.
-    private func deleteProblem(_ item: SeerItem) -> String? {
+    /// The confirmation stands for the stack it was opened on. Once the library no longer holds that stack, or holds one
+    /// made again under its name, it deletes nothing.
+    private func deleteStackProblem(_ chosen: SeerChoice) -> String? {
+        if let problem = stackEditProblem { return problem }
+        guard let library = store.library.value else { return "Reload the library before deleting." }
+        return store.refusal(of: .deleteStack(key.name), chosen: chosen, in: library)
+    }
+
+    /// The confirmation stands for the card it names. Once the library holds another card under that ID, or none, or was
+    /// seen without it since, or the delete would also take another card out of the review queue, it deletes nothing.
+    private func deleteProblem(_ chosen: SeerChoice, item: SeerItem) -> String? {
         guard item.name.isFormAddressable else { return "This card is read-only." }
         if let problem = stackEditProblem { return problem }
         guard let library = store.library.value else { return "Reload the library before deleting." }
-        return SeerLibraryMutations.refusal(of: .deleteItem(stack: key.name, item: item.name), shown: item, in: library)
+        return store.refusal(of: .deleteItem(stack: key.name, item: item.name), chosen: chosen, in: library)
     }
 
     private var libraryLockReason: String? {
@@ -265,15 +276,15 @@ struct SeerStackScreen: View {
 
     private func ownerActions(_ stack: SeerStack, library: SeerLibrary) -> some View {
         Menu {
-            Button("Add a card") { adding = true }
+            Button("Add a card") { adding = store.choice(of: key.name) }
                 .accessibilityIdentifier("seer-add-card")
             if stack.cards.contains(where: { $0.name.isFormAddressable }) {
-                Button("Start review") { run(.reviewStack(key.name)) { open(.review) } }
+                Button("Start review") { run(.reviewStack(key.name), chosen: store.choice(of: key.name)) { open(.review) } }
                     .disabled(SeerLibraryMutations.refusal(of: .reviewStack(key.name), shown: nil, in: library) != nil)
                     .accessibilityHint("Adds every card in this stack to the review queue")
                     .accessibilityIdentifier("seer-review-stack")
             }
-            Button("Delete stack") { confirmation = .deleteStack }
+            Button("Delete stack") { confirmation = .deleteStack(store.choice(of: key.name)) }
                 .accessibilityIdentifier("seer-delete-stack")
         } label: {
             Label("Stack actions", systemImage: "ellipsis.circle")
@@ -320,8 +331,9 @@ struct SeerStackScreen: View {
         // A command that would queue, overwrite or remove another card is not offered; the note below the row says why.
         let raiseProblem = writableID ? SeerLibraryMutations.refusal(of: .raiseItem(stack: key.name, item: item.name), shown: nil, in: library) : nil
         let deleteProblem = writableID ? SeerLibraryMutations.refusal(of: .deleteItem(stack: key.name, item: item.name), shown: nil, in: library) : nil
-        let raise: (() -> Void)? = writableID && raiseProblem == nil ? { run(.raiseItem(stack: key.name, item: item.name), shown: item) } : nil
-        let remove: (() -> Void)? = writableID && deleteProblem == nil ? { confirmation = .deleteCard(item) } : nil
+        let raise: (() -> Void)? = writableID && raiseProblem == nil
+            ? { run(.raiseItem(stack: key.name, item: item.name), chosen: store.choice(of: key.name, row: item)) } : nil
+        let remove: (() -> Void)? = writableID && deleteProblem == nil ? { confirmation = .deleteCard(store.choice(of: key.name, row: item)) } : nil
         let unlocked = !store.libraryActionsDisabled
         let actions: [(name: String, run: () -> Void)] = unlocked
             ? [raise.map { (name: "Review next", run: $0) }, remove.map { (name: "Delete card", run: $0) }].compactMap { $0 }
@@ -385,8 +397,9 @@ struct SeerStackScreen: View {
         }
     }
 
-    private func run(_ action: SeerAction, shown: SeerItem? = nil, then: @escaping () -> Void = {}) {
-        guard let task = store.submit(action, shown: shown) else { return }
+    /// `chosen` is the stack, or card, the learner chose the command on.
+    private func run(_ action: SeerAction, chosen: SeerChoice? = nil, then: @escaping () -> Void = {}) {
+        guard let task = store.submit(action, chosen: chosen) else { return }
         if case .deleteStack = action { requestedDeletion = true }
         Task {
             switch await task.value {

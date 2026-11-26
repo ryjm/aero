@@ -51,6 +51,8 @@ final class SeerStore {
     }
 
     private let mutations = SeerLibraryMutations()
+    /// What the store has seen of our stacks and cards: a library command goes only for the lifetime it was chosen in.
+    private let lineage = SeerLineage()
 
     var mutationPending: Bool { mutations.pending }
     var mutationUnknown: Bool { mutations.unknown }
@@ -91,12 +93,21 @@ final class SeerStore {
     var libraryWritesInScope: Bool { !ended && handoff == .native }
     var acceptsLibraryWrites: Bool { libraryWritesInScope && !review.hasPendingIntent && !mutations.requiresReload }
 
-    /// `shown` is the card the learner chose, as the library showed it: a delete or Review next goes only while its key
-    /// still holds that card.
+    /// The stack, or the card row in it, the learner chooses now.
+    func choice(of stack: StackName, row: SeerItem? = nil) -> SeerChoice { lineage.choice(of: stack, row: row) }
+
+    /// Why `action`, chosen as `chosen`, must not go to the ship as `library` has it, or nil: the library refuses it
+    /// (`SeerLibraryMutations.refusal`), or the stack or card the learner chose was seen gone or replaced since.
+    func refusal(of action: SeerAction, chosen: SeerChoice?, in library: SeerLibrary) -> String? {
+        SeerLibraryMutations.refusal(of: action, shown: chosen?.row, in: library) ?? chosen.flatMap { lineage.problem(with: $0) }
+    }
+
+    /// `chosen` is the stack, or card, the learner chose the command on: a command on a stack of ours goes only while the
+    /// library still holds it in that lifetime and, for a card, that row. Without one, the stack as it is now.
     @discardableResult
-    func submit(_ action: SeerAction, shown: SeerItem? = nil) -> Task<SeerMutationOutcome, Never>? {
+    func submit(_ action: SeerAction, chosen: SeerChoice? = nil) -> Task<SeerMutationOutcome, Never>? {
         guard acceptsLibraryWrites else { return nil }
-        return mutations.submit(action, shown: shown, in: self)
+        return mutations.submit(action, chosen: chosen ?? action.ownStack.map { choice(of: $0) }, in: self)
     }
 
     @discardableResult
@@ -311,6 +322,7 @@ final class SeerStore {
         // A full GET in flight may have captured the state before this fact.
         // Don't patch an older base and then overwrite it with that response.
         guard !readingFull, pending != .library, !needsFullRetry, var next = staged ?? library.value else {
+            lineage.hear(delta)
             review.primaryChanged(nil)
             enqueue(.library)
             return
@@ -318,9 +330,11 @@ final class SeerStore {
         do {
             let members = try next.apply(delta)
             staged = next
+            lineage.observe(next)
             review.primaryChanged(next, review: members)
             enqueue(.queue)
         } catch {
+            lineage.hear(delta)
             review.primaryChanged(nil)
             enqueue(.library)
         }
@@ -381,6 +395,7 @@ final class SeerStore {
                 loaded = try await client.library()
             }
             guard !ended, handoff != .opened, !Task.isCancelled else { return false }
+            lineage.observe(loaded)
             // If another fact arrived, only its subsequent ordered read can
             // publish. In particular, don't expose a transient head to Review.
             if pending == nil {
