@@ -335,6 +335,19 @@ final class FakeSeerAgent: @unchecked Sendable {
         }
     }
 
+    /// Another device deletes one of our stacks and makes another under its name: `%delete-stack`, then `%new-stack`
+    /// and the new stack's cards (`desk/app/seer.hoon:702–747`). Returns the facts both push.
+    func remakeStack(_ deck: FakeSeerDeck) -> [String] {
+        locked {
+            var pubs = root["pubs"] as! [String: [String: Any]]
+            let stack = deck.encoded()
+            pubs[deck.name] = stack
+            root["pubs"] = pubs
+            return [json(["delete-stack": ["who": our, "stack": deck.name]]).body,
+                    json(["add-stack": [our: [deck.name: stack]]]).body, reviewFact()]
+        }
+    }
+
     /// Install a concurrent writer's destination without advancing the UI's last snapshot.
     func createLocalDestination(_ deck: FakeSeerDeck) {
         locked {

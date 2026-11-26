@@ -639,6 +639,64 @@ extension SeerUITests {
         }
     }
 
+    /// A card seen gone is gone for the confirmation that named it, even once another device brings an equal card back
+    /// under its ID, as copying the same publication again does: Confirm stops, says why, and nothing is sent.
+    @objc func testLibraryDeleteConfirmationDeletesNothingOnceTheCardWasGoneThoughAnEqualOneIsBack() throws {
+        try withShip(reviewCount: 1, stacksJSON: Self.queueLibrary) { app, ship in
+            openSeer(app, due: 1)
+            openPile("seer-stack-words", app: app)
+            let row = element("seer-card-raven", in: app)
+            reveal(row, in: app)
+            row.tap()
+            let delete = element("seer-delete-raven", in: app)
+            reveal(delete, in: app)
+            delete.tap()
+            let confirm = element("seer-confirm-delete-card", in: app)
+            XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+            waitFor(confirm.isEnabled, "The confirmation must start enabled")
+            ship.replaceCard(stack: "words", with: Self.raven)
+            waitFor(!confirm.isEnabled, "Confirm must stop once the card it names was gone, even with an equal card back")
+            XCTAssertTrue(labelContaining("This card changed since you chose it.", app: app).exists)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "library-delete-card-gone-and-back"
+            shot.lifetime = .keepAlways
+            add(shot)
+            confirm.tap()
+            app.buttons["Cancel"].tap()
+            waitFor(!confirm.exists, "Cancel must close the confirmation")
+            XCTAssertTrue(element("seer-card-raven", in: app).waitForExistence(timeout: 5), "The card back under its ID stays listed")
+            XCTAssertTrue(ship.seer.formPosts.isEmpty, "No delete may be sent for a card seen gone since it was chosen")
+        }
+    }
+
+    /// Delete stack is for the stack it was opened on. When another device deletes that stack and makes another under its
+    /// name while the confirmation is open, Confirm stops, says why, and nothing is sent: the new stack keeps its card.
+    @objc func testLibraryDeleteStackConfirmationDeletesNothingOnceTheStackIsMadeAgain() throws {
+        try withShip(reviewCount: 1, stacksJSON: Self.queueLibrary) { app, ship in
+            openSeer(app, due: 1)
+            openPile("seer-stack-words", app: app)
+            openStackActions(app)
+            app.buttons["Delete stack"].firstMatch.tap()
+            let confirm = element("seer-confirm-delete-stack", in: app)
+            XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+            waitFor(confirm.isEnabled, "The confirmation must start enabled")
+            ship.remakeStack(FakeSeerDeck(owner: "~zod", name: "words", title: "Other words", cards: [
+                FakeSeerCard(id: "crow", title: "Crow", front: "Grey bird", back: "Crow"),
+            ]))
+            waitFor(!confirm.isEnabled, "Confirm must stop once the stack it names is made again")
+            XCTAssertTrue(labelContaining("This stack was deleted and made again since you chose it.", app: app).exists)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "library-delete-stack-made-again"
+            shot.lifetime = .keepAlways
+            add(shot)
+            confirm.tap()
+            app.buttons["Cancel"].tap()
+            waitFor(!confirm.exists, "Cancel must close the confirmation")
+            XCTAssertTrue(element("seer-card-crow", in: app).waitForExistence(timeout: 5))
+            XCTAssertTrue(ship.seer.formPosts.isEmpty, "No delete may be sent for a stack made again under its name")
+        }
+    }
+
     /// Our copy of ~nec's stack keeps ~nec's due card in the review slot under our card's ID. Queueing or deleting our
     /// card, or Start review, would take ~nec's card out of the queue: none is offered there, and the page says why.
     @objc func testLibraryCommandsStayOffAPublishersDueCardInACopiedStack() throws {
@@ -727,13 +785,12 @@ extension SeerUITests {
         FakeSeerCard(id: "remote", title: "Published card", front: "Published question", back: "Published answer",
                      box: 4, interval: "~d9", ease: ".2.1", lastReview: 1_763_000_000_000)
     ])
+    private static let raven = FakeSeerCard(id: "raven", title: "Bird", front: "Black bird", back: "Raven")
     private static let queueLibrary = FakeSeerShip.libraryJSON(own: [
         FakeSeerDeck(owner: "~zod", name: "head", title: "Head", cards: [
             FakeSeerCard(id: "first", title: "First", front: "Ship-selected head", back: "First answer")
         ]),
-        FakeSeerDeck(owner: "~zod", name: "words", title: "Words", cards: [
-            localOnly, FakeSeerCard(id: "raven", title: "Bird", front: "Black bird", back: "Raven")
-        ])
+        FakeSeerDeck(owner: "~zod", name: "words", title: "Words", cards: [localOnly, raven])
     ], queue: [("~zod", "head", "first")])
 
     private func assertLastPost(_ ship: FakeSeerShip, _ route: String, _ fields: [String: String],

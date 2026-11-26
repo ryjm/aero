@@ -197,6 +197,12 @@ final class FakeSeerShip: @unchecked Sendable {
         emitReview(seer.queueCount)
     }
 
+    /// Applies and publishes another device's delete of one of our stacks and a new stack made under its name; see
+    /// `FakeSeerAgent.remakeStack`.
+    func remakeStack(_ deck: FakeSeerDeck) {
+        publish(seer.remakeStack(deck))
+    }
+
     func emitPrimary(_ delta: String) { emitPrimary([delta]) }
 
     private func emitPrimary(_ facts: [String]) {
