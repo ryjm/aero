@@ -76,7 +76,8 @@ enum SeerAction: Equatable, Sendable {
     /// grade names. A new card and Review next queue cards and Start review sets a stack's queue; anywhere in the library,
     /// a delete takes cards and their answers out of the replay that keeps predictions fresh, and a copy adds cards that
     /// predictions can rank (desk `31c3f8f`, `app/seer.hoon:142–159,5563–5567,5632–5672`). An accepted prediction batch
-    /// makes the ship serve its order (`+all-reviews`, `:5555–5560`). Follow and a new, empty stack change no stack of ours.
+    /// makes the ship serve its order while fresh (`:2977–2985,5611–5620`). Follow and a new, empty stack change no stack of
+    /// ours.
     var movesReviewHead: Bool {
         switch self {
         case .newItem, .raiseItem, .reviewStack, .deleteItem, .deleteStack, .copyStack, .rwkvPredictions: true

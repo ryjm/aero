@@ -187,7 +187,7 @@ actor SeerTestShip: ShipAccess {
 
     /// The ranking an accepted prediction batch makes the ship serve while fresh (`rwkv-predictions`), as `predict`
     /// does. A batch must name the replay input the ship has now, `rwkvHead`, which every logged answer changes
-    /// (`+live-head`, desk `31c3f8f`, `app/seer.hoon:2977–2986,5656–5666`); any other is stale.
+    /// (`+live-head`, desk `31c3f8f`, `app/seer.hoon:2977–2985,5656–5665`); any other is stale.
     private var batchRanking: [CardKey]?
     func rankAcceptedBatches(_ ranking: [CardKey]) { batchRanking = ranking }
     var rwkvHead: Int { revlog.count }
@@ -812,7 +812,7 @@ actor SeerTestShip: ShipAccess {
         case "import":
             return ("ok", "ok", "none")
         case "rwkv-predictions":
-            // `%rwkv-predictions` (desk `31c3f8f`, `app/seer.hoon:2977–2986`): a batch made from another replay input is
+            // `%rwkv-predictions` (desk `31c3f8f`, `app/seer.hoon:2977–2985`): a batch made from another replay input is
             // stale; an accepted one is served while fresh (`+all-reviews`), here as the ranking the test set.
             guard form["head"] == String(rwkvHead) else { return ("conflict", "stale-predictions", "none") }
             if let ranking = batchRanking, Self.check(ranking, in: stacks, maps: ["items"], "A prediction cannot rank") {

@@ -129,10 +129,11 @@ final class SeerStore {
     }
 
     /// A prediction batch the store sent that can still reach the ship: `sending` while it is sent and its receipt read,
-    /// `unconfirmed` once its outcome stays unknown. Accepted, it makes the ship serve its order (`+all-reviews`, desk
-    /// `31c3f8f`, `app/seer.hoon:5555–5560`), which can put another card first, and a ship that does not check answers
-    /// grades the card a plain answer names whatever the head is when it arrives. So a plain grade waits for it until a
-    /// receipt settles it, as for a library change that can move the head (`mutationGradeHold`). It is never sent again.
+    /// `unconfirmed` once its outcome stays unknown. Accepted, it makes the ship serve its order while fresh
+    /// (`+all-reviews`, desk `31c3f8f`, `app/seer.hoon:2977–2985,5563–5567`), which can put another card first, and a ship
+    /// that does not check answers grades the card a plain answer names whatever the head is when it arrives. So a plain
+    /// grade waits for it until a receipt settles it, as for a library change that can move the head (`mutationGradeHold`).
+    /// It is never sent again.
     enum PredictionsState: Equatable { case idle, sending, unconfirmed(SeerEnvelope, answered: Bool) }
     private(set) var predictions = PredictionsState.idle
 

@@ -96,9 +96,52 @@ extension SeerUITests {
         }
     }
 
+    /// An older ship grades the card a plain answer names whatever the head is when it arrives, and an accepted batch can
+    /// put another card first, so a plain grade waits while a batch is on its way. Here the batch the review sent on
+    /// entry is held: Good stays off and says why, and once the ship takes the batch, the card it put first is shown.
+    @objc func testPlainGradeWaitsForAHeldPredictionBatch() throws {
+        try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
+            let model = installPredictionModel(on: ship)
+            ship.setPage(Self.predictionsPath, .held)
+            openSeer(app, due: 8)
+            element("seer-start-review", in: app).tap()
+            let front = element("seer-card-front", in: app)
+            assertFace(front, label: "What does |= produce?")
+            waitFor(ship.isHolding(Self.predictionsPath), "The first prediction batch never arrived")
+            app.buttons["Show answer"].tap()
+            assertFace(element("seer-card-back", in: app), label: "A gate: a core with one arm, $, and a sample.\n\n|=  a=@ud  (add a 1) is a function that adds one.")
+            let good = element("seer-grade-good", in: app)
+            let hold = element("seer-grade-library-hold", in: app)
+            waitFor(good.exists, "No grades on the back")
+            // With no reason shown this waits well past the reveal's settling time, after which only a hold keeps Good off.
+            let said = hold.waitForExistence(timeout: 5)
+            XCTAssertFalse(good.isEnabled, "A plain grade was offered while the batch could still land")
+            XCTAssertTrue(said, "The held grades did not say why")
+            XCTAssertEqual(hold.label, "Grading waits while Seer updates your review order. It can change which card comes next.")
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "review-plain-grade-waits-for-held-batch"
+            shot.lifetime = .keepAlways
+            add(shot)
+            XCTAssertTrue(ship.seer.revlog.isEmpty)
+
+            ship.setPage(Self.predictionsPath, nil)
+            assertFace(front, label: "What does Gall run?")
+            try assertPrediction(on: ship, model: model, head: 1, milliseconds: "1800000000000", accepted: true)
+            app.buttons["Show answer"].tap()
+            waitFor(good.exists && good.isEnabled, "The card the batch put first never became gradable")
+            XCTAssertFalse(hold.exists)
+            good.tap()
+            waitFor(ship.seer.revlog.count == 1, "The grade was not recorded")
+            XCTAssertEqual(ship.seer.revlog.first?.key, "~zod|urbit-basics|gall")
+        }
+    }
+
+    /// On a ship that checks answers a batch on its way holds no grade: the answer cites the head's revision, and the ship
+    /// would refuse it had the batch put another card first.
     @objc func testGradeWhilePredictionIsHeldSilentlyDiscardsTheStaleBatch() throws {
         try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
             let model = installPredictionModel(on: ship)
+            ship.seer.checkAnswers()
             ship.setPage(Self.predictionsPath, .held)
             openSeer(app, due: 8)
             element("seer-start-review", in: app).tap()
