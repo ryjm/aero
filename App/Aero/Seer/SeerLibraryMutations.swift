@@ -271,7 +271,8 @@ final class SeerLibraryMutations {
         case let .confirmed(receipt):
             state = .working(submission.envelope.action, "Confirmed. Reloading the library…")
             let refreshed = await store.refreshLibrary()
-            return await finish(.confirmed(receipt, refreshed: refreshed), in: store)
+            let message = Self.outcome(of: receipt, for: submission.envelope.action, readBack: refreshed ? store.library.value : nil)
+            return await finish(.confirmed(receipt, refreshed: refreshed), confirmation: message, in: store)
         case let .refused(receipt): return await finish(.refused(receipt.outcome), in: store)
         case let .receiptLimit(receipt):
             return await finish(.refused("Not applied. " + receipt.outcome), in: store, needsSettings: true)
@@ -304,11 +305,12 @@ final class SeerLibraryMutations {
         return .unknown
     }
 
-    private func finish(_ outcome: SeerMutationOutcome, in store: SeerStore, needsSettings: Bool = false) async -> SeerMutationOutcome {
+    private func finish(_ outcome: SeerMutationOutcome, confirmation: String? = nil, in store: SeerStore,
+                        needsSettings: Bool = false) async -> SeerMutationOutcome {
         if case .ended = state { return outcome }
         switch outcome {
         case let .confirmed(receipt, refreshed):
-            let message = receipt.action == "import" ? "Follow requested. Check Shared for the stack." : receipt.outcome
+            let message = confirmation ?? receipt.outcome
             state = refreshed ? .idle(message) : .awaitingReload(message)
         case let .refused(message), let .notSent(message): state = needsSettings ? .receiptLimit(message) : .idle(message)
         case .unknown: preconditionFailure("An unconfirmed write must retain its envelope")
@@ -317,5 +319,36 @@ final class SeerLibraryMutations {
         worker = nil
         await store.finishDeferredHandoff()
         return outcome
+    }
+
+    /// What a confirmed form did. The receipt says whether a card or stack changed: a form can succeed with moves alone
+    /// (`effect` none), as deleting a card that is already gone or queueing one that is already queued does, and is still
+    /// confirmed. Queue membership comes only from the library read back after it (`library`), in the order the ship
+    /// serves, which fresh predictions can keep a queued card out of (desk `31c3f8f`, `app/seer.hoon:142–159`).
+    static func outcome(of receipt: SeerReceipt, for action: SeerAction, readBack library: SeerLibrary?) -> String {
+        let changed = receipt.effect == "committed"
+        switch action {
+        case .follow:
+            return "Follow requested. Check Shared for the stack."
+        case let .deleteItem(name, id):
+            guard changed else { return "Nothing changed. That card was already gone." }
+            if library?.own[name]?.item(named: id) != nil { return "The card was deleted, but your library has a card with this ID again." }
+            return receipt.outcome
+        case let .raiseItem(name, id):
+            guard let library else { return "Seer ran the request." }
+            guard library.queue.contains(CardKey(owner: library.our, stack: name, item: id)) else {
+                return "Seer ran the request, but the card isn’t in your review queue now."
+            }
+            return changed ? "The card is in your review queue." : "The card was already in your review queue."
+        case let .reviewStack(name):
+            guard let library, let stack = library.own[name] else { return "Seer ran the request." }
+            let queued = stack.cards.filter { library.queue.contains(CardKey(owner: library.our, stack: name, item: $0.name)) }.count
+            let count = "\(queued) of \(SeerHome.cards(stack.cards.count)) in this stack \(queued == 1 ? "is" : "are") in your review queue."
+            return changed ? count : "Nothing changed. " + count
+        case .copyStack:
+            return changed ? receipt.outcome : "Nothing changed. Your library already had this copy."
+        case .answer, .newStack, .newItem, .deleteStack:
+            return receipt.outcome
+        }
     }
 }

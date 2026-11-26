@@ -225,6 +225,43 @@ func seerDeleteReconcilesTileFromQueueUntilTheNextTileFact() async throws {
     try await seerUntil { store.due == 3 }
 }
 
+/// A confirmed form that changed no card or stack is still confirmed. The notice says what the ship did, and reports the
+/// queue as the library read back after the form has it, not as the form asked.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerConfirmedLibraryChangeSaysWhatTheShipDidEvenWhenNothingChanged() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let store = try libraryStore(ship)
+    #expect(await store.refreshLibrary())
+    let practice = try StackName("practice")
+    let reviewed = try ItemName("reviewed"), newCard = try ItemName("new-card")
+    func shown(_ id: ItemName) throws -> SeerItem { try #require(store.library.value?.own[practice]?.item(named: id)) }
+    func effect(_ task: Task<SeerMutationOutcome, Never>?) async throws -> String? {
+        let task = try #require(task)
+        guard case let .confirmed(receipt, true) = await task.value else { return nil }
+        return receipt.effect
+    }
+    // `new-card`'s review slot already holds its row.
+    #expect(try await effect(store.submit(.raiseItem(stack: practice, item: newCard), shown: shown(newCard))) == "none")
+    #expect(store.mutationMessage == "The card was already in your review queue.")
+    // Fresh predictions that rank only `new-card` keep a raised `reviewed` out of the queue the ship serves.
+    await ship.predict([try seerCard("~zod", "practice", "new-card")])
+    #expect(try await effect(store.submit(.raiseItem(stack: practice, item: reviewed), shown: shown(reviewed))) == "committed")
+    #expect(store.library.value?.queue == [try seerCard("~zod", "practice", "new-card")])
+    #expect(store.mutationMessage == "Seer ran the request, but the card isn’t in your review queue now.")
+    // Another device deletes the card while this delete's own read is out: the ship deletes nothing.
+    let chosen = try shown(newCard)
+    await ship.holdNext(.library)
+    let delete = store.submit(.deleteItem(stack: practice, item: newCard), shown: chosen)
+    await ship.waitUntilHeld(.library)
+    let current = await ship.stacks
+    let elsewhere = try seerReplacing(current, ["pubs", "practice", "items", "new-card"], with: nil)
+    await ship.replaceStacks(try seerReplacing(elsewhere, ["pubs", "practice", "review-items", "new-card"], with: nil))
+    await ship.release(.library)
+    #expect(try await effect(delete) == "none")
+    #expect(store.mutationMessage == "Nothing changed. That card was already gone.")
+    #expect(await ship.posts.map(\.route) == ["raise-item", "raise-item", "delete-item"])
+}
+
 @Test(.timeLimit(.minutes(1)), arguments: ["collision", "queued", "gone", "failed-read"]) @MainActor
 func seerCopyRechecksBothKeysAfterPreparation(_ change: String) async throws {
     // Without our fork of ~nec's `remote`, so the copy's destination is free when it is prepared.
