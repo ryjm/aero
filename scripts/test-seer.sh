@@ -10,6 +10,11 @@ root=$(cd "$2" && pwd)
 mkdir "$root/shots"
 export TEST_RUNNER_SEER_SHOT_DIR="$root/shots"
 unset AERO_SHIP_URL AERO_SHIP_CODE TEST_RUNNER_AERO_SHIP_URL TEST_RUNNER_AERO_SHIP_CODE AERO_PERF
+# The live Groups checks sign in to a real ship and post, react and mark a real channel read. This gate never runs them.
+for name in LIVE_GROUPS_URL LIVE_CODE_FILE LIVE_GROUPS_NEST LIVE_GROUPS_FLAG LIVE_QUOTE_POST; do
+    unset "$name" "TEST_RUNNER_$name" "SIMCTL_CHILD_$name"
+done
+live=('AeroTests/groupsLivePostReactRead()' 'AeroTests/groupsLiveQuote()')
 [[ ! -e .aero-ship.env && ! -e Tests/AeroKitTests/.aero-perf ]] || { echo 'Remove live-test settings before running this gate.' >&2; exit 1; }
 printf 'head=%s\n' "$(git rev-parse HEAD)"
 printf '%s\n' 'swift build && swift test'
@@ -33,7 +38,8 @@ cmd=(env -u LIBRARY_PATH xcodebuild build test -project App/Aero.xcodeproj -sche
      -destination "platform=iOS Simulator,id=$sim" -derivedDataPath DerivedData -parallel-testing-enabled NO
      -resultBundlePath "$root/app.xcresult" -only-testing:AeroTests -only-testing:AeroUITests/AeroUITests
      -only-testing:AeroUITests/SeerUITests -only-testing:AeroUITests/SeerAuditPixelTests
-     -only-testing:AeroUITests/SeerShotTests -only-testing:AeroUITests/SeerShotSettleTests)
+     -only-testing:AeroUITests/SeerShotTests -only-testing:AeroUITests/SeerShotSettleTests
+     "${live[@]/#/-skip-testing:}")
 printf '%q ' "${cmd[@]}"; printf '\n'
 rc=0
 # Keep input events out of the text log. XCTest includes typed values, even for its local sign-in fixture.
@@ -60,6 +66,10 @@ def visit(node, suite=''):
         visit(child, suite)
 for node in json.loads((root / 'tests.json').read_text())['testNodes']:
     visit(node)
+# A live Groups case must not even be selected, skipped or not.
+live = sorted(i for i in ids if 'groupsLive' in i)
+if live:
+    sys.exit(f'live Groups cases were selected: {live}')
 for name, totals in sorted(counts.items()):
     print(name, dict(totals))
 # Xcode can accept an unmatched test selector. Check every declared UI case.
