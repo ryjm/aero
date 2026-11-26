@@ -138,13 +138,13 @@ struct SeerClient: Sendable {
         }
         for attempt in 0..<2 {
             if attempt != 0 {
-                do { try await Task.sleep(for: .milliseconds(250)) } catch { return .unknown }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return .unknown(answered: answered) }
             }
-            guard !Task.isCancelled else { return .unknown }
+            guard !Task.isCancelled else { return .unknown(answered: answered) }
             guard let result = try? await readReceipt(envelope) else { continue }
             if let delivery = Self.delivery(after: result, answered: answered) { return delivery }
         }
-        return .unknown
+        return .unknown(answered: answered)
     }
 
     /// The route's own answer: the batch's receipt where the status agrees with it, or a validation code.

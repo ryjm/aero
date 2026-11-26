@@ -63,7 +63,17 @@ final class SeerStore {
         return mutations.message
     }
     func didPresentMutationOutcome() { mutations.outcomePresented = true }
-    func mutationGradeHold(of card: CardKey, checked: Bool) -> SeerGradeHold? { mutations.gradeHold(of: card, checked: checked) }
+    /// What holds a grade of `card`: a library change (`SeerLibraryMutations.gradeHold`), or, for a plain grade, a
+    /// prediction batch that can still reach the ship (`predictions`).
+    func mutationGradeHold(of card: CardKey, checked: Bool) -> SeerGradeHold? {
+        if let hold = mutations.gradeHold(of: card, checked: checked) { return hold }
+        guard !checked else { return nil }
+        switch predictions {
+        case .idle: return nil
+        case .sending: return .predictionsSending
+        case .unconfirmed: return .predictionsUnconfirmed
+        }
+    }
     var mutationNeedsSettings: Bool { mutations.needsSettings }
     var mutationFormPresented = false
 
@@ -118,19 +128,58 @@ final class SeerStore {
         return mutations.submit(action, chosen: chosen ?? action.chosenStack(our: our).map { choice(of: $0) }, in: self)
     }
 
+    /// A prediction batch the store sent that can still reach the ship: `sending` while it is sent and its receipt read,
+    /// `unconfirmed` once its outcome stays unknown. Accepted, it makes the ship serve its order (`+all-reviews`, desk
+    /// `31c3f8f`, `app/seer.hoon:5555–5560`), which can put another card first, and a ship that does not check answers
+    /// grades the card a plain answer names whatever the head is when it arrives. So a plain grade waits for it until a
+    /// receipt settles it, as for a library change that can move the head (`mutationGradeHold`). It is never sent again.
+    enum PredictionsState: Equatable { case idle, sending, unconfirmed(SeerEnvelope, answered: Bool) }
+    private(set) var predictions = PredictionsState.idle
+
     /// A review visit supplies inference; the module owns its single delivery.
     /// Neither the POST nor a missing receipt creates a learner intent.
     func submitPredictions(_ batch: SeerPredictionBatch) -> Task<Void, Never>? {
-        guard libraryWritesInScope, predictionDelivery == nil else { return nil }
+        guard libraryWritesInScope, predictionDelivery == nil, predictions == .idle else { return nil }
         let delivery = Task {
             defer { predictionDelivery = nil }
             guard let envelope = try? await client.prepare(.rwkvPredictions(batch)),
-                  await client.deliver(predictions: envelope) == .accepted, !Task.isCancelled, libraryWritesInScope,
-                  await awaitCurrentSnapshot(), settledLibrary != nil else { return }
-            _ = await refresh(.predictions)
+                  !Task.isCancelled, libraryWritesInScope, predictions == .idle else { return }
+            predictions = .sending
+            await settle(envelope, await client.deliver(predictions: envelope))
         }
         predictionDelivery = delivery
         return delivery
+    }
+
+    /// Reads the original receipt of the prediction batch whose outcome is unknown. Nothing is sent.
+    @discardableResult
+    func checkPredictions() -> Task<Void, Never>? {
+        guard libraryWritesInScope, predictionDelivery == nil, case let .unconfirmed(envelope, answered) = predictions else { return nil }
+        predictions = .sending
+        let check = Task {
+            defer { predictionDelivery = nil }
+            let read = try? await client.readReceipt(envelope)
+            await settle(envelope, read.flatMap { SeerClient.delivery(after: $0, answered: answered) } ?? .unknown(answered: answered))
+        }
+        predictionDelivery = check
+        return check
+    }
+
+    private func settle(_ envelope: SeerEnvelope, _ delivery: SeerPredictionDelivery) async {
+        guard libraryWritesInScope else {
+            predictions = .idle
+            return
+        }
+        switch delivery {
+        case .settled:
+            predictions = .idle
+        case let .unknown(answered):
+            predictions = .unconfirmed(envelope, answered: answered)
+        case .accepted:
+            // The ship serves the batch's order now: read it before a plain grade goes. The read is optional ordering.
+            if !Task.isCancelled, await awaitCurrentSnapshot(), settledLibrary != nil { _ = await refresh(.predictions) }
+            predictions = .idle
+        }
     }
 
     @discardableResult

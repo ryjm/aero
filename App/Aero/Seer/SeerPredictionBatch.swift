@@ -38,7 +38,9 @@ struct SeerPredictionBatch: Equatable, Sendable {
 }
 
 /// What became of a sent prediction batch: the ship took it; it can no longer reach the ship (refused, never sent, or
-/// its epoch retired); or it still can, its outcome unknown.
+/// its epoch retired); or it still can, its outcome unknown. `answered` says the route itself answered the delivery, so a
+/// later receipt miss settles it.
 enum SeerPredictionDelivery: Equatable, Sendable {
-    case accepted, settled, unknown
+    case accepted, settled
+    case unknown(answered: Bool)
 }

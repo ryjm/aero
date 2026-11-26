@@ -8,18 +8,26 @@ enum SeerMutationOutcome: Equatable, Sendable {
     case notSent(String)
 }
 
-/// Why grades of the presented card wait for a library change.
+/// Why grades of the presented card wait for a library change, or for Seer's own update of the review order.
 enum SeerGradeHold: Equatable, Sendable {
     /// A change that can move the review head is being sent, or its result read.
     case sending
     /// Its outcome is unknown, so it can still reach the ship and apply. Check result reads its receipt.
     case unconfirmed
+    /// A prediction batch the store sends is on its way, or its receipt is being read (`SeerStore.submitPredictions`).
+    case predictionsSending
+    /// That batch's outcome is unknown, so it can still reach the ship and reorder the queue. Check result reads its
+    /// receipt.
+    case predictionsUnconfirmed
 
     var reason: String {
         switch self {
         case .sending: "Grading waits for your library change to finish. It can change which card comes next."
         case .unconfirmed:
             "Grading waits for your last library change. Seer can’t tell whether it ran, and if it did, another card may come first. Check its result to go on."
+        case .predictionsSending: "Grading waits while Seer updates your review order. It can change which card comes next."
+        case .predictionsUnconfirmed:
+            "Grading waits for Seer’s last update to your review order. Seer can’t tell whether it reached your ship, and if it did, another card may come first. Check its result to go on."
         }
     }
 }
@@ -229,7 +237,7 @@ final class SeerLibraryMutations {
 
     /// Whether a grade's lookup shows it can no longer apply: its receipt says what the ship did, or the ship cannot take
     /// it any more, its activity history being full or its epoch retired (desk `31c3f8f`, `app/seer.hoon:2586–2592`).
-    private static func settles(_ lookup: SeerWriteResult) -> Bool {
+    static func settles(_ lookup: SeerWriteResult) -> Bool {
         switch lookup {
         case .confirmed, .refused, .cardChanged, .cardNotGradable, .receiptLimit: true
         case let .unknown(receipt): receipt?.isExpired == true

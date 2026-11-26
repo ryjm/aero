@@ -185,6 +185,13 @@ actor SeerTestShip: ShipAccess {
     /// The predictions expire: the desk serves the SM-2 order again, without any fact (A:5498–5513).
     func expirePredictions() { predicted = nil }
 
+    /// The ranking an accepted prediction batch makes the ship serve while fresh (`rwkv-predictions`), as `predict`
+    /// does. A batch must name the replay input the ship has now, `rwkvHead`, which every logged answer changes
+    /// (`+live-head`, desk `31c3f8f`, `app/seer.hoon:2977–2986,5656–5666`); any other is stale.
+    private var batchRanking: [CardKey]?
+    func rankAcceptedBatches(_ ranking: [CardKey]) { batchRanking = ranking }
+    var rwkvHead: Int { revlog.count }
+
     private static func check(_ queue: [CardKey], in stacks: JSONValue, maps: [String], _ refusal: String) -> Bool {
         var seen: Set<CardKey> = []
         var valid = true
@@ -317,6 +324,13 @@ actor SeerTestShip: ShipAccess {
             var page = action == "answer" || action == "conditional-answer" || action == "review-stack"
                 ? render() : ShipResponse(status: 200, contentType: "text/html", body: Data())
             if refusedConditionally(action, post.form) { page = ShipResponse(status: 409, contentType: page.contentType, body: page.body) }
+            if action == "rwkv-predictions" {
+                // A background request: the route answers with the batch's receipt, 409 unless the ship took it
+                // (desk `31c3f8f`, `app/seer.hoon:1213–1228`).
+                let receipt = lookup(["idempotency-epoch": post.form["idempotency-epoch"] ?? "", "operation-id": post.form["operation-id"] ?? ""])
+                let taken = (try? SeerCursor(receipt).field("status").string()) == "ok"
+                page = ShipResponse(status: taken ? 200 : 409, contentType: "application/json", body: receipt.utf8())
+            }
             try await arrive(.postResponse)
             if drop == .afterApply { throw AeroError.http(status: 0, body: "") }
             return page
@@ -796,6 +810,14 @@ actor SeerTestShip: ShipAccess {
             emitPrimary(.object([replaced ? "update-stack" : "add-stack": .object(["~zod": .object([name: copy])])]))
             return ("ok", "ok", "committed")
         case "import":
+            return ("ok", "ok", "none")
+        case "rwkv-predictions":
+            // `%rwkv-predictions` (desk `31c3f8f`, `app/seer.hoon:2977–2986`): a batch made from another replay input is
+            // stale; an accepted one is served while fresh (`+all-reviews`), here as the ranking the test set.
+            guard form["head"] == String(rwkvHead) else { return ("conflict", "stale-predictions", "none") }
+            if let ranking = batchRanking, Self.check(ranking, in: stacks, maps: ["items"], "A prediction cannot rank") {
+                predicted = ranking
+            }
             return ("ok", "ok", "none")
         default: return nil
         }

@@ -213,8 +213,8 @@ struct SeerReviewScreen: View {
         }
     }
 
-    /// A library change that can move the head holds grades until its outcome is known. Says so, and offers to read the
-    /// unconfirmed change's receipt.
+    /// A library change that can move the head, or Seer's own update of the review order, holds grades until its outcome is
+    /// known. Says so, and offers to read the unconfirmed change's or update's receipt.
     private func libraryHold(_ hold: SeerGradeHold) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(hold.reason)
@@ -227,6 +227,10 @@ struct SeerReviewScreen: View {
                 Button("Check result") { _ = store.checkMutation() }
                     .buttonStyle(SeerSecondaryButtonStyle())
                     .accessibilityIdentifier("seer-grade-check-library")
+            } else if hold == .predictionsUnconfirmed {
+                Button("Check result") { store.checkPredictions() }
+                    .buttonStyle(SeerSecondaryButtonStyle())
+                    .accessibilityIdentifier("seer-grade-check-predictions")
             }
         }
     }
