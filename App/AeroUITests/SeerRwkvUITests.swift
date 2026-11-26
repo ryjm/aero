@@ -118,6 +118,8 @@ extension SeerUITests {
             XCTAssertFalse(good.isEnabled, "A plain grade was offered while the batch could still land")
             XCTAssertTrue(said, "The held grades did not say why")
             XCTAssertEqual(hold.label, "Grading waits while Seer updates your review order. It can change which card comes next.")
+            XCTAssertFalse(element("seer-grade-check-predictions", in: app).exists, "A batch on its way offered a recovery action")
+            XCTAssertFalse(element("seer-notice", in: app).exists, "A batch on its way posted a notice")
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = "review-plain-grade-waits-for-held-batch"
             shot.lifetime = .keepAlways
