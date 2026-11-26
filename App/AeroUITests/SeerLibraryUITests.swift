@@ -697,6 +697,50 @@ extension SeerUITests {
         }
     }
 
+    /// The stack page's commands stand for the stack it shows. Another device deletes the stack and makes another under
+    /// its name, and the read that would show the new one is held: the page still shows the old stack, so Delete stack
+    /// opened there stops and says why, and Start review taken there sends nothing. Once the page shows the new stack,
+    /// Delete stack deletes it.
+    @objc func testLibraryCommandsOnAPageStillShowingAStackMadeAgainSendNothing() throws {
+        try withShip(reviewCount: 1, stacksJSON: Self.queueLibrary) { app, ship in
+            openSeer(app, due: 1)
+            openPile("seer-stack-words", app: app)
+            let read = "/seer/update-review.json"
+            ship.setPage(read, .held)
+            defer { ship.setPage(read, nil) }
+            ship.remakeStack(FakeSeerDeck(owner: "~zod", name: "words", title: "Other words", cards: [
+                FakeSeerCard(id: "crow", title: "Crow", front: "Grey bird", back: "Crow"),
+            ]))
+            waitFor(ship.isHolding(read), "The read after the other device's facts was not held")
+            XCTAssertTrue(element("seer-card-raven", in: app).exists, "The page still shows the old stack")
+            openStackActions(app)
+            app.buttons["Delete stack"].firstMatch.tap()
+            let confirm = element("seer-confirm-delete-stack", in: app)
+            XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+            waitFor(!confirm.isEnabled, "Delete stack opened on the page still showing the old stack must stop")
+            XCTAssertTrue(labelContaining("This stack was deleted and made again since you chose it.", app: app).exists)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "library-old-page-delete-stack"
+            shot.lifetime = .keepAlways
+            add(shot)
+            app.buttons["Cancel"].tap()
+            waitFor(!confirm.exists, "Cancel must close the confirmation")
+            openStackActions(app)
+            app.buttons["Start review"].firstMatch.tap()
+            ship.setPage(read, nil)
+            XCTAssertTrue(labelContaining("Not sent. This stack was deleted and made again since you chose it.", app: app).waitForExistence(timeout: 10))
+            XCTAssertTrue(element("seer-card-crow", in: app).waitForExistence(timeout: 10))
+            XCTAssertTrue(ship.seer.formPosts.isEmpty, "Nothing may be sent from the page still showing the old stack")
+            openStackActions(app)
+            app.buttons["Delete stack"].firstMatch.tap()
+            XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+            waitFor(confirm.isEnabled, "Delete stack opened on the stack shown now must go")
+            confirm.tap()
+            waitFor(ship.seer.formPosts.map(\.route) == ["delete-stack"], "The stack shown now was not deleted")
+            waitFor(ship.seer.ownStack("words") == nil && !element("seer-card-crow", in: app).exists, "The deleted stack is still shown")
+        }
+    }
+
     /// Our copy of ~nec's stack keeps ~nec's due card in the review slot under our card's ID. Queueing or deleting our
     /// card, or Start review, would take ~nec's card out of the queue: none is offered there, and the page says why.
     @objc func testLibraryCommandsStayOffAPublishersDueCardInACopiedStack() throws {

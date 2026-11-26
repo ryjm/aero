@@ -3,7 +3,7 @@ import Foundation
 import Observation
 
 /// A stack, ours or one we follow, and for a card command its row as the library showed it, as the learner chose them,
-/// with the lifetimes the store had seen them in at that moment (`SeerLineage`). A library command stands for this choice
+/// with the lifetimes the library the page showed had them in (`SeerLineage`). A library command stands for this choice
 /// alone.
 struct SeerChoice: Equatable, Sendable, Identifiable {
     let stack: StackKey
@@ -21,11 +21,17 @@ struct SeerChoice: Equatable, Sendable, Identifiable {
 /// whatever is filed under a name when a form arrives (desk `31c3f8f`, `app/seer.hoon:727–813`), and copies whatever
 /// publication it follows under a name (`:2888–2901`), so a choice made in one lifetime does not stand for a stack or
 /// row seen gone or replaced since, even once an equal one is back.
+///
+/// A page shows the library the store last published, and its commands stand for what it shows: a choice takes the
+/// lifetimes that library had (`publish`), not those of facts heard since, which a page shows only once a read publishes
+/// them.
 @MainActor @Observable
 final class SeerLineage {
     @ObservationIgnored private var last: SeerLibrary?
     private var stacks: [StackKey: Int] = [:]
     private var rows: [StackKey: [ItemName: Int]] = [:]
+    private var shownStacks: [StackKey: Int] = [:]
+    private var shownRows: [StackKey: [ItemName: Int]] = [:]
 
     func observe(_ library: SeerLibrary) {
         defer { last = library }
@@ -44,8 +50,16 @@ final class SeerLineage {
         observe(next)
     }
 
+    /// The store published the library it observed last: pages show it now, in the lifetimes seen so far.
+    func publish() {
+        shownStacks = stacks
+        shownRows = rows
+    }
+
+    /// The stack, and the row in it, in the lifetimes of the library last published.
     func choice(of stack: StackKey, row: SeerItem?) -> SeerChoice {
-        SeerChoice(stack: stack, row: row, stackLife: stacks[stack] ?? 0, rowLife: row.flatMap { rows[stack]?[$0.name] } ?? 0)
+        SeerChoice(stack: stack, row: row, stackLife: shownStacks[stack] ?? 0,
+                   rowLife: row.flatMap { shownRows[stack]?[$0.name] } ?? 0)
     }
 
     /// Why `choice` no longer stands for what the learner chose, or nil.

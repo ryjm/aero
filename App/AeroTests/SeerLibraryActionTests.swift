@@ -783,6 +783,75 @@ func seerStackCommandsSendNothingToAStackMadeAgainUnderTheirName(_ route: String
     #expect(await ship.stacks == replaced)
 }
 
+/// A stack page's commands stand for the stack and cards it shows: they take the lifetimes of the library the store last
+/// published, which the page shows, not those of facts the store has heard since (`SeerStore.choice`). While the ordered
+/// read that would show them is held, another device deletes the stack on the page and makes another under its name,
+/// with another title and card, or deletes a card on the page and an equal one comes back under its ID. The page still
+/// shows the old stack and card: Delete stack, Start review, Add or Delete card taken there sends nothing, and the new
+/// stack, or the card back, is untouched. Once the page shows them, the same command goes.
+@Test(.timeLimit(.minutes(1)), arguments: ["delete-stack", "review-stack", "new-item", "delete-item"]) @MainActor
+func seerCommandsOnAPageStillShowingAStackOrCardMadeAgainSendNothing(_ route: String) async throws {
+    let root = try seerFixture("stacks-synthetic.json")
+    let ship = try SeerTestShip(stacks: root)
+    await ship.setQueue([])
+    let store = try libraryStore(ship)
+    let feeds = Task { await store.run() }
+    defer { feeds.cancel() }
+    try await seerUntil { store.library.value != nil }
+    let practice = try StackName("practice"), id = try ItemName("new-card"), fresh = try ItemName("fresh")
+    let shown = try #require(store.library.value?.own[practice])
+    let template = try SeerCursor(root).field("pubs").field("practice")
+    let facts: [JSONValue]
+    let after: JSONValue
+    if route == "delete-item" {
+        // The card goes, as a delete publishes it, and an equal row comes back, as a copy of the publication brings it.
+        facts = [.object(["delete-item": .object(["who": .string("~zod"), "stack": .string("practice"), "item": .string("new-card")])]),
+                 .object(["add-item": .object(["~zod": .object(["practice": try template.field("items").field("new-card").value])])])]
+        after = root
+    } else {
+        let card = try seerReplacing(try template.field("items").field("new-card").value, ["name"], with: .string("other"))
+        var other = try seerReplacing(template.value, ["info", "title"], with: .string("Other words"))
+        other = try seerReplacing(other, ["items"], with: .object(["other": try seerReplacing(card, ["content", "title"], with: .string("Other card"))]))
+        other = try seerReplacing(other, ["review-items"], with: .object([:]))
+        facts = [.object(["delete-stack": .object(["who": .string("~zod"), "stack": .string("practice")])]),
+                 .object(["add-stack": .object(["~zod": .object(["practice": other])])])]
+        after = try seerReplacing(root, ["pubs", "practice"], with: other)
+    }
+    let action: SeerAction = switch route {
+    case "delete-stack": .deleteStack(practice)
+    case "review-stack": .reviewStack(practice)
+    case "new-item": .newItem(stack: practice, id: fresh, title: "Fresh", front: "Front", back: "Back")
+    default: .deleteItem(stack: practice, item: id)
+    }
+    let row = route == "delete-item" ? shown.item(named: id) : nil
+    // The store hears both facts while the ordered read the first one asked for is held.
+    await ship.holdNext(.queue)
+    await ship.replaceStacks(after)
+    await ship.emitPrimary(facts[0])
+    await ship.waitUntilHeld(.queue)
+    let handled = store.review.snapshotRevision
+    await ship.emitPrimary(facts[1])
+    try await seerUntil { store.review.snapshotRevision == handled + 1 }
+    #expect(store.library.value?.own[practice] == shown, "the page still shows the old stack")
+    let old = try #require(store.submit(action, chosen: store.choice(of: practice, row: row)))
+    await ship.release(.queue)
+    let reason = route == "delete-item" ? "This card changed since you chose it." : "This stack was deleted and made again since you chose it."
+    #expect(await old.value == .notSent("Not sent. " + reason))
+    #expect(await ship.posts.isEmpty)
+    #expect(await ship.stacks == after)
+    // The page shows the new stack, or the card back, now: its command goes.
+    let shownNow = try #require(store.submit(action, chosen: store.choice(of: practice, row: row)))
+    guard case .confirmed(_, true) = await shownNow.value else { Issue.record("The command on the stack shown now was not confirmed"); return }
+    #expect(await ship.posts.map(\.route) == [route])
+    let library = try #require(store.library.value)
+    switch route {
+    case "delete-stack": #expect(library.own[practice] == nil)
+    case "review-stack": #expect(library.queue == [try seerCard("~zod", "practice", "other")])
+    case "new-item": #expect(library.own[practice]?.cards.map(\.name) == [fresh, try ItemName("other")])
+    default: #expect(library.own[practice]?.item(named: id) == nil)
+    }
+}
+
 /// An older desk's Add looks for the card's ID only among the stack's rows, then files the new card in the review slot
 /// under that ID too (desk `47720e2`, `app/seer.hoon:2758–2777,777–787,801–810`). In our copy of ~nec's stack, with no
 /// card of ours under `reviewed`, ~nec's card is due under that ID: Add would take it out of the review queue, so

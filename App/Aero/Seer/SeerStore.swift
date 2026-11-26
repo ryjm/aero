@@ -94,7 +94,8 @@ final class SeerStore {
     var libraryWritesInScope: Bool { !ended && handoff == .native }
     var acceptsLibraryWrites: Bool { libraryWritesInScope && !review.hasPendingIntent && !mutations.requiresReload }
 
-    /// The stack, or the card row in it, the learner chooses now.
+    /// The stack, or the card row in it, as the library last published has it: what a page shows now, whatever the
+    /// store has heard since (`SeerLineage.publish`). A page takes this when it shows the stack, and its commands carry it.
     func choice(of stack: StackKey, row: SeerItem? = nil) -> SeerChoice { lineage.choice(of: stack, row: row) }
     /// One of our stacks, or a card row in it.
     func choice(of stack: StackName, row: SeerItem? = nil) -> SeerChoice { choice(of: StackKey(owner: our, name: stack), row: row) }
@@ -106,7 +107,8 @@ final class SeerStore {
     }
 
     /// `chosen` is the stack, or card, the learner chose the command on: a command goes only while the library still
-    /// holds that stack in that lifetime and, for a card, that row. Without one, the stack the form names as it is now.
+    /// holds that stack in that lifetime and, for a card, that row. Without one, the stack the form names as the library
+    /// last published has it.
     @discardableResult
     func submit(_ action: SeerAction, chosen: SeerChoice? = nil) -> Task<SeerMutationOutcome, Never>? {
         guard acceptsLibraryWrites else { return nil }
@@ -405,6 +407,8 @@ final class SeerStore {
                 staged = nil
                 readProblem = nil
                 library = .loaded(loaded)
+                // The pages show this library now: their commands take its lifetimes, not those of facts heard later.
+                lineage.publish()
                 // A full read made wholly under the current watch has what facts that watch missed before it existed.
                 if full, generation == primaryGeneration { reconciledGeneration = generation }
                 if full { mutations.libraryReloaded() }

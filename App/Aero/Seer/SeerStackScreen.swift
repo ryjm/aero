@@ -16,7 +16,7 @@ struct SeerStackScreen: View {
     @State private var removals = 0
     @State private var errors = 0
 
-    /// Each decision holds the stack, or card, it was opened on (`SeerChoice`).
+    /// Each decision holds the stack, or card, it was opened on (`SeerChoice`), as this page showed it.
     private enum Confirmation: Identifiable {
         case deleteStack(SeerChoice)
         case deleteCard(SeerChoice)
@@ -277,17 +277,21 @@ struct SeerStackScreen: View {
         }
     }
 
+    /// The commands stand for the stack as this page shows it: the choice is taken when the page is given the stack, not
+    /// when a command is tapped, so a stack the store has heard was deleted and made again, which the page doesn't show
+    /// yet, can't take it (`SeerStore.choice`).
     private func ownerActions(_ stack: SeerStack, library: SeerLibrary) -> some View {
-        Menu {
-            Button("Add a card") { adding = store.choice(of: key.name) }
+        let chosen = store.choice(of: key)
+        return Menu {
+            Button("Add a card") { adding = chosen }
                 .accessibilityIdentifier("seer-add-card")
             if stack.cards.contains(where: { $0.name.isFormAddressable }) {
-                Button("Start review") { run(.reviewStack(key.name), chosen: store.choice(of: key.name)) { open(.review) } }
+                Button("Start review") { run(.reviewStack(key.name), chosen: chosen) { open(.review) } }
                     .disabled(SeerLibraryMutations.refusal(of: .reviewStack(key.name), shown: nil, in: library) != nil)
                     .accessibilityHint("Adds every card in this stack to the review queue")
                     .accessibilityIdentifier("seer-review-stack")
             }
-            Button("Delete stack") { confirmation = .deleteStack(store.choice(of: key.name)) }
+            Button("Delete stack") { confirmation = .deleteStack(chosen) }
                 .accessibilityIdentifier("seer-delete-stack")
         } label: {
             Label("Stack actions", systemImage: "ellipsis.circle")
@@ -315,9 +319,11 @@ struct SeerStackScreen: View {
         }
     }
 
+    /// Copy stands for the publication this page shows, as the owner's commands stand for the stack.
     private func copyControl(explanation: String, available: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button("Copy to my library") { confirmation = .copy(store.choice(of: key)) }
+        let chosen = store.choice(of: key)
+        return VStack(alignment: .leading, spacing: 8) {
+            Button("Copy to my library") { confirmation = .copy(chosen) }
                 .buttonStyle(SeerSecondaryButtonStyle())
                 .disabled(store.libraryActionsDisabled || !available)
                 .accessibilityIdentifier("seer-copy-stack")
@@ -334,9 +340,11 @@ struct SeerStackScreen: View {
         // A command that would queue, overwrite or remove another card is not offered; the note below the row says why.
         let raiseProblem = writableID ? SeerLibraryMutations.refusal(of: .raiseItem(stack: key.name, item: item.name), shown: nil, in: library) : nil
         let deleteProblem = writableID ? SeerLibraryMutations.refusal(of: .deleteItem(stack: key.name, item: item.name), shown: nil, in: library) : nil
+        // The card as this page shows it (`ownerActions`).
+        let chosen = store.choice(of: key, row: item)
         let raise: (() -> Void)? = writableID && raiseProblem == nil
-            ? { run(.raiseItem(stack: key.name, item: item.name), chosen: store.choice(of: key.name, row: item)) } : nil
-        let remove: (() -> Void)? = writableID && deleteProblem == nil ? { confirmation = .deleteCard(store.choice(of: key.name, row: item)) } : nil
+            ? { run(.raiseItem(stack: key.name, item: item.name), chosen: chosen) } : nil
+        let remove: (() -> Void)? = writableID && deleteProblem == nil ? { confirmation = .deleteCard(chosen) } : nil
         let unlocked = !store.libraryActionsDisabled
         let actions: [(name: String, run: () -> Void)] = unlocked
             ? [raise.map { (name: "Review next", run: $0) }, remove.map { (name: "Delete card", run: $0) }].compactMap { $0 }
