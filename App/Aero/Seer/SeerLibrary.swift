@@ -13,6 +13,7 @@ struct CardKey: Hashable, Sendable {
 
     var stackKey: StackKey { StackKey(owner: owner, name: stack) }
     var isFormAddressable: Bool { stack.isFormAddressable && item.isFormAddressable }
+    var address: String { "\(owner.name)/\(stack.rawValue)/\(item.rawValue)" }
 
     init(owner: Ship, stack: StackName, item: ItemName) {
         self.owner = owner
@@ -209,9 +210,14 @@ struct SeerStack: Equatable, Sendable {
     let header: SeerStackHeader
     /// Sorted by stored ID, as in the desk's `card-list`; queue order is independent.
     private(set) var cards: [SeerItem]
-    private(set) var queued: Set<ItemName>
+    /// `review-items`, by the key each slot is filed under: the card the queue reads the slot as, `[author stack name]`
+    /// from the slot's own snapshot (`+sm2-reviews`). A copy of a followed stack keeps the publisher's slots, still
+    /// authored by the publisher, under the keys of our copies of its cards (`+update-owner` re-owns only `items`).
+    private(set) var slots: [ItemName: CardKey]
     let subscribers: [Ship]
     let lastUpdate: Date?
+
+    var queued: Set<ItemName> { Set(slots.keys) }
 
     fileprivate init(_ cursor: SeerCursor, key: StackKey) throws(SeerDecodeError) {
         self.key = key
@@ -242,12 +248,15 @@ struct SeerStack: Equatable, Sendable {
         }
         cards.sort { $0.name < $1.name }
         self.cards = cards
-        var queued: Set<ItemName> = []
+        var slots: [ItemName: CardKey] = [:]
         let reviewItems = try cursor.field("review-items")
-        for raw in try reviewItems.object().keys {
-            queued.insert(try ItemName(stored: raw, path: reviewItems.childPath(raw)))
+        for (raw, value) in try reviewItems.object() {
+            let slot = SeerCursor(value, path: reviewItems.childPath(raw))
+            let name = try ItemName(stored: raw, path: slot.path)
+            slots[name] = CardKey(owner: try slot.field("content").field("author").ship(), stack: key.name,
+                                  item: try slot.field("name").itemName())
         }
-        self.queued = queued
+        self.slots = slots
         var subscribers: [Ship] = []
         for ship in try cursor.optional("subscribers")?.array() ?? [] { subscribers.append(try ship.ship()) }
         self.subscribers = subscribers
@@ -276,6 +285,12 @@ struct SeerStack: Equatable, Sendable {
         return index < cards.count && cards[index].name == name ? cards[index] : nil
     }
 
+    /// The card the desk queues for `item`: the row's own `[author stack name]`, whatever key it is filed under
+    /// (`+add-review-item`, `+sm2-reviews`).
+    func queueKey(of item: SeerItem) -> CardKey {
+        CardKey(owner: item.content.author, stack: key.name, item: item.rowName)
+    }
+
     fileprivate mutating func put(_ item: SeerItem) {
         let index = insertionIndex(for: item.name)
         if index < cards.count && cards[index].name == item.name {
@@ -288,7 +303,7 @@ struct SeerStack: Equatable, Sendable {
     fileprivate mutating func remove(_ name: ItemName) {
         let index = insertionIndex(for: name)
         if index < cards.count && cards[index].name == name { cards.remove(at: index) }
-        queued.remove(name)
+        slots[name] = nil
     }
 
     private func insertionIndex(for name: ItemName) -> Int {
@@ -309,23 +324,21 @@ struct SeerStack: Equatable, Sendable {
 }
 
 struct SeerItem: Equatable, Sendable {
+    /// The key the row is filed under in its stack's `items`, which forms address.
     let name: ItemName
+    /// The `name` the row itself holds. The desk queues and grades a row under this name, not its key: a row filed
+    /// under another card's key stands for that card (desk `31c3f8f`, `tests/seer.hoon:3146–3167`).
+    let rowName: ItemName
     let content: SeerContent
     let learn: SeerLearn
     let lastReview: Date?
 
     fileprivate init(_ cursor: SeerCursor, name: ItemName) throws(SeerDecodeError) {
         self.name = name
+        rowName = try cursor.field("name").itemName()
         content = try SeerContent(cursor.field("content"))
         learn = try SeerLearn(cursor.field("learn"))
         lastReview = try cursor.optional("last-review")?.milliseconds()
-    }
-
-    init(name: ItemName, content: SeerContent, learn: SeerLearn, lastReview: Date?) {
-        self.name = name
-        self.content = content
-        self.learn = learn
-        self.lastReview = lastReview
     }
 }
 

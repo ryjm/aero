@@ -154,6 +154,10 @@ private let zod = Ship("~zod")!
         (["pubs", "practice", "items", "reviewed", "learn", "ease"], .double(2.36)),
         (["pubs", "practice", "items", "reviewed", "learn", "interval"], .int(0)),
         (["pubs", "practice", "items", "reviewed", "learn", "box"], .int(3)),
+        // The name a row holds, and the card a review slot is read as, decide what a form changes.
+        (["pubs", "practice", "items", "reviewed", "name"], .int(1)),
+        (["pubs", "practice", "review-items", "reviewed", "name"], .bool(true)),
+        (["pubs", "practice", "review-items", "reviewed", "content", "author"], .string("~not-a-ship")),
     ]
     for (path, wrongType) in fields {
         expectLibraryError(try seerReplacing(fixture, path, with: wrongType), path: path.joined(separator: "."))
