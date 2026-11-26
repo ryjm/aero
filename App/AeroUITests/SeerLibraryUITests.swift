@@ -609,6 +609,119 @@ extension SeerUITests {
         }
     }
 
+    /// The delete a learner confirms is for the card they chose. When another device deletes it and makes a new card
+    /// under its ID while the confirmation is open, Confirm stops and says why, and nothing is sent.
+    @objc func testLibraryDeleteConfirmationDeletesNothingOnceTheCardIsMadeAgain() throws {
+        try withShip(reviewCount: 1, stacksJSON: Self.queueLibrary) { app, ship in
+            openSeer(app, due: 1)
+            openPile("seer-stack-words", app: app)
+            let row = element("seer-card-raven", in: app)
+            reveal(row, in: app)
+            row.tap()
+            let delete = element("seer-delete-raven", in: app)
+            reveal(delete, in: app)
+            delete.tap()
+            let confirm = element("seer-confirm-delete-card", in: app)
+            XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+            waitFor(confirm.isEnabled, "The confirmation must start enabled")
+            ship.replaceCard(stack: "words", with: FakeSeerCard(id: "raven", title: "Crow", front: "Grey bird", back: "Crow"))
+            waitFor(!confirm.isEnabled, "Confirm must stop once the card it names is replaced")
+            XCTAssertTrue(labelContaining("This card changed since you chose it.", app: app).exists)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "library-delete-replaced-card"
+            shot.lifetime = .keepAlways
+            add(shot)
+            confirm.tap()
+            app.buttons["Cancel"].tap()
+            waitFor(!confirm.exists, "Cancel must close the confirmation")
+            XCTAssertTrue(labelContaining("Crow", app: app).waitForExistence(timeout: 5))
+            XCTAssertTrue(ship.seer.formPosts.isEmpty, "No delete may be sent for a card made again under its ID")
+        }
+    }
+
+    /// Our copy of ~nec's stack keeps ~nec's due card in the review slot under our card's ID. Queueing or deleting our
+    /// card, or Start review, would take ~nec's card out of the queue: none is offered there, and the page says why.
+    @objc func testLibraryCommandsStayOffAPublishersDueCardInACopiedStack() throws {
+        try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.sameNamedStacks) { app, ship in
+            openSeer(app, due: 1)
+            openPile("seer-stack-shared", app: app)
+            let note = element("seer-card-unavailable-remote", in: app)
+            XCTAssertTrue(note.waitForExistence(timeout: 5))
+            XCTAssertEqual(note.label, "~nec/shared/remote is due under this card’s ID. Queueing or deleting this card would take it out of your review queue.")
+            XCTAssertEqual(element("seer-review-stack-unavailable", in: app).label,
+                           "~nec/shared/remote is due in this stack. Start review would take it out of your review queue.")
+            let remote = element("seer-card-remote", in: app)
+            reveal(remote, in: app)
+            remote.press(forDuration: 1)
+            XCTAssertFalse(app.buttons["Delete card"].exists)
+            XCTAssertFalse(app.buttons["Review next"].exists)
+            remote.tap()
+            XCTAssertTrue(labelContaining("Forked prompt", app: app).waitForExistence(timeout: 5))
+            XCTAssertFalse(element("seer-raise-remote", in: app).exists)
+            XCTAssertFalse(element("seer-delete-remote", in: app).exists)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "library-publisher-slot-card"
+            shot.lifetime = .keepAlways
+            add(shot)
+            // Our own card in the same stack keeps both commands.
+            let local = element("seer-card-local", in: app)
+            reveal(local, in: app)
+            local.tap()
+            let raiseLocal = element("seer-raise-local", in: app)
+            XCTAssertTrue(raiseLocal.waitForExistence(timeout: 5))
+            XCTAssertTrue(element("seer-delete-local", in: app).exists)
+            openStackActions(app)
+            let start = app.buttons["Start review"].firstMatch
+            XCTAssertTrue(start.waitForExistence(timeout: 5))
+            XCTAssertFalse(start.isEnabled)
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+        }
+    }
+
+    /// An older ship grades the card a plain answer names whatever the head is when it arrives, and a library change whose
+    /// outcome is unknown can still arrive and move the head. The review keeps the grades off, says why, and offers to
+    /// check the change's result; once that result is in, the card grades.
+    @objc func testReviewExplainsGradesHeldByAnUnconfirmedLibraryChangeUntilItsResult() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            openPile("seer-stack-secondary", app: app)
+            let row = element("seer-card-third", in: app)
+            reveal(row, in: app)
+            row.tap()
+            let raise = element("seer-raise-third", in: app)
+            reveal(raise, in: app)
+            ship.seer.mismatchReceipt(true)
+            raise.tap()
+            XCTAssertTrue(element("seer-check-mutation", in: app).waitForExistence(timeout: 10))
+            backInSeer(app)
+            element("seer-start-review", in: app).tap()
+            assertFace(element("seer-card-front", in: app), label: "First front")
+            app.buttons["Show answer"].tap()
+            assertFace(element("seer-card-back", in: app), label: "First back")
+            let hold = element("seer-grade-library-hold", in: app)
+            XCTAssertTrue(hold.waitForExistence(timeout: 10))
+            XCTAssertEqual(hold.label, "Grading waits for your last library change. Seer can’t tell whether it ran, and if it did, another card may come first. Check its result to go on.")
+            let good = element("seer-grade-good", in: app)
+            XCTAssertFalse(good.isEnabled)
+            app.typeKey("3", modifierFlags: [])
+            XCTAssertEqual(ship.seer.formPosts.map(\.route), ["raise-item"])
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "review-library-hold"
+            shot.lifetime = .keepAlways
+            add(shot)
+            ship.seer.mismatchReceipt(false)
+            element("seer-grade-check-library", in: app).tap()
+            waitFor(!hold.exists, "The change's result must release the grades")
+            waitFor(good.isEnabled, "Good is not ready after the result")
+            good.tap()
+            assertFace(element("seer-card-front", in: app), label: "Second front")
+            XCTAssertEqual(ship.seer.revlog.map(\.key), ["~zod|practice|first"])
+            XCTAssertEqual(ship.seer.formPosts.map(\.route), ["raise-item", "answer"])
+            let original = try XCTUnwrap(ship.seer.formPosts.first?.fields["operation-id"])
+            XCTAssertEqual(Set(ship.seer.lookupOperations).subtracting([try XCTUnwrap(ship.seer.formPosts.last?.fields["operation-id"])]), [original])
+        }
+    }
+
     private static let localOnly = FakeSeerCard(id: "mine", title: "Local card", front: "Local prompt", back: "Local answer")
     private static let publication = FakeSeerDeck(owner: "~nec", name: "shared", title: "Published", cards: [
         FakeSeerCard(id: "remote", title: "Published card", front: "Published question", back: "Published answer",

@@ -177,6 +177,29 @@ final class FakeSeerAgent: @unchecked Sendable {
         }
     }
 
+    /// Another device deletes one of our cards and makes a new one under its ID: `%delete-item`, then `%new-item`, which
+    /// files the new row under the ID and puts it in the review slot there (`desk/app/seer.hoon:769–787,804–813`).
+    /// Returns the facts both push.
+    func replaceCard(stack name: String, with card: FakeSeerCard) -> [String] {
+        locked {
+            guard var pubs = root["pubs"] as? [String: [String: Any]], var stack = pubs[name],
+                  var items = stack["items"] as? [String: Any], items[card.id] != nil else {
+                XCTFail("No card \(card.id) in our \(name)"); return []
+            }
+            let row = card.encoded(owner: our)
+            items[card.id] = row
+            stack["items"] = items
+            var due = stack["review-items"] as? [String: Any] ?? [:]
+            due[card.id] = row
+            stack["review-items"] = due
+            pubs[name] = stack
+            root["pubs"] = pubs
+            predicted = nil
+            let deleted = json(["delete-item": ["who": our, "stack": name, "item": card.id]]).body
+            return [deleted, stackFact(owner: our, name: name, stack: stack), reviewFact()]
+        }
+    }
+
     init(stacksJSON: String, our: String) {
         self.our = our
         let parsed = (try? JSONSerialization.jsonObject(with: Data(stacksJSON.utf8))) as? [String: Any] ?? [:]
