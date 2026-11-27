@@ -129,7 +129,8 @@ final class SeerStore {
     /// last published has it.
     @discardableResult
     func submit(_ action: SeerAction, chosen: SeerChoice? = nil) -> Task<SeerMutationOutcome, Never>? {
-        guard acceptsLibraryWrites else { return nil }
+        // A library sheet navigates or discards its draft on confirmation. Never give it a retirement receipt.
+        guard !libraryActionsDisabled else { return nil }
         if case .settings = action { return nil }
         return mutations.submit(action, chosen: chosen ?? action.chosenStack(our: our).map { choice(of: $0) }, in: self)
     }

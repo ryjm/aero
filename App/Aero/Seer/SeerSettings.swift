@@ -78,7 +78,7 @@ struct SeerSettingsScreen: View {
     private var fresh: Bool {
         phase == .active && snapshot?.generation == generation && snapshot?.revision == store.contentRevision
     }
-    private var writesDisabled: Bool { !fresh || store.libraryActionsDisabled }
+    private var writesDisabled: Bool { !fresh || store.mutationPending || !store.acceptsLibraryWrites }
     private var pollGeneration: Int? {
         guard fresh, let providers = snapshot?.providers,
               SeerProvider.allCases.contains(where: { providers.login($0)?.inFlight == true }) else { return nil }
@@ -114,7 +114,7 @@ struct SeerSettingsScreen: View {
         .sheet(item: $retirement) { target in
             NavigationStack {
                 Form {
-                    Text(shows(target) ? "Finish outstanding requests first. Clearing history removes their receipts and invalidates old forms. Reload other open tabs afterward." : "Settings changed. Close this form and review the current history.")
+                    Text(shows(target) ? "Finish outstanding requests first. This clears their receipts and invalidates old forms. Reload other open tabs afterward." : "Settings changed. Close this form and review the current history.")
                     Toggle("I checked my outstanding requests.", isOn: $acknowledged)
                         .accessibilityIdentifier("seer-ack-clear-history")
                     Button("Clear activity history", role: .destructive) {

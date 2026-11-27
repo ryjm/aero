@@ -6,7 +6,7 @@ extension StackKey {
 }
 
 extension SeerStore {
-    var libraryActionsDisabled: Bool { mutationPending || !acceptsLibraryWrites }
+    var libraryActionsDisabled: Bool { mutationPending || !acceptsLibraryWrites || history.retirementHold != nil }
 }
 
 struct SeerLibraryReload: View {

@@ -174,6 +174,32 @@ func seerRetirementRecoversAnAbandonedLibraryFormInsteadOfClearingIt() async thr
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
+func seerLibraryFormCannotConsumeARetirementReceipt() async throws {
+    let first = try await ReviewDesk()
+    defer { first.running.cancel() }
+    let ship = first.ship, old = try await first.store.client.currentEpoch()
+    await ship.drop(.delayed)
+    #expect(try await clearHistory(first, old).value == .unknown)
+    try await stopWaiting(first)
+    let second = try await reopen(first)
+    defer { second.running.cancel() }
+    await ship.deliverDelayedPost()
+    let action = SeerAction.newStack(id: try StackName("notes"), title: "Notes")
+    #expect(second.store.libraryActionsDisabled)
+    let attempted = second.store.submit(action)
+    _ = await attempted?.value
+    #expect(attempted == nil, "A library draft must not dismiss on the receipt for Clear history")
+    #expect(await ship.posts.map(\.route) == ["retire-operation-epoch"])
+    let check = try #require(second.store.checkMutation())
+    guard case let .confirmed(retirement, _) = await check.value else { Issue.record("Missing retirement acknowledgement"); return }
+    #expect(retirement.action == "retire-operation-epoch")
+    let create = try #require(second.store.submit(action))
+    guard case let .confirmed(receipt, refreshed: true) = await create.value else { Issue.record("Missing library readback"); return }
+    #expect(receipt.action == "new-stack")
+    #expect(await ship.posts.map(\.route) == ["retire-operation-epoch", "new-stack"])
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
 func seerFullReceiptBudgetCannotRefuseADelayedRetirement() async throws {
     let desk = try await ReviewDesk()
     defer { desk.running.cancel() }
