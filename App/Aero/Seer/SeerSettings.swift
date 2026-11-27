@@ -78,7 +78,7 @@ struct SeerSettingsScreen: View {
     private var fresh: Bool {
         phase == .active && snapshot?.generation == generation && snapshot?.revision == store.contentRevision
     }
-    private var writesDisabled: Bool { !fresh || store.mutationPending || !store.acceptsLibraryWrites }
+    private var writesDisabled: Bool { !fresh || store.mutationPending || !store.acceptsLibraryWrites || store.hasPreviousAssistantRequest }
     private var pollGeneration: Int? {
         guard fresh, let providers = snapshot?.providers,
               SeerProvider.allCases.contains(where: { providers.login($0)?.inFlight == true }) else { return nil }

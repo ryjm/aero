@@ -6,7 +6,7 @@ extension StackKey {
 }
 
 extension SeerStore {
-    var libraryActionsDisabled: Bool { mutationPending || !acceptsLibraryWrites || history.retirementHold != nil }
+    var libraryActionsDisabled: Bool { mutationPending || !acceptsLibraryWrites || history.retirementHold != nil || hasPreviousAssistantRequest }
 }
 
 struct SeerLibraryReload: View {
@@ -69,6 +69,13 @@ struct SeerMutationStatus: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
+            }
+            if visible, store.assistantWaitsForPreviousForm, owner != nil || store.hasPreviousAssistantRequest {
+                Button("Check previous request") { _ = store.checkAssistantRequest() }
+                    .buttonStyle(SeerSecondaryButtonStyle())
+                    .accessibilityHint("Reads the original result without sending another request.")
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
             }
             if visible && (store.mutationPending || (!hidden && store.mutationMessage != nil)) {
                 if typeSize.isAccessibilitySize {

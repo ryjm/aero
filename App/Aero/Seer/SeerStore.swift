@@ -59,6 +59,10 @@ final class SeerStore {
     var contentRevision: Int { mutations.contentRevision }
     var mutationPending: Bool { mutations.pending }
     var mutationUnknown: Bool { mutations.unknown }
+    var unknownAssistantOperation: SeerOperationID? { mutations.unknownAssistantOperation }
+    var hasPreviousAssistantRequest: Bool { history.forms.contains(where: \.isAssistant) }
+    var assistantWaitsForPreviousForm: Bool { !mutationPending && !history.forms.isEmpty }
+    var assistantActionsDisabled: Bool { libraryActionsDisabled || !history.forms.isEmpty }
     var mutationMessage: String? { mutations.message }
     var pendingMutationAnnouncement: String? {
         guard !mutationFormPresented, !mutations.outcomePresented, mutations.outcomeMessage != nil else { return nil }
@@ -71,6 +75,7 @@ final class SeerStore {
         if let hold = history.retirementHold { return hold }
         if let hold = mutations.gradeHold(of: card, checked: checked) { return hold }
         guard !checked else { return nil }
+        if history.forms.contains(where: { $0.editCard == card }) || history.providerEdits[card] != nil { return .assistantEdit }
         switch predictions {
         case .idle: return nil
         case .sending: return .predictionsSending
@@ -125,6 +130,13 @@ final class SeerStore {
         SeerLibraryMutations.refusal(of: action, shown: chosen?.row, in: library) ?? chosen.flatMap { lineage.problem(with: $0) }
     }
 
+    func assistantChoiceIsCurrent(_ chosen: SeerChoice) -> Bool {
+        guard let stack = settledLibrary?.stack(chosen.stack), case let .built(info) = stack.header,
+              info.owner == chosen.stack.owner, lineage.problem(with: chosen) == nil else { return false }
+        guard let row = chosen.row else { return true }
+        return stack.item(named: row.name) == row && stack.queueKey(of: row) == CardKey(owner: chosen.stack.owner, stack: chosen.stack.name, item: row.name)
+    }
+
     /// `chosen` is the stack, or card, the learner chose the command on: a command goes only while the library still
     /// holds that stack in that lifetime and, for a card, that row. Without one, the stack the form names as the library
     /// last published has it.
@@ -133,14 +145,41 @@ final class SeerStore {
         // A library sheet navigates or discards its draft on confirmation. Never give it a retirement receipt.
         guard !libraryActionsDisabled else { return nil }
         if case .settings = action { return nil }
+        if case .assistant = action { return nil }
         return mutations.submit(action, chosen: chosen ?? action.chosenStack(our: our).map { choice(of: $0) }, in: self)
     }
 
     @discardableResult
     func submit(_ action: SeerSettingsAction, for choice: SeerSettingsChoice,
                 while stillShown: @escaping @MainActor () -> Bool = { true }) -> Task<SeerMutationOutcome, Never>? {
-        guard acceptsLibraryWrites, stillShown(), choice.allows(action) else { return nil }
+        guard acceptsLibraryWrites, !hasPreviousAssistantRequest, stillShown(), choice.allows(action) else { return nil }
         return mutations.submit(.settings(action), chosen: nil, settingsChoice: choice, stillShown: stillShown, in: self)
+    }
+
+    @discardableResult
+    func submit(_ action: SeerAssistantAction, for choice: SeerAssistantChoice,
+                while stillShown: @escaping @MainActor () -> Bool) -> Task<SeerMutationOutcome, Never>? {
+        guard !assistantActionsDisabled, choice.revision == contentRevision, stillShown() else { return nil }
+        return mutations.submit(.assistant(action), chosen: choice.chosen, assistantChoice: choice, stillShown: stillShown, in: self)
+    }
+
+    @discardableResult
+    func checkAssistantRequest() -> Task<SeerMutationOutcome, Never>? {
+        guard !ended, handoff != .opened, let previous = history.forms.first else { return nil }
+        return mutations.checkPrevious(previous, in: self)
+    }
+
+    /// A receipt settles delivery, not the provider job. An edit that still names this card can change its face
+    /// after a plain answer's last read. Read all its questions, then the library; neither read stamps or grades.
+    func checkAssistantEdit(of card: CardKey) async {
+        if let form = history.forms.first(where: { $0.editCard == card }) {
+            _ = await mutations.checkPrevious(form, in: self)?.value
+        }
+        guard !ended, let operation = history.providerEdits[card],
+              let questions = try? await client.questions(about: card),
+              questions.allSatisfy({ $0.mode != "edit" || $0.status == "answered" || $0.status == "failed" }),
+              await refreshLibrary(), !ended, history.providerEdits[card] == operation else { return }
+        history.providerEdits[card] = nil
     }
 
     /// A prediction batch the store sent that can still reach the ship: `sending` while it is sent and its receipt read,
@@ -571,7 +610,7 @@ final class SeerStore {
 
     func finishDeferredHandoff() async {
         guard handoff == .deferred, !review.hasPendingIntent, !mutationPending,
-              history.batch == nil, history.retirement == nil, !ended else { return }
+              history.batch == nil, history.retirement == nil, !hasPreviousAssistantRequest, !ended else { return }
         handoff = .opened
         await openWeb()
     }

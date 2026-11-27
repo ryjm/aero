@@ -127,6 +127,11 @@ struct SeerReceipt: Equatable, Sendable {
     }
 
     func result(for expected: SeerAction, epoch expectedEpoch: SeerEpoch, operation expectedID: SeerOperationID) -> SeerWriteResult {
+        result(forAction: expected.receiptAction, epoch: expectedEpoch, operation: expectedID, acceptsSuccess: expected.acceptsSuccess)
+    }
+
+    func result(forAction expectedAction: String, epoch expectedEpoch: SeerEpoch, operation expectedID: SeerOperationID,
+                acceptsSuccess: (String, String) -> Bool) -> SeerWriteResult {
         guard epoch == expectedEpoch.rawValue, operation == expectedID.rawValue else { return .unknown(nil) }
         if action == "unknown" {
             // These are synthesized by the lookup, not acknowledgements of the submitted action.
@@ -134,8 +139,8 @@ struct SeerReceipt: Equatable, Sendable {
             if isExpired || isLookupMiss { return .unknown(self) }
             return .unknown(nil)
         }
-        guard action == expected.receiptAction else { return .unknown(nil) }
-        if status == "ok", expected.acceptsSuccess(reason: reason, effect: effect) { return .confirmed(self) }
+        guard action == expectedAction else { return .unknown(nil) }
+        if status == "ok", acceptsSuccess(reason, effect) { return .confirmed(self) }
         if status == "outcome-unknown", effect == "unknown", !isMissing { return .unknown(self) }
         // `+answer-refusal` (desk 44815e8, `app/seer.hoon:1762–1776,2900`) and its last check, `+misaddressed-grade`
         // (`lib/seer.hoon:442–466`): the first statement of `%answered-item`, before anything is logged, in this order. A
