@@ -13,7 +13,7 @@ struct SeerStackScreen: View {
     @FocusState private var searchFocused: Bool
     @State private var adding: SeerChoice?
     @State private var assisting: SeerAssistantVisit?
-    @State private var showingSources = false
+    @State private var sourceVisit: SeerStackSourceVisit?
     @State private var confirmation: Confirmation?
     @State private var requestedDeletion = false
     @State private var removals = 0
@@ -71,11 +71,14 @@ struct SeerStackScreen: View {
         }
         .sheet(item: $adding) { chosen in SeerAddCardSheet(store: store, chosen: chosen) }
         .sheet(item: $assisting) { selection in
-            SeerAssistantSheet(store: store, selection: selection, origin: .stack,
+            SeerAssistantSheet(store: store, selection: selection,
                                isPresented: { isPresented() && assisting?.id == selection.id },
                                openSettings: { open(.settings) })
         }
-        .sheet(isPresented: $showingSources) { SeerStackSourcesSheet(store: store, key: key) }
+        .sheet(item: $sourceVisit) { visit in
+            SeerStackSourcesSheet(store: store, chosen: visit.chosen,
+                                  isPresented: { isPresented() && sourceVisit?.id == visit.id })
+        }
         .sensoryFeedback(.success, trigger: removals)
         .sensoryFeedback(.error, trigger: errors)
         .sheet(item: $confirmation) { choice in
@@ -258,16 +261,22 @@ struct SeerStackScreen: View {
             ForEach(cards, id: \.name) { item in
                 row(item, library: library)
             }
-            Button { showingSources = true } label: {
-                Text("Stack sources")
-                    .font(.body)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("seer-stack-sources")
         }
+        let shown = store.choice(of: key)
+        Button {
+            guard isPresented(), sourceVisit == nil, adding == nil, confirmation == nil, assisting == nil,
+                  let visit = SeerStackSourceVisit(shown: shown, in: store) else { return }
+            sourceVisit = visit
+        } label: {
+            Text("Stack sources")
+                .font(.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("seer-stack-sources")
+        .layoutValue(key: SeerCardPageRole.self, value: .section)
     }
 
     private var cardSearch: some View {
@@ -362,7 +371,7 @@ struct SeerStackScreen: View {
         let chosen = store.choice(of: key, row: item)
         let assist = {
             guard isPresented(), assisting == nil else { return }
-            assisting = SeerAssistantVisit(card: card, item: item)
+            assisting = SeerAssistantVisit(chosen: chosen)
         }
         let raise: (() -> Void)? = writableID && raiseProblem == nil
             ? { run(.raiseItem(stack: key.name, item: item.name), chosen: chosen) } : nil

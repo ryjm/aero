@@ -230,7 +230,7 @@ extension SeerUITests {
             ui.tap("seer-assistant-send")
             waitFor(ship.isHolding(lookup), "Followed card never reached receipt lookup")
             let ask = try XCTUnwrap(ship.seer.formPosts.first)
-            XCTAssertEqual(ask.fields["return"], "review")
+            XCTAssertEqual(ask.fields["return"], "stack", "Rendering Review here stamps a card behind the sheet.")
             XCTAssertEqual(ask.fields["mode"], "ask")
             XCTAssertEqual(ask.fields["owner"], "~nec")
             XCTAssertEqual(ask.fields["stack"], "shared")

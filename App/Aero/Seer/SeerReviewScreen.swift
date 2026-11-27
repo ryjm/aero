@@ -67,6 +67,7 @@ struct SeerReviewScreen: View {
 
     var body: some View {
         let presented = session.page
+        let chosen = session.assistantRow
         VStack(spacing: 14) {
             switch presented {
             case .loading, .reconciling:
@@ -95,7 +96,7 @@ struct SeerReviewScreen: View {
                 let cardHeader = HStack(spacing: 12) {
                     header
                     Button {
-                        assist(face, from: presented)
+                        assist(chosen, from: presented)
                     } label: {
                         Label("Card assistant", systemImage: "text.bubble")
                             .labelStyle(.iconOnly)
@@ -143,8 +144,8 @@ struct SeerReviewScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-review")
         .disabled(assisting != nil)
-        .sheet(item: $assisting) { selection in
-            SeerAssistantSheet(store: store, selection: selection, origin: .review,
+        .sheet(item: $assisting, onDismiss: { session.uncoverAssistant(visit: visit) }) { selection in
+            SeerAssistantSheet(store: store, selection: selection,
                                isPresented: { isPresented() && assisting?.id == selection.id },
                                openSettings: {
                                    session.leave(visit: visit)
@@ -157,7 +158,7 @@ struct SeerReviewScreen: View {
         .sensoryFeedback(.impact(weight: .light), trigger: flips)
         .focusable(keyboardCard != nil, interactions: .edit)
         .focused($keyboardFocus)
-        .onKeyPress(phases: [.down, .repeat, .up]) { reviewKey($0, from: presented) }
+        .onKeyPress(phases: [.down, .repeat, .up]) { reviewKey($0, from: presented, chosen: chosen) }
         .onChange(of: keyboardCard, initial: true) { _, key in keyboardFocus = key != nil }
         .onChange(of: keyboardCard) { _, card in
             guard case let .card(key, _) = card else { return }
@@ -228,7 +229,7 @@ struct SeerReviewScreen: View {
             VStack(spacing: 12) {
                 SeerGradeRow { grade($0, from: presented) }
                     .disabled(!session.canGrade)
-                libraryHold(hold)
+                libraryHold(hold, card: face.key)
             }
         } else if revealed {
             SeerGradeRow { grade($0, from: presented) }
@@ -242,7 +243,7 @@ struct SeerReviewScreen: View {
 
     /// A library change that can move the head, or Seer's own update of the review order, holds grades until its outcome is
     /// known. Says so, and offers to read the unconfirmed change's or update's receipt.
-    private func libraryHold(_ hold: SeerGradeHold) -> some View {
+    private func libraryHold(_ hold: SeerGradeHold, card: CardKey) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(hold.reason)
                 .font(.subheadline)
@@ -258,6 +259,10 @@ struct SeerReviewScreen: View {
                 Button("Check result") { store.checkPredictions() }
                     .buttonStyle(SeerSecondaryButtonStyle())
                     .accessibilityIdentifier("seer-grade-check-predictions")
+            } else if hold == .assistantEdit {
+                Button("Check edit") { Task { await store.checkAssistantEdit(of: card) } }
+                    .buttonStyle(SeerSecondaryButtonStyle())
+                    .accessibilityIdentifier("seer-grade-check-edit")
             }
         }
     }
@@ -288,11 +293,11 @@ struct SeerReviewScreen: View {
         .accessibilityIdentifier("seer-review-problem")
     }
 
-    private func reviewKey(_ press: KeyPress, from presented: SeerReviewSession.Page) -> KeyPress.Result {
+    private func reviewKey(_ press: KeyPress, from presented: SeerReviewSession.Page, chosen: SeerChoice?) -> KeyPress.Result {
         guard assisting == nil, isPresented(), press.modifiers.isEmpty,
-              case let .card(face, revealed, _) = presented else { return .ignored }
+              case let .card(_, revealed, _) = presented else { return .ignored }
         if press.key == "i" {
-            if press.phase == .down { assist(face, from: presented) }
+            if press.phase == .down { assist(chosen, from: presented) }
             return .handled
         }
         return dispatchSeerReviewKey(press.key, phase: press.phase, revealed: revealed,
@@ -385,9 +390,11 @@ struct SeerReviewScreen: View {
         }
     }
 
-    private func assist(_ face: SeerReviewFace, from presented: SeerReviewSession.Page) {
-        guard assisting == nil, isPresented(), session.page == presented else { return }
-        assisting = SeerAssistantVisit(card: face.key, item: face.item)
+    private func assist(_ chosen: SeerChoice?, from presented: SeerReviewSession.Page) {
+        guard assisting == nil, isPresented(), let chosen,
+              let selection = SeerAssistantVisit(chosen: chosen, review: presented, visit: visit),
+              session.coverForAssistant(from: presented, visit: visit) else { return }
+        assisting = selection
     }
 
     private func flip(from presented: SeerReviewSession.Page) {

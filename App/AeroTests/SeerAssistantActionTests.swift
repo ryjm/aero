@@ -3,30 +3,26 @@ import Testing
 @testable import Aero
 @testable import AeroKit
 
-private func profile() throws -> SeerModel {
-    try SeerModel(SeerCursor(JSONValue.parse(Data(#"{"model_id":"mini","label":"Mini","role":"smol","provider":"codex"}"#.utf8))))
-}
-
 @Test @MainActor func seerFollowedAssistantCanAskButCannotRequestAnEdit() async throws {
-    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
-    let store = SeerStore(client: SeerClient(access: ship, our: try #require(Ship("~zod"))), openWeb: {})
-    let card = try seerCard("~nec", "practice", "remote")
-    let model = try profile()
-    func ask(_ mode: String) -> SeerAction { .assistant(.askCard(card, mode: mode, model: model, question: "Why & when?", sources: ["ctx-one"], maxBytes: 32_768, excerptBytes: 8_192, origin: "review")) }
-    let edit = try #require(store.submit(ask("edit")))
+    let card = try seerCard("~nec", "remote", "reviewed")
+    let rig = try await QuestionRig(card: card)
+    let store = rig.store, ship = rig.ship
+    let editChoice = try await rig.choice(mode: "edit")
+    let edit = try #require(rig.submit(editChoice))
     guard case .notSent = await edit.value else { Issue.record("Cannot edit a followed card"); return }
     #expect(await ship.posts.isEmpty)
     await ship.drop(.beforeShip)
-    let question = try #require(store.submit(ask("ask")))
+    let ask = try await rig.choice()
+    let question = try #require(rig.submit(ask))
     #expect(await question.value == .unknown)
     let post = try #require(await ship.posts.first)
     let id = try #require(post.form["operation-id"])
     #expect(post.route == "ask-card")
-    #expect(post.form == ["owner":"~nec", "stack":"practice", "item":"remote", "return":"review", "mode":"ask", "model":"mini", "question":"Why & when?", "context-ctx-one":"1", "max-bytes":"32768", "excerpt-bytes":"8192", "operation-id":id, "idempotency-epoch":"~2026.11.23..21.00.00"])
+    #expect(post.form == ["owner":"~nec", "stack":"remote", "item":"reviewed", "return":"stack", "mode":"ask", "model":"mini", "question":"Why & when?", "context-ctx-one":"1", "max-bytes":"32768", "excerpt-bytes":"8192", "operation-id":id, "idempotency-epoch":"~2026.11.23..21.00.00"])
     await ship.retire(to: "~2026.11.24")
     let check = try #require(store.checkMutation())
     #expect(await check.value == .unknown)
-    #expect(store.submit(ask("ask")) == nil)
+    #expect(rig.submit(ask) == nil)
     #expect(await ship.posts.count == 1)
     #expect(await ship.receiptQueries.allSatisfy { $0["operation-id"] == id && $0["idempotency-epoch"] == "~2026.11.23..21.00.00" })
 }

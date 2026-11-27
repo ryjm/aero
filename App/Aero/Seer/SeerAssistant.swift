@@ -4,32 +4,51 @@ import SwiftUI
 /// A new visit to the same card must not accept the previous sheet's completions.
 struct SeerAssistantVisit: Identifiable {
     let id = UUID()
+    let chosen: SeerChoice
     let card: CardKey
     let item: SeerItem
+    private var reviewOrigin: (page: SeerReviewSession.Page, visit: UUID)?
+
+    init?(chosen: SeerChoice) {
+        guard let row = chosen.row else { return nil }
+        self.chosen = chosen
+        item = row
+        card = CardKey(owner: chosen.stack.owner, stack: chosen.stack.name, item: row.name)
+    }
+
+    init?(chosen: SeerChoice, review page: SeerReviewSession.Page, visit: UUID) {
+        self.init(chosen: chosen)
+        guard case let .card(face, _, _) = page, face.key == card, face.item == item else { return nil }
+        reviewOrigin = (page, visit)
+    }
+
+    @MainActor func isCurrent(in store: SeerStore) -> Bool {
+        guard store.assistantChoiceIsCurrent(chosen) else { return false }
+        guard let reviewOrigin else { return true }
+        return store.review.showsAssistantCard(from: reviewOrigin.page, visit: reviewOrigin.visit)
+    }
 }
 
 struct SeerAssistantSheet: View {
     let store: SeerStore
     let selection: SeerAssistantVisit
-    let origin: Origin
     let isPresented: () -> Bool
     let openSettings: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.seerOpenWeb) private var openWeb
     @State private var snapshot: Snapshot?
+    @State private var subjectPin = SeerAssistantSubjectPin.unread
     @State private var problem: String?
     @State private var refresh = 0
     @State private var mode = Mode.ask
-    @State private var message = ""
+    @State private var draft = SeerQuestionDraft()
     @State private var modelID = ""
     @State private var excluded: Set<String> = []
     @State private var maxBytes = "32768"
     @State private var excerptBytes = "8192"
     @State private var exit: Exit?
     @State private var leaving = false
-
-    enum Origin: String { case review, stack }
 
     private enum Mode: String {
         case ask, edit
@@ -46,10 +65,17 @@ struct SeerAssistantSheet: View {
 
     private struct Snapshot {
         let key: ReadKey
+        let subject: SeerAssistantSubject
         let questions: [SeerQuestion]
         let models: [SeerModel]
         let sources: [SeerSource]
+        let accounts: [SeerProvider: SeerAccountSlot]
         var waiting: Bool { questions.contains(where: \.active) || sources.contains(where: \.loading) }
+
+        func inputs(for modelID: String) -> SeerQuestionInputs? {
+            guard let model = models.first(where: { $0.id == modelID }) else { return nil }
+            return SeerQuestionInputs(model: model, account: accounts[model.provider], sources: sources)
+        }
     }
 
     private var card: CardKey { selection.card }
@@ -57,11 +83,11 @@ struct SeerAssistantSheet: View {
     private var owned: Bool { card.owner == store.our }
     private var readKey: ReadKey { ReadKey(active: phase == .active, revision: store.contentRevision, refresh: refresh) }
     private var fresh: Bool { readKey.active && snapshot?.key == readKey && problem == nil }
-    private var canWrite: Bool {
-        fresh && card.isFormAddressable && store.readProblem == nil &&
-            store.library.value?.item(card) != nil && !store.libraryActionsDisabled
+    private var currentTarget: Bool {
+        currentVisit && fresh && exit == nil && subjectPin != .replaced && selection.isCurrent(in: store)
     }
-    private var scope: SeerSource.Scope { .stack(owner: card.owner.name, stack: card.stack.rawValue, card: card.item.rawValue) }
+    private var canWrite: Bool { currentTarget && card.isFormAddressable && !store.assistantActionsDisabled }
+    private var message: String { draft.text }
     private var model: SeerModel? { snapshot?.models.first { $0.id == modelID } }
     private var budget: (total: Int, excerpt: Int)? {
         guard let total = Int(maxBytes), (1024...131072).contains(total),
@@ -84,7 +110,7 @@ struct SeerAssistantSheet: View {
                 editor
             }
         }
-        .seerSourceSheets(store: store)
+        .seerSourceSheets(store: store, isPresented: { currentVisit && exit == nil })
         .tint(Color(uiColor: .label))
         .interactiveDismissDisabled(!message.isEmpty)
         .environment(\.seerOpenSettings, { requestExit(.settings) })
@@ -98,19 +124,26 @@ struct SeerAssistantSheet: View {
 
     private var editor: some View {
         Form {
-            let item = store.library.value?.item(card) ?? selection.item
+            let item = selection.item
             Section { SeerNoteText(note: SeerNote(item.content.front), font: .body) } header: { heading(item.content.title) }
+            if subjectPin == .replaced || !selection.isCurrent(in: store) {
+                Text("This card is no longer the one you chose. Close the assistant and open the current card.")
+            }
             if let problem {
                 Text(problem).foregroundStyle(SeerTone.danger)
                 Button("Reload assistant", action: reload)
             }
             if let snapshot {
                 ForEach(snapshot.questions) { question in
+                    let retry = historyChoice(.retryQuestion(question), in: snapshot)
+                    let remove = historyChoice(.deleteQuestion(question), in: snapshot)
+                    let cancel = historyChoice(.cancelQuestion(question, operator: store.our), in: snapshot)
                     SeerQuestionSection(client: store.client, question: question, openWeb: stackOnWeb,
-                                        writesDisabled: !canWrite,
-                                        retry: { act(on: question, .retryQuestion(question, origin: origin.rawValue)) },
-                                        dismiss: { act(on: question, .deleteQuestion(question, origin: origin.rawValue)) },
-                                        cancel: { act(on: question, .cancelWork(kind: "question", owner: store.our, id: question.id, origin: origin.rawValue)) })
+                                        writesDisabled: !canWrite, retryDisabled: retry.inputs?.hasVersions(ownedBy: store.our) != true ||
+                                            !retry.permitsCurrentSlot(retry.action, in: store),
+                                        retry: { submit(retry, from: snapshot.key) },
+                                        dismiss: { submit(remove, from: snapshot.key) },
+                                        cancel: { submit(cancel, from: snapshot.key) })
                 }
                 askSection(snapshot)
             } else if problem == nil {
@@ -129,8 +162,8 @@ struct SeerAssistantSheet: View {
                 .accessibilityIdentifier("seer-assistant-web")
             }
             if let snapshot {
-                SeerSourcesSection(store: store, scope: scope, sources: snapshot.sources.filter { $0.scope == scope },
-                                   reload: { reload() }, writesEnabled: canWrite)
+                SeerSourcesSection(store: store, chosen: selection.chosen, revision: snapshot.key.revision, subject: snapshot.subject, sources: snapshot.sources,
+                                   isCurrent: { currentTarget })
             }
             if let problem = store.readProblem { SeerLibraryReload(store: store, problem: problem) }
         }
@@ -139,9 +172,14 @@ struct SeerAssistantSheet: View {
         .seerSheetMutationStatus(store)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let snapshot, !snapshot.models.isEmpty, card.isFormAddressable {
-                Button("Send request", action: ask)
+                let request = request(in: snapshot)
+                let generation = draft.generation
+                Button("Send request") {
+                    guard let request else { return }
+                    submit(request, from: snapshot.key, generation: generation)
+                }
                     .buttonStyle(SeerFormSubmitStyle())
-                    .disabled(!canWrite || model == nil || budget == nil || message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canWrite || request == nil || draft.submitted)
                     .accessibilityHint("Sends this card, your message and selected excerpts to the provider. Charges may apply.")
                     .accessibilityIdentifier("seer-assistant-send")
                     .padding(.horizontal, 16)
@@ -168,9 +206,9 @@ struct SeerAssistantSheet: View {
         } else {
             Section {
                 if owned {
-                    choice(Mode.ask.title, selected: mode == .ask) { mode = .ask }
+                    choice(Mode.ask.title, selected: mode == .ask) { chooseMode(.ask) }
                         .accessibilityIdentifier("seer-assistant-mode-ask")
-                    choice(Mode.edit.title, selected: mode == .edit) { mode = .edit }
+                    choice(Mode.edit.title, selected: mode == .edit) { chooseMode(.edit) }
                         .accessibilityIdentifier("seer-assistant-mode-edit")
                 } else {
                     Text(Mode.ask.title)
@@ -181,7 +219,11 @@ struct SeerAssistantSheet: View {
             }
             Section {
                 ForEach(data.models) { option in
-                    choice(option.optionLabel, selected: modelID == option.id) { modelID = option.id }
+                    choice(option.optionLabel, selected: modelID == option.id) {
+                        guard currentVisit, snapshot?.models.contains(option) == true else { return }
+                        modelID = option.id
+                        draft.choose(data.inputs(for: option.id))
+                    }
                         .accessibilityIdentifier("seer-assistant-model-\(option.id)")
                 }
             } header: { heading("Assistant") }
@@ -189,10 +231,15 @@ struct SeerAssistantSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     let label = mode == .edit ? "Edit instruction" : "Question"
                     Text(label).font(.subheadline.weight(.semibold)).accessibilityHidden(true)
-                    TextField("", text: $message, axis: .vertical)
+                    TextField("", text: Binding(get: { message }, set: { draft.write($0, for: data.inputs(for: modelID)) }), axis: .vertical)
                         .lineLimit(2...)
                         .accessibilityLabel(label)
                         .accessibilityIdentifier("seer-assistant-message")
+                }
+                if draft.changed {
+                    Text("The assistant or sources changed. Clear the message before writing a new request.")
+                } else if draft.submitted {
+                    Text("This request was submitted. Check its result before writing another.")
                 }
                 if !data.sources.isEmpty {
                     ForEach(data.sources) { source in sourceChoice(source) }
@@ -211,12 +258,22 @@ struct SeerAssistantSheet: View {
         }
     }
 
+    private func chooseMode(_ next: Mode) {
+        guard mode != next else { return }
+        mode = next
+        draft.optionsChanged()
+    }
+
     private func sourceChoice(_ source: SeerSource) -> some View {
-        let allowed = model.map { source.providers.contains($0.provider) } ?? false
+        let recipient = model
+        let allowed = source.hasDetailVersion(ownedBy: store.our) && (recipient.map { source.providers.contains($0.provider) } ?? false)
         let detail = [source.cardScoped ? "Card" : "Stack", source.statusName,
                       !allowed ? model.map { "Not shared with \($0.provider.title)" } : nil]
             .compactMap { $0 }.joined(separator: " · ")
         return Toggle(isOn: Binding(get: { allowed && !excluded.contains(source.id) }, set: { included in
+            guard allowed, currentVisit, recipient == model, snapshot?.sources.contains(source) == true,
+                  included == excluded.contains(source.id) else { return }
+            draft.optionsChanged()
             if included { excluded.remove(source.id) } else { excluded.insert(source.id) }
         })) {
             VStack(alignment: .leading, spacing: 3) {
@@ -233,7 +290,11 @@ struct SeerAssistantSheet: View {
     private func sizeField(_ label: String, value: Binding<String>, id: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).font(.subheadline.weight(.semibold)).accessibilityHidden(true)
-            TextField("", text: value)
+            TextField("", text: Binding(get: { value.wrappedValue }, set: { next in
+                guard value.wrappedValue != next else { return }
+                value.wrappedValue = next
+                draft.optionsChanged()
+            }))
                 .keyboardType(.numberPad)
                 .monospacedDigit()
                 .accessibilityLabel(label)
@@ -279,35 +340,46 @@ struct SeerAssistantSheet: View {
         if currentVisit { refresh += 1 }
     }
 
-    private func ask() {
-        guard let data = snapshot, let model, let budget,
-              mode == .ask || owned,
-              !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let sent = message
-        let sources = data.sources.compactMap { source in
-            source.providers.contains(model.provider) && !excluded.contains(source.id) ? source.id : nil
+    private func request(in data: Snapshot) -> SeerQuestionChoice? {
+        guard let inputs = data.inputs(for: modelID), inputs.hasVersions(ownedBy: store.our),
+              draft.permits(inputs), let budget, mode == .ask || owned,
+              !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let sources = inputs.eligible.compactMap { excluded.contains($0.id) ? nil : $0.id }
+        let action = SeerAssistantAction.askCard(card, mode: mode.rawValue, model: inputs.model, question: message, sources: sources,
+                                                 maxBytes: budget.total, excerptBytes: budget.excerpt)
+        let choice = SeerQuestionChoice(chosen: selection.chosen, revision: data.key.revision, subject: data.subject, action: action, inputs: inputs)
+        return choice.permitsCurrentSlot(action, in: store) ? choice : nil
+    }
+
+    private func historyChoice(_ action: SeerAssistantAction, in data: Snapshot) -> SeerQuestionChoice {
+        let inputs: SeerQuestionInputs? = if case let .retryQuestion(q) = action { data.inputs(for: q.modelID) } else { nil }
+        return SeerQuestionChoice(chosen: selection.chosen, revision: data.key.revision, subject: data.subject, action: action, inputs: inputs)
+    }
+
+    private func submit(_ choice: SeerQuestionChoice, from key: ReadKey, generation: Int? = nil) {
+        let stillShown = {
+            guard currentTarget, let data = snapshot, data.key == key else { return false }
+            if let generation { return draft.generation == generation && request(in: data) == choice }
+            switch choice.action {
+            case let .retryQuestion(q), let .deleteQuestion(q), let .cancelQuestion(q, _):
+                return data.questions.contains(q) && historyChoice(choice.action, in: data) == choice
+            default: return false
+            }
         }
-        submit(.askCard(card, mode: mode.rawValue, model: model, question: sent, sources: sources,
-                        maxBytes: budget.total, excerptBytes: budget.excerpt, origin: origin.rawValue), sentMessage: sent)
-    }
-
-    private func act(on question: SeerQuestion, _ action: SeerAssistantAction) {
-        guard snapshot?.questions.contains(question) == true else { return }
-        submit(action)
-    }
-
-    private func submit(_ action: SeerAssistantAction, sentMessage: String? = nil) {
-        guard currentVisit, canWrite, let task = store.submit(.assistant(action)) else { return }
+        guard canWrite, stillShown() else { return }
+        let submission = if let generation {
+            draft.submit(choice, from: generation, in: store, while: stillShown)
+        } else {
+            store.submit(choice.action, for: .question(choice), while: stillShown)
+        }
+        guard let task = submission else { return }
         Task {
             let result = await task.value
             guard currentVisit else { return }
+            if let generation { draft.finished(result, generation: generation) }
             switch result {
-            case .confirmed:
-                if let sentMessage, message == sentMessage { message = "" }
-            case .refused:
-                // A blocked packet can leave a failed question on the ship.
-                reload()
-            case .notSent, .unknown: break
+            case .refused, .notSent: reload() // A blocked packet can leave a failed question on the ship.
+            case .confirmed, .unknown: break
             }
         }
     }
@@ -315,17 +387,21 @@ struct SeerAssistantSheet: View {
 
     private func readWhileWaiting(_ key: ReadKey) async {
         let client = store.client
-        guard key.active else { return }
+        guard key.active, subjectPin != .replaced else { return }
         while !Task.isCancelled, currentVisit, key == readKey {
             do {
                 async let questions = client.questions(about: card)
                 async let models = client.models()
                 async let sources = client.sources(for: card)
-                let loaded = try await Snapshot(key: key, questions: questions, models: models, sources: sources)
+                async let accounts = client.accountSlots()
+                let subject = try await client.assistantSubject(for: selection.chosen)
+                guard !Task.isCancelled, currentVisit, key == readKey, subjectPin.accept(subject) else { return }
+                let loaded = try await Snapshot(key: key, subject: subject, questions: questions, models: models, sources: sources, accounts: accounts)
                 guard !Task.isCancelled, currentVisit, key == readKey else { return }
                 snapshot = loaded
                 problem = nil
                 if modelID.isEmpty { modelID = loaded.models.first?.id ?? "" }
+                draft.observe(loaded.inputs(for: modelID))
                 guard loaded.waiting else { return }
                 try await Task.sleep(for: .seconds(2))
             } catch {
@@ -342,6 +418,7 @@ private struct SeerQuestionSection: View {
     let question: SeerQuestion
     let openWeb: (() -> Void)?
     let writesDisabled: Bool
+    let retryDisabled: Bool
     let retry: () -> Void
     let dismiss: () -> Void
     let cancel: () -> Void
@@ -377,7 +454,7 @@ private struct SeerQuestionSection: View {
                 }
                 if question.mode != "edit" || question.owner == client.our.name {
                     Button("Try again", action: retry)
-                        .disabled(writesDisabled)
+                        .disabled(writesDisabled || retryDisabled)
                         .accessibilityIdentifier("seer-question-retry-\(question.id)")
                 }
                 Button("Dismiss", role: .destructive, action: dismiss)
