@@ -572,6 +572,8 @@ final class FakeSeerAgent: @unchecked Sendable {
                 return render()
             case ("GET", "/~/scry/seer/agent-context.json"):
                 return json(["schema_version": 3, "status": "ok", "idempotency_epoch": currentEpoch, "work": [Any](), "providers": ai.providers])
+            case ("GET", "/~/scry/seer/accounts.noun"):
+                return Reply(contentType: "application/x-urb-jam", data: ai.accountsJam)
             case ("GET", "/~/scry/seer/logins.noun"):
                 return Reply(contentType: "application/x-urb-jam", data: ai.loginsJam)
             case ("GET", _) where path.hasPrefix("/~/scry/seer/agent-read/"):

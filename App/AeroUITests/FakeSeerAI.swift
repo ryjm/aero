@@ -6,6 +6,7 @@ struct FakeSeerAI {
     struct Login {
         enum Phase: String { case pending, challenge, working, done, failed }
         let provider: String
+        let created: Int
         var phase: Phase = .pending
         var attempt = 0
         var id: String { "login-\(provider)" }
@@ -36,7 +37,21 @@ struct FakeSeerAI {
 
     /// Account method only, not the provider's credentials.
     var accounts: [String: String] = [:]
+    private var credentialWrites: [String: Int] = [:]
+
+    mutating func install(_ method: String, for provider: String) {
+        accounts[provider] = method
+        credentialWrites[provider, default: 0] += 1
+    }
+
+    var accountsJam: Data {
+        FakeNoun.map(accounts.sorted { $0.key < $1.key }.map { provider, method in
+            let stamp = Self.observed.addingTimeInterval(Double(credentialWrites[provider, default: 0]))
+            return (.cord(provider), .tuple([.cord(method), .null, .null, .null, .date(stamp), .number(1), .null, .number(1)]))
+        }).jam()
+    }
     private var logins: [String: Login] = [:]
+    private var loginStarts = 0
     private var catalogPending: Set<String> = []
     var captures: Set<String> = []
     var notes: [Note] = []
@@ -71,7 +86,7 @@ struct FakeSeerAI {
     mutating func finishExchange(_ provider: String) -> Bool {
         let id = "login-\(provider)"
         guard logins[id]?.phase == .working else { return false }
-        accounts[provider] = "oauth"
+        install("oauth", for: provider)
         logins[id]?.phase = .done
         return true
     }
@@ -79,8 +94,9 @@ struct FakeSeerAI {
     /// `redacted-logins` preserves the public challenge. Pasted code, device ID,
     /// verifier and nonce are empty cords in every phase, including exchange.
     var loginsJam: Data {
-        let date = FakeNoun.date(Self.observed)
+        let observed = Self.observed
         return FakeNoun.map(logins.values.sorted { $0.id < $1.id }.map { login in
+            let date = FakeNoun.date(observed.addingTimeInterval(Double(login.created)))
             let codex = login.provider == "codex"
             let challenge = login.phase == .challenge
             let url = codex ? "https://auth.openai.com/codex/device" : "https://platform.claude.com/oauth/authorize"
@@ -163,7 +179,8 @@ struct FakeSeerAI {
         switch form {
         case .start:
             if let login = logins[id], login.phase != .done && login.phase != .failed { return blocked }
-            logins[id] = Login(provider: provider)
+            loginStarts += 1
+            logins[id] = Login(provider: provider, created: loginStarts)
         case .retry:
             guard logins[id]?.phase == .failed else { return blocked }
             logins[id]?.phase = .pending
@@ -184,7 +201,7 @@ struct FakeSeerAI {
             guard catalogPending.insert(provider).inserted else { return ("ok", "no-change") }
         case .importAccount:
             guard let importMethod else { preconditionFailure("Invalid imports return HTML before apply-command") }
-            accounts[provider] = importMethod
+            install(importMethod, for: provider)
         case .archive:
             var archived = false
             for i in notes.indices where notes[i].active && !captures.contains(notes[i].capture) {

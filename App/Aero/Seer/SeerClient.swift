@@ -55,20 +55,27 @@ struct SeerClient: Sendable {
     }
 
     func logins() async throws -> [SeerLogin] {
-        let path = "/~/scry/seer/logins.noun"
+        try await noun("/~/scry/seer/logins.noun", decode: SeerLogin.all)
+    }
+
+    func accountSlots() async throws -> [SeerProvider: SeerAccountSlot] {
+        try await noun("/~/scry/seer/accounts.noun", decode: SeerAccountSlot.all)
+    }
+
+    private func noun<T>(_ path: String, decode: (SeerNoun) throws -> T) async throws -> T {
         let response = try await access.request(.get, path: ShipPath(path))
         guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
         let type = response.contentType?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
         guard type == "application/x-urb-jam" || type == "application/octet-stream" else {
-            throw SeerDecodeError(path: path, reason: "expected jammed sign-in map")
+            throw SeerDecodeError(path: path, reason: "expected a jammed map")
         }
         guard response.body.count <= SeerNoun.maximumJamBytes else {
-            throw SeerDecodeError(path: path, reason: "sign-in read exceeded its byte limit")
+            throw SeerDecodeError(path: path, reason: "read exceeded its byte limit")
         }
         do {
-            return try SeerLogin.all(SeerNoun.cue(Array(response.body)))
+            return try decode(SeerNoun.cue(Array(response.body)))
         } catch {
-            throw SeerDecodeError(path: path, reason: "expected redacted sign-in map")
+            throw SeerDecodeError(path: path, reason: "invalid Settings data")
         }
     }
 

@@ -69,6 +69,30 @@ struct SeerAccount: Equatable, Sendable {
     }
 }
 
+/// The scoped account view includes when the current credential was installed or rotated.
+/// Two API keys can have the same empty account label.
+struct SeerAccountSlot: Equatable, Sendable {
+    let summary: SeerAccount
+    let observedAt: SeerNoun
+
+    static func all(_ noun: SeerNoun) throws -> [SeerProvider: Self] {
+        var slots: [SeerProvider: Self] = [:]
+        for (key, row) in try noun.mapValues() {
+            let f = try row.fields(8)
+            guard let provider = key.text.flatMap(SeerProvider.init(rawValue:)), slots[provider] == nil,
+                  let method = f[0].text, ["oauth", "api-key", "setup-token"].contains(method),
+                  let account = f[1].text, f[3].text != nil, f[4].isTimestamp,
+                  let renewing = f[5].integer, renewing <= 1, let error = f[6].text,
+                  let terminal = f[7].integer, terminal <= 1 else { throw SeerNoun.ShapeError() }
+            let summary = SeerAccount(provider: provider, method: method, account: account,
+                                      expires: try f[2].unitValue().map { try $0.date() },
+                                      renewing: renewing == 0, renewalError: error, renewalTerminal: terminal == 0)
+            slots[provider] = Self(summary: summary, observedAt: f[4])
+        }
+        return slots
+    }
+}
+
 /// A sign-in the ship is running for a provider, from the redacted `%logins` scry (`redacted-logins`): pasted codes, device ids and verifiers are blanked before they leave the agent.
 struct SeerLogin: Equatable, Sendable, Identifiable {
     enum Status: String, Sendable {
@@ -83,6 +107,8 @@ struct SeerLogin: Equatable, Sendable, Identifiable {
     let message: String
     let deadline: Date?
     let attempt: Int
+    let createdAt: SeerNoun
+    let updatedAt: SeerNoun
 
     /// The settings panel polls while the ship is still running a sign-in (`login-request-polling`).
     var inFlight: Bool { status == .pending || status == .working || status == .challenge }
@@ -111,13 +137,14 @@ struct SeerLogin: Equatable, Sendable, Identifiable {
                   let status = fields[2].text.flatMap(Status.init(rawValue:)),
                   let url = fields[3].text, let code = fields[4].text, let message = fields[6].text,
                   fields[5] == .null, fields[7] == .null, fields[8] == .null, fields[9] == .null,
-                  let rawAttempt = fields[13].integer, let attempt = Int(exactly: rawAttempt)
+                  let rawAttempt = fields[13].integer, let attempt = Int(exactly: rawAttempt),
+                  fields[14].isTimestamp, fields[15].isTimestamp
             else { throw SeerNoun.ShapeError() }
             return SeerLogin(
                 id: id, provider: provider, status: status,
                 authURL: url, userCode: code, message: message,
                 deadline: try fields[12].unitValue().map { try $0.date() },
-                attempt: attempt
+                attempt: attempt, createdAt: fields[14], updatedAt: fields[15]
             )
         }
     }
@@ -174,6 +201,9 @@ enum SeerAtomOrder {
 
 extension SeerNoun {
     struct ShapeError: Error {}
+
+    /// Compare all timestamp bits for identity; Date rounds the low bits of a desk timestamp.
+    fileprivate var isTimestamp: Bool { bytes.map { (9...16).contains($0.count) } == true }
 
     /// A tuple of `count` fields; the last field is everything that remains.
     func fields(_ count: Int) throws -> [SeerNoun] {
