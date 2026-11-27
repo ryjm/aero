@@ -227,6 +227,42 @@ extension SeerUITests {
         }
     }
 
+    @objc func testSettingsReplacedAccountAndLoginDiscardTheirDrafts() throws {
+        try withShip { app, ship in
+            func startChallenge(_ ai: inout FakeSeerAI) {
+                _ = ai.apply(.start, ["provider": "claude"], importMethod: nil)
+                XCTAssertTrue(ai.offerChallenge("claude"))
+            }
+            ship.seer.assistant { startChallenge(&$0) }
+            openProviderSettings(app)
+            tapSettingsControl(element("seer-import-codex", in: app), in: app)
+            let credentials = app.secureTextFields["seer-credentials-codex"]
+            let save = app.buttons["seer-save-credentials-codex"]
+            tapSettingsControl(credentials, in: app)
+            credentials.typeText("{}")
+            finishEditing(credentials, in: app)
+            XCTAssertTrue(save.isEnabled)
+            ship.seer.assistant { $0.install("api-key", for: "codex") }
+            let summary = element("seer-account-summary-codex", in: app)
+            waitFor(summary.label.contains("API key") && save.exists && !save.isEnabled,
+                    "A credential draft survived the change of account")
+
+            let code = app.secureTextFields["seer-login-code-claude"]
+            let complete = app.buttons["seer-submit-login-code"]
+            tapSettingsControl(code, in: app)
+            code.typeText("fixture")
+            finishEditing(code, in: app)
+            XCTAssertTrue(complete.isEnabled)
+            ship.seer.assistant { ai in
+                for _ in 0..<2 { _ = ai.apply(.cancel, ["login-id": "login-claude"], importMethod: nil) }
+                startChallenge(&ai)
+            }
+            waitFor(code.exists && complete.exists && !complete.isEnabled,
+                    "A replacement challenge reused the previous challenge's draft")
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+        }
+    }
+
     private func openProviderSettings(_ app: XCUIApplication) {
         openSeer(app, due: 3)
         tapSettingsControl(element("seer-open-settings", in: app), in: app)

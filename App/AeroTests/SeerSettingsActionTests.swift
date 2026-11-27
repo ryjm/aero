@@ -46,3 +46,26 @@ import Testing
     #expect(await ship.posts.map(\.route) == ["import-account"])
     #expect(await ship.receiptQueries.count == 1)
 }
+
+@Test @MainActor func seerSettingsLooksUpOnlyDispatchedFormsAndNeverRepostsAfterForbidden() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let owner = try #require(await ship.queue.first?.owner)
+    let store = SeerStore(client: SeerClient(access: ship, our: owner), openWeb: {})
+    let choice = try await SeerProviderChoice(epoch: store.client.currentEpoch(), provider: .codex, slot: nil, login: nil)
+    await ship.drop(.notAdmitted)
+    let unsent = try #require(store.submit(.requestLogin(.codex), for: .account(choice)))
+    if case .notSent = await unsent.value {} else { Issue.record("A transport refusal before dispatch is not an unknown sign-in") }
+    #expect(await ship.posts.isEmpty)
+    #expect(await ship.receiptQueries.isEmpty)
+
+    await ship.drop(.forbiddenResponse)
+    let sent = try #require(store.submit(.requestLogin(.codex), for: .account(choice)))
+    #expect(await sent.value == .unknown)
+    #expect(store.submit(.requestLogin(.codex), for: .account(choice)) == nil)
+    let check = try #require(store.checkMutation())
+    #expect(await check.value == .unknown)
+    let post = try #require(await ship.posts.first)
+    let query = ["operation-id": try #require(post.form["operation-id"]), "idempotency-epoch": choice.epoch.rawValue]
+    #expect(await ship.receiptQueries == [query, query])
+    #expect(await ship.posts.map(\.route) == ["request-login"])
+}
