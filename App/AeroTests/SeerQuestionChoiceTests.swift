@@ -51,16 +51,21 @@ import Testing
     await rig.reads.change(.model)
     let replacement = try await rig.choice()
     draft.observe(replacement.inputs)
-    #expect(draft.submit(replacement, from: draft.generation, in: rig.store, while: { true }) == nil)
+    let retargeted = draft.submit(replacement, from: draft.generation, in: rig.store, while: { true })
+    _ = await retargeted?.value
+    #expect(retargeted == nil)
     draft.observe(first.inputs)
-    #expect(draft.submit(first, from: draft.generation, in: rig.store, while: { true }) == nil)
+    let restored = draft.submit(first, from: draft.generation, in: rig.store, while: { true })
+    _ = await restored?.value
+    #expect(restored == nil)
     #expect(await rig.ship.posts.isEmpty)
 
     draft.write("", for: nil)
     draft.write(message, for: replacement.inputs)
     let generation = draft.generation
     await rig.ship.nextReceipt(.wrongOperation)
-    let task = try #require(draft.submit(replacement, from: generation, in: rig.store, while: { true }))
+    let admitted = draft.submit(replacement, from: generation, in: rig.store, while: { true })
+    let task = try #require(admitted)
     let result = await task.value
     #expect(result == .unknown)
     draft.finished(result, generation: generation)
