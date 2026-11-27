@@ -12,8 +12,8 @@ struct SeerStackScreen: View {
     @State private var query = ""
     @FocusState private var searchFocused: Bool
     @State private var adding: SeerChoice?
-    @State private var assisting: SeerAssistantVisit?
-    @State private var sourceVisit: SeerStackSourceVisit?
+    @State private var assisting = SeerSheetSelection<SeerAssistantVisit>()
+    @State private var sourceVisit = SeerSheetSelection<SeerStackSourceVisit>()
     @State private var confirmation: Confirmation?
     @State private var requestedDeletion = false
     @State private var removals = 0
@@ -70,14 +70,14 @@ struct SeerStackScreen: View {
             if !owned, phase == .active { await store.refreshLibrary() }
         }
         .sheet(item: $adding) { chosen in SeerAddCardSheet(store: store, chosen: chosen) }
-        .sheet(item: $assisting) { selection in
+        .sheet(item: assisting.binding) { selection in
             SeerAssistantSheet(store: store, selection: selection,
-                               isPresented: { isPresented() && assisting?.id == selection.id },
+                               isPresented: { [assisting] in isPresented() && assisting.shows(selection) },
                                openSettings: { open(.settings) })
         }
-        .sheet(item: $sourceVisit) { visit in
+        .sheet(item: sourceVisit.binding) { visit in
             SeerStackSourcesSheet(store: store, chosen: visit.chosen,
-                                  isPresented: { isPresented() && sourceVisit?.id == visit.id })
+                                  isPresented: { [sourceVisit] in isPresented() && sourceVisit.shows(visit) })
         }
         .sensoryFeedback(.success, trigger: removals)
         .sensoryFeedback(.error, trigger: errors)
@@ -264,9 +264,9 @@ struct SeerStackScreen: View {
         }
         let shown = store.choice(of: key)
         Button {
-            guard isPresented(), sourceVisit == nil, adding == nil, confirmation == nil, assisting == nil,
+            guard isPresented(), sourceVisit.item == nil, adding == nil, confirmation == nil, assisting.item == nil,
                   let visit = SeerStackSourceVisit(shown: shown, in: store) else { return }
-            sourceVisit = visit
+            sourceVisit.item = visit
         } label: {
             Text("Stack sources")
                 .font(.body)
@@ -370,8 +370,8 @@ struct SeerStackScreen: View {
         // The card as this page shows it (`ownerActions`).
         let chosen = store.choice(of: key, row: item)
         let assist = {
-            guard isPresented(), assisting == nil else { return }
-            assisting = SeerAssistantVisit(chosen: chosen)
+            guard isPresented(), assisting.item == nil else { return }
+            assisting.item = SeerAssistantVisit(chosen: chosen)
         }
         let raise: (() -> Void)? = writableID && raiseProblem == nil
             ? { run(.raiseItem(stack: key.name, item: item.name), chosen: chosen) } : nil

@@ -143,16 +143,16 @@ extension View {
 private struct SeerSourceSheets: ViewModifier {
     let store: SeerStore
     let isPresented: @MainActor () -> Bool
-    @State private var sheet: SeerSourcePage?
+    @State private var sheet = SeerSheetSelection<SeerSourcePage>()
 
     func body(content: Content) -> some View {
         content
             .environment(\.seerPresentSource, { selection in
-                guard isPresented(), sheet == nil, selection.isCurrent() else { return }
-                sheet = selection
+                guard isPresented(), sheet.item == nil, selection.isCurrent() else { return }
+                sheet.item = selection
             })
-            .sheet(item: $sheet) { selection in
-                let presented: @MainActor () -> Bool = { isPresented() && sheet?.id == selection.id }
+            .sheet(item: sheet.binding) { selection in
+                let presented: @MainActor () -> Bool = { [sheet] in isPresented() && sheet.shows(selection) }
                 let current: @MainActor () -> Bool = { presented() && selection.isCurrent() }
                 Group {
                     switch selection.page {
@@ -270,7 +270,7 @@ private struct SeerSourceDetail: View {
     @State private var loadedRevision: Int?
     @State private var problem: String?
     @State private var retry = 0
-    @State private var removing: SeerSourcePage?
+    @State private var removing = SeerSheetSelection<SeerSourcePage>()
     @State private var leaving = false
     @State private var generation = UUID()
 
@@ -305,10 +305,10 @@ private struct SeerSourceDetail: View {
             }
             .seerSheetMutationStatus(store)
         }
-        .sheet(item: $removing) { selected in
+        .sheet(item: removing.binding) { selected in
             if case let .remove(row) = selected.page {
-                SeerRemoveSourceSheet(store: store, choice: selected.choice, source: row, isPresented: {
-                    removing?.id == selected.id && selected.isCurrent()
+                SeerRemoveSourceSheet(store: store, choice: selected.choice, source: row, isPresented: { [removing] in
+                    removing.shows(selected) && selected.isCurrent()
                 })
                 .id(selected.id)
             }
@@ -319,7 +319,7 @@ private struct SeerSourceDetail: View {
 
     @ViewBuilder private func fields(_ source: SeerSource, revision: Int) -> some View {
         let choice = SeerSourceChoice(chosen: chosen, revision: revision, subject: subject, source: source)
-        let writable = current && source.hasDetailVersion(ownedBy: store.our) && removing == nil && !store.assistantActionsDisabled
+        let writable = current && source.hasDetailVersion(ownedBy: store.our) && removing.item == nil && !store.assistantActionsDisabled
         Section {
             SeerSourceRow(source: source)
             if source.acquisition == "failed" {
@@ -367,8 +367,8 @@ private struct SeerSourceDetail: View {
         } header: { heading("Source name") }
         Section {
             Button("Remove source", role: .destructive) {
-                guard shows(choice), removing == nil else { return }
-                removing = SeerSourcePage(page: .remove(source), choice: choice, isCurrent: { shows(choice) })
+                guard shows(choice), removing.item == nil else { return }
+                removing.item = SeerSourcePage(page: .remove(source), choice: choice, isCurrent: { shows(choice) })
             }
             .disabled(!writable)
         }
@@ -382,7 +382,7 @@ private struct SeerSourceDetail: View {
 
     private func send(_ action: SeerAssistantAction, for choice: SeerSourceChoice) {
         store.submit(action, for: .source(choice), while: {
-            guard shows(choice), removing == nil else { return false }
+            guard shows(choice), removing.item == nil else { return false }
             switch action {
             case let .renameSource(_, sent): return label.trimmingCharacters(in: .whitespacesAndNewlines) == sent
             case let .shareSource(_, sent): return providers == sent
