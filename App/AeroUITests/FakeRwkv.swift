@@ -35,7 +35,7 @@ struct FakeRwkv {
 
     let files: [String: Data]
     let manifest: String
-    private var log: [[String: Any]]
+    private var log: [[String: Any]] = []
     private var batch: Batch?
     private(set) var accepted = 0
     private var head: Int { log.count }
@@ -51,8 +51,6 @@ struct FakeRwkv {
         let manifest = Data(#"{"engine":{"sha256":"\#(engineHash)","url":"engine.wasm"},"weights":{"sha256":"\#(weightsHash)","url":"weights.bin"}}"#.utf8)
         self.manifest = Self.sha256(manifest)
         files = [engineHash: engine, weightsHash: weights, self.manifest: manifest]
-        log = [["id": 1, "owner": "~zod", "stack": "hoon-runes", "item": "barcen", "grade": "good", "kind": "review",
-                "shown_at": 1_799_999_940_000, "answered_at": 1_799_999_950_000]]
     }
 
     mutating func answer(owner: String, stack: String, item: String, grade: String, kind: String) {

@@ -5,11 +5,14 @@ extension SeerUITests {
     private static let predictionsPath = "/apps/seer/actions/rwkv-predictions"
 
     private func installPredictionModel(on ship: FakeSeerShip) -> FakeRwkv {
-        let model = FakeRwkv(predicting: [
-            .init(owner: "~zod", stack: "urbit-basics", item: "nock", recall: 0.64),
-            .init(owner: "~zod", stack: "urbit-basics", item: "gall", recall: 0.12),
-            .init(owner: "~zod", stack: "hoon-runes", item: "bartis", recall: 0.81),
+        var model = FakeRwkv(predicting: [
+            .init(owner: ship.shipName, stack: "urbit-basics", item: "nock", recall: 0.64),
+            .init(owner: ship.shipName, stack: "urbit-basics", item: "gall", recall: 0.12),
+            .init(owner: ship.shipName, stack: "hoon-runes", item: "bartis", recall: 0.81),
         ])
+        model.answer(owner: ship.shipName, stack: "hoon-runes", item: "bartis", grade: "good", kind: "learn")
+        model.answer(owner: ship.shipName, stack: "urbit-basics", item: "gall", grade: "again", kind: "learn")
+        model.answer(owner: ship.shipName, stack: "urbit-basics", item: "nock", grade: "hard", kind: "learn")
         ship.seer.enableRwkv(model)
         return model
     }
@@ -37,7 +40,7 @@ extension SeerUITests {
             assertFace(front, label: "What does Gall run?")
             let gall = "~zod|urbit-basics|gall"
             let shown = try XCTUnwrap(ship.seer.shownAt(gall), "The accepted head was not rendered")
-            try assertPrediction(on: ship, model: model, head: 1, milliseconds: "1800000000000", accepted: true)
+            try assertPrediction(on: ship, model: model, count: 1, head: 3, milliseconds: "1800000002000", accepted: true)
             XCTAssertEqual(ship.seer.acceptedPredictions, 1)
 
             ship.setPage(Self.predictionsPath, .held)
@@ -54,6 +57,7 @@ extension SeerUITests {
             XCTAssertEqual(grades.count, 1)
             let grade = try XCTUnwrap(grades.first)
             XCTAssertEqual(grade.key, gall)
+            XCTAssertEqual(grade.answer, "good")
             XCTAssertEqual(grade.shownAt, shown)
             XCTAssertLessThan(grade.shownAt, grade.answeredAt)
             XCTAssertNil(ship.seer.shownAt(gall), "The answer must consume the original render stamp")
@@ -63,7 +67,7 @@ extension SeerUITests {
             ship.setPage(Self.predictionsPath, nil)
             assertFace(front, label: "What does Gall run?")
             XCTAssertGreaterThan(try XCTUnwrap(ship.seer.shownAt(gall)), grade.answeredAt)
-            try assertPrediction(on: ship, model: model, head: 2, milliseconds: "1800000001000", accepted: true)
+            try assertPrediction(on: ship, model: model, count: 2, head: 4, milliseconds: "1800000003000", accepted: true)
             XCTAssertEqual(ship.seer.acceptedPredictions, 2)
         }
     }
@@ -82,7 +86,7 @@ extension SeerUITests {
             let queueReads = ship.requestCount("/seer/update-review.json")
             ship.setPage(Self.predictionsPath, nil)
             waitFor(ship.predictions.count == 1, "The desk did not return its conflict receipt")
-            try assertPrediction(on: ship, model: model, head: 1, milliseconds: "1800000000000", accepted: false)
+            try assertPrediction(on: ship, model: model, count: 1, head: 3, milliseconds: "1800000002000", accepted: false)
             assertFace(front, label: "What does |= produce?")
             app.buttons["Show answer"].tap()
             assertFace(element("seer-card-back", in: app), label: "A gate: a core with one arm, $, and a sample.\n\n|=  a=@ud  (add a 1) is a function that adds one.")
@@ -128,7 +132,7 @@ extension SeerUITests {
 
             ship.setPage(Self.predictionsPath, nil)
             assertFace(front, label: "What does Gall run?")
-            try assertPrediction(on: ship, model: model, head: 1, milliseconds: "1800000000000", accepted: true)
+            try assertPrediction(on: ship, model: model, count: 1, head: 3, milliseconds: "1800000002000", accepted: true)
             app.buttons["Show answer"].tap()
             waitFor(good.exists && good.isEnabled, "The card the batch put first never became gradable")
             XCTAssertFalse(hold.exists)
@@ -154,7 +158,7 @@ extension SeerUITests {
             let shown = try XCTUnwrap(ship.seer.shownAt(firstKey))
             waitFor(ship.isHolding(Self.predictionsPath), "The first batch did not reach the ship")
 
-            // Keep head 2 from reordering the next card until the stale reply has been observed.
+            // Keep the new head from reordering the next card until the stale reply has been observed.
             let config = "/~/scry/seer/rwkv.json"
             ship.setPage(config, .held)
             app.buttons["Show answer"].tap()
@@ -185,20 +189,20 @@ extension SeerUITests {
             ship.setPage(Self.predictionsPath, nil)
             waitFor(ship.predictions.count == 1, "The desk never rejected the old revlog head")
             waitFor(ship.isHolding(config), "The loader did not start the next head")
-            XCTAssertFalse(ship.seer.lookupOperations.contains("rwkv-1-1800000000000"))
-            try assertPrediction(on: ship, model: model, head: 1, milliseconds: "1800000000000", accepted: false)
+            XCTAssertFalse(ship.seer.lookupOperations.contains("rwkv-3-1800000002000"))
+            try assertPrediction(on: ship, model: model, count: 1, head: 3, milliseconds: "1800000002000", accepted: false)
             assertNoPredictionNotice()
             assertFace(back, label: answer)
             XCTAssertTrue(good.isEnabled)
 
             ship.setPage(config, nil)
             waitFor(ship.predictions.count == 2, "No fresh batch arrived after grading")
-            try assertPrediction(on: ship, model: model, head: 2, milliseconds: "1800000001000", accepted: true)
+            try assertPrediction(on: ship, model: model, count: 2, head: 4, milliseconds: "1800000003000", accepted: true)
             XCTAssertEqual(ship.requestCount(Self.predictionsPath), 2, "Only one POST per head is allowed")
         }
     }
 
-    private func assertPrediction(on ship: FakeSeerShip, model: FakeRwkv, head: Int, milliseconds: String, accepted: Bool,
+    private func assertPrediction(on ship: FakeSeerShip, model: FakeRwkv, count: Int, head: Int, milliseconds: String, accepted: Bool,
                                   file: StaticString = #filePath, line: UInt = #line) throws {
         let operation = "rwkv-\(head)-\(milliseconds)"
         let identity = "idempotency-epoch=%7E2026.11.23..21.00.00&operation-id=\(operation)"
@@ -207,7 +211,7 @@ extension SeerUITests {
             + "%7B%22owner%22%3A%22%7Ezod%22%2C%22stack%22%3A%22hoon-runes%22%2C%22item%22%3A%22bartis%22%2C%22ppm%22%3A810000%7D%5D"
         let expected = Data("\(identity)&head=\(head)&artifact=\(model.manifest)&predictions=\(encodedRows)".utf8)
         let exchanges = ship.predictions
-        XCTAssertEqual(exchanges.count, head, file: file, line: line)
+        XCTAssertEqual(exchanges.count, count, file: file, line: line)
         let exchange = try XCTUnwrap(exchanges.last, file: file, line: line)
         XCTAssertTrue(exchange.wasFormEncoded, file: file, line: line)
         XCTAssertFalse(exchange.fromWebKit, "WebKit must not deliver a mutation", file: file, line: line)
