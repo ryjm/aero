@@ -91,6 +91,10 @@ final class SeerReviewSession {
     @ObservationIgnored private var settler: Task<Void, Never>?
     /// The visit of the review screen on display, if one is: an action from another visit has no authority.
     @ObservationIgnored private(set) var visit: UUID?
+    private var assistantCover: UUID?
+    /// The row lifetime of the snapshot that supplied the rendered face. A later view update must not
+    /// substitute the current lifetime for this one, even if a rebuilt stack has identical card text.
+    private(set) var assistantRow: SeerChoice?
     /// A visit whose route was left before its screen disappeared: its actions already lack authority, and its
     /// screen's `leave` still resets the page unless a newer visit entered since.
     @ObservationIgnored private var retiredVisit: UUID?
@@ -144,12 +148,38 @@ final class SeerReviewSession {
 
     private var visible: Bool { visit != nil }
 
+    func showsAssistantCard(from presented: Page, visit: UUID) -> Bool {
+        guard self.visit == visit, page == presented, ordered, store?.primaryAuthority != nil,
+              case let .card(face, _, _) = presented, let proved, proved.face == face, head == .face(face) else { return false }
+        if let revision = proved.revision { return store?.library.value?.headRevision == .read(revision) }
+        return store?.library.value?.headRevision == .unsupported
+    }
+
+    func coverForAssistant(from presented: Page, visit: UUID) -> Bool {
+        guard assistantCover == nil, self.visit == visit, page == presented else { return false }
+        guard showsAssistantCard(from: presented, visit: visit) else {
+            // A queue-only read can preserve the face without supplying its revision. Refresh the visible
+            // card rather than opening an editor that could never verify this presentation.
+            refresh()
+            return false
+        }
+        assistantCover = visit
+        return true
+    }
+
+    func uncoverAssistant(visit: UUID) {
+        guard assistantCover == visit else { return }
+        assistantCover = nil
+        if self.visit == visit, !showsAssistantCard(from: page, visit: visit) ||
+            assistantRow.flatMap({ store?.assistantChoiceIsCurrent($0) }) != true { refresh() }
+    }
+
     /// What every control shows: true exactly when a grade from the presented card is accepted. A ship that checks
     /// answers refuses one for a card that is no longer its head at the cited revision, so only an older ship's
     /// grades also wait for the current order, and for every library change that can move the head until its outcome
     /// is known.
     var canGrade: Bool {
-        guard let store, store.primaryAuthority != nil, case let .card(face, true, _) = page, let proved, proved.face == face,
+        guard assistantCover == nil, let store, store.primaryAuthority != nil, case let .card(face, true, _) = page, let proved, proved.face == face,
               face.key.isFormAddressable, face.gradeIsAddressed, store.mutationGradeHold(of: face.key, checked: proved.revision != nil) == nil,
               proved != notGradable, ordered || proved.revision != nil, let gradeAfter else { return false }
         return settled || now() >= gradeAfter
@@ -198,6 +228,7 @@ final class SeerReviewSession {
         rwkv?.stop()
         self.store = store
         self.visit = visit
+        assistantCover = nil
         retiredVisit = nil
         if !hasPendingIntent { refresh() }
         // The loader runs for this visit only: a route change or `leave` retires the visit, and the runner with it.
@@ -368,7 +399,8 @@ final class SeerReviewSession {
     /// `previous` reopens the back only for the proof (face and revision) whose grade was admitted under the current
     /// proof generation, and only while no evidence withdrew it: otherwise the learner reveals the card again.
     private func readHead(refreshQueue: Bool, revealing previous: (proof: Proof, generation: Int)? = nil) {
-        guard visible, !ended, let store else { return }
+        // A render stamps a shown time even on a ship that checks answers. Never render a new head behind the sheet.
+        guard visible, assistantCover == nil, !ended, let store else { return }
         reader?.cancel()
         page = .loading
         proved = nil
@@ -408,6 +440,7 @@ final class SeerReviewSession {
                     return
                 }
                 let generation = faceGeneration
+                let chosen = store.choice(of: face.key.stackKey, row: face.item)
                 do {
                     switch store.library.value?.headRevision ?? .unknown {
                     case let .read(revision?):
@@ -422,7 +455,7 @@ final class SeerReviewSession {
                             readHead(refreshQueue: false)
                             return
                         }
-                        present(Proof(face: face, revision: revision), generation: generation)
+                        present(Proof(face: face, revision: revision), generation: generation, chosen: chosen)
                     case .unsupported:
                         let rendered = try await store.client.renderedHead()
                         guard !Task.isCancelled else { return }
@@ -438,7 +471,7 @@ final class SeerReviewSession {
                             page = .unavailable("The review queue changed. Refresh to see the current card.")
                             return
                         }
-                        present(Proof(face: face, revision: nil), generation: generation)
+                        present(Proof(face: face, revision: nil), generation: generation, chosen: chosen)
                     case .read(nil), .unknown:
                         // A fact or a queue read changed the library after the response that read its head.
                         page = .unavailable("The review queue changed. Refresh to see the current card.")
@@ -452,7 +485,8 @@ final class SeerReviewSession {
         }
     }
 
-    private func present(_ proof: Proof, generation: Int) {
+    private func present(_ proof: Proof, generation: Int, chosen: SeerChoice) {
+        assistantRow = chosen
         proved = proof
         presentations += 1
         // An answer admitted under another revision of this face was to another card, as far as the ship is concerned.
@@ -477,7 +511,7 @@ final class SeerReviewSession {
     }
 
     func flip(from presented: Page, visit: UUID) {
-        guard self.visit == visit, page == presented, case let .card(face, revealed, _) = page else { return }
+        guard assistantCover == nil, self.visit == visit, page == presented, case let .card(face, revealed, _) = page else { return }
         settler?.cancel()
         settled = false
         if revealed {
