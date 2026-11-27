@@ -304,6 +304,8 @@ The fifteen Assistant commits were replayed from `ae3a088` onto `e8284ee`. The f
 
 The first simulator run found three controls that stayed disabled on the right target. The original journeys reached the form, but not Add source, Send edit or the removal confirmation. The library, model, source and write slot were current; the sheet's presentation check was false. A stack page and its nested source forms now share their live selection with the sheet binding. A late check still requires the same selected visit. It no longer reads the optional value captured when the presenting view was built.
 
+The expanded library card keeps its front, back, schedule and commands in their original order at every text size. Its Assistant button sits beside the disclosure, as it does beside the Review header. Stack sources is a full-width, wrapping button above the card list, not the last row of the card. In the earlier placement these two new sections changed where the page came to rest at AX5: the system audit flagged Front, Back and Delete in both appearances. The command, receipt and contrast assertions are unchanged.
+
 The gate runs on the PR head, including this record. Its exact counts, removed-fix results and any UI failures belong in the PR verification and report, not to the earlier captures above.
 
 ### Assistant known follow-ups

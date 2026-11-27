@@ -234,6 +234,20 @@ struct SeerStackScreen: View {
                 .accessibilityIdentifier("seer-review-stack-unavailable")
         }
         if !owned { followedActions(stack, library: library) }
+        let shown = store.choice(of: key)
+        Button {
+            guard isPresented(), sourceVisit.item == nil, adding == nil, confirmation == nil, assisting.item == nil,
+                  let visit = SeerStackSourceVisit(shown: shown, in: store) else { return }
+            sourceVisit.item = visit
+        } label: {
+            Text("Stack sources")
+                .font(.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("seer-stack-sources")
         cardSearch
         Text(needle.isEmpty ? "Cards" : "\(cards.count) of \(stack.cards.count) cards")
             .font(.headline)
@@ -262,21 +276,6 @@ struct SeerStackScreen: View {
                 row(item, library: library)
             }
         }
-        let shown = store.choice(of: key)
-        Button {
-            guard isPresented(), sourceVisit.item == nil, adding == nil, confirmation == nil, assisting.item == nil,
-                  let visit = SeerStackSourceVisit(shown: shown, in: store) else { return }
-            sourceVisit.item = visit
-        } label: {
-            Text("Stack sources")
-                .font(.body)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("seer-stack-sources")
-        .layoutValue(key: SeerCardPageRole.self, value: .section)
     }
 
     private var cardSearch: some View {
@@ -384,10 +383,22 @@ struct SeerStackScreen: View {
             get: { expanded.contains(item.name) },
             set: { if $0 { expanded.insert(item.name) } else { expanded.remove(item.name) } }
         ), actions: actions + [(name: "Card assistant", run: assist)])
-        disclosure.contextMenu {
-            Button("Card assistant", systemImage: "text.bubble", action: assist)
-            if unlocked, let raise { Button("Review next", systemImage: "arrow.uturn.up", action: raise) }
-            if unlocked, let remove { Button("Delete card", systemImage: "trash", role: .destructive, action: remove) }
+        HStack(spacing: 8) {
+            disclosure.contextMenu {
+                Button("Card assistant", systemImage: "text.bubble", action: assist)
+                if unlocked, let raise { Button("Review next", systemImage: "arrow.uturn.up", action: raise) }
+                if unlocked, let remove { Button("Delete card", systemImage: "trash", role: .destructive, action: remove) }
+            }
+            if expanded.contains(item.name) {
+                Button(action: assist) {
+                    Label("Card assistant", systemImage: "text.bubble")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityShowsLargeContentViewer { Text("Card assistant") }
+                .accessibilityIdentifier("seer-card-assistant-\(item.name.rawValue)")
+            }
         }
             .layoutValue(key: SeerCardPageRole.self, value: .section)
         if owned, key.name.isFormAddressable, !item.name.isFormAddressable {
@@ -406,10 +417,6 @@ struct SeerStackScreen: View {
         }
         if expanded.contains(item.name) {
             SeerCardFaces(item: item)
-            Button("Card assistant", action: assist)
-                .buttonStyle(SeerSecondaryButtonStyle())
-                .accessibilityIdentifier("seer-card-assistant-\(item.name.rawValue)")
-                .layoutValue(key: SeerCardPageRole.self, value: .section)
         }
         // The row's gestures and accessibility ID belong to its toggle, not to the two independently tappable controls
         // below the open card. Each speaks what it shows; their group names the card they act on.
