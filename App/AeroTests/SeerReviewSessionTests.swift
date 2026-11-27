@@ -15,6 +15,7 @@ final class GestureClock {
 struct ReviewDesk {
     let first: CardKey
     let next: CardKey
+    let module: SeerModule
     let ship: SeerTestShip
     let store: SeerStore
     let running: Task<Void, Never>
@@ -22,18 +23,24 @@ struct ReviewDesk {
     let visit = UUID()
     var review: SeerReviewSession { store.review }
 
-    init(twoCards: Bool = false, checksAnswers: Bool = false,
+    init(reopening previous: ReviewDesk? = nil, twoCards: Bool = false, checksAnswers: Bool = false,
          pause: @escaping @MainActor (Duration) async throws -> Void = { _ in },
          settle: @escaping @MainActor (Duration) async throws -> Void = { _ in },
          openWeb: @escaping @MainActor () async -> Void = { Issue.record("unexpected web handoff") }) async throws {
         first = try seerCard("~zod", "practice", "reviewed")
         next = try seerCard("~zod", "practice", "new-card")
-        ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"), checksAnswers: checksAnswers)
-        await ship.setQueue(twoCards ? [first, next] : [first])
+        if let previous {
+            ship = previous.ship
+            module = previous.module
+        } else {
+            ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"), checksAnswers: checksAnswers)
+            await ship.setQueue(twoCards ? [first, next] : [first])
+            module = try SeerModule()
+        }
         let clock = GestureClock()
         self.clock = clock
         let review = SeerReviewSession(now: { clock.now }, pause: pause, settle: settle)
-        let store = SeerStore(client: SeerClient(access: ship, our: first.owner), review: review, openWeb: openWeb)
+        let store = module.makeStore(client: SeerClient(access: ship, our: first.owner), review: review, openWeb: openWeb)
         self.store = store
         running = Task { await store.run() }
         try await seerUntil { store.library.value != nil }

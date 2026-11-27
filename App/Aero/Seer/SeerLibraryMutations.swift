@@ -246,14 +246,13 @@ final class SeerLibraryMutations {
     }
 
     private func send(_ action: SeerAction, chosen: SeerChoice?, in store: SeerStore) async -> SeerMutationOutcome {
-        // A plain answer the learner left unconfirmed can still reach the ship, whose plain route grades the card it names
-        // whatever the head is when it arrives. A form that can move the head goes only once a lookup settles each one.
+        // A head-moving form cannot race a plain answer left unconfirmed, including one forwarded by an earlier open.
         if action.movesReviewHead {
-            for answer in store.review.leftAnswers {
+            for answer in store.history.plainAnswers {
                 let result = await store.client.lookup(answer)
                 if case .ended = state { return .notSent("Seer closed before sending.") }
                 guard Self.settles(result) else { return await finish(.notSent(Self.leftAnswerWait), in: store) }
-                store.review.forgetLeftAnswer(answer)
+                store.history.forgetPlainAnswer(answer)
             }
         }
 

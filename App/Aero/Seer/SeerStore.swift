@@ -19,6 +19,7 @@ enum SeerLoad<Value: Equatable & Sendable>: Equatable, Sendable {
 final class SeerStore {
     let client: SeerClient
     let review: SeerReviewSession
+    let history: SeerWriteHistory
     private(set) var library: SeerLoad<SeerLibrary> = .loading
     private(set) var due: Int?
     private(set) var readProblem: String?
@@ -95,9 +96,11 @@ final class SeerStore {
     @ObservationIgnored private var primaryGap: Int?
     @ObservationIgnored private var waiters: [CheckedContinuation<Bool, Never>] = []
 
-    init(client: SeerClient, review: SeerReviewSession = SeerReviewSession(), webPage: NativeWebPage? = nil, openWeb: @escaping @MainActor () async -> Void) {
+    init(client: SeerClient, review: SeerReviewSession = SeerReviewSession(), history: SeerWriteHistory = SeerWriteHistory(),
+         webPage: NativeWebPage? = nil, openWeb: @escaping @MainActor () async -> Void) {
         self.review = review
         self.client = client
+        self.history = history
         self.openWeb = openWeb
         self.webPage = webPage
     }

@@ -1,17 +1,31 @@
 import AeroKit
 import SwiftUI
 
-struct SeerModule: NativeScreen {
+final class SeerModule: NativeScreen {
     let id: ModuleID
     let version: ModuleVersion
+    @MainActor private var histories: [Ship: SeerWriteHistory] = [:]
 
     init() throws {
         id = try ModuleID("seer")
         version = try ModuleVersion("2.0.0")
     }
 
+    @MainActor private func history(for ship: Ship) -> SeerWriteHistory {
+        if let history = histories[ship] { return history }
+        let history = SeerWriteHistory()
+        histories[ship] = history
+        return history
+    }
+
+    @MainActor func makeStore(client: SeerClient, review: SeerReviewSession = SeerReviewSession(),
+                              webPage: NativeWebPage? = nil, openWeb: @escaping @MainActor () async -> Void) -> SeerStore {
+        SeerStore(client: client, review: review, history: history(for: client.our), webPage: webPage, openWeb: openWeb)
+    }
+
     @MainActor func makeView(_ context: NativeContext) -> AnyView {
-        AnyView(SeerScreen(context: context).id(context.id))
+        let store = makeStore(client: SeerClient(access: context.access, our: context.ship), webPage: context.webPage, openWeb: context.openWeb)
+        return AnyView(SeerScreen(context: context, store: store).id(context.id))
     }
 }
 
@@ -125,9 +139,8 @@ struct SeerScreen: View {
     /// The window's bottom edge, past which a page moves a child scrolled wholly below it.
     @State private var windowBottom: CGFloat?
 
-    init(context: NativeContext) {
+    init(context: NativeContext, store: SeerStore) {
         self.context = context
-        let store = SeerStore(client: SeerClient(access: context.access, our: context.ship), webPage: context.webPage, openWeb: context.openWeb)
         _store = State(initialValue: store)
         _settings = State(initialValue: SeerSettingsRequest(context: context, shown: { [review = store.review] in (review.page, review.visit) }))
     }
