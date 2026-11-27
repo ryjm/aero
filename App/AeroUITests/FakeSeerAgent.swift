@@ -68,6 +68,7 @@ final class FakeSeerAgent: @unchecked Sendable {
     /// this counter proves the app read the head again independently of its answer.
     private var pageReadsAfterPost = 0
     private var rwkv: FakeRwkv?
+    private var servedRwkvConfigs: [Data] = []
     private var currentEpoch = "~2026.11.23..21.00.00"
     var epoch: String { locked { currentEpoch } }
     /// The desk that checks answers (9aa0d9d): `/seer/stacks.json` and the review page return the head's
@@ -312,6 +313,7 @@ final class FakeSeerAgent: @unchecked Sendable {
     var formPosts: [Post] { locked { posts } }
     var queueCount: Int { locked { ordered.count } }
     var acceptedPredictions: Int { locked { rwkv?.accepted ?? 0 } }
+    var rwkvConfigs: [Data] { locked { servedRwkvConfigs } }
 
     func enableRwkv(_ model: FakeRwkv) { locked { rwkv = model } }
     var revlog: [Grade] { locked { grades } }
@@ -569,11 +571,13 @@ final class FakeSeerAgent: @unchecked Sendable {
             case ("GET", "/~/scry/seer/agent-context.json"):
                 return json(["schema_version": 3, "status": "ok", "idempotency_epoch": currentEpoch, "work": [Any]()])
             case ("GET", "/~/scry/seer/rwkv.json"):
-                return json(rwkv?.config(epoch: currentEpoch) ?? [
+                let reply = json(rwkv?.config(epoch: currentEpoch) ?? [
                     "enabled": false, "target_ppm": 900_000, "max_daily": 200, "min_daily": 20,
                     "artifact_url": NSNull(), "artifact_hash": NSNull(), "head": NSNull(), "fresh": false,
                     "idempotency_epoch": currentEpoch, "now_ms": 0, "revlog": [],
                 ])
+                if rwkv != nil { servedRwkvConfigs.append(reply.body) }
+                return reply
             case ("GET", "/apps/seer/rwkv-loader.js"):
                 guard let loader = Self.loader else { return Reply(status: 404, contentType: "text/plain", body: "Missing loader fixture") }
                 return Reply(contentType: "text/javascript", data: loader)

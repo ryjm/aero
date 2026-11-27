@@ -97,6 +97,36 @@ extension SeerUITests {
             XCTAssertNil(ship.seer.shownAt("~zod|urbit-basics|gall"))
             XCTAssertEqual(ship.requestCount("/apps/seer/review"), renders)
             XCTAssertEqual(ship.requestCount("/seer/update-review.json"), queueReads)
+
+            backInSeer(app)
+            let firstConfigs = ship.seer.rwkvConfigs
+            XCTAssertEqual(firstConfigs.count, 2)
+            let initial = try XCTUnwrap(firstConfigs.first)
+            let original = try XCTUnwrap(JSONSerialization.jsonObject(with: initial) as? NSDictionary)
+            ship.seer.allow("rwkv-predictions")
+            ship.setPage(Self.predictionsPath, .held)
+            element("seer-start-review", in: app).tap()
+            assertFace(front, label: "What does |= produce?")
+            // Same history and clock. The loader reads the config, then native reads it after inference.
+            waitFor(ship.seer.rwkvConfigs.count == 4, "Re-entry never reached the final config read")
+            for data in ship.seer.rwkvConfigs.dropFirst() {
+                let config = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+                XCTAssertEqual(config, original, "The refused operation must be recomputed from the identical snapshot")
+            }
+            app.buttons["Show answer"].tap()
+            waitFor(good.exists && good.isEnabled, "The refused operation was sent again and held the grade")
+            XCTAssertEqual(ship.requestCount(Self.predictionsPath), 1)
+            good.tap()
+            waitFor(ship.isHolding(Self.predictionsPath), "No prediction batch arrived for the graded head")
+            XCTAssertEqual(ship.requestCount(Self.predictionsPath), 2)
+            XCTAssertEqual(ship.seer.revlog.count, 1)
+            let grade = try XCTUnwrap(ship.seer.revlog.first)
+            XCTAssertEqual(grade.key, "\(ship.shipName)|hoon-runes|bartis")
+            XCTAssertEqual(grade.answer, "good")
+            ship.setPage(Self.predictionsPath, nil)
+            assertFace(front, label: "What does Gall run?")
+            try assertPrediction(on: ship, model: model, count: 2, head: 4, milliseconds: "1800000003000", accepted: true)
+            XCTAssertEqual(ship.seer.acceptedPredictions, 1)
         }
     }
 
