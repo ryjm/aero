@@ -306,6 +306,8 @@ The first simulator run found three controls that stayed disabled on the right t
 
 The expanded library card keeps its front, back, schedule and commands in their original order at every text size. Its Assistant button sits beside the disclosure, as it does beside the Review header. Stack sources is a full-width, wrapping button above the card list, not the last row of the card. In the earlier placement these two new sections changed where the page came to rest at AX5: the system audit flagged Front, Back and Delete in both appearances. The command, receipt and contrast assertions are unchanged.
 
+On a protected row, long press still leaves the disclosure available. Adding an Assistant-only context menu to a card with no library commands intercepted the next tap on the card in a copied stack. Only a row with an available library command gets a menu. Opening the card still exposes its Assistant button and never offers Review next or Delete for the publisher's slot. `testLibraryCommandsStayOffAPublishersDueCardInACopiedStack` checks both sides of that distinction.
+
 The gate runs on the PR head, including this record. Its exact counts, removed-fix results and any UI failures belong in the PR verification and report, not to the earlier captures above.
 
 ### Assistant known follow-ups

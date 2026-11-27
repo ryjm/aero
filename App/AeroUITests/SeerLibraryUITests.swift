@@ -757,10 +757,12 @@ extension SeerUITests {
             remote.press(forDuration: 1)
             XCTAssertFalse(app.buttons["Delete card"].exists)
             XCTAssertFalse(app.buttons["Review next"].exists)
+            XCTAssertTrue(remote.isHittable, "A long press on this protected row must leave its disclosure available")
             remote.tap()
             XCTAssertTrue(labelContaining("Forked prompt", app: app).waitForExistence(timeout: 5))
             XCTAssertFalse(element("seer-raise-remote", in: app).exists)
             XCTAssertFalse(element("seer-delete-remote", in: app).exists)
+            XCTAssertTrue(element("seer-card-assistant-remote", in: app).exists, "The card can still be opened in Assistant")
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = "library-publisher-slot-card"
             shot.lifetime = .keepAlways

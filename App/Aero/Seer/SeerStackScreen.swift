@@ -384,10 +384,14 @@ struct SeerStackScreen: View {
             set: { if $0 { expanded.insert(item.name) } else { expanded.remove(item.name) } }
         ), actions: actions + [(name: "Card assistant", run: assist)])
         HStack(spacing: 8) {
-            disclosure.contextMenu {
-                Button("Card assistant", systemImage: "text.bubble", action: assist)
-                if unlocked, let raise { Button("Review next", systemImage: "arrow.uturn.up", action: raise) }
-                if unlocked, let remove { Button("Delete card", systemImage: "trash", role: .destructive, action: remove) }
+            if unlocked, raise != nil || remove != nil {
+                disclosure.contextMenu {
+                    Button("Card assistant", systemImage: "text.bubble", action: assist)
+                    if let raise { Button("Review next", systemImage: "arrow.uturn.up", action: raise) }
+                    if let remove { Button("Delete card", systemImage: "trash", role: .destructive, action: remove) }
+                }
+            } else {
+                disclosure
             }
             if expanded.contains(item.name) {
                 Button(action: assist) {
