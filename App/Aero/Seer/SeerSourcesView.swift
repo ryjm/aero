@@ -29,17 +29,21 @@ private extension SeerSource.Scope {
 
 struct SeerStackSourcesSheet: View {
     let store: SeerStore
-    let key: StackKey
+    let chosen: SeerChoice
+    let isPresented: () -> Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.seerOpenWeb) private var openWeb
     @State private var sources: [SeerSource]?
     @State private var problem: String?
     @State private var loadedRevision: Int?
+    @State private var pin = SeerAssistantSubjectPin.unread
     @State private var generation = UUID()
     @State private var retry = 0
 
-    private var scope: SeerSource.Scope { .stack(owner: key.owner.name, stack: key.name.rawValue, card: nil) }
+    @State private var leaving = false
+    private var key: StackKey { chosen.stack }
+    private var currentVisit: Bool { !leaving && isPresented() }
     private struct ReadKey: Equatable { let active: Bool; let revision: Int; let retry: Int }
     private var readKey: ReadKey { ReadKey(active: phase == .active, revision: store.contentRevision, retry: retry) }
 
@@ -53,9 +57,11 @@ struct SeerStackSourcesSheet: View {
                         Button("Open stack sources on the web") { openWeb(.stack(key)) }
                     }
                 }
-                if phase == .active, let sources {
-                    SeerSourcesSection(store: store, scope: scope, sources: sources, reload: { retry += 1 },
-                                       writesEnabled: loadedRevision == store.contentRevision && problem == nil)
+                if !store.assistantChoiceIsCurrent(chosen) {
+                    Text("This stack changed. Close sources and choose it again.")
+                } else if phase == .active, let sources, let revision = loadedRevision, let subject = pin.subject {
+                    SeerSourcesSection(store: store, chosen: chosen, revision: revision, subject: subject, sources: sources,
+                                       isCurrent: { currentVisit && readKey.active && loadedRevision == store.contentRevision && problem == nil })
                 } else if problem == nil {
                     ProgressView("Loading sources…")
                 }
@@ -64,13 +70,13 @@ struct SeerStackSourcesSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    SeerSheetClose(title: "Done") { generation = UUID(); dismiss() }
+                    SeerSheetClose(title: "Done") { leaving = true; generation = UUID(); dismiss() }
                 }
             }
             .seerSheetMutationStatus(store)
             .refreshable { retry += 1 }
         }
-        .seerSourceSheets(store: store)
+        .seerSourceSheets(store: store, isPresented: { currentVisit })
         .tint(Color(uiColor: .label))
         .task(id: readKey) { await load(readKey) }
         .onDisappear { generation = UUID() }
@@ -82,6 +88,13 @@ struct SeerStackSourcesSheet: View {
         guard request.active else { loadedRevision = nil; return }
         repeat {
             do {
+                let observed = try await store.client.assistantSubject(for: chosen)
+                guard !Task.isCancelled, currentVisit, generation == ticket, readKey == request else { return }
+                guard pin.accept(observed) else {
+                    problem = "This stack changed. Close sources and choose it again."
+                    loadedRevision = nil
+                    return
+                }
                 let rows = try await store.client.sources(for: key)
                 guard !Task.isCancelled, generation == ticket, readKey == request else { return }
                 sources = rows
@@ -99,8 +112,12 @@ struct SeerStackSourcesSheet: View {
     }
 }
 
-private enum SeerSourcePage {
-    case add(SeerSource.Scope), detail(SeerSource), remove(SeerSource)
+private struct SeerSourcePage: Identifiable {
+    enum Page { case add, detail(SeerSource), remove(SeerSource) }
+    let id = UUID()
+    let page: Page
+    let choice: SeerSourceChoice
+    let isCurrent: @MainActor () -> Bool
 }
 
 private struct SeerPresentSourceKey: EnvironmentKey {
@@ -118,32 +135,34 @@ private extension EnvironmentValues {
 
 extension View {
     /// Install once on the presenting screen, outside its Form's lazy sections.
-    func seerSourceSheets(store: SeerStore) -> some View {
-        modifier(SeerSourceSheets(store: store))
+    func seerSourceSheets(store: SeerStore, isPresented: @escaping @MainActor () -> Bool) -> some View {
+        modifier(SeerSourceSheets(store: store, isPresented: isPresented))
     }
 }
 
 private struct SeerSourceSheets: ViewModifier {
     let store: SeerStore
-    @State private var sheet: Selection?
-
-    private struct Selection: Identifiable {
-        let id = UUID()
-        let page: SeerSourcePage
-    }
+    let isPresented: @MainActor () -> Bool
+    @State private var sheet: SeerSourcePage?
 
     func body(content: Content) -> some View {
         content
-            .environment(\.seerPresentSource, { sheet = Selection(page: $0) })
+            .environment(\.seerPresentSource, { selection in
+                guard isPresented(), sheet == nil, selection.isCurrent() else { return }
+                sheet = selection
+            })
             .sheet(item: $sheet) { selection in
+                let presented = { isPresented() && sheet?.id == selection.id }
+                let current = { presented() && selection.isCurrent() }
                 Group {
                     switch selection.page {
-                    case let .add(scope):
-                        SeerAddSourceSheet(store: store, scope: scope, isPresented: { sheet?.id == selection.id })
+                    case .add:
+                        SeerAddSourceSheet(store: store, choice: selection.choice, isPresented: current)
                     case let .detail(source):
-                        SeerSourceDetail(store: store, original: source, isPresented: { sheet?.id == selection.id })
+                        SeerSourceDetail(store: store, chosen: selection.choice.chosen, subject: selection.choice.subject, original: source,
+                                         isPresented: presented, parentIsCurrent: selection.isCurrent)
                     case let .remove(source):
-                        SeerRemoveSourceSheet(store: store, source: source)
+                        SeerRemoveSourceSheet(store: store, choice: selection.choice, source: source, isPresented: current)
                     }
                 }
                 .id(selection.id)
@@ -154,35 +173,38 @@ private struct SeerSourceSheets: ViewModifier {
 
 struct SeerSourcesSection: View {
     let store: SeerStore
-    let scope: SeerSource.Scope
+    let chosen: SeerChoice
+    let revision: Int
+    let subject: SeerAssistantSubject
     let sources: [SeerSource]
-    let reload: () async -> Void
-    var writesEnabled = true
+    let isCurrent: @MainActor () -> Bool
     @Environment(\.seerPresentSource) private var present
-    @State private var refresh = 0
+
+    private var scope: SeerSource.Scope { SeerSourceChoice(chosen: chosen, revision: revision, subject: subject, source: nil).scope }
+
+    private func open(_ page: SeerSourcePage.Page, source: SeerSource? = nil) {
+        guard revision == store.contentRevision, store.assistantChoiceIsCurrent(chosen), isCurrent() else { return }
+        present(SeerSourcePage(page: page, choice: SeerSourceChoice(chosen: chosen, revision: revision, subject: subject, source: source),
+                               isCurrent: isCurrent))
+    }
 
     var body: some View {
         Section {
             let rows = sources.filter { $0.active && $0.scope == scope }
             if rows.isEmpty { Text("No sources attached.") }
             ForEach(rows) { source in
-                Button { present(.detail(source)) } label: {
+                Button { open(.detail(source), source: source) } label: {
                     SeerSourceRow(source: source)
                 }
                 .accessibilityIdentifier("seer-source-\(source.id)")
                 .swipeActions(allowsFullSwipe: false) {
-                    Button("Remove", role: .destructive) { present(.remove(source)) }
-                        .disabled(!writesEnabled || store.libraryActionsDisabled)
+                    Button("Remove", role: .destructive) { open(.remove(source), source: source) }
+                        .disabled(!isCurrent() || !source.hasDetailVersion(ownedBy: store.our) || store.assistantActionsDisabled)
                 }
             }
-            Button("Add source", systemImage: "plus") { present(.add(scope)) }
-                .disabled(!writesEnabled || store.libraryActionsDisabled)
+            Button("Add source", systemImage: "plus") { open(.add) }
+                .disabled(!isCurrent() || store.assistantActionsDisabled)
                 .accessibilityIdentifier("seer-add-source")
-            switch scope {
-            case .capture, .change:
-                Button("Refresh sources") { refresh += 1 }
-            case .stack: EmptyView()
-            }
         } header: {
             Text(scope.heading).foregroundStyle(Color(uiColor: .label))
         } footer: {
@@ -192,13 +214,6 @@ struct SeerSourcesSection: View {
             case .capture, .change: EmptyView()
             }
         }
-        .onChange(of: store.contentRevision) {
-            switch scope {
-            case .capture, .change: refresh += 1
-            case .stack: break
-            }
-        }
-        .task(id: refresh) { if refresh > 0 { await reload() } }
     }
 }
 
@@ -222,20 +237,30 @@ struct SeerSourceRow: View {
 
 private struct SeerRemoveSourceSheet: View {
     let store: SeerStore
+    let choice: SeerSourceChoice
     let source: SeerSource
+    let isPresented: @MainActor () -> Bool
 
     var body: some View {
         SeerFormSheet(store: store, title: "Remove source?", confirm: "Remove source",
-                      action: .assistant(.removeSource(source)), dirty: false) {
+                      action: current ? .assistant(.removeSource(source)) : nil, dirty: false,
+                      sourceForm: SeerSourceForm(choice: choice, shows: { $0 == .removeSource(source) && current })) {
             SeerReadingLabel(text: "Remove “\(source.label)” from future requests? Saved copies used in earlier requests remain on your ship.", alignment: .left)
         }
+    }
+
+    private var current: Bool {
+        isPresented() && store.assistantChoiceIsCurrent(choice.chosen) && store.contentRevision == choice.revision
     }
 }
 
 private struct SeerSourceDetail: View {
     let store: SeerStore
+    let chosen: SeerChoice
+    let subject: SeerAssistantSubject
     let original: SeerSource
     let isPresented: () -> Bool
+    let parentIsCurrent: @MainActor () -> Bool
     @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
     @Environment(\.seerOpenWeb) private var openWeb
@@ -245,13 +270,15 @@ private struct SeerSourceDetail: View {
     @State private var loadedRevision: Int?
     @State private var problem: String?
     @State private var retry = 0
-    @State private var removing: SeerSource?
+    @State private var removing: SeerSourcePage?
+    @State private var leaving = false
     @State private var generation = UUID()
 
     private struct ReadKey: Equatable { let active: Bool; let revision: Int; let retry: Int }
     private var readKey: ReadKey { ReadKey(active: phase == .active, revision: store.contentRevision, retry: retry) }
-    private var writable: Bool {
-        isPresented() && phase == .active && loadedRevision == store.contentRevision && problem == nil && !store.libraryActionsDisabled
+    private var current: Bool {
+        !leaving && isPresented() && parentIsCurrent() && store.assistantChoiceIsCurrent(chosen) &&
+            phase == .active && loadedRevision == store.contentRevision && problem == nil
     }
 
     var body: some View {
@@ -261,8 +288,8 @@ private struct SeerSourceDetail: View {
                     Text(problem).foregroundStyle(SeerTone.danger)
                     Button("Reload source") { retry += 1 }
                 }
-                if phase == .active, let source {
-                    fields(source)
+                if phase == .active, let source, let revision = loadedRevision {
+                    fields(source, revision: revision)
                 } else if phase == .active, loadedRevision == store.contentRevision {
                     Text("This source is no longer attached.")
                 } else if problem == nil { ProgressView("Loading source…") }
@@ -272,30 +299,37 @@ private struct SeerSourceDetail: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    SeerSheetClose(title: "Done") { generation = UUID(); dismiss() }
+                    SeerSheetClose(title: "Done") { leaving = true; generation = UUID(); dismiss() }
                         .accessibilityIdentifier("seer-source-done")
                 }
             }
             .seerSheetMutationStatus(store)
         }
         .sheet(item: $removing) { selected in
-            SeerRemoveSourceSheet(store: store, source: selected)
+            if case let .remove(row) = selected.page {
+                SeerRemoveSourceSheet(store: store, choice: selected.choice, source: row, isPresented: {
+                    removing?.id == selected.id && selected.isCurrent()
+                })
+                .id(selected.id)
+            }
         }
         .task(id: readKey) { await load(readKey) }
         .onDisappear { generation = UUID() }
     }
 
-    @ViewBuilder private func fields(_ source: SeerSource) -> some View {
+    @ViewBuilder private func fields(_ source: SeerSource, revision: Int) -> some View {
+        let choice = SeerSourceChoice(chosen: chosen, revision: revision, subject: subject, source: source)
+        let writable = current && source.hasDetailVersion(ownedBy: store.our) && removing == nil && !store.assistantActionsDisabled
         Section {
             SeerSourceRow(source: source)
             if source.acquisition == "failed" {
                 if !source.error.isEmpty {
                     DisclosureGroup("Loading error details") { Text(source.error).textSelection(.enabled) }
                 }
-                Button("Try loading again") { send(.retrySource(source)) }.disabled(!writable)
+                Button("Try loading again") { send(.retrySource(source), for: choice) }.disabled(!writable)
             }
-            if source.kind == "clay", source.acquisition != "pending" {
-                Button("Refresh from ship file") { send(.refreshSource(source)) }.disabled(!writable)
+            if source.kind == "clay", !source.loading {
+                Button("Refresh from ship file") { send(.refreshSource(source), for: choice) }.disabled(!writable)
             }
             if source.kind == "clay", let destination = source.scope.webDestination, let openWeb {
                 Button("Check for changed files on the web") { if isPresented() { openWeb(destination) } }
@@ -316,7 +350,8 @@ private struct SeerSourceDetail: View {
                 .disabled(!writable)
                 .accessibilityIdentifier("seer-source-allow-\(provider.rawValue)")
             }
-            Button("Save sharing permissions") { send(.shareSource(source, providers: providers)) }
+            let sharing = SeerAssistantAction.shareSource(source, providers: providers)
+            Button("Save sharing permissions") { send(sharing, for: choice) }
                 .disabled(!writable || providers == source.providers)
                 .accessibilityIdentifier("seer-save-sharing")
         } header: { heading("Allow this source to be sent to") } footer: {
@@ -327,19 +362,33 @@ private struct SeerSourceDetail: View {
             TextField("Source name", text: $label, axis: .vertical)
                 .disabled(!writable)
             let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
-            Button("Rename source") { send(.renameSource(source, label: name)) }
+            Button("Rename source") { send(.renameSource(source, label: name), for: choice) }
                 .disabled(!writable || name == source.label || name.isEmpty || name.utf8.count > 240)
         } header: { heading("Source name") }
         Section {
-            Button("Remove source", role: .destructive) { removing = source }.disabled(!writable)
+            Button("Remove source", role: .destructive) {
+                guard shows(choice), removing == nil else { return }
+                removing = SeerSourcePage(page: .remove(source), choice: choice, isCurrent: { shows(choice) })
+            }
+            .disabled(!writable)
         }
     }
 
     private func heading(_ text: String) -> some View { Text(text).foregroundStyle(Color(uiColor: .label)) }
 
-    private func send(_ action: SeerAssistantAction) {
-        guard writable else { return }
-        store.submit(.assistant(action))
+    private func shows(_ choice: SeerSourceChoice) -> Bool {
+        current && loadedRevision == choice.revision && source == choice.source
+    }
+
+    private func send(_ action: SeerAssistantAction, for choice: SeerSourceChoice) {
+        store.submit(action, for: .source(choice), while: {
+            guard shows(choice), removing == nil else { return false }
+            switch action {
+            case let .renameSource(_, sent): return label.trimmingCharacters(in: .whitespacesAndNewlines) == sent
+            case let .shareSource(_, sent): return providers == sent
+            default: return true
+            }
+        })
     }
 
     private func load(_ request: ReadKey) async {
@@ -349,10 +398,13 @@ private struct SeerSourceDetail: View {
         repeat {
             do {
                 let rows = try await store.client.read(SeerReadQuery(kind: .context, id: original.id, detail: true))
-                let current = try rows.map(SeerSource.init).first { $0.active && $0.id == original.id && $0.scope == original.scope }
+                let row = try rows.count == 1 ? SeerSource(rows[0]) : nil
+                let current = row.flatMap { $0.active && $0.sameAttachment(as: original) ? $0 : nil }
                 guard !Task.isCancelled, isPresented(), generation == ticket, readKey == request else { return }
-                if loadedRevision != request.revision || source?.providers != current?.providers { providers = current?.providers ?? [] }
-                if loadedRevision != request.revision || source?.label != current?.label { label = current?.label ?? "" }
+                if loadedRevision != request.revision || source != current {
+                    providers = current?.providers ?? []
+                    label = current?.label ?? ""
+                }
                 source = current
                 loadedRevision = request.revision
                 problem = nil
@@ -412,7 +464,7 @@ private struct SeerSourcePreview: View {
 
 private struct SeerAddSourceSheet: View {
     let store: SeerStore
-    let scope: SeerSource.Scope
+    let choice: SeerSourceChoice
     let isPresented: () -> Bool
     @Environment(\.seerOpenWeb) private var openWeb
     @State private var kind = Kind.note
@@ -428,8 +480,13 @@ private struct SeerAddSourceSheet: View {
     @State private var confirmWeb = false
 
     private enum Kind { case note, clay, file, web }
+    private var scope: SeerSource.Scope { choice.scope }
+    private var current: Bool {
+        isPresented() && store.contentRevision == choice.revision && store.assistantChoiceIsCurrent(choice.chosen)
+    }
     private var dirty: Bool { !label.isEmpty || !text.isEmpty || !clay.isEmpty || !web.isEmpty || file != nil }
     private var action: SeerAction? {
+        guard current, !importing, pendingFile == nil, !confirmWeb else { return nil }
         let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard name.utf8.count <= 240 else { return nil }
         let source: SeerAssistantAction.NewSource
@@ -456,7 +513,11 @@ private struct SeerAddSourceSheet: View {
     }
 
     var body: some View {
-        SeerFormSheet(store: store, title: "Add source", confirm: "Add source", action: action, dirty: dirty) {
+        SeerFormSheet(store: store, title: "Add source", confirm: "Add source", action: action, dirty: dirty,
+                      sourceForm: SeerSourceForm(choice: choice, shows: { action == .assistant($0) })) {
+            if store.contentRevision != choice.revision || (store.settledLibrary != nil && !store.assistantChoiceIsCurrent(choice.chosen)) {
+                Text("This source draft is no longer current. Close it and choose the stack or card again.")
+            }
             Section {
                 Picker("Source type", selection: $kind) {
                     Text("Note").tag(Kind.note)
@@ -499,7 +560,7 @@ private struct SeerAddSourceSheet: View {
                 }
             case .file:
                 Section {
-                    Button(file?.name ?? "Choose a text file") { importing = true }
+                    Button(file?.name ?? "Choose a text file") { if current { importing = true } }
                     if let fileProblem { Text(fileProblem).foregroundStyle(SeerTone.danger) }
                     if pendingFile != nil { ProgressView("Reading file…") }
                 } footer: { Text("UTF-8 text, up to 128 KB.").foregroundStyle(Color(uiColor: .label)) }
@@ -514,7 +575,7 @@ private struct SeerAddSourceSheet: View {
             }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
-            guard isPresented() else { return }
+            guard current, kind == .file else { return }
             switch result {
             case let .success(url):
                 file = nil
@@ -535,8 +596,9 @@ private struct SeerAddSourceSheet: View {
             guard let pendingFile else { return }
             let ticket = importID
             let result = await Task.detached(priority: .userInitiated) { Result { try SeerSourceFile(reading: pendingFile) } }.value
-            guard !Task.isCancelled, isPresented(), ticket == importID else { return }
+            guard !Task.isCancelled, ticket == importID else { return }
             self.pendingFile = nil
+            guard current, kind == .file else { return }
             switch result {
             case let .success(value):
                 file = value
