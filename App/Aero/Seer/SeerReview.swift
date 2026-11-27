@@ -7,6 +7,8 @@ struct SeerReviewFace: Equatable {
     let item: SeerItem
     let stackTitle: String
     let followedOwner: Ship?
+    /// Part of the face proof: on a plain desk a slot taken since the render invalidates both admission and replay.
+    fileprivate let gradeIsAddressed: Bool
 
     fileprivate init?(_ key: CardKey, in library: SeerLibrary) {
         guard let stack = library.stack(key.stackKey), let item = stack.item(named: key.item) else { return nil }
@@ -14,6 +16,7 @@ struct SeerReviewFace: Equatable {
         self.item = item
         stackTitle = stack.title
         followedOwner = key.owner == library.our ? nil : key.owner
+        gradeIsAddressed = library.headRevision.checksAnswers || stack.permitsPlainGrade(of: key, row: item, our: library.our)
     }
 }
 
@@ -151,7 +154,7 @@ final class SeerReviewSession {
     /// is known.
     var canGrade: Bool {
         guard let store, store.primaryAuthority != nil, case let .card(face, true, _) = page, let proved, proved.face == face,
-              face.key.isFormAddressable, store.mutationGradeHold(of: face.key, checked: proved.revision != nil) == nil,
+              face.key.isFormAddressable, face.gradeIsAddressed, store.mutationGradeHold(of: face.key, checked: proved.revision != nil) == nil,
               proved != notGradable, ordered || proved.revision != nil, let gradeAfter else { return false }
         return settled || now() >= gradeAfter
     }
@@ -552,6 +555,10 @@ final class SeerReviewSession {
                         await finish(store, message: "The card changed. No answer was sent.")
                         return
                     }
+                    if let hold = store.mutationGradeHold(of: face.key, checked: false) {
+                        await finish(store, message: hold.reason, revealing: (shown, generation))
+                        return
+                    }
                 }
                 let submission = Submission(face: face, envelope: envelope, proof: generation)
                 page = .saving(submission)
@@ -627,10 +634,13 @@ final class SeerReviewSession {
             return false
         }
         guard ordered, head == .face(submission.face) else {
-            // The same key with other text is another card: the ship can import an edit to a followed card
-            // without a local fact (A:5354–5364).
+            // The same key can now show other text or clear another card's slot, even without a local fact.
             if ordered, case let .face(shown) = head, shown.key == submission.face.key { replayMismatch = true }
             message = "The card changed. Check the original result."
+            return false
+        }
+        if let hold = store.mutationGradeHold(of: submission.face.key, checked: false) {
+            message = hold.reason
             return false
         }
         return true

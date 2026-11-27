@@ -291,6 +291,14 @@ struct SeerStack: Equatable, Sendable {
         CardKey(owner: item.content.author, stack: key.name, item: item.rowName)
     }
 
+    /// A grade writes the row back under its embedded name. An owned grade also clears the slot under
+    /// that name, even if it belongs to another card. A scored card need not have a slot.
+    func permitsPlainGrade(of card: CardKey, row: SeerItem, our: Ship) -> Bool {
+        guard row.rowName == card.item else { return false }
+        guard card.owner == our, let slot = slots[card.item] else { return true }
+        return slot == card
+    }
+
     fileprivate mutating func put(_ item: SeerItem) {
         let index = insertionIndex(for: item.name)
         if index < cards.count && cards[index].name == item.name {

@@ -207,13 +207,15 @@ actor SeerTestShip: ShipAccess {
         return valid
     }
 
-    /// An entry of `pubs[stack].<map>[item]` for each map, `review-items` (SM-2) or `items` (a prediction), authored
-    /// by the key's owner.
+    /// Both queue sources enumerate row values. The filing key need not equal the embedded item name.
     private static func isQueueable(_ card: CardKey, in stacks: JSONValue, maps: [String]) -> Bool {
         maps.contains { map in
-            let author = try? SeerCursor(stacks).field("pubs").field(card.stack.rawValue).field(map)
-                .field(card.item.rawValue).field("content").field("author").string()
-            return author == card.owner.name
+            guard let rows = try? SeerCursor(stacks).field("pubs").field(card.stack.rawValue).field(map).object() else { return false }
+            return rows.values.contains { value in
+                let row = SeerCursor(value)
+                return (try? row.field("name").string()) == card.item.rawValue
+                    && (try? row.field("content").field("author").string()) == card.owner.name
+            }
         }
     }
 
@@ -568,12 +570,10 @@ actor SeerTestShip: ShipAccess {
     private func localGrade(_ card: CardKey, _ grade: SeerGrade, source: JSONValue) throws {
         let path = ["pubs", card.stack.rawValue]
         let name = try SeerCursor(source).field("name").string()
-        let named = CardKey(owner: card.owner, stack: card.stack, item: try ItemName(stored: name))
-        // The review snapshot is keyed by author, not item name alone: a fork's item can share its name with the
-        // publisher's review entry, which stays due under the publisher's key (A:812–843, 5602–5608).
-        if Self.isQueueable(named, in: stacks, maps: ["review-items"]) {
+        if let slot = try stackData(card)?.field("review-items").optional(name) {
+            let occupant = try seerCard(slot.field("content").field("author").string(), card.stack.rawValue, slot.field("name").string())
             stacks = try seerReplacing(stacks, path + ["review-items", name], with: nil)
-            sm2.removeAll { $0 == named }
+            if !Self.isQueueable(occupant, in: stacks, maps: ["review-items"]) { sm2.removeAll { $0 == occupant } }
         }
         emitStack(card)
         emitPrimary()
@@ -617,7 +617,6 @@ actor SeerTestShip: ShipAccess {
                 clock += 1
                 revlog.append(ReviewEntry(card: card, grade: grade, shownAt: shownAt.removeValue(forKey: card) ?? clock, answeredAt: clock))
                 if owner.name == "~zod" {
-                    sm2.removeAll { $0 == card }
                     predicted?.removeAll { $0 == card }
                     do { try localGrade(card, grade, source: source) }
                     catch { Issue.record("Invalid grade fixture: \(error)"); return }
