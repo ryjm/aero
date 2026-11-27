@@ -6,7 +6,7 @@ struct SeerActivityLookup: View {
     let openWeb: () -> Void
     @State private var fields = Fields()
     @State private var search: Search?
-    @State private var result: SeerLoad<SeerReceipt>?
+    @State private var result: SeerLoad<SeerActivityRecord>?
     @FocusState private var editing: String?
 
     private struct Fields: Equatable {
@@ -33,7 +33,7 @@ struct SeerActivityLookup: View {
                     .accessibilityIdentifier("seer-lookup-find")
             }
             switch result {
-            case .loaded(let receipt): SeerReceiptRow(receipt: receipt)
+            case .loaded(let record): SeerReceiptRow(record: record)
             case .failed(let message):
                 Text(message)
                     .foregroundStyle(SeerTone.danger)
@@ -49,7 +49,7 @@ struct SeerActivityLookup: View {
         .onChange(of: fields) { search = nil; result = nil }
         .task(id: search) {
             guard let request = search, isPresented() else { return }
-            let response: SeerLoad<SeerReceipt>
+            let response: SeerLoad<SeerActivityRecord>
             do {
                 let epoch: SeerEpoch
                 if let supplied = request.epoch { epoch = supplied } else { epoch = try await store.client.currentEpoch() }
@@ -103,9 +103,10 @@ struct SeerActivityLookup: View {
 }
 
 private struct SeerReceiptRow: View {
-    let receipt: SeerReceipt
+    let record: SeerActivityRecord
 
     var body: some View {
+        let receipt = record.receipt
         Section {
             if receipt.isMissing {
                 Text("No saved result for \(receipt.operation)").font(.headline)
@@ -121,13 +122,13 @@ private struct SeerReceiptRow: View {
             DisclosureGroup("Technical details") {
                 fact("Operation ID", receipt.operation)
                 fact("History date", receipt.epoch)
-                if let digest = receipt.digest { fact("Request fingerprint", digest) }
+                if let digest = record.digest { fact("Request fingerprint", digest) }
                 fact("Result code", "\(receipt.status) / \(receipt.reason)")
                 fact("Library effect", receipt.effect)
                 if let authority = receipt.authority { fact("Initiated by", authority) }
                 if let revision = receipt.revision { fact("State revision", String(revision)) }
-                if let plan = receipt.plan { fact("Approved plan", plan) }
-                if let attempt = receipt.attempt { fact("Attempt", String(attempt)) }
+                if let plan = record.plan { fact("Approved plan", plan) }
+                if let attempt = record.attempt { fact("Attempt", String(attempt)) }
             }
         } header: {
             Text("Search result")

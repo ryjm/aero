@@ -53,6 +53,22 @@ enum SeerRequestProblem: Equatable, Sendable {
     }
 }
 
+/// Activity's technical details are not preconditions for confirming a grade or a change.
+struct SeerActivityRecord: Equatable, Sendable {
+    let receipt: SeerReceipt
+    let digest: String?
+    let plan: String?
+    let attempt: Int?
+
+    init(_ json: JSONValue) throws(SeerDecodeError) {
+        receipt = try SeerReceipt(json)
+        let root = SeerCursor(json)
+        digest = try root.optional("payload_digest")?.string()
+        plan = try root.optional("plan_digest")?.string()
+        attempt = try root.optional("attempt")?.count()
+    }
+}
+
 /// `receipt-json` from `GET /apps/seer/operation-result` (`desk/lib/seer-effects.hoon`). The ship returns a receipt for every lookup; a miss is `outcome-unknown` / `receipt-not-found`.
 struct SeerReceipt: Equatable, Sendable {
     let epoch: String
@@ -64,13 +80,9 @@ struct SeerReceipt: Equatable, Sendable {
     let authority: String?
     let revision: Int?
     let observedAt: String?
-    let digest: String?
-    let plan: String?
-    let attempt: Int?
 
     init(epoch: String, operation: String, action: String, status: String, reason: String, effect: String,
-         authority: String? = nil, revision: Int? = nil, observedAt: String? = nil,
-         digest: String? = nil, plan: String? = nil, attempt: Int? = nil) {
+         authority: String? = nil, revision: Int? = nil, observedAt: String? = nil) {
         self.epoch = epoch
         self.operation = operation
         self.action = action
@@ -80,9 +92,6 @@ struct SeerReceipt: Equatable, Sendable {
         self.authority = authority
         self.revision = revision
         self.observedAt = observedAt
-        self.digest = digest
-        self.plan = plan
-        self.attempt = attempt
     }
 
     init(_ json: JSONValue) throws(SeerDecodeError) {
@@ -103,9 +112,6 @@ struct SeerReceipt: Equatable, Sendable {
             revision = nil
         }
         observedAt = try root.optional("observed_at")?.string()
-        digest = try root.optional("payload_digest")?.string()
-        plan = try root.optional("plan_digest")?.string()
-        attempt = try root.optional("attempt")?.count()
     }
 
     var isExpired: Bool {

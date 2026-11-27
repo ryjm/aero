@@ -93,18 +93,24 @@ struct SeerClient: Sendable {
         SeerModel.ordered(try await read(SeerReadQuery(kind: .model)).map(SeerModel.init))
     }
 
-    func lookup(operation: String, epoch: SeerEpoch, digest: String?) async throws -> SeerReceipt {
+    func lookup(operation: String, epoch: SeerEpoch, digest: String?) async throws -> SeerActivityRecord {
         var route = try ShipRoute(ShipPath("/apps/seer/operation-result"))
             .adding(query: "idempotency-epoch", epoch.rawValue)
             .adding(query: "operation-id", operation)
         if let digest { route = try route.adding(query: "digest", digest) }
         let response = try await access.request(.get, route: route)
         guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
-        let receipt = try SeerReceipt(JSONValue.parse(response.body))
+        let record = try SeerActivityRecord(JSONValue.parse(response.body))
+        let receipt = record.receipt
         guard receipt.epoch == epoch.rawValue, receipt.operation == operation else {
             throw SeerDecodeError(path: "/apps/seer/operation-result", reason: "receipt identity mismatch")
         }
-        return receipt
+        if let digest, receipt.action != "unknown", record.digest != digest {
+            guard record.digest != nil, receipt.status == "conflict", receipt.reason == "operation-digest-conflict", receipt.effect == "none" else {
+                throw SeerDecodeError(path: "/apps/seer/operation-result", reason: "request fingerprint mismatch")
+            }
+        }
+        return record
     }
 
     /// `watch` fences every send of this form, first and replay: the session sends it only while that primary

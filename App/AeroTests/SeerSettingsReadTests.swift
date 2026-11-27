@@ -121,8 +121,8 @@ private func modelPath(_ cursor: String?) throws -> ShipPath {
     await ship.retire(to: "~2026.11.24")
     let current = try await client.currentEpoch()
     #expect(first != current)
-    let receipt = try await client.lookup(operation: "example", epoch: first, digest: "0x1")
-    #expect(receipt.isExpired)
+    let record = try await client.lookup(operation: "example", epoch: first, digest: "0x1")
+    #expect(record.receipt.isExpired)
     #expect(await ship.receiptQueries == [["operation-id": "example", "idempotency-epoch": first.rawValue, "digest": "0x1"]])
     for fault in [SeerTestShip.ReceiptFault.wrongOperation, .wrongEpoch] {
         await ship.nextReceipt(fault)
@@ -132,10 +132,33 @@ private func modelPath(_ cursor: String?) throws -> ShipPath {
 }
 
 @Test func userReceiptDetailsDecodeWhenPresent() throws {
-    let receipt = try SeerReceipt(JSONValue.parse(Data(#"{"idempotency_epoch":"~2026.11.24","operation_id":"example","action":"request-login","status":"ok","reason":"ok","effect":"committed","payload_digest":"0x1","plan_digest":"0x2","attempt":3}"#.utf8)))
+    let receipt = try SeerActivityRecord(JSONValue.parse(Data(#"{"idempotency_epoch":"~2026.11.24","operation_id":"example","action":"request-login","status":"ok","reason":"ok","effect":"committed","payload_digest":"0x1","plan_digest":"0x2","attempt":3}"#.utf8)))
     #expect(receipt.digest == "0x1")
     #expect(receipt.plan == "0x2")
     #expect(receipt.attempt == 3)
+}
+
+@Test func seerActivityDetailsCannotInvalidateAnAppliedGrade() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let card = try #require(await ship.queue.first)
+    let client = SeerClient(access: ship, our: card.owner), watch = try await ship.watchPrimary()
+    let answer = try await client.prepare(.answer(card, .good))
+    await ship.nextReceipt(.fields(["attempt": "not a count"]))
+    if case .confirmed = await client.perform(answer, whileLive: watch) {} else { Issue.record("Activity metadata hid a confirmed answer") }
+    #expect(await ship.posts.map(\.route) == ["answer"])
+    #expect(await ship.revlog.map(\.card) == [card])
+}
+
+@Test func seerActivityDoesNotDisplayAnotherFingerprintsSuccess() async throws {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
+    let card = try #require(await ship.queue.first)
+    let client = SeerClient(access: ship, our: card.owner), epoch = try await client.currentEpoch()
+    await ship.nextReceipt(.fields(["action": "request-login", "status": "ok", "reason": "ok", "effect": "none", "payload_digest": "0x2"]))
+    await #expect(throws: SeerDecodeError.self) { try await client.lookup(operation: "example", epoch: epoch, digest: "0x1") }
+    await ship.nextReceipt(.fields(["action": "request-login", "status": "conflict", "reason": "operation-digest-conflict", "effect": "none", "payload_digest": "0x2"]))
+    let conflict = try await client.lookup(operation: "example", epoch: epoch, digest: "0x1")
+    #expect(conflict.receipt.reason == "operation-digest-conflict")
+    #expect(await ship.posts.isEmpty)
 }
 
 @Test func importedStackAndCardAreNotOrphanedSources() throws {
