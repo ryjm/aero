@@ -130,6 +130,7 @@ final class SeerStore {
     @discardableResult
     func submit(_ action: SeerAction, chosen: SeerChoice? = nil) -> Task<SeerMutationOutcome, Never>? {
         guard acceptsLibraryWrites else { return nil }
+        if case .settings = action { return nil }
         return mutations.submit(action, chosen: chosen ?? action.chosenStack(our: our).map { choice(of: $0) }, in: self)
     }
 

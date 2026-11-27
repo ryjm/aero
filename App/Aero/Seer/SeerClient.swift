@@ -44,14 +44,18 @@ struct SeerClient: Sendable {
     }
 
     func currentEpoch() async throws -> SeerEpoch {
-        let context = try await json("/~/scry/seer/agent-context.json")
+        try Self.epoch(in: await json("/~/scry/seer/agent-context.json"))
+    }
+
+    private static func epoch(in context: JSONValue) throws -> SeerEpoch {
         let raw = try SeerCursor(context).field("idempotency_epoch").string()
         guard let epoch = SeerEpoch(raw) else { throw SeerDecodeError(path: "idempotency_epoch", reason: "expected @da text") }
         return epoch
     }
 
-    func accounts() async throws -> [SeerProvider: SeerAccount] {
-        try SeerAccount.all(try await json("/~/scry/seer/agent-context.json"))
+    func settingsContext() async throws -> (epoch: SeerEpoch, accounts: [SeerProvider: SeerAccount]?) {
+        let context = try await json("/~/scry/seer/agent-context.json")
+        return (try Self.epoch(in: context), try? SeerAccount.all(context))
     }
 
     func logins() async throws -> [SeerLogin] {

@@ -1,5 +1,32 @@
 import SwiftUI
 
+struct SeerSettingsProviders: Sendable {
+    let epoch: SeerEpoch?
+    let accounts: [SeerProvider: SeerAccount]?
+    let slots: [SeerProvider: SeerAccountSlot]?
+    let logins: [SeerLogin]?
+
+    static func read(_ client: SeerClient) async -> Self {
+        async let context = try? client.settingsContext()
+        async let slots = try? client.accountSlots()
+        async let logins = try? client.logins()
+        let orientation = await context
+        return await Self(epoch: orientation?.epoch, accounts: orientation?.accounts, slots: slots, logins: logins)
+    }
+
+    func login(_ provider: SeerProvider) -> SeerLogin? {
+        logins?.first { $0.id == provider.loginID }
+    }
+
+    func choice(_ provider: SeerProvider) -> SeerProviderChoice? {
+        guard let epoch, let accounts, let slots, logins != nil,
+              accounts[provider] == slots[provider]?.summary else { return nil }
+        let login = login(provider)
+        guard login == nil || login?.provider == provider else { return nil }
+        return SeerProviderChoice(epoch: epoch, provider: provider, slot: slots[provider], login: login)
+    }
+}
+
 struct SeerSettingsScreen: View {
     let store: SeerStore
     let isPresented: () -> Bool
@@ -9,30 +36,37 @@ struct SeerSettingsScreen: View {
     @Environment(\.openURL) private var openURL
     @State private var snapshot: Snapshot?
     @State private var generation = 0
-    @State private var showRetirement = false
+    @State private var retirement: FormTarget?
     @State private var acknowledged = false
 
-    private struct Providers: Sendable {
-        let accounts: [SeerProvider: SeerAccount]?
-        let logins: [SeerLogin]?
+    private struct Version: Hashable {
+        let read: Int
+        let change: Int
+    }
 
-        func login(_ provider: SeerProvider) -> SeerLogin? {
-            logins?.first { $0.id == provider.loginID && $0.provider == provider }
-        }
-
-        static func read(_ client: SeerClient) async -> Self {
-            async let accounts = try? client.accounts()
-            async let logins = try? client.logins()
-            return await Self(accounts: accounts, logins: logins)
-        }
+    private struct FormTarget: Identifiable {
+        let choice: SeerSettingsChoice
+        let id: Version
     }
 
     private struct Snapshot {
         let generation: Int
         let revision: Int
-        var providers: Providers
+        var providers: SeerSettingsProviders
         let orphans: [SeerSource]?
         let rwkv: SeerRwkvStatus?
+        private(set) var changes: [SeerProvider: Int] = [:]
+
+        func target(_ choice: SeerSettingsChoice) -> FormTarget {
+            FormTarget(choice: choice, id: Version(read: generation, change: choice.provider.flatMap { changes[$0] } ?? 0))
+        }
+
+        mutating func publish(_ next: SeerSettingsProviders) {
+            for provider in SeerProvider.allCases where providers.choice(provider) != next.choice(provider) {
+                changes[provider, default: 0] += 1
+            }
+            providers = next
+        }
     }
 
     private struct ReadKey: Equatable {
@@ -54,10 +88,10 @@ struct SeerSettingsScreen: View {
     var body: some View {
         Form {
             if phase == .active, let snapshot {
-                providers(snapshot.providers)
-                sources(snapshot.orphans)
+                providers(snapshot)
+                sources(snapshot)
                 scheduling(snapshot.rwkv)
-                activity
+                activity(snapshot)
             } else {
                 ProgressView("Loading settings…")
             }
@@ -70,30 +104,31 @@ struct SeerSettingsScreen: View {
             while pollGeneration == ticket && !Task.isCancelled && isPresented() {
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
                 guard pollGeneration == ticket, !Task.isCancelled, isPresented() else { return }
-                let providers = await Providers.read(store.client)
+                let providers = await SeerSettingsProviders.read(store.client)
                 guard pollGeneration == ticket, !Task.isCancelled, isPresented() else { return }
-                snapshot?.providers = providers
+                guard providers.epoch == snapshot?.providers.epoch else { await load(); return }
+                snapshot?.publish(providers)
             }
         }
         .refreshable { await load() }
-        .sheet(isPresented: $showRetirement) {
+        .sheet(item: $retirement) { target in
             NavigationStack {
                 Form {
-                    Text("Clearing history invalidates old forms. Reload other open tabs afterward.")
+                    Text(shows(target) ? "Finish outstanding requests first. Clearing history removes their receipts and invalidates old forms. Reload other open tabs afterward." : "Settings changed. Close this form and review the current history.")
                     Toggle("I checked my outstanding requests.", isOn: $acknowledged)
                         .accessibilityIdentifier("seer-ack-clear-history")
                     Button("Clear activity history", role: .destructive) {
-                        if acknowledged, send(.retireOperationEpoch) { showRetirement = false }
+                        if acknowledged, send(.retireOperationEpoch, for: target) { retirement = nil }
                     }
                     .buttonStyle(SeerDestructiveButtonStyle())
                     .accessibilityIdentifier("seer-confirm-clear-history")
-                    .disabled(!acknowledged || writesDisabled)
+                    .disabled(!acknowledged || writesDisabled || !shows(target))
                 }
                 .navigationTitle("Clear history?")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        SeerSheetClose(title: "Cancel") { showRetirement = false }
+                        SeerSheetClose(title: "Cancel") { retirement = nil }
                     }
                 }
             }
@@ -106,80 +141,80 @@ struct SeerSettingsScreen: View {
         guard phase == .active else { snapshot = nil; return }
         let ticket = generation, revision = store.contentRevision
         let client = store.client, library = store.library.value
-        async let providers = Providers.read(client)
-        async let orphans = try? Self.unusedSources(client, library: library)
+        async let providers = SeerSettingsProviders.read(client)
+        async let orphans = Self.unusedSources(client, library: library)
         async let rwkv = try? client.rwkv()
         let loaded = await Snapshot(generation: ticket, revision: revision, providers: providers, orphans: orphans, rwkv: rwkv)
         guard !Task.isCancelled, isPresented(), phase == .active, ticket == generation, revision == store.contentRevision else { return }
         snapshot = loaded
     }
 
-    private nonisolated static func unusedSources(_ client: SeerClient, library: SeerLibrary?) async throws -> [SeerSource]? {
+    private nonisolated static func unusedSources(_ client: SeerClient, library: SeerLibrary?) async -> [SeerSource]? {
         guard let library else { return nil }
-        async let contexts = client.read(SeerReadQuery(kind: .context))
-        async let captures = client.read(SeerReadQuery(kind: .capture))
-        async let changes = client.read(SeerReadQuery(kind: .change))
-        let captureIDs = Set(try await captures.map { try $0.field("capture_id").string() })
-        let changeIDs = Set(try await changes.map { try $0.field("change_id").string() })
-        return try await contexts.map(SeerSource.init).filter {
-            $0.active && !$0.scopeExists(in: library, captures: captureIDs, changes: changeIDs)
-        }
+        return try? await SeerSourceInventory.read(client).unused(in: library)
+    }
+
+    private func shows(_ target: FormTarget) -> Bool {
+        guard isPresented(), fresh, let snapshot, snapshot.providers.epoch == target.choice.epoch else { return false }
+        return snapshot.target(target.choice).id == target.id
     }
 
     @discardableResult
-    private func send(_ action: SeerSettingsAction) -> Bool {
-        guard isPresented(), !writesDisabled else { return false }
-        return store.submit(.settings(action)) != nil
+    private func send(_ action: SeerSettingsAction, for target: FormTarget) -> Bool {
+        guard !writesDisabled else { return false }
+        return store.submit(action, for: target.choice, while: { shows(target) }) != nil
     }
 
-    @ViewBuilder private func providers(_ data: Providers) -> some View {
+    @ViewBuilder private func providers(_ snapshot: Snapshot) -> some View {
+        let data = snapshot.providers
         if let accounts = data.accounts {
             ForEach(SeerProvider.allCases) { provider in
                 Section {
                     let account = accounts[provider], login = data.login(provider)
                     if login == nil || login?.status == .done { summary(provider, account) }
-                    if data.logins != nil { providerActions(provider, account: account, login: login) }
+                    if let row = data.choice(provider) { providerActions(provider, account: account, login: login, target: snapshot.target(.account(row))) }
                 } header: { header(provider.title) }
             }
         }
-        if data.accounts == nil || data.logins == nil {
+        if SeerProvider.allCases.contains(where: { data.choice($0) == nil }) {
             Section {
-                Text(data.accounts == nil ? "Account status unavailable." : "Sign-in status unavailable.")
+                Text(data.logins == nil ? "Sign-in status unavailable." : "Account status unavailable.")
                 webSignIn
             }
         }
     }
 
-    @ViewBuilder private func providerActions(_ provider: SeerProvider, account: SeerAccount?, login: SeerLogin?) -> some View {
+    @ViewBuilder private func providerActions(_ provider: SeerProvider, account: SeerAccount?, login: SeerLogin?, target: FormTarget) -> some View {
         if let login {
             switch login.status {
             case .pending: ProgressView("Starting sign-in…")
             case .working: ProgressView(login.authURL.isEmpty && login.userCode.isEmpty ? "Contacting the provider…" : "Completing sign-in…")
-            case .challenge: challenge(login)
+            case .challenge: challenge(login, target: target)
             case .done:
-                if account != nil { signedInActions(provider) }
+                if account != nil { signedInActions(provider, target: target) }
             case .failed:
                 Text(login.failure)
                     .foregroundStyle(SeerTone.danger)
                     .accessibilityIdentifier("seer-login-failure-\(provider.rawValue)")
-                Button("Try again") { send(.retryLogin(id: login.id)) }
+                Button("Try again") { send(.retryLogin(id: login.id), for: target) }
                     .disabled(writesDisabled)
             }
             let label = login.inFlight ? "Cancel" : "Dismiss"
-            Button(label) { send(.cancelLogin(id: login.id)) }
+            Button(label) { send(.cancelLogin(id: login.id), for: target) }
                 .disabled(writesDisabled)
                 .accessibilityIdentifier("seer-login-\(label.lowercased())-\(provider.rawValue)")
         } else {
-            Button(account == nil ? "Sign in to \(provider.title)" : "Sign in again") { send(.requestLogin(provider)) }
+            Button(account == nil ? "Sign in to \(provider.title)" : "Sign in again") { send(.requestLogin(provider), for: target) }
                 .disabled(writesDisabled)
                 .accessibilityIdentifier("seer-sign-in-\(provider.rawValue)")
-            if account != nil { signedInActions(provider) }
+            if account != nil { signedInActions(provider, target: target) }
             DisclosureGroup {
                 Text(provider.credentialsHint).font(.subheadline)
                 SeerSecretForm(label: "Credentials", button: "Save on this ship", fieldID: "seer-credentials-\(provider.rawValue)",
                                buttonID: "seer-save-credentials-\(provider.rawValue)") {
-                    send(.importAccount(provider, credentials: $0))
+                    send(.importAccount(provider, credentials: $0), for: target)
                 }
+                .id(target.id)
                 .disabled(writesDisabled)
             } label: {
                 Text("Import credentials").accessibilityIdentifier("seer-import-\(provider.rawValue)")
@@ -204,32 +239,31 @@ struct SeerSettingsScreen: View {
         .accessibilityIdentifier("seer-account-summary-\(provider.rawValue)")
     }
 
-    @ViewBuilder private func signedInActions(_ provider: SeerProvider) -> some View {
-        Button("Refresh model list") { send(.refreshCatalog(provider)) }
+    @ViewBuilder private func signedInActions(_ provider: SeerProvider, target: FormTarget) -> some View {
+        Button("Refresh model list") { send(.refreshCatalog(provider), for: target) }
             .disabled(writesDisabled)
             .accessibilityIdentifier("seer-refresh-catalog-\(provider.rawValue)")
-        Button("Sign out on this ship", role: .destructive) { send(.requestLogout(provider)) }
+        Button("Sign out on this ship", role: .destructive) { send(.requestLogout(provider), for: target) }
             .tint(SeerTone.danger)
             .disabled(writesDisabled)
             .accessibilityIdentifier("seer-sign-out-\(provider.rawValue)")
     }
 
-    @ViewBuilder private func challenge(_ login: SeerLogin) -> some View {
+    @ViewBuilder private func challenge(_ login: SeerLogin, target: FormTarget) -> some View {
         if let url = login.providerURL, login.provider == .claude || !login.userCode.isEmpty {
             let claude = login.provider == .claude
             Text(claude ? "Authorize on the provider’s page, then paste the code here." : "Enter this code on the provider’s page to approve access.")
             Button("Open sign-in page") {
-                guard isPresented(), fresh, snapshot?.providers.login(login.provider) == login else { return }
+                guard shows(target) else { return }
                 openURL(url)
             }
             .disabled(!fresh)
             .accessibilityIdentifier("seer-open-sign-in-\(login.provider.rawValue)")
             if claude {
                 SeerSecretForm(label: "One-time code", button: "Complete sign-in", fieldID: "seer-login-code-claude", buttonID: "seer-submit-login-code") {
-                    guard snapshot?.providers.login(login.provider) == login else { return false }
-                    return send(.submitLoginCode(id: login.id, code: $0))
+                    send(.submitLoginCode(id: login.id, code: $0), for: target)
                 }
-                .id(login.attempt)
+                .id(target.id)
                 .disabled(writesDisabled)
             } else {
                 Text(login.userCode)
@@ -249,14 +283,16 @@ struct SeerSettingsScreen: View {
             .accessibilityIdentifier("seer-web-settings")
     }
 
-    private func sources(_ orphans: [SeerSource]?) -> some View {
-        Section {
+    private func sources(_ snapshot: Snapshot) -> some View {
+        let orphans = snapshot.orphans, epoch = snapshot.providers.epoch
+        return Section {
             DisclosureGroup {
                 if let orphans {
                     Text("\(orphans.count) unused \(orphans.count == 1 ? "source" : "sources"). Archiving keeps the saved text.")
                     ForEach(orphans.prefix(20)) { Text($0.label) }
-                    if !orphans.isEmpty {
-                        Button("Archive unused sources") { send(.archiveOrphanContexts) }
+                    if !orphans.isEmpty, let epoch {
+                        let target = snapshot.target(.unusedSources(epoch, orphans))
+                        Button("Archive unused sources") { send(.archiveOrphanContexts, for: target) }
                             .disabled(writesDisabled)
                             .accessibilityIdentifier("seer-archive-unused")
                     }
@@ -264,9 +300,12 @@ struct SeerSettingsScreen: View {
                     Text("Unused sources unavailable. Pull to refresh.")
                 }
                 Text("Unused copies older than 30 days can be removed.")
-                Button("Remove unused copies", role: .destructive) { send(.collectRetained) }
+                let collection = epoch.map { snapshot.target(.collection($0)) }
+                Button("Remove unused copies", role: .destructive) {
+                    if let collection { send(.collectRetained, for: collection) }
+                }
                     .tint(SeerTone.danger)
-                    .disabled(writesDisabled)
+                    .disabled(writesDisabled || collection == nil)
                     .accessibilityIdentifier("seer-collect-unused")
             } label: { Text("Unused sources").accessibilityIdentifier("seer-unused-sources") }
             Button("Choose a saved copy to delete on the web", action: openWeb)
@@ -284,16 +323,17 @@ struct SeerSettingsScreen: View {
         } header: { header("Review scheduling") }
     }
 
-    private var activity: some View {
-        Section {
+    private func activity(_ snapshot: Snapshot) -> some View {
+        let target = snapshot.providers.epoch.map { snapshot.target(.history($0)) }
+        return Section {
             Button("Find an action by ID") { open(.activity) }
                 .accessibilityIdentifier("seer-activity-lookup")
             Button("Clear activity history", role: .destructive) {
                 acknowledged = false
-                showRetirement = true
+                retirement = target
             }
             .tint(SeerTone.danger)
-            .disabled(writesDisabled)
+            .disabled(writesDisabled || target == nil)
             .accessibilityIdentifier("seer-clear-history")
         } header: { header("Activity") }
     }

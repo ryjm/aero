@@ -346,7 +346,13 @@ final class SeerLibraryMutations {
             }
         case .follow(let ship, _) where ship == store.our:
             return await finish(.notSent("You cannot follow your own ship."), in: store)
-        case .settings, .answer, .rwkvPredictions, .newStack, .follow:
+        case .settings:
+            guard let settingsChoice, settingsChoice.epoch == envelope.epoch,
+                  (try? await settingsChoice.isCurrent(in: store)) == true, stillShown() else {
+                contentRevision += 1
+                return await finish(.notSent("Not sent. Review the current settings before trying again."), in: store)
+            }
+        case .answer, .rwkvPredictions, .newStack, .follow:
             break
         }
         guard !Task.isCancelled, store.libraryWritesInScope else {

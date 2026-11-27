@@ -83,10 +83,13 @@ extension SeerUITests {
             ship.seer.assistant { $0.accounts["claude"] = "oauth" }
             openProviderSettings(app)
             let logout = element("seer-sign-out-claude", in: app)
-            tapSettingsControl(logout, in: app) {
-                // A second operator signed out after this screen read the account.
-                ship.seer.assistant { $0.accounts.removeValue(forKey: "claude") }
-            }
+            let route = "/apps/seer/actions/request-logout"
+            ship.setPage(route, .held)
+            defer { ship.setPage(route, nil) }
+            tapSettingsControl(logout, in: app)
+            waitFor(ship.isHolding(route), "The logout never reached the ship")
+            ship.seer.assistant { $0.accounts.removeValue(forKey: "claude") }
+            ship.setPage(route, nil)
             let notice = element("seer-notice", in: app)
             waitFor(notice.exists && notice.label == "No change was needed.", "No matched clear-account/no-change confirmation")
             let post = try XCTUnwrap(ship.seer.formPosts.last)

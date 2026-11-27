@@ -37,7 +37,8 @@ import Testing
     let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
     let store = SeerStore(client: SeerClient(access: ship, our: try #require(Ship("~zod"))), openWeb: {})
     await ship.drop(.htmlWithoutReceipt)
-    let task = try #require(store.submit(.settings(.importAccount(.codex, credentials: ""))))
+    let choice = try await SeerProviderChoice(epoch: store.client.currentEpoch(), provider: .codex, slot: nil, login: nil)
+    let task = try #require(store.submit(.importAccount(.codex, credentials: ""), for: .account(choice)))
     guard case let .refused(reason) = await task.value else { Issue.record("A completed validation page and matching receipt miss did not apply the import"); return }
     #expect(reason.contains("credentials"))
     #expect(!store.mutationPending)

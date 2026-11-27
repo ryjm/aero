@@ -21,6 +21,8 @@ struct SeerSource: Equatable, Sendable, Identifiable {
     let active: Bool
     let snapshot: String?
     let providers: Set<SeerProvider>
+    let generation: Int?
+    let createdAt: String?
     let updated: Date?
 
     init(_ row: SeerCursor) throws(SeerDecodeError) {
@@ -48,6 +50,8 @@ struct SeerSource: Equatable, Sendable, Identifiable {
             if let known = SeerProvider(rawValue: try provider.string()) { providers.insert(known) }
         }
         self.providers = providers
+        generation = try row.optional("generation")?.count()
+        createdAt = try row.optional("created_at")?.string()
         updated = try row.optional("updated_at")?.date()
     }
 
