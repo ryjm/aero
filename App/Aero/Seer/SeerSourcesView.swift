@@ -30,7 +30,7 @@ private extension SeerSource.Scope {
 struct SeerStackSourcesSheet: View {
     let store: SeerStore
     let chosen: SeerChoice
-    let isPresented: () -> Bool
+    let isPresented: @MainActor () -> Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.seerOpenWeb) private var openWeb
@@ -152,8 +152,8 @@ private struct SeerSourceSheets: ViewModifier {
                 sheet = selection
             })
             .sheet(item: $sheet) { selection in
-                let presented = { isPresented() && sheet?.id == selection.id }
-                let current = { presented() && selection.isCurrent() }
+                let presented: @MainActor () -> Bool = { isPresented() && sheet?.id == selection.id }
+                let current: @MainActor () -> Bool = { presented() && selection.isCurrent() }
                 Group {
                     switch selection.page {
                     case .add:
@@ -259,7 +259,7 @@ private struct SeerSourceDetail: View {
     let chosen: SeerChoice
     let subject: SeerAssistantSubject
     let original: SeerSource
-    let isPresented: () -> Bool
+    let isPresented: @MainActor () -> Bool
     let parentIsCurrent: @MainActor () -> Bool
     @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
@@ -424,7 +424,7 @@ private struct SeerSourcePreview: View {
     let store: SeerStore
     let ref: String
     let scope: SeerSource.Scope
-    let isPresented: () -> Bool
+    let isPresented: @MainActor () -> Bool
     @Environment(\.seerOpenWeb) private var openWeb
     @State private var saved: SeerSnapshot?
     @State private var failed = false
@@ -465,7 +465,7 @@ private struct SeerSourcePreview: View {
 private struct SeerAddSourceSheet: View {
     let store: SeerStore
     let choice: SeerSourceChoice
-    let isPresented: () -> Bool
+    let isPresented: @MainActor () -> Bool
     @Environment(\.seerOpenWeb) private var openWeb
     @State private var kind = Kind.note
     @State private var label = ""
