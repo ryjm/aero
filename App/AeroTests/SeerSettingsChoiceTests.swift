@@ -171,7 +171,8 @@ private enum ProviderForm: CaseIterable, Sendable {
     let choice = try #require(page.choice(.codex))
     var shown = true
     await ship.holdNext(.epoch)
-    let start = try #require(store.submit(.requestLogin(.codex), for: .account(choice), while: { shown }))
+    let submission = store.submit(.requestLogin(.codex), for: .account(choice), while: { shown })
+    let start = try #require(submission)
     await ship.waitUntilHeld(.epoch)
     shown = false
     await ship.release(.epoch)
