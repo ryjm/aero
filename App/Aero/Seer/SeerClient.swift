@@ -127,10 +127,10 @@ struct SeerClient: Sendable {
     /// form before `apply-command` (desk `31c3f8f`, `app/seer.hoon:1213–1228`). Any other reply, or none, is unclear,
     /// and the original receipt is read at most twice: a miss settles the batch only after the route itself answered,
     /// since the desk records the receipt in the event that would apply it.
-    func deliver(predictions envelope: SeerEnvelope) async -> SeerPredictionDelivery {
+    func deliver(predictions envelope: SeerEnvelope, isolation: isolated (any Actor)? = #isolation) async -> SeerPredictionDelivery {
         var answered = false
         do {
-            guard let response = try await send(envelope) else { return .settled }
+            guard let response = try await send(envelope) else { return .notSent }
             answered = [200, 400, 409].contains(response.status)
             if let delivery = Self.delivery(of: response, for: envelope) { return delivery }
         } catch {

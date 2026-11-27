@@ -5,9 +5,17 @@ import Foundation
 struct SeerPredictionBatch: Equatable, Sendable {
     struct InvalidForm: Error {}
 
+    struct Card: Decodable, Hashable, Sendable {
+        let owner: String
+        let stack: String
+        let item: String
+    }
+
     let operation: SeerOperationID
     let epoch: SeerEpoch
     let head: Int64
+    let artifact: String
+    let cards: Set<Card>
     let body: Data
 
     init(rwkvForm: String) throws {
@@ -29,7 +37,11 @@ struct SeerPredictionBatch: Equatable, Sendable {
               let id = fields["operation-id"], let operation = SeerOperationID(rwkvID: id, head: head),
               let hash = fields["artifact"],
               hash.utf8.count == 64, hash.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }),
-              fields["predictions"] != nil else { throw InvalidForm() }
+              let json = fields["predictions"]?.replacingOccurrences(of: "+", with: " ").removingPercentEncoding,
+              let rows = try? JSONDecoder().decode([Card].self, from: Data(json.utf8)) else { throw InvalidForm() }
+        cards = Set(rows)
+        guard cards.count == rows.count else { throw InvalidForm() }
+        artifact = String(hash)
         self.epoch = epoch
         self.operation = operation
         self.head = sequence
@@ -37,10 +49,9 @@ struct SeerPredictionBatch: Equatable, Sendable {
     }
 }
 
-/// What became of a sent prediction batch: the ship took it; it can no longer reach the ship (refused, never sent, or
-/// its epoch retired); or it still can, its outcome unknown. `answered` says the route itself answered the delivery, so a
-/// later receipt miss settles it.
+/// Only a form refused before dispatch is `notSent`. For a dispatched form, `answered` says the route itself
+/// answered, so a later receipt miss settles it.
 enum SeerPredictionDelivery: Equatable, Sendable {
-    case accepted, settled
+    case notSent, accepted, settled
     case unknown(answered: Bool)
 }

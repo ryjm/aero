@@ -87,7 +87,7 @@ final class SeerStore {
     @ObservationIgnored private var handoff: Handoff = .native
     @ObservationIgnored private var ended = false
     @ObservationIgnored private var reader: Task<Void, Never>?
-    @ObservationIgnored private var predictionDelivery: Task<Void, Never>?
+    private var predictionDelivery: Task<Void, Never>?
     @ObservationIgnored private var pending: Read?
     @ObservationIgnored private var needsFullRetry = false
     @ObservationIgnored private var activeRead: Read?
@@ -137,8 +137,15 @@ final class SeerStore {
     /// that does not check answers grades the card a plain answer names whatever the head is when it arrives. So a plain
     /// grade waits for it until a receipt settles it, as for a library change that can move the head (`mutationGradeHold`).
     /// It is never sent again.
-    enum PredictionsState: Equatable { case idle, sending, unconfirmed(SeerEnvelope, answered: Bool) }
-    private(set) var predictions = PredictionsState.idle
+    enum PredictionsState: Equatable { case idle, sending, unconfirmed }
+    var predictions: PredictionsState {
+        guard history.batch != nil else { return .idle }
+        return predictionDelivery == nil ? .unconfirmed : .sending
+    }
+
+    func canPredict(from visit: UUID) -> Bool {
+        !Task.isCancelled && libraryWritesInScope && review.visit == visit && webPage?.isCurrent() != false
+    }
 
     /// A review visit supplies inference; the module owns its single delivery.
     /// Neither the POST nor a missing receipt creates a learner intent.
@@ -147,19 +154,22 @@ final class SeerStore {
     /// accepted batch can put another card first. So no batch goes while an answer is pending, and none until a lookup,
     /// which sends nothing, settles each plain answer the learner left unconfirmed, as for a library change that can move
     /// the head (`SeerLibraryMutations`). A batch not sent is dropped; the loader runs again on the review's next request.
-    func submitPredictions(_ batch: SeerPredictionBatch) -> Task<Void, Never>? {
-        guard libraryWritesInScope, predictionDelivery == nil, predictions == .idle, !review.hasPendingIntent else { return nil }
+    func submitPredictions(_ batch: SeerPredictionBatch, from visit: UUID) -> Task<Void, Never>? {
+        guard canPredict(from: visit), predictionDelivery == nil, history.batch == nil, !review.hasPendingIntent else { return nil }
         let delivery = Task {
             defer { predictionDelivery = nil }
-            for answer in review.leftAnswers {
+            for answer in history.plainAnswers {
                 let result = await client.lookup(answer)
-                guard !Task.isCancelled, libraryWritesInScope, SeerLibraryMutations.settles(result) else { return }
-                review.forgetLeftAnswer(answer)
+                guard SeerLibraryMutations.settles(result) else { return }
+                history.forgetPlainAnswer(answer)
+                guard canPredict(from: visit) else { return }
             }
             guard let envelope = try? await client.prepare(.rwkvPredictions(batch)),
-                  !Task.isCancelled, libraryWritesInScope, predictions == .idle,
-                  !review.hasPendingIntent, review.leftAnswers.isEmpty else { return }
-            predictions = .sending
+                  (try? await client.predictionsMatch(batch)) == true,
+                  canPredict(from: visit), history.batch == nil, !review.hasPendingIntent, history.plainAnswers.isEmpty else { return }
+            // No suspension between these checks, reserving the pair, and admission to the once-only send.
+            guard history.dispatched[batch.epoch, default: []].insert(batch.operation).inserted else { return }
+            history.batch = (envelope, answered: false)
             await settle(envelope, await client.deliver(predictions: envelope))
         }
         predictionDelivery = delivery
@@ -169,8 +179,7 @@ final class SeerStore {
     /// Reads the original receipt of the prediction batch whose outcome is unknown. Nothing is sent.
     @discardableResult
     func checkPredictions() -> Task<Void, Never>? {
-        guard libraryWritesInScope, predictionDelivery == nil, case let .unconfirmed(envelope, answered) = predictions else { return nil }
-        predictions = .sending
+        guard !ended, handoff != .opened, predictionDelivery == nil, let (envelope, answered) = history.batch else { return nil }
         let check = Task {
             defer { predictionDelivery = nil }
             let read = try? await client.readReceipt(envelope)
@@ -181,20 +190,30 @@ final class SeerStore {
     }
 
     private func settle(_ envelope: SeerEnvelope, _ delivery: SeerPredictionDelivery) async {
-        guard libraryWritesInScope else {
-            predictions = .idle
-            return
+        // A lookup from a previous open may finish after another open settled the batch and sent the next one.
+        func stillHeld() -> Bool {
+            history.batch?.envelope.epoch == envelope.epoch && history.batch?.envelope.operation == envelope.operation
         }
+        guard stillHeld() else { return }
         switch delivery {
-        case .settled:
-            predictions = .idle
+        case .notSent:
+            history.dispatched[envelope.epoch]?.remove(envelope.operation)
+        case .settled: break
         case let .unknown(answered):
-            predictions = .unconfirmed(envelope, answered: answered)
+            if answered { history.batch?.answered = true }
+            return
         case .accepted:
             // The ship serves the batch's order now: read it before a plain grade goes. The read is optional ordering.
-            if !Task.isCancelled, await awaitCurrentSnapshot(), settledLibrary != nil { _ = await refresh(.predictions) }
-            predictions = .idle
+            if !Task.isCancelled, !ended {
+                let ready = await awaitCurrentSnapshot()
+                if (ready && settledLibrary != nil) || (handoff == .deferred && library.value != nil) {
+                    _ = await refresh(.predictions)
+                }
+            }
+            guard stillHeld() else { return }
         }
+        history.batch = nil
+        await finishDeferredHandoff()
     }
 
     @discardableResult
@@ -536,7 +555,7 @@ final class SeerStore {
     }
 
     func finishDeferredHandoff() async {
-        guard handoff == .deferred, !review.hasPendingIntent, !mutationPending, !ended else { return }
+        guard handoff == .deferred, !review.hasPendingIntent, !mutationPending, history.batch == nil, !ended else { return }
         handoff = .opened
         await openWeb()
     }

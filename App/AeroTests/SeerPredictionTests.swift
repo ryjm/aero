@@ -3,7 +3,7 @@ import Testing
 @testable import Aero
 @testable import AeroKit
 
-private let artifact = String(repeating: "a", count: 64)
+private let artifact = SeerTestShip.rwkvArtifact
 private let batchForm = "idempotency-epoch=%7E2026.11.23&operation-id=rwkv-4-1720000000000&head=4&artifact=\(artifact)&predictions=%5B%5D"
 
 @Test(arguments: ["&head=4", "&action=answer", "&operation-id=another", "&%68ead=5", "&%61ction=answer"])
@@ -19,15 +19,14 @@ func seerPredictionBatchRejectsAmbiguousForms(_ extra: String) {
 }
 
 @Test @MainActor func seerUncertainPredictionKeepsLoaderBytesAndChecksOnlyItsOriginalEpoch() async throws {
-    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"), epoch: "~2026.11.23")
-    let store = SeerStore(client: SeerClient(access: ship, our: try #require(Ship("~zod"))), openWeb: {})
+    let (ship, store, visit, batchForm) = try await predictionFixture()
     let batch = try SeerPredictionBatch(rwkvForm: batchForm)
     await ship.holdNext(.receipt)
     await ship.drop(.beforeShip)
-    let send = try #require(store.submitPredictions(batch))
+    let send = try #require(store.submitPredictions(batch, from: visit))
     await ship.waitUntilHeld(.receipt)
     #expect(!store.mutationPending && store.mutationMessage == nil && store.acceptsLibraryWrites)
-    #expect(store.submitPredictions(batch) == nil)
+    #expect(store.submitPredictions(batch, from: visit) == nil)
     #expect(store.submit(.rwkvPredictions(batch)) == nil)
     await ship.holdNext(.receipt)
     await ship.release(.receipt)
@@ -46,10 +45,9 @@ func seerPredictionBatchRejectsAmbiguousForms(_ extra: String) {
 
 @Test(arguments: ["invalid-predictions", "invalid-operation"])
 @MainActor func seerInvalidPredictionNeedsNoReceiptRecovery(_ code: String) async throws {
-    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
-    let store = SeerStore(client: SeerClient(access: ship, our: try #require(Ship("~zod"))), openWeb: {})
+    let (ship, store, visit, batchForm) = try await predictionFixture()
     await ship.nextPost(ShipResponse(status: 400, contentType: "application/json", body: JSONValue.object(["code": .string(code)]).utf8()))
-    let send = try #require(store.submitPredictions(try SeerPredictionBatch(rwkvForm: batchForm)))
+    let send = try #require(store.submitPredictions(try SeerPredictionBatch(rwkvForm: batchForm), from: visit))
     await send.value
     #expect(await ship.posts.map(\.body) == [Data(batchForm.utf8)])
     #expect(await ship.receiptQueries.isEmpty)
@@ -57,10 +55,7 @@ func seerPredictionBatchRejectsAmbiguousForms(_ extra: String) {
 }
 
 @Test @MainActor func seerFailedPredictionReadKeepsTheOrderedSnapshotAndLearnerSlot() async throws {
-    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
-    let store = SeerStore(client: SeerClient(access: ship, our: try #require(Ship("~zod"))), openWeb: {
-        Issue.record("An optional queue read left native Seer")
-    })
+    let (ship, store, visit, batchForm) = try await predictionFixture()
     #expect(await store.refreshLibrary())
     let before = try #require(store.settledLibrary)
     let receipt: JSONValue = .object([
@@ -70,7 +65,7 @@ func seerPredictionBatchRejectsAmbiguousForms(_ extra: String) {
     await ship.nextPost(ShipResponse(status: 200, contentType: "application/json", body: receipt.utf8()))
     await ship.holdNext(.queue)
     await ship.failNext(.queue)
-    let delivery = try #require(store.submitPredictions(try SeerPredictionBatch(rwkvForm: batchForm)))
+    let delivery = try #require(store.submitPredictions(try SeerPredictionBatch(rwkvForm: batchForm), from: visit))
     await ship.waitUntilHeld(.queue)
     #expect(store.settledLibrary == before && !store.mutationPending)
     await ship.release(.queue)
@@ -79,11 +74,55 @@ func seerPredictionBatchRejectsAmbiguousForms(_ extra: String) {
     #expect(store.acceptsLibraryWrites)
 }
 
+@MainActor private func predictionFixture() async throws -> (SeerTestShip, SeerStore, UUID, String) {
+    let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"), epoch: "~2026.11.23")
+    let card = try #require(await ship.queue.first)
+    for _ in 0..<4 { await ship.logAnswerElsewhere(card) }
+    let store = SeerStore(client: SeerClient(access: ship, our: card.owner), openWeb: {
+        Issue.record("An optional queue read left native Seer")
+    })
+    #expect(await store.refreshLibrary())
+    let visit = UUID()
+    store.review.enter(store, visit: visit)
+    try await seerUntil { store.review.page != .loading }
+    return (ship, store, visit, try await predictionForm(on: ship, cards: [card], timestamp: 1_720_000_000_000))
+}
+
 /// The loader's batch for `ship`'s replay input now, in its current epoch, as `URLSearchParams` encodes it.
-private func batch(on ship: SeerTestShip) async throws -> SeerPredictionBatch {
+func batch(on ship: SeerTestShip) async throws -> SeerPredictionBatch {
+    let cards = await Set(ship.revlog.map(\.card)).sorted { $0.address < $1.address }
+    return try await SeerPredictionBatch(rwkvForm: predictionForm(on: ship, cards: cards))
+}
+
+private func predictionForm(on ship: SeerTestShip, cards: [CardKey], hash: String = artifact,
+                            timestamp: Int64 = 1_800_000_000_000) async throws -> String {
     let epoch = try #require(await ship.epoch.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._"))))
     let head = await ship.rwkvHead
-    return try SeerPredictionBatch(rwkvForm: "idempotency-epoch=\(epoch)&operation-id=rwkv-\(head)-1800000000000&head=\(head)&artifact=\(artifact)&predictions=%5B%5D")
+    let rows = JSONValue.array(cards.map { card in
+        .object(["owner": .string(card.owner.name), "stack": .string(card.stack.rawValue),
+                 "item": .string(card.item.rawValue), "ppm": .int(500_000)])
+    })
+    let predictions = try #require(String(decoding: rows.utf8(), as: UTF8.self).addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+    return "idempotency-epoch=\(epoch)&operation-id=rwkv-\(head)-\(timestamp)&head=\(head)&artifact=\(hash)&predictions=\(predictions)"
+}
+
+@Test(arguments: ["epoch", "extra", "missing", "artifact", "matching"]) @MainActor
+func seerPredictionRequiresMatchingReplayInput(_ variant: String) async throws {
+    let desk = try await ReviewDesk(twoCards: true)
+    defer { desk.running.cancel() }
+    try await desk.openAndReveal()
+    await desk.ship.logAnswerElsewhere(desk.first)
+    await desk.ship.logAnswerElsewhere(desk.first)
+    if variant == "missing" { await desk.ship.logAnswerElsewhere(desk.next) }
+    let cards = variant == "extra" ? [desk.first, desk.next] : [desk.first]
+    let hash = variant == "artifact" ? String(repeating: "b", count: 64) : artifact
+    let form = try await predictionForm(on: desk.ship, cards: cards, hash: hash)
+    if variant == "epoch" { await desk.ship.retire(to: "~2026.11.24") }
+    let proposal = try SeerPredictionBatch(rwkvForm: form)
+    let submission = try #require(desk.store.submitPredictions(proposal, from: desk.visit))
+    await submission.value
+    #expect(await desk.ship.reads.contains("/~/scry/seer/rwkv.json"))
+    #expect(await desk.ship.posts.map(\.body) == (variant == "matching" ? [Data(form.utf8)] : []))
 }
 
 /// A batch whose reply was lost can still reach the ship: here it is delayed past the answer a plain grade would send, and
@@ -100,7 +139,7 @@ func seerPredictionBatchThatCanStillLandHoldsPlainGrades() async throws {
     await desk.ship.drop(.delayed)
     await desk.ship.deliverDelayedPost(beforeNext: "answer")
     await desk.ship.holdNext(.receipt)
-    let sending = try #require(desk.store.submitPredictions(try await batch(on: desk.ship)))
+    let sending = try #require(desk.store.submitPredictions(try await batch(on: desk.ship), from: desk.visit))
     await desk.ship.waitUntilHeld(.receipt)
     #expect(desk.review.libraryHold == .predictionsSending)
     #expect(!desk.review.canGrade)
@@ -144,7 +183,7 @@ func seerPredictionBatchOnTheWayHoldsNoCheckedGrade() async throws {
     try await desk.openAndReveal()
     await desk.ship.rankAcceptedBatches([desk.next, desk.first])
     await desk.ship.holdNext(.postResponse)
-    let sending = try #require(desk.store.submitPredictions(try await batch(on: desk.ship)))
+    let sending = try #require(desk.store.submitPredictions(try await batch(on: desk.ship), from: desk.visit))
     await desk.ship.waitUntilHeld(.postResponse)
     #expect(desk.store.predictions == .sending)
     #expect(desk.review.libraryHold == nil)
@@ -189,9 +228,9 @@ func seerPredictionsWaitForAPlainAnswerThatCanStillLand(_ answer: String) async 
         }
         desk.leaveUnconfirmed()
         try await desk.waitForFace(desk.next)
-        #expect(desk.review.leftAnswers.count == 1)
+        #expect(desk.store.history.plainAnswers.count == 1)
     }
-    let held = desk.store.submitPredictions(early)
+    let held = desk.store.submitPredictions(early, from: desk.visit)
     await held?.value
     #expect(await desk.ship.posts.map(\.route) == ["answer"], "a batch went while the answer could still land")
     #expect(await desk.ship.queue == [desk.next])
@@ -202,9 +241,9 @@ func seerPredictionsWaitForAPlainAnswerThatCanStillLand(_ answer: String) async 
         await write.value
         #expect(desk.review.done == 1)
     }
-    let sent = try #require(desk.store.submitPredictions(try await batch(on: desk.ship)))
+    let sent = try #require(desk.store.submitPredictions(try await batch(on: desk.ship), from: desk.visit))
     await sent.value
     #expect(await desk.ship.posts.map(\.route) == ["answer", "rwkv-predictions"])
-    #expect(desk.review.leftAnswers.isEmpty)
+    #expect(desk.store.history.plainAnswers.isEmpty)
     #expect(await desk.ship.queue.first == desk.first)
 }
