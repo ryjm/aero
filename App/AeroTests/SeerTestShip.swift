@@ -32,7 +32,7 @@ actor SeerTestShip: ShipAccess {
         case notAdmitted
     }
 
-    enum Endpoint: Hashable, Sendable { case epoch, library, queue, render, postResponse, receipt, primaryWatch, tileWatch, primaryUnwatch }
+    enum Endpoint: Hashable, Sendable { case epoch, rwkvConfig, library, queue, render, postResponse, receipt, primaryWatch, tileWatch, primaryUnwatch }
 
     enum ReceiptFault: Sendable {
         case malformed, missingField, wrongOperation, wrongEpoch, wrongAction
@@ -41,6 +41,7 @@ actor SeerTestShip: ShipAccess {
 
     struct ReviewEntry: Equatable, Sendable {
         let card: CardKey
+        let servedHead: CardKey?
         let grade: SeerGrade
         let shownAt: Int
         let answeredAt: Int
@@ -138,7 +139,7 @@ actor SeerTestShip: ShipAccess {
     /// revision, and changes nothing the review shows (A:2851–2892).
     func logAnswerElsewhere(_ card: CardKey) {
         clock += 1
-        revlog.append(ReviewEntry(card: card, grade: .good, shownAt: clock, answeredAt: clock))
+        revlog.append(ReviewEntry(card: card, servedHead: queue.first, grade: .good, shownAt: clock, answeredAt: clock))
     }
 
     func drop(_ drops: Drop...) { self.drops.append(contentsOf: drops) }
@@ -191,6 +192,7 @@ actor SeerTestShip: ShipAccess {
     private var batchRanking: [CardKey]?
     func rankAcceptedBatches(_ ranking: [CardKey]) { batchRanking = ranking }
     var rwkvHead: Int { revlog.count }
+    static let rwkvArtifact = String(repeating: "a", count: 64)
 
     private static func check(_ queue: [CardKey], in stacks: JSONValue, maps: [String], _ refusal: String) -> Bool {
         var seen: Set<CardKey> = []
@@ -266,6 +268,18 @@ actor SeerTestShip: ShipAccess {
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
         let path = "/" + route.segments.joined(separator: "/")
         switch (request, path) {
+        case (.get, "/~/scry/seer/rwkv.json"):
+            reads.append(path)
+            let config: JSONValue = .object([
+                "idempotency_epoch": .string(epoch), "head": .int(Int64(rwkvHead)),
+                "artifact_hash": .string(Self.rwkvArtifact),
+                "revlog": .array(revlog.map { entry in
+                    .object(["owner": .string(entry.card.owner.name), "stack": .string(entry.card.stack.rawValue),
+                             "item": .string(entry.card.item.rawValue)])
+                }),
+            ])
+            try await arrive(.rwkvConfig)
+            return ShipResponse(status: 200, contentType: "application/json", body: config.utf8())
         case (.get, "/apps/seer/review"):
             reads.append(path)
             try await arrive(.render)
@@ -615,7 +629,8 @@ actor SeerTestShip: ShipAccess {
                 effect = "none"
             } else if let source = itemData(card) {
                 clock += 1
-                revlog.append(ReviewEntry(card: card, grade: grade, shownAt: shownAt.removeValue(forKey: card) ?? clock, answeredAt: clock))
+                revlog.append(ReviewEntry(card: card, servedHead: queue.first, grade: grade,
+                                          shownAt: shownAt.removeValue(forKey: card) ?? clock, answeredAt: clock))
                 if owner.name == "~zod" {
                     predicted?.removeAll { $0 == card }
                     do { try localGrade(card, grade, source: source) }
