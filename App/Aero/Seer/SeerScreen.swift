@@ -33,6 +33,8 @@ final class SeerModule: NativeScreen {
 enum SeerRoute: Hashable {
     case review
     case stack(StackKey)
+    case settings
+    case activity
 }
 
 /// The Settings page a receipt-limit page asked for. It belongs to that page in that visit: a later
@@ -128,6 +130,8 @@ extension EnvironmentValues {
 }
 
 struct SeerScreen: View {
+    private static let settingsSection = try! Term("settings")
+    private static let activitySection = try! Term("activity")
     let context: NativeContext
     @State private var store: SeerStore
     @State private var path: [SeerRoute] = []
@@ -149,19 +153,16 @@ struct SeerScreen: View {
         reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.38, dampingFraction: 0.86)
     }
 
-    private var title: String {
-        switch path.last {
-        case nil: "Seer"
-        case .review: "Review"
-        case let .stack(key): store.library.value?.stack(key)?.title ?? key.name.rawValue
-        }
-    }
+    private var title: String { name(path.last) }
+    private var backTitle: String { name(path.dropLast().last) }
 
-    private var backTitle: String {
-        switch path.dropLast().last {
+    private func name(_ route: SeerRoute?) -> String {
+        switch route {
         case nil: "Seer"
         case .review: "Review"
         case let .stack(key): store.library.value?.stack(key)?.title ?? key.name.rawValue
+        case .settings: "Settings"
+        case .activity: "Find an action"
         }
     }
 
@@ -243,6 +244,22 @@ struct SeerScreen: View {
             })
                 .id(instance)
                 .transition(.opacity)
+        case .settings:
+            SeerSettingsScreen(store: store, isPresented: { presentation == instance }, open: open) {
+                Task {
+                    await context.openWebPage(Self.settingsSection, while: { presentation == instance })
+                }
+            }
+            .id(instance)
+            .transition(.opacity)
+        case .activity:
+            SeerActivityLookup(store: store, isPresented: { presentation == instance }) {
+                Task {
+                    await context.openWebPage(Self.activitySection, while: { presentation == instance })
+                }
+            }
+            .id(instance)
+            .transition(.opacity)
         }
     }
 

@@ -14,6 +14,15 @@ actor SeerTestShip: ShipAccess {
         let route: String
         let body: Data
         var form: [String: String] { SeerTestShip.decode(body) }
+
+        var recorded: Post {
+            guard route == "import-account" || route == "submit-login-code" else { return self }
+            let fields = form
+            let identity = ["operation-id", "idempotency-epoch", "provider", "login-id", "return"].compactMap { name in
+                fields[name].map { (name, $0) }
+            }
+            return Post(route: route, body: SeerForm(identity).encoded())
+        }
     }
 
     enum Drop: Sendable {
@@ -280,6 +289,9 @@ actor SeerTestShip: ShipAccess {
             ])
             try await arrive(.rwkvConfig)
             return ShipResponse(status: 200, contentType: "application/json", body: config.utf8())
+        case (.get, "/~/scry/seer/accounts.noun"), (.get, "/~/scry/seer/logins.noun"):
+            reads.append(path)
+            return ShipResponse(status: 200, contentType: "application/x-urb-jam", body: Data(SeerNoun.null.jam()))
         case (.get, "/apps/seer/review"):
             reads.append(path)
             try await arrive(.render)
@@ -323,17 +335,19 @@ actor SeerTestShip: ShipAccess {
                 throw ShipRequestNotSent(reason: .refused(.closed))
             }
             let post = Post(route: action, body: body)
-            posts.append(post)
+            let recorded = post.recorded
+            posts.append(recorded)
             if let reply = postReply { postReply = nil; return reply }
             let drop = drops.isEmpty ? nil : drops.removeFirst()
             if drop == .beforeShip { throw AeroError.http(status: 0, body: "") }
-            if drop == .delayed { delayed = post; throw AeroError.http(status: 0, body: "") }
+            if drop == .delayed { delayed = recorded; throw AeroError.http(status: 0, body: "") }
             if drop == .unauthorized { throw AeroError.unauthorized }
             // Eyre's answer for a route the agent lacks (`not-found:gen`): nothing is recorded.
             guard serves(action) else { return ShipResponse(status: 404, contentType: nil, body: Data()) }
             if drop == .forbiddenResponse { return ShipResponse(status: 403, contentType: nil, body: Data()) }
             if drop == .badGateway { return ShipResponse(status: 502, contentType: "text/html", body: Data("Bad Gateway".utf8)) }
             if drop == .htmlWithoutReceipt {
+                try await arrive(.postResponse)
                 return ShipResponse(status: 200, contentType: "text/html", body: Data("<p>Check the form.</p>".utf8))
             }
             apply(action, form: post.form)
@@ -605,13 +619,17 @@ actor SeerTestShip: ShipAccess {
         guard let operation = form["operation-id"], !operation.isEmpty, operation.utf8.count <= 128,
               let sent = form["idempotency-epoch"], sent == epoch else { return }
         let key = sent + "|" + operation
-        guard receipts[key] == nil, receiptCount < 4_096 else { return }
+        guard receipts[key] == nil, receiptCount < 4_096 || action == "retire-operation-epoch" else { return }
         var status = "ok"
         var reason = "ok"
         var effect = "committed"
         if let refusal = refusals[action] {
             status = refusal.status
             reason = refusal.reason
+            effect = "none"
+        } else if action == "retire-operation-epoch" {
+            guard let year = Int(epoch.dropFirst().prefix(while: \.isNumber)) else { Issue.record("Invalid epoch"); return }
+            retire(to: "~\(year + 1).1.1")
             effect = "none"
         } else if action == "answer" || action == "conditional-answer", let owner = form["owner"].flatMap(Ship.init),
                   let stack = try? StackName(form["stack"] ?? ""), let item = try? ItemName(form["item"] ?? ""),
@@ -689,6 +707,9 @@ actor SeerTestShip: ShipAccess {
     // Model the edits exercised by the store tests. An unimplemented route never creates a success receipt.
     private func applyLibrary(_ action: String, form: [String: String]) throws -> (String, String, String)? {
         switch action {
+        case "collect-retained":
+            // This fixture has no retained source text to collect.
+            return ("ok", "no-change", "none")
         case "raise-item":
             // `add-review-item` (desk `31c3f8f`, `app/seer.hoon:804–813,2882–2887`): the row filed under `item` takes the
             // review slot under the row's own name, which the queue reads as the row's `[author stack name]`, whatever
@@ -847,8 +868,9 @@ actor SeerTestShip: ShipAccess {
                 "revision": .int(0), "observed_at": .null,
             ])
         }
+        if case let .object(fields)? = receipts[asked + "|" + operation],
+           asked == epoch || fields["action"] == .string("retire-operation-epoch") { return .object(fields) }
         guard asked == epoch else { return miss("replay-expired", "operation-epoch-expired", "unknown") }
-        if let receipt = receipts[asked + "|" + operation] { return receipt }
         if receiptCount >= 4_096 { return miss("budget-exhausted", "receipt-limit", "none") }
         return miss("outcome-unknown", "receipt-not-found", "unknown")
     }

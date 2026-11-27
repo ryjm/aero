@@ -38,12 +38,90 @@ struct SeerClient: Sendable {
         if case let .rwkvPredictions(batch) = action {
             return try SeerEnvelope(action: action, epoch: batch.epoch)
         }
-        let context = try await json("/~/scry/seer/agent-context.json")
-        let raw = try SeerCursor(context).field("idempotency_epoch").string()
-        guard let epoch = SeerEpoch(raw) else { throw SeerDecodeError(path: "idempotency_epoch", reason: "expected @da text") }
-        let envelope = try SeerEnvelope(action: action, epoch: epoch)
+        let envelope = try await SeerEnvelope(action: action, epoch: currentEpoch())
         try Task.checkCancellation()
         return envelope
+    }
+
+    func currentEpoch() async throws -> SeerEpoch {
+        try Self.epoch(in: await json("/~/scry/seer/agent-context.json"))
+    }
+
+    private static func epoch(in context: JSONValue) throws -> SeerEpoch {
+        let raw = try SeerCursor(context).field("idempotency_epoch").string()
+        guard let epoch = SeerEpoch(raw) else { throw SeerDecodeError(path: "idempotency_epoch", reason: "expected @da text") }
+        return epoch
+    }
+
+    func settingsContext() async throws -> (epoch: SeerEpoch, accounts: [SeerProvider: SeerAccount]?) {
+        let context = try await json("/~/scry/seer/agent-context.json")
+        return (try Self.epoch(in: context), try? SeerAccount.all(context))
+    }
+
+    func logins() async throws -> [SeerLogin] {
+        try await noun("/~/scry/seer/logins.noun", decode: SeerLogin.all)
+    }
+
+    func accountSlots() async throws -> [SeerProvider: SeerAccountSlot] {
+        try await noun("/~/scry/seer/accounts.noun", decode: SeerAccountSlot.all)
+    }
+
+    private func noun<T>(_ path: String, decode: (SeerNoun) throws -> T) async throws -> T {
+        let response = try await access.request(.get, path: ShipPath(path))
+        guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
+        let type = response.contentType?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
+        guard type == "application/x-urb-jam" || type == "application/octet-stream" else {
+            throw SeerDecodeError(path: path, reason: "expected a jammed map")
+        }
+        guard response.body.count <= SeerNoun.maximumJamBytes else {
+            throw SeerDecodeError(path: path, reason: "read exceeded its byte limit")
+        }
+        do {
+            return try decode(SeerNoun.cue(Array(response.body)))
+        } catch {
+            throw SeerDecodeError(path: path, reason: "invalid Settings data")
+        }
+    }
+
+    func read(_ query: SeerReadQuery) async throws -> [SeerCursor] {
+        var query = query
+        var seen = Set([query.cursor].compactMap { $0 })
+        var rows: [SeerCursor] = []
+        for _ in 0..<64 {
+            try Task.checkCancellation()
+            let path = try query.path
+            let page = try SeerReadPage(try await json("/~/scry/seer\(path.wire).json"), kind: query.kind)
+            guard page.rows.count <= query.limit else { throw SeerDecodeError(path: "agent-read", reason: "row limit exceeded") }
+            rows.append(contentsOf: page.rows)
+            guard let next = page.nextCursor else { return rows }
+            guard seen.insert(next).inserted else { throw SeerDecodeError(path: "agent-read", reason: "repeated cursor") }
+            query.cursor = next
+        }
+        throw SeerDecodeError(path: "agent-read", reason: "page limit exceeded")
+    }
+
+    func models() async throws -> [SeerModel] {
+        SeerModel.ordered(try await read(SeerReadQuery(kind: .model)).map(SeerModel.init))
+    }
+
+    func lookup(operation: String, epoch: SeerEpoch, digest: String?) async throws -> SeerActivityRecord {
+        var route = try ShipRoute(ShipPath("/apps/seer/operation-result"))
+            .adding(query: "idempotency-epoch", epoch.rawValue)
+            .adding(query: "operation-id", operation)
+        if let digest { route = try route.adding(query: "digest", digest) }
+        let response = try await access.request(.get, route: route)
+        guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
+        let record = try SeerActivityRecord(JSONValue.parse(response.body))
+        let receipt = record.receipt
+        guard receipt.epoch == epoch.rawValue, receipt.operation == operation else {
+            throw SeerDecodeError(path: "/apps/seer/operation-result", reason: "receipt identity mismatch")
+        }
+        if let digest, receipt.action != "unknown", record.digest != digest {
+            guard record.digest != nil, receipt.status == "conflict", receipt.reason == "operation-digest-conflict", receipt.effect == "none" else {
+                throw SeerDecodeError(path: "/apps/seer/operation-result", reason: "request fingerprint mismatch")
+            }
+        }
+        return record
     }
 
     /// `watch` fences every send of this form, first and replay: the session sends it only while that primary
@@ -176,14 +254,18 @@ struct SeerClient: Sendable {
     /// A library form's or prediction batch's receipt. Transport and decode failures are thrown, distinct from the
     /// desk's synthetic lookup results; neither is ever sent again, whatever this returns.
     func readReceipt(_ envelope: SeerEnvelope) async throws -> SeerWriteResult {
+        try await receipt(at: envelope.lookupRoute).result(for: envelope)
+    }
+
+    func receipt(at route: ShipRoute) async throws -> SeerReceipt {
         try Task.checkCancellation()
-        let response = try await access.request(.get, route: envelope.lookupRoute)
+        let response = try await access.request(.get, route: route)
         try Task.checkCancellation()
         guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
         guard let value = try? JSONValue.parse(response.body) else {
             throw SeerDecodeError(path: "/apps/seer/operation-result", reason: "expected a JSON receipt")
         }
-        return try SeerReceipt(value).result(for: envelope)
+        return try SeerReceipt(value)
     }
 
     func lookup(_ envelope: SeerEnvelope) async -> SeerWriteResult {

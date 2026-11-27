@@ -44,6 +44,9 @@ struct SeerHome: View {
                             SeerLibraryReload(store: store, problem: problem)
                         }
                         stacks(library)
+                        Button("Settings", systemImage: "gearshape") { open(.settings) }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("seer-open-settings")
                     }
                     .padding(20)
                     .padding(.bottom, 16)

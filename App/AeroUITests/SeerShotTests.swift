@@ -296,6 +296,71 @@ final class SeerShotTests: XCTestCase {
         }
     }
 
+    func testSettingsAppearanceShots() throws {
+        let library = FakeSeerShip.libraryJSON(own: [], queue: [])
+        try appearances { scheme, large, suffix in
+            try session(scheme, large: large, reviewCount: 0, stacksJSON: library) { app, ship in
+                let settings = app.buttons.matching(identifier: "seer-open-settings").firstMatch
+                XCTAssertTrue(app.buttons["seer-start-review"].waitForExistence(timeout: 10))
+                for _ in 0..<10 {
+                    if settings.isHittable { break }
+                    app.swipeUp()
+                }
+                XCTAssertTrue(settings.isHittable)
+                settings.tap()
+                let buttonID = "seer-sign-in-codex"
+                let signIn = app.buttons.matching(identifier: buttonID).firstMatch
+                XCTAssertTrue(signIn.waitForExistence(timeout: 10))
+                let viewport = try XCTUnwrap(SeerRecoveryAudit.viewport(app))
+                for _ in 0..<8 {
+                    let frame = signIn.frame
+                    let visible = viewport.frame
+                    if !frame.isEmpty && visible.contains(frame) && signIn.isHittable { break }
+                    SeerRecoveryAudit.drag(viewport, up: frame.isEmpty || frame.midY >= visible.midY)
+                }
+                XCTAssertTrue(signIn.isHittable)
+                // Sample each fresh tree directly. A live element query can retry its
+                // lookup inside a single poll when Form recycles a row.
+                func buttonFrame(in node: XCUIElementSnapshot) -> CGRect? {
+                    if node.elementType == .button && node.identifier == buttonID { return node.frame }
+                    for child in node.children {
+                        if let frame = buttonFrame(in: child) { return frame }
+                    }
+                    return nil
+                }
+                var previous = CGRect.null
+                var stable = 0
+                let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    let frame = (try? app.snapshot()).flatMap { buttonFrame(in: $0) } ?? .null
+                    stable = !frame.isEmpty && frame == previous ? stable + 1 : 0
+                    previous = frame
+                    return stable >= 3
+                }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 20), .completed)
+                let caption = signIn.staticTexts.matching(NSPredicate(format: "label == %@", signIn.label)).firstMatch
+                let label = caption.exists ? caption : signIn
+                let target = try label.snapshot()
+                XCTAssertEqual(target.label, "Sign in to Codex")
+                let location = try XCTUnwrap(SeerAuditEvidence.location(of: target, tree: try app.snapshot(), bounds: app.frame))
+                let pixels = try SeerAuditEvidence.pixels(XCUIScreen.main.screenshot(), in: app)
+                let crop = try XCTUnwrap(pixels.contrastEvidence(for: target.label, frame: location.frame, viewport: location.viewport,
+                                                                onRejection: { reason in XCTFail(reason) }))
+                let current = label.frame
+                for (before, after) in [(target.frame.minX, current.minX), (target.frame.minY, current.minY),
+                                        (target.frame.maxX, current.maxX), (target.frame.maxY, current.maxY)] {
+                    XCTAssertEqual((before * pixels.scale).rounded(), (after * pixels.scale).rounded())
+                }
+                XCTAssertTrue(signIn.isHittable && location.viewport.contains(target.frame))
+                let evidence = XCTAttachment(string: "\(target.label) \(target.frame)\n\(crop.report)")
+                evidence.name = "seer-settings-\(suffix)-contrast"
+                evidence.lifetime = .keepAlways
+                add(evidence)
+                shot("seer-settings-\(suffix)")
+                XCTAssertTrue(ship.seer.formPosts.isEmpty)
+            }
+        }
+    }
+
     func testLibraryAndReviewShots() throws {
         try library("light", large: false)
         try library("dark", large: false)

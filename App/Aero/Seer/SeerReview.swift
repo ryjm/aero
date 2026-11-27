@@ -554,9 +554,13 @@ final class SeerReviewSession {
                         return
                     }
                 }
+                if shown.revision != nil, let hold = store.history.retirementHold {
+                    await finish(store, message: hold.reason, revealing: (shown, generation))
+                    return
+                }
                 let submission = Submission(face: face, envelope: envelope, proof: generation)
                 page = .saving(submission)
-                if shown.revision == nil { store.history.recordPlainAnswer(envelope) }
+                store.history.recordAnswer(envelope)
                 let result = await store.client.perform(envelope, whileLive: admitted.watch) {
                     await self.proveReplay(submission, under: admitted, in: store)
                 }
@@ -614,6 +618,10 @@ final class SeerReviewSession {
             message = "Live updates were interrupted, so the answer was not sent again."
             return false
         }
+        if let hold = store.history.retirementHold {
+            message = hold.reason
+            return false
+        }
         if submission.envelope.action.headRevision != nil { return true }
         guard await store.refreshLibrary() else {
             if !Task.isCancelled, !ended { message = store.readProblem }
@@ -646,7 +654,7 @@ final class SeerReviewSession {
     }
 
     private func receive(_ initial: SeerWriteResult, for submission: Submission, in store: SeerStore) async {
-        store.history.settlePlainAnswer(submission.envelope, with: initial)
+        store.history.settleAnswer(submission.envelope, with: initial)
         guard !Task.isCancelled, !ended, awaiting(submission) else { return }
         var result = initial
         if case let .checkLost(lookup) = result {
@@ -667,7 +675,7 @@ final class SeerReviewSession {
             }
             recovery = retry
             result = await retry.value
-            store.history.settlePlainAnswer(submission.envelope, with: result)
+            store.history.settleAnswer(submission.envelope, with: result)
             recovery = nil
             guard !Task.isCancelled, !ended, awaiting(submission) else { return }
         }

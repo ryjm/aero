@@ -19,6 +19,7 @@ enum SeerGradeHold: Equatable, Sendable {
     /// That batch's outcome is unknown, so it can still reach the ship and reorder the queue. Check result reads its
     /// receipt.
     case predictionsUnconfirmed
+    case retirementSending, retirementUnconfirmed
 
     var reason: String {
         switch self {
@@ -28,6 +29,8 @@ enum SeerGradeHold: Equatable, Sendable {
         case .predictionsSending: "Grading waits while Seer updates your review order. It can change which card comes next."
         case .predictionsUnconfirmed:
             "Grading waits for Seer’s last update to your review order. Seer can’t tell whether it reached your ship, and if it did, another card may come first. Check its result to go on."
+        case .retirementSending: "Grading waits while Seer clears activity history."
+        case .retirementUnconfirmed: "Grading waits for the result of Clear activity history. If it arrives later, it can invalidate your answer."
         }
     }
 }
@@ -35,16 +38,7 @@ enum SeerGradeHold: Equatable, Sendable {
 /// One intent for this module open. Leaving a sheet or a stack does not release it.
 @MainActor @Observable
 final class SeerLibraryMutations {
-    private struct Submission {
-        let envelope: SeerEnvelope
-        let postCompleted: Bool
-        /// A lookup found the operation's epoch retired. The ship ignores a delivery under a retired epoch, so the form
-        /// can no longer apply, though whether it ran before is still unknown (desk `31c3f8f`, `app/seer.hoon:2586–2592`).
-        var retired = false
-
-        /// Whether the form can still reach the ship and move the head a plain grade names.
-        var holdsGrades: Bool { envelope.action.movesReviewHead && !retired }
-    }
+    private typealias Submission = SeerSubmittedForm
 
     private enum State {
         case idle(String?), awaitingReload(String), receiptLimit(String)
@@ -56,6 +50,7 @@ final class SeerLibraryMutations {
     /// Stop waiting releases the library for another change, not grades: each stays here until a receipt settles it.
     private var abandoned: [Submission] = []
     var outcomePresented = false
+    private(set) var contentRevision = 0
     @ObservationIgnored private var worker: Task<SeerMutationOutcome, Never>?
 
     var pending: Bool {
@@ -103,7 +98,7 @@ final class SeerLibraryMutations {
     private static func canMoveCheckedHead(_ action: SeerAction, of card: CardKey) -> Bool {
         switch action {
         // A prediction batch is the store's, never a learner's change being sent: it holds no checked grade.
-        case .answer, .rwkvPredictions, .newStack, .follow: false
+        case .settings, .answer, .rwkvPredictions, .newStack, .follow: false
         // These forms can enqueue a new head, even from another stack.
         case .newItem, .raiseItem, .reviewStack: true
         case let .deleteItem(stack, item): card.stack == stack && card.item == item
@@ -122,7 +117,8 @@ final class SeerLibraryMutations {
     }
 
     /// `chosen` is the stack, or card, the learner chose the command on (`SeerStore.submit`).
-    func submit(_ action: SeerAction, chosen: SeerChoice?, in store: SeerStore) -> Task<SeerMutationOutcome, Never>? {
+    func submit(_ action: SeerAction, chosen: SeerChoice?, settingsChoice: SeerSettingsChoice? = nil,
+                stillShown: @escaping @MainActor () -> Bool = { true }, in store: SeerStore) -> Task<SeerMutationOutcome, Never>? {
         switch state {
         case .idle, .receiptLimit: break
         case .working, .checking, .unknown, .awaitingReload, .ended: return nil
@@ -130,10 +126,27 @@ final class SeerLibraryMutations {
         // A grade is the review's, and a prediction batch the store's: neither is a learner's library change.
         switch action {
         case .answer, .rwkvPredictions: return nil
-        case .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: break
+        case .settings, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: break
         }
+        let history = store.history
+        let retiring = action == .settings(.retireOperationEpoch)
+        let slot = Submission.Slot(action, provider: settingsChoice?.provider)
+        // Recovery consumes this tap. Even a matching receipt is not consent to a new command.
+        if let prior = history.retirement ?? (retiring ? history.forms.first : slot.flatMap { target in
+            history.forms.first { $0.slot == target }
+        }) {
+            abandoned.removeAll { $0.operation == prior.operation && $0.epoch == prior.epoch }
+            return check(prior, in: store)
+        }
+        guard history.retirementAdmission == nil else { return nil }
+        if retiring { history.retirementAdmission = ObjectIdentifier(self) }
         state = .working(action, "Sending to Seer…")
-        worker = Task { await send(action, chosen: chosen, in: store) }
+        worker = Task {
+            defer {
+                if retiring, history.retirementAdmission == ObjectIdentifier(self) { history.retirementAdmission = nil }
+            }
+            return await send(action, chosen: chosen, settingsChoice: settingsChoice, stillShown: stillShown, in: store)
+        }
         return worker
     }
 
@@ -144,19 +157,37 @@ final class SeerLibraryMutations {
         switch state {
         case let .unknown(pending, _): submission = pending
         case .idle, .receiptLimit:
-            guard !abandoned.isEmpty else { return nil }
-            submission = abandoned.removeFirst()
-        case .working, .checking, .awaitingReload, .ended: return nil
+            if let retirement = store.history.retirement {
+                submission = retirement
+            } else {
+                guard !abandoned.isEmpty else { return nil }
+                submission = abandoned.removeFirst()
+            }
+        case .awaitingReload:
+            guard let retirement = store.history.retirement else { return nil }
+            submission = retirement
+        case .working, .checking, .ended: return nil
         }
-        state = .checking(submission)
-        worker = Task { await lookup(submission, in: store) }
+        return check(submission, in: store)
+    }
+
+    private func check(_ submission: Submission, in store: SeerStore) -> Task<SeerMutationOutcome, Never>? {
+        // A previous open can finish its POST after this open first saw a miss. Only a GET
+        // started after that 2xx can use the completed-response rule.
+        let current = store.history.forms.first { $0.operation == submission.operation && $0.epoch == submission.epoch } ?? submission
+        state = .checking(current)
+        worker = Task { await lookup(current, in: store) }
         return worker
     }
 
     func stopWaiting() -> Bool {
         guard case let .unknown(submission, _) = state else { return false }
         if submission.holdsGrades { abandoned.append(submission) }
-        state = .awaitingReload("Seer cannot tell whether this action ran. Check the related stack before submitting it again.")
+        let related = submission.action.readback == .related
+        if related { contentRevision += 1 }
+        state = .awaitingReload(related
+            ? "Seer cannot tell whether this action ran. Check its current state before submitting it again."
+            : "Seer cannot tell whether this action ran. Check the related stack before submitting it again.")
         outcomePresented = false
         return true
     }
@@ -228,7 +259,7 @@ final class SeerLibraryMutations {
             return nil
         case let .deleteStack(name):
             return library.own[name] == nil ? "This stack is no longer in your library." : nil
-        case .answer, .rwkvPredictions, .newStack, .follow, .copyStack:
+        case .settings, .answer, .rwkvPredictions, .newStack, .follow, .copyStack:
             return nil
         }
     }
@@ -245,7 +276,23 @@ final class SeerLibraryMutations {
         }
     }
 
-    private func send(_ action: SeerAction, chosen: SeerChoice?, in store: SeerStore) async -> SeerMutationOutcome {
+    private func send(_ action: SeerAction, chosen: SeerChoice?, settingsChoice: SeerSettingsChoice?,
+                      stillShown: @MainActor () -> Bool, in store: SeerStore) async -> SeerMutationOutcome {
+        let retiring = action == .settings(.retireOperationEpoch)
+        if retiring {
+            if store.predictionOutstanding {
+                if store.predictions == .unconfirmed { await store.checkPredictions()?.value }
+                return await finish(.notSent("History not cleared. Check the last review order update before clearing its result."), in: store)
+            }
+            if let answer = store.history.plainAnswers.first ?? store.history.checkedAnswers.first {
+                let result = await store.client.lookup(answer)
+                store.history.settleAnswer(answer, with: result)
+                let message = Self.settles(result)
+                    ? "History not cleared. The previous answer can no longer arrive. Check your review before clearing history."
+                    : "History not cleared. Your previous answer may still arrive."
+                return await finish(.notSent(message), in: store)
+            }
+        }
         // A head-moving form cannot race a plain answer left unconfirmed, including one forwarded by an earlier open.
         if action.movesReviewHead {
             for answer in store.history.plainAnswers {
@@ -299,44 +346,99 @@ final class SeerLibraryMutations {
             }
         case .follow(let ship, _) where ship == store.our:
             return await finish(.notSent("You cannot follow your own ship."), in: store)
+        case .settings:
+            guard let settingsChoice, settingsChoice.epoch == envelope.epoch,
+                  (try? await settingsChoice.isCurrent(in: store)) == true, stillShown() else {
+                contentRevision += 1
+                return await finish(.notSent("Not sent. Review the current settings before trying again."), in: store)
+            }
         case .answer, .rwkvPredictions, .newStack, .follow:
             break
         }
         guard !Task.isCancelled, store.libraryWritesInScope else {
             return await finish(.notSent("The request was stopped before sending."), in: store)
         }
+        let history = store.history
+        let slot = Submission.Slot(action, provider: settingsChoice?.provider)
+        if retiring {
+            guard !store.predictionOutstanding, !store.review.hasPendingIntent, history.forms.isEmpty,
+                  history.plainAnswers.isEmpty, history.checkedAnswers.isEmpty else {
+                return await finish(.notSent("History not cleared. Another request still needs its result."), in: store)
+            }
+        } else if history.retirementHold != nil || slot.map({ target in history.forms.contains { $0.slot == target } }) == true {
+            return await finish(.notSent("Not sent. Another request still needs its result."), in: store)
+        }
 
         // Only a form refused before any request existed is unsent. After dispatch the original receipt decides,
         // whatever the response or error was: an expired sign-in reported in place of a resend does not show that
         // the form failed to apply. The form is never sent again.
-        let postCompleted: Bool
+        var submission = Submission(envelope, slot: slot)
+        history.forms.append(submission)
         do {
             guard let status = try await store.client.post(envelope) else {
+                history.forget(submission)
                 return await finish(.notSent("The request was stopped before sending."), in: store)
             }
-            postCompleted = (200..<300).contains(status)
+            if (200..<300).contains(status) {
+                submission.postCompleted = true
+                if let index = history.forms.firstIndex(where: { $0.operation == submission.operation && $0.epoch == submission.epoch }) {
+                    history.forms[index].postCompleted = true
+                }
+            }
         } catch {
-            postCompleted = false
+            // A lost response leaves the form outstanding, including after this open ends.
         }
-        return await lookup(Submission(envelope: envelope, postCompleted: postCompleted), in: store)
+        return await lookup(submission, in: store)
     }
 
     private func lookup(_ submission: Submission, in store: SeerStore) async -> SeerMutationOutcome {
         if case .ended = state { return .unknown }
         let result: SeerWriteResult
         do {
-            result = try await store.client.readReceipt(submission.envelope)
+            result = try await submission.lookup(in: store.client)
         } catch {
             return retain(submission, message: "Seer cannot tell whether this action ran. " + SeerRequestProblem(error).message)
         }
         if case .ended = state { return .unknown }
+        // The receipt budget stops ordinary forms, not retirement (desk `app/seer.hoon:2595–2598`).
+        if case .receiptLimit = result, submission.isRetirement {
+            if submission.postCompleted {
+                store.history.forget(submission)
+                return await finish(.refused("Not applied. The ship completed the request without recording this action."), in: store)
+            }
+            return retain(submission, message: "Activity history is full. Seer cannot tell whether your request to clear it arrived.")
+        }
+        if Self.settles(result) {
+            store.history.forget(submission)
+        }
+        // The epoch is part of a checked face's revision. A confirmed clear, including one elsewhere,
+        // withdraws the revealed face; a miss does not say the epoch changed.
+        if submission.isRetirement, !submission.retired, store.review.visit != nil, store.library.value?.headRevision.checksAnswers == true {
+            switch result {
+            case .confirmed: store.review.refresh()
+            case let .unknown(receipt) where receipt?.isExpired == true: store.review.refresh()
+            default: break
+            }
+        }
         switch result {
         case let .confirmed(receipt):
-            state = .working(submission.envelope.action, "Confirmed. Reloading the library…")
+            switch submission.action.readback {
+            case .related:
+                contentRevision += 1
+                state = .idle(receipt.outcome)
+                outcomePresented = false
+                worker = nil
+                await store.finishDeferredHandoff()
+                return .confirmed(receipt, refreshed: false)
+            case .library: break
+            }
+            state = .working(submission.action, "Confirmed. Reloading the library…")
             let refreshed = await store.refreshLibrary()
-            let message = Self.outcome(of: receipt, for: submission.envelope.action, readBack: refreshed ? store.library.value : nil)
+            let message = Self.outcome(of: receipt, for: submission.action, readBack: refreshed ? store.library.value : nil)
             return await finish(.confirmed(receipt, refreshed: refreshed), confirmation: message, in: store)
-        case let .refused(receipt): return await finish(.refused(receipt.outcome), in: store)
+        case let .refused(receipt):
+            if case .settings = submission.action { contentRevision += 1 }
+            return await finish(.refused(receipt.outcome), in: store)
         case let .receiptLimit(receipt):
             return await finish(.refused("Not applied. " + receipt.outcome), in: store, needsSettings: true)
         case let .unknown(receipt):
@@ -344,6 +446,10 @@ final class SeerLibraryMutations {
             // after the bound POST completed, never after lost delivery or epoch retirement.
             if receipt?.isLookupMiss == true {
                 if submission.postCompleted {
+                    store.history.forget(submission)
+                    if case .settings(.importAccount) = submission.action {
+                        return await finish(.refused("Not applied. Seer could not read those credentials. Check the complete value before trying again."), in: store)
+                    }
                     return await finish(.refused("Not applied. The ship completed the request without recording this action."), in: store)
                 }
                 return retain(submission, message: "No result was found. Seer cannot tell whether this action ran.")
@@ -410,7 +516,7 @@ final class SeerLibraryMutations {
             return "\(queued) of \(SeerHome.cards(stack.cards.count)) in this stack \(queued == 1 ? "is" : "are") in your review queue."
         case .copyStack:
             return changed ? receipt.outcome : "Nothing changed. Your library already had this copy."
-        case .answer, .rwkvPredictions, .newStack, .newItem, .deleteStack:
+        case .settings, .answer, .rwkvPredictions, .newStack, .newItem, .deleteStack:
             return receipt.outcome
         }
     }

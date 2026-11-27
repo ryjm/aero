@@ -1,0 +1,325 @@
+import XCTest
+
+extension SeerUITests {
+    @objc func testSettingsDeviceChallengeCanBeCancelledAndDismissed() throws {
+        try withShip { app, ship in
+            openProviderSettings(app)
+            let signIn = element("seer-sign-in-codex", in: app)
+            signIn.tap()
+            waitFor(ship.seer.formPosts.map(\.route) == ["request-login"], "No device sign-in form")
+            let start = try XCTUnwrap(ship.seer.formPosts.first)
+            XCTAssertEqual(start.fields["provider"], "codex")
+            XCTAssertEqual(start.fields["return"], "settings")
+            let cancel = element("seer-login-cancel-codex", in: app)
+            XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+            ship.seer.assistant { XCTAssertTrue($0.offerChallenge("codex")) }
+            let instruction = element("seer-login-user-code", in: app)
+            XCTAssertTrue(instruction.waitForExistence(timeout: 10), "No public challenge after polling")
+            XCTAssertTrue(instruction.label.contains("DEMO ONLY"))
+            XCTAssertTrue(element("seer-open-sign-in-codex", in: app).exists)
+            tapSettingsControl(cancel, in: app)
+            let terminal = element("seer-login-failure-codex", in: app)
+            XCTAssertTrue(terminal.waitForExistence(timeout: 10))
+            XCTAssertTrue(terminal.label.localizedCaseInsensitiveContains("cancel"))
+            XCTAssertFalse(instruction.exists)
+            XCTAssertFalse(element("seer-open-sign-in-codex", in: app).exists)
+            tapSettingsControl(element("seer-login-dismiss-codex", in: app), in: app)
+            XCTAssertTrue(signIn.waitForExistence(timeout: 10))
+            XCTAssertEqual(ship.seer.formPosts.map(\.route), ["request-login", "cancel-login", "cancel-login"])
+            XCTAssertTrue(ship.seer.formPosts.dropFirst().allSatisfy { $0.fields["login-id"] == "login-codex" })
+        }
+    }
+
+    @objc func testSettingsClaudeExchangeAndLogoutCanBeFoundByID() throws {
+        try withShip { app, ship in
+            openProviderSettings(app)
+            tapSettingsControl(element("seer-sign-in-claude", in: app), in: app)
+            waitFor(ship.seer.formPosts.first?.route == "request-login", "No Claude sign-in form")
+            ship.seer.assistant { XCTAssertTrue($0.offerChallenge("claude")) }
+            let field = app.secureTextFields["seer-login-code-claude"]
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            tapSettingsControl(field, in: app)
+            field.typeText("fixture") // Not a credential; no provider is contacted.
+            finishEditing(field, in: app)
+            XCTAssertEqual(ship.seer.formPosts.map(\.route), ["request-login"], "Done must not exchange the code")
+            tapSettingsControl(app.buttons["seer-submit-login-code"], in: app)
+            waitFor(ship.seer.formPosts.last?.route == "submit-login-code", "The exchange was not requested")
+            let exchange = try XCTUnwrap(ship.seer.formPosts.last)
+            XCTAssertEqual(exchange.fields["login-id"], "login-claude")
+            XCTAssertFalse(exchange.fields.keys.contains("code"))
+            ship.seer.assistant { XCTAssertTrue($0.finishExchange("claude")) }
+            let summary = element("seer-account-summary-claude", in: app)
+            waitFor(summary.exists && summary.label.contains("Signed in · Claude sign-in"), "The provider's exchange did not finish visibly")
+            tapSettingsControl(element("seer-login-dismiss-claude", in: app), in: app)
+            XCTAssertTrue(element("seer-sign-in-claude", in: app).waitForExistence(timeout: 10))
+            ship.seer.mismatchReceipt(true)
+            tapSettingsControl(element("seer-sign-out-claude", in: app), in: app)
+            let check = element("seer-check-mutation", in: app)
+            XCTAssertTrue(check.waitForExistence(timeout: 10), "A receipt for another operation cannot confirm logout")
+            XCTAssertTrue(summary.label.contains("Signed in · Claude sign-in"))
+            XCTAssertFalse(element("seer-sign-out-claude", in: app).isEnabled)
+            ship.seer.mismatchReceipt(false)
+            check.tap()
+            waitFor(summary.exists && summary.label == "Not signed in on this ship.", "The confirmed logout did not refresh the account")
+            let post = try XCTUnwrap(ship.seer.formPosts.last)
+            XCTAssertEqual(post.route, "request-logout")
+            XCTAssertEqual(post.fields["provider"], "claude")
+            let operation = try XCTUnwrap(post.fields["operation-id"])
+            let baseline = ship.seer.lookupOperations.filter { $0 == operation }.count
+            lookupSettingsOperation(operation, in: app)
+            let outcome = element("seer-lookup-outcome", in: app)
+            XCTAssertTrue(outcome.waitForExistence(timeout: 10))
+            XCTAssertEqual(outcome.label, "The provider sign-in was removed from this ship.")
+            XCTAssertGreaterThan(ship.seer.lookupOperations.filter { $0 == operation }.count, baseline)
+            tapSettingsControl(element("seer-web-activity", in: app), in: app)
+            XCTAssertTrue(app.webViews.staticTexts["Seer activity"].waitForExistence(timeout: 10))
+            XCTAssertGreaterThan(ship.requestCount("/apps/seer/activity"), 0)
+            XCTAssertEqual(ship.seer.formPosts.map(\.route), ["request-login", "submit-login-code", "cancel-login", "request-logout"])
+        }
+    }
+
+    @objc func testSettingsRetirementRequiresConsentAndKeepsOnlyItsOwnAcknowledgement() throws {
+        try withShip { app, ship in
+            ship.seer.assistant { $0.accounts["claude"] = "oauth" }
+            openProviderSettings(app)
+            let logout = element("seer-sign-out-claude", in: app)
+            let route = "/apps/seer/actions/request-logout"
+            ship.setPage(route, .held)
+            defer { ship.setPage(route, nil) }
+            tapSettingsControl(logout, in: app)
+            waitFor(ship.isHolding(route), "The logout never reached the ship")
+            ship.seer.assistant { $0.accounts.removeValue(forKey: "claude") }
+            ship.setPage(route, nil)
+            let notice = element("seer-notice", in: app)
+            waitFor(notice.exists && notice.label == "No change was needed.", "No matched clear-account/no-change confirmation")
+            let post = try XCTUnwrap(ship.seer.formPosts.last)
+            XCTAssertEqual(post.route, "request-logout")
+            let oldEpoch = try XCTUnwrap(post.fields["idempotency-epoch"])
+            let prior = try XCTUnwrap(post.fields["operation-id"])
+            tapSettingsControl(element("seer-clear-history", in: app), in: app)
+            let confirm = element("seer-confirm-clear-history", in: app)
+            XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+            XCTAssertFalse(confirm.isEnabled)
+            XCTAssertEqual(ship.seer.formPosts.count, 1)
+            let acknowledgementSwitch = app.switches["seer-ack-clear-history"]
+            XCTAssertTrue(acknowledgementSwitch.isHittable)
+            // The accessibility frame includes the text. Only the trailing switch changes the value.
+            acknowledgementSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.5)).tap()
+            waitFor(acknowledgementSwitch.value as? String == "1" && confirm.isEnabled, "The approval must be explicit")
+            tapSettingsControl(confirm, in: app)
+            let cleared = "Activity history was cleared. Review interrupted AI tasks before starting more work."
+            waitFor(notice.exists && notice.label == cleared, "The old-epoch retirement acknowledgement was not accepted")
+            let retirement = try XCTUnwrap(ship.seer.formPosts.last)
+            XCTAssertEqual(retirement.route, "retire-operation-epoch")
+            XCTAssertEqual(retirement.fields["idempotency-epoch"], oldEpoch)
+            XCTAssertNotEqual(ship.seer.epoch, oldEpoch)
+            let acknowledgement = try XCTUnwrap(retirement.fields["operation-id"])
+            lookupSettingsOperation(acknowledgement, epoch: oldEpoch, in: app)
+            let outcome = element("seer-lookup-outcome", in: app)
+            XCTAssertTrue(outcome.waitForExistence(timeout: 10))
+            XCTAssertEqual(outcome.label, cleared)
+            element("chrome-back", in: app).tap()
+            lookupSettingsOperation(prior, epoch: oldEpoch, in: app)
+            XCTAssertTrue(outcome.waitForExistence(timeout: 10))
+            XCTAssertTrue(outcome.label.contains("activity history that was cleared"))
+            element("chrome-back", in: app).tap()
+            lookupSettingsOperation(prior, in: app)
+            XCTAssertTrue(outcome.waitForExistence(timeout: 10))
+            XCTAssertTrue(outcome.label.contains("No saved result was found"), "Blank epoch did not search current history")
+            XCTAssertEqual(ship.seer.formPosts.map(\.route), ["request-logout", "retire-operation-epoch"])
+        }
+    }
+
+    @objc func testSettingsInvalidImportHTMLIsNotAReceiptAndCheckNeverReposts() throws {
+        try withShip { app, ship in
+            openProviderSettings(app)
+            tapSettingsControl(element("seer-import-codex", in: app), in: app)
+            let field = app.secureTextFields["seer-credentials-codex"]
+            tapSettingsControl(field, in: app)
+            field.typeText("{}") // Valid JSON; no credential fields.
+            finishEditing(field, in: app)
+            XCTAssertTrue(ship.seer.formPosts.isEmpty, "Done must not import credentials")
+            ship.seer.mismatchReceipt(true)
+            tapSettingsControl(app.buttons["seer-save-credentials-codex"], in: app)
+            let check = element("seer-check-mutation", in: app)
+            XCTAssertTrue(check.waitForExistence(timeout: 10), "A miss for a different operation cannot settle this form")
+            let post = try XCTUnwrap(ship.seer.formPosts.last)
+            XCTAssertEqual(post.route, "import-account")
+            XCTAssertFalse(post.fields.keys.contains("credentials"))
+            let operation = try XCTUnwrap(post.fields["operation-id"])
+            let baseline = ship.seer.lookupOperations.count
+            ship.seer.mismatchReceipt(false)
+            check.tap()
+            let notice = element("seer-notice", in: app)
+            waitFor(ship.seer.lookupOperations.count > baseline && notice.exists && notice.label.contains("Not applied"),
+                    "A matching miss after a completed import form must release it as not applied")
+            XCTAssertEqual(Set(ship.seer.lookupOperations), [operation])
+            XCTAssertEqual(ship.seer.formPosts.count, 1)
+            XCTAssertFalse(check.exists)
+            let summary = element("seer-account-summary-codex", in: app)
+            waitFor(!check.exists && summary.exists && summary.label == "Not signed in on this ship.", "An invalid import claimed to sign in")
+            XCTAssertEqual(ship.seer.formPosts.count, 1)
+        }
+    }
+
+    @objc func testSettingsLeavingCredentialImportAtAX5DiscardsTheDraft() throws {
+        try withShip(arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]) { app, ship in
+            openProviderSettings(app)
+            let disclosure = element("seer-import-codex", in: app)
+            tapSettingsControl(disclosure, in: app)
+            let field = app.secureTextFields["seer-credentials-codex"]
+            tapSettingsControl(field, in: app)
+            field.typeText("{}")
+            finishEditing(field, in: app)
+            let save = app.buttons["seer-save-credentials-codex"]
+            XCTAssertTrue(save.exists && save.isEnabled)
+            XCTAssertGreaterThan(save.frame.midY, field.frame.midY)
+
+            element("chrome-back", in: app).tap()
+            tapSettingsControl(element("seer-open-settings", in: app), in: app)
+            XCTAssertTrue(disclosure.waitForExistence(timeout: 10))
+            if !field.exists { tapSettingsControl(disclosure, in: app) }
+            revealSettingsControl(field, in: app)
+            XCTAssertTrue(field.exists && field.isEnabled, "The import form did not reopen")
+            XCTAssertTrue(save.exists)
+            XCTAssertFalse(save.isEnabled, "Reopening Settings must not restore the credential draft")
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+        }
+    }
+
+    @objc func testSettingsArchiveAndCollectionKeepTheLinkedSourceAndHandoffDeletion() throws {
+        try withShip { app, ship in
+            ship.seer.assistant {
+                $0.captures = ["current"]
+                $0.notes = [.init(id: "old", label: "Draft notes", capture: "removed", snapshot: "0x1"),
+                            .init(id: "current", label: "Current notes", capture: "current", snapshot: "0x2")]
+                $0.oldSnapshots = ["0x1", "0x2"]
+            }
+            openProviderSettings(app)
+            tapSettingsControl(element("seer-unused-sources", in: app), in: app)
+            let archive = element("seer-archive-unused", in: app)
+            XCTAssertTrue(app.staticTexts["Draft notes"].exists)
+            XCTAssertFalse(app.staticTexts["Current notes"].exists)
+            tapSettingsControl(archive, in: app)
+            let notice = element("seer-notice", in: app)
+            waitFor(notice.exists && notice.label == "Sources belonging to removed items were archived.", "No archive confirmation")
+            waitFor(!archive.exists, "Archived source still offered for archiving")
+            ship.seer.assistant { XCTAssertEqual($0.oldSnapshots, ["0x1", "0x2"], "Archiving is not deletion") }
+            tapSettingsControl(element("seer-collect-unused", in: app), in: app)
+            waitFor(notice.label == "Unused source copies were removed.", "No collection confirmation")
+            ship.seer.assistant { XCTAssertEqual($0.oldSnapshots, ["0x2"], "The linked snapshot must survive collection") }
+            tapSettingsControl(element("seer-web-saved-copy", in: app), in: app)
+            XCTAssertTrue(app.webViews.staticTexts["Seer settings"].waitForExistence(timeout: 10))
+            XCTAssertEqual(ship.seer.formPosts.map(\.route), ["archive-orphan-contexts", "collect-retained"])
+        }
+    }
+
+    @objc func testSettingsUnreadableOwnerLoginUsesScopedWebWithoutStartingAnotherSignIn() throws {
+        try withShip { app, ship in
+            ship.setPage("/~/scry/seer/logins.noun", .missing)
+            openProviderSettings(app)
+            XCTAssertFalse(element("seer-sign-in-codex", in: app).exists)
+            XCTAssertFalse(element("seer-login-user-code", in: app).exists)
+            tapSettingsControl(element("seer-web-settings", in: app), in: app)
+            XCTAssertTrue(app.webViews.staticTexts["Seer settings"].waitForExistence(timeout: 10))
+            XCTAssertGreaterThan(ship.requestCount("/apps/seer/settings"), 0)
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+        }
+    }
+
+    @objc func testSettingsReplacedAccountAndLoginDiscardTheirDrafts() throws {
+        try withShip { app, ship in
+            func startChallenge(_ ai: inout FakeSeerAI) {
+                _ = ai.apply(.start, ["provider": "claude"], importMethod: nil)
+                XCTAssertTrue(ai.offerChallenge("claude"))
+            }
+            ship.seer.assistant { startChallenge(&$0) }
+            openProviderSettings(app)
+            tapSettingsControl(element("seer-import-codex", in: app), in: app)
+            let credentials = app.secureTextFields["seer-credentials-codex"]
+            let save = app.buttons["seer-save-credentials-codex"]
+            tapSettingsControl(credentials, in: app)
+            credentials.typeText("{}")
+            finishEditing(credentials, in: app)
+            XCTAssertTrue(save.isEnabled)
+            ship.seer.assistant { $0.install("api-key", for: "codex") }
+            let summary = element("seer-account-summary-codex", in: app)
+            waitFor(summary.label.contains("API key") && save.exists && !save.isEnabled,
+                    "A credential draft survived the change of account")
+
+            let code = app.secureTextFields["seer-login-code-claude"]
+            let complete = app.buttons["seer-submit-login-code"]
+            tapSettingsControl(code, in: app)
+            code.typeText("fixture")
+            finishEditing(code, in: app)
+            XCTAssertTrue(complete.isEnabled)
+            ship.seer.assistant { ai in
+                for _ in 0..<2 { _ = ai.apply(.cancel, ["login-id": "login-claude"], importMethod: nil) }
+                startChallenge(&ai)
+            }
+            waitFor(code.exists && complete.exists && !complete.isEnabled,
+                    "A replacement challenge reused the previous challenge's draft")
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+        }
+    }
+
+    private func openProviderSettings(_ app: XCUIApplication) {
+        openSeer(app, due: 3)
+        tapSettingsControl(element("seer-open-settings", in: app), in: app)
+        let summary = element("seer-account-summary-codex", in: app)
+        XCTAssertTrue(summary.waitForExistence(timeout: 10))
+        XCTAssertEqual(summary.label, "Not signed in on this ship.")
+    }
+
+    private func lookupSettingsOperation(_ id: String, epoch: String? = nil, in app: XCUIApplication) {
+        tapSettingsControl(element("seer-activity-lookup", in: app), in: app)
+        let field = element("seer-lookup-operation", in: app)
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText(id)
+        finishEditing(field, in: app)
+        if let epoch {
+            let date = element("seer-lookup-epoch", in: app)
+            tapSettingsControl(date, in: app)
+            date.typeText(epoch)
+            finishEditing(date, in: app)
+        }
+        tapSettingsControl(element("seer-lookup-find", in: app), in: app)
+    }
+
+    private func finishEditing(_ field: XCUIElement, in app: XCUIApplication) {
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "The software keyboard must be open")
+        field.typeText("\n")
+        waitFor(!app.keyboards.firstMatch.exists, "Done must dismiss the keyboard")
+    }
+
+    private func revealSettingsControl(_ target: XCUIElement, in app: XCUIApplication) {
+        let screen = app.frame
+        let bar = app.navigationBars.firstMatch
+        let top = bar.exists ? bar.frame.maxY : screen.minY
+        let keyboard = app.keyboards.firstMatch
+        let bottom = keyboard.exists ? min(screen.maxY, keyboard.frame.minY) : screen.maxY - 24
+        guard bottom > top else { return XCTFail("No visible form content") }
+        func visible() -> Bool {
+            target.exists && target.isHittable && (top...bottom).contains(target.frame.midY)
+        }
+        let height = bottom - top
+        let first = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: screen.midX, dy: top + height * 0.30))
+        let last = first.withOffset(CGVector(dx: 0, dy: height * 0.40))
+        let upward = !target.exists || target.frame.midY > (top + bottom) / 2
+        for up in [upward, !upward] {
+            for _ in 0..<10 {
+                if visible() { return }
+                (up ? last : first).press(forDuration: 0.08, thenDragTo: up ? first : last, withVelocity: .slow, thenHoldForDuration: 0)
+            }
+        }
+        XCTAssertTrue(visible(), "Control is not reachable inside the visible form: \(target.identifier)")
+    }
+
+    private func tapSettingsControl(_ target: XCUIElement, in app: XCUIApplication, beforeTap: () -> Void = {}) {
+        revealSettingsControl(target, in: app)
+        if !target.isEnabled { waitFor(target.isEnabled, "Control did not become available") }
+        beforeTap()
+        target.tap()
+    }
+}
