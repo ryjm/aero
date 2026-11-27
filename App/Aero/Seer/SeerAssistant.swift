@@ -357,7 +357,7 @@ struct SeerAssistantSheet: View {
     }
 
     private func submit(_ choice: SeerQuestionChoice, from key: ReadKey, generation: Int? = nil) {
-        let stillShown = {
+        let stillShown: @MainActor () -> Bool = {
             guard currentTarget, let data = snapshot, data.key == key else { return false }
             if let generation { return draft.generation == generation && request(in: data) == choice }
             switch choice.action {

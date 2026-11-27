@@ -203,7 +203,10 @@ final class SeerLibraryMutations {
     func stopWaiting() -> Bool {
         guard case let .unknown(submission, _) = state else { return false }
         if submission.holdsGrades { abandoned.append(submission) }
-        let related = submission.action.readback == .related
+        let related = switch submission.action {
+        case .assistant: true
+        case let .form(form): form.readback == .related
+        }
         if related { contentRevision += 1 }
         state = .awaitingReload(related
             ? "Seer cannot tell whether this action ran. Check its current state before submitting it again."
