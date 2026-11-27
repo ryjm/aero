@@ -13,6 +13,11 @@ struct FakeSeerAI {
         var id: String { "login-\(provider)" }
     }
 
+    static func entityRef(kind: String, id: String, incarnation: Int = 1, contentRevision: Int = 1) -> [String: Any] {
+        ["kind": kind, "owner": "~zod", "scope": "root", "id": id, "incarnation": incarnation,
+         "content_revision": contentRevision, "review_revision": 1, "present": true]
+    }
+
     struct Source {
         enum Scope: Equatable {
             case capture(String)
@@ -33,6 +38,8 @@ struct FakeSeerAI {
         var active = true
         var generation = 1
         var policy = 1
+        var incarnation = 1
+        var revision = 1
         var allowed: [String] = []
 
         func row(at date: String, detail: Bool) -> [String: Any] {
@@ -49,6 +56,7 @@ struct FakeSeerAI {
                 "context_id": id, "kind": kind, "label": label, "scope": scopeJSON, "owner": owner as Any? ?? NSNull(),
                 "stack_id": stack as Any? ?? NSNull(), "card_id": card as Any? ?? NSNull(),
                 "snapshot_ref": snapshot as Any? ?? NSNull(), "generation": generation, "policy_revision": policy,
+                "ref": FakeSeerAI.entityRef(kind: "context", id: id, incarnation: incarnation, contentRevision: revision),
                 "status": active ? acquisition : "archived", "acquisition_status": acquisition, "attempt": 0,
                 "active": active, "created_at": date, "updated_at": date
             ]
@@ -102,6 +110,7 @@ struct FakeSeerAI {
             let execution = status == "answered" ? "succeeded" : status == "working" ? "running" : response == "cancelled" ? "cancelled" : "failed"
             var row: [String: Any] = [
                 "question_id": id, "owner": owner, "stack_id": stack, "card_id": card, "title": before.title,
+                "ref": FakeSeerAI.entityRef(kind: "question", id: id, contentRevision: attempt),
                 "mode": mode, "provider": model["provider"]!, "model_id": model["model_id"]!, "status": status,
                 "attempt": attempt, "created_at": date, "updated_at": date, "packet_ref": packet,
                 "work": ["attempt": attempt, "execution": execution, "effect": after == nil ? "none" : "committed",
@@ -212,8 +221,10 @@ struct FakeSeerAI {
             case .refresh, .retrySource:
                 guard form == .refresh ? notes[index].kind == "clay" : (notes[index].kind == "web" && notes[index].acquisition == "failed") else { return blocked }
                 notes[index].acquisition = "pending"
+                notes[index].generation += 1
             default: preconditionFailure("Not a source mutation")
             }
+            notes[index].revision += 1
         }
         return ("ok", "ok")
     }
@@ -251,6 +262,7 @@ struct FakeSeerAI {
     mutating func finishSource(_ id: String, text: String) -> Bool {
         guard let i = notes.firstIndex(where: { $0.id == id && $0.active && $0.acquisition == "pending" }) else { return false }
         notes[i].acquisition = text.isEmpty ? "failed" : "ready"
+        notes[i].revision += 1
         notes[i].text = text
         notes[i].snapshot = text.isEmpty ? nil : Self.reference(SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined())
         return true
@@ -281,13 +293,16 @@ struct FakeSeerAI {
                 "blocked_reason": reason as Any? ?? NSNull(), "entries": entries]
     }
 
+    private static func studyOwner(_ atom: FakeNoun) -> String? {
+        [0: "~zod", 1: "~nec"][atom.integer ?? -1]
+    }
+
     func learning(_ encoded: String, currentCard: (String, String, String) -> CardText?) -> [String: Any]? {
         guard let data = FakeNoun.uv(encoded), let query = FakeNoun.cue(data)?.fields(7),
               let scope = query[0].fields(4), scope[0].text == "stack", let stack = scope[2].text, let card = scope[3].unitText,
               let provider = query[2].text, ["codex", "claude"].contains(provider),
               let limit = query[3].integer, let budget = query[4].integer, (1...32).contains(limit) else { return nil }
-        // The two test owners are galaxies: zod is atom 0 and nec is atom 1.
-        let owner = [0: "~zod", 1: "~nec"][scope[1].integer ?? -1]
+        let owner = Self.studyOwner(scope[1])
         let matches = learningRecords.filter { $0.owner == owner && $0.stack == stack && $0.card == card }
         let rows: [[String: Any]] = matches.prefix(limit).map { q in
             let stale = currentCard(q.owner, q.stack, q.card) != q.before
@@ -391,7 +406,7 @@ struct FakeSeerAI {
         }).jam()
     }
 
-    func read(_ path: String, epoch: String) -> [String: Any]? {
+    func read(_ path: String, epoch: String, subject: (String, String, String?) -> [String: Any]?) -> [String: Any]? {
         guard path.hasSuffix(".json") else { return nil }
         let raw = String(path.dropFirst("/~/scry/seer/agent-read/".count).dropLast(5))
         guard let bytes = FakeNoun.uv(raw), let fields = FakeNoun.cue(bytes)?.fields(12),
@@ -401,6 +416,11 @@ struct FakeSeerAI {
         let stack = fields[2].unitText, card = fields[3].unitText, id = fields[4].unitText
         let detail = fields[6].text == "detail"
         switch kind {
+        case "card", "stack":
+            guard let id, case let .cell(.atom([]), atom) = fields[1], let owner = Self.studyOwner(atom),
+                  let name = kind == "card" ? stack : id else { return nil }
+            rows = subject(owner, name, kind == "card" ? id : nil).map { [$0] } ?? []
+            collection = kind + "s"
         case "context":
             rows = notes.filter { source in
                 guard id == nil || source.id == id else { return false }
@@ -421,6 +441,11 @@ struct FakeSeerAI {
             collection = "questions"
         case "model":
             rows = models.filter { id == nil || $0["model_id"] == id }
+                .map { model -> [String: Any] in
+                    var row: [String: Any] = model
+                    row["ref"] = Self.entityRef(kind: "model", id: model["model_id"]!)
+                    return row
+                }
             collection = "models"
         case "change":
             rows = []

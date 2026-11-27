@@ -1,10 +1,22 @@
 import Foundation
 import AeroKit
 
-/// One `agent-read` query (`desk/sur/seer.hoon`), jammed into the scry path as `@uv` the way `decode-read` in `desk/lib/seer-read.hoon` reads it. Owner stays `~`: rows carry their owner, and a filter by stack or card works without one.
+/// The version in the desk's exact metadata read. A stack's contents may change without replacing the stack.
+struct SeerAssistantSubject: Equatable, Sendable {
+    struct Card: Equatable, Sendable {
+        let incarnation: Int
+        let contentRevision: Int
+    }
+
+    let epoch: SeerEpoch
+    let stackIncarnation: Int
+    let card: Card?
+}
+
+/// A bounded, jammed `agent-read` query. Exact stack and card references also name their owner.
 struct SeerReadQuery: Hashable, Sendable {
     enum Kind: String, Sendable {
-        case capture, proposal, question, change, context, login, model
+        case stack, card, capture, proposal, question, change, context, login, model
     }
 
     /// The `context-scope` filter for sources attached to a draft or a change request.
@@ -24,6 +36,7 @@ struct SeerReadQuery: Hashable, Sendable {
     var maxBytes = 262_144
     var cursor: String?
     var scope: Scope?
+    var owner: Ship?
 
     var noun: SeerNoun {
         func text(_ value: String?) -> SeerNoun { .unit(value.map(SeerNoun.cord)) }
@@ -33,7 +46,7 @@ struct SeerReadQuery: Hashable, Sendable {
         case nil: nil
         }
         return .tuple([
-            .cord(kind.rawValue), .null, text(stack), text(card), text(id), text(status),
+            .cord(kind.rawValue), .unit(owner.map { .atom($0.atomBytes) }), text(stack), text(card), text(id), text(status),
             .cord(detail ? "detail" : "metadata"), .number(UInt64(clamping: limit)), .number(UInt64(clamping: maxBytes)),
             text(cursor), .null, .unit(context),
         ])
@@ -60,6 +73,8 @@ struct SeerReadPage: Sendable {
         let status = try root.field("status").string()
         guard status == "ok" else { throw root.error("agent-read did not return rows") }
         let collection = switch kind {
+        case .stack: "stacks"
+        case .card: "cards"
         case .capture: "captures"
         case .proposal: "proposals"
         case .question: "questions"

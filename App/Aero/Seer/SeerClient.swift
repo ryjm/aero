@@ -299,6 +299,36 @@ struct SeerClient: Sendable {
 }
 
 extension SeerClient {
+    /// The exact-key metadata page returns the entity version and epoch in one observation. Row equality alone
+    /// cannot distinguish a card that was deleted and recreated while the watch was down.
+    func assistantSubject(for chosen: SeerChoice) async throws -> SeerAssistantSubject {
+        let owner = chosen.stack.owner, stack = chosen.stack.name.rawValue
+        @Sendable func version(_ kind: SeerReadQuery.Kind, scope: String, id: String) async throws -> (SeerEpoch, Int, Int) {
+            let query = SeerReadQuery(kind: kind, stack: kind == .card ? stack : nil, id: id, limit: 1, owner: owner)
+            let data = try await json("/~/scry/seer\(query.path.wire).json")
+            let page = try SeerReadPage(data, kind: query.kind)
+            guard page.complete, page.rows.count == 1, let row = page.rows.first,
+                  try row.field("owner").ship() == owner, try row.field("stack_id").string() == stack,
+                  try row.optional("card_id")?.string() == (kind == .card ? id : nil) else {
+                throw SeerDecodeError(path: "subject", reason: "expected the chosen stack or card")
+            }
+            let ref = try row.field("ref")
+            guard try ref.field("kind").string() == kind.rawValue, try ref.field("owner").ship() == owner,
+                  try ref.field("scope").string() == scope, try ref.field("id").string() == id,
+                  try ref.field("present").bool() else { throw ref.error("expected a current subject") }
+            return try (Self.epoch(in: data), ref.field("incarnation").count(), ref.field("content_revision").count())
+        }
+        async let stackVersion = version(.stack, scope: "root", id: stack)
+        if let row = chosen.row {
+            let card = try await version(.card, scope: stack, id: row.name.rawValue)
+            let (epoch, stackLife, _) = try await stackVersion
+            guard card.0 == epoch else { throw SeerDecodeError(path: "subject", reason: "history changed during the read") }
+            return SeerAssistantSubject(epoch: epoch, stackIncarnation: stackLife, card: .init(incarnation: card.1, contentRevision: card.2))
+        }
+        let (epoch, stackLife, _) = try await stackVersion
+        return SeerAssistantSubject(epoch: epoch, stackIncarnation: stackLife, card: nil)
+    }
+
     func questions(about card: CardKey) async throws -> [SeerQuestion] {
         try Self.checkScopeIDs(card.stack.rawValue, card.item.rawValue)
         let rows = try await read(SeerReadQuery(kind: .question, stack: card.stack.rawValue, card: card.item.rawValue, detail: true))

@@ -27,7 +27,35 @@ struct SeerSource: Equatable, Sendable, Identifiable {
     let created: Date?
     let updated: Date?
 
+    /// Metadata lacks permissions. Only a detailed row from this incarnation can authorize a write.
+    private struct DetailVersion: Equatable, Sendable {
+        let owner: Ship
+        let incarnation: Int
+        let contentRevision: Int
+        let reviewRevision: Int
+        let policy: Int
+        let attempt: Int
+        let updatedAt: String
+    }
+    private let detail: DetailVersion?
+    /// Context entity keys always belong to the local operator, including sources for a followed stack.
+    func hasDetailVersion(ownedBy owner: Ship) -> Bool { detail?.owner == owner }
+
+    func sameAttachment(as other: Self) -> Bool {
+        id == other.id && scope == other.scope && createdAt == other.createdAt &&
+            detail?.owner == other.detail?.owner && detail?.incarnation == other.detail?.incarnation
+    }
+
     init(_ row: SeerCursor) throws(SeerDecodeError) {
+        try self.init(row, detailed: true)
+    }
+
+    /// Archive reads metadata. Assistant-only fields cannot invalidate or replace that observation.
+    static func metadata(_ row: SeerCursor) throws(SeerDecodeError) -> Self {
+        try Self(row, detailed: false)
+    }
+
+    private init(_ row: SeerCursor, detailed: Bool) throws(SeerDecodeError) {
         id = try row.field("context_id").string()
         let scope = try row.field("scope")
         switch try scope.field("kind").string() {
@@ -44,12 +72,13 @@ struct SeerSource: Equatable, Sendable, Identifiable {
         label = try row.field("label").string()
         locator = try row.text("locator")
         status = try row.field("status").string()
-        acquisition = try row.optional("acquisition_status")?.string() ?? status
+        acquisition = detailed ? try row.optional("acquisition_status")?.string() ?? status : status
         error = try row.text("error")
         active = try row.field("active").bool()
         snapshot = try row.optional("snapshot_ref")?.string()
         var providers: Set<SeerProvider> = []
-        for provider in try row.optional("allowed_providers")?.array() ?? [] {
+        let grants = try row.optional("allowed_providers")?.array()
+        for provider in grants ?? [] {
             if let known = SeerProvider(rawValue: try provider.string()) { providers.insert(known) }
         }
         self.providers = providers
@@ -57,6 +86,21 @@ struct SeerSource: Equatable, Sendable, Identifiable {
         createdAt = try row.optional("created_at")?.string()
         created = createdAt.flatMap(SeerTime.date)
         updated = try row.optional("updated_at")?.date()
+        if detailed, let grants, providers.count == grants.count, generation != nil, created != nil,
+           let updatedAt = try row.optional("updated_at")?.string(),
+           let policy = try row.optional("policy_revision")?.count(), let attempt = try row.optional("attempt")?.count(),
+           let ref = try row.optional("ref"), try ref.optional("kind")?.string() == "context",
+           try ref.optional("id")?.string() == id, try ref.optional("scope")?.string() == "root",
+           try ref.optional("present")?.bool() == true, let owner = try ref.optional("owner")?.ship(),
+           let incarnation = try ref.optional("incarnation")?.count(), let content = try ref.optional("content_revision")?.count(),
+           let review = try ref.optional("review_revision")?.count(),
+           try row.optional("locator") != nil, try row.optional("error") != nil,
+           try row.optional("acquisition_status") != nil {
+            detail = DetailVersion(owner: owner, incarnation: incarnation, contentRevision: content, reviewRevision: review,
+                                   policy: policy, attempt: attempt, updatedAt: updatedAt)
+        } else {
+            detail = nil
+        }
     }
 
     var cardScoped: Bool {

@@ -40,6 +40,8 @@ final class FakeSeerAgent: @unchecked Sendable {
 
     private let lock = NSLock()
     private var root: [String: Any]
+    private var incarnations: [String: Int] = [:]
+    private var contentRevisions: [String: Int] = [:]
     /// Orders the SM-2 queue as the desk's map order would; its membership comes only from our own stacks' review items.
     private var order: [[String: String]]
     /// `rwkv-queue` (`desk/app/seer.hoon:142–159`) while predictions are fresh: the fixture's `review` as given, when it
@@ -142,6 +144,7 @@ final class FakeSeerAgent: @unchecked Sendable {
                 stack[map] = cards
             }
             pubs[name] = stack
+            contentRevisions["\(our)/\(name)/\(id)", default: 1] += 1
             root["pubs"] = pubs
         }
     }
@@ -178,6 +181,7 @@ final class FakeSeerAgent: @unchecked Sendable {
                 XCTFail("No card \(id) in our \(name)"); return []
             }
             content["back"] = back
+            contentRevisions["\(our)/\(name)/\(id)", default: 1] += 1
             card["content"] = content
             items[id] = card
             stack["items"] = items
@@ -201,6 +205,7 @@ final class FakeSeerAgent: @unchecked Sendable {
                 XCTFail("No card \(card.id) in our \(name)"); return []
             }
             let row = card.encoded(owner: our)
+            incarnations["\(our)/\(name)/\(card.id)", default: 1] += 1
             items[card.id] = row
             stack["items"] = items
             var due = stack["review-items"] as? [String: Any] ?? [:]
@@ -360,6 +365,7 @@ final class FakeSeerAgent: @unchecked Sendable {
                 deck["review-items"] = due
             }
             pubs[q.stack] = deck
+            contentRevisions["\(our)/\(q.stack)/\(q.card)", default: 1] += 1
             root["pubs"] = pubs
             return (true, stackFact(owner: our, name: q.stack, stack: deck))
         }
@@ -392,6 +398,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             var pubs = root["pubs"] as! [String: [String: Any]]
             let stack = deck.encoded()
             pubs[deck.name] = stack
+            incarnations["\(our)/\(deck.name)", default: 1] += 1
             root["pubs"] = pubs
             return [fact(["delete-stack": ["who": our, "stack": deck.name]]),
                     fact(["add-stack": [our: [deck.name: stack]]]), reviewFact()]
@@ -608,7 +615,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             case ("GET", "/~/scry/seer/logins.noun"):
                 return Reply(contentType: "application/x-urb-jam", data: ai.loginsJam)
             case ("GET", _) where path.hasPrefix("/~/scry/seer/agent-read/"):
-                guard let page = ai.read(path, epoch: currentEpoch) else { return json(["status": "invalid-query"]) }
+                guard let page = ai.read(path, epoch: currentEpoch, subject: subject(owner:stack:item:)) else { return json(["status": "invalid-query"]) }
                 return json(page)
             case ("GET", _) where path.hasPrefix("/~/scry/seer/evidence-snapshot/"):
                 let parts = path.split(separator: "/").map(String.init)
@@ -681,6 +688,20 @@ final class FakeSeerAgent: @unchecked Sendable {
 
     private func item(owner: String, stack: String, name: String) -> [String: Any]? {
         (deck(owner: owner, name: stack)?["items"] as? [String: [String: Any]])?[name]
+    }
+
+    private func subject(owner: String, stack: String, item id: String?) -> [String: Any]? {
+        guard let deck = deck(owner: owner, name: stack) else { return nil }
+        let key = owner + "/" + stack + (id.map { "/" + $0 } ?? "")
+        var row: [String: Any] = ["owner": owner, "stack_id": stack]
+        if let id {
+            guard (deck["items"] as? [String: Any])?[id] != nil else { return nil }
+            row["card_id"] = id
+        }
+        row["ref"] = ["kind": id == nil ? "stack" : "card", "owner": owner, "scope": id == nil ? "root" : stack,
+                      "id": id ?? stack, "present": true, "incarnation": incarnations[key, default: 1],
+                      "content_revision": contentRevisions[key, default: 1]]
+        return row
     }
 
     private func cardText(owner: String, stack: String, name: String) -> FakeSeerAI.CardText? {

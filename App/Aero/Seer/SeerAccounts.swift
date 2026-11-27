@@ -156,8 +156,11 @@ struct SeerModel: Equatable, Sendable, Identifiable {
     let provider: SeerProvider
     let role: String
     let label: String
+    /// Includes the selector, exact registration time and versioned entity reference. A replacement can keep its ID and label.
+    let projection: JSONValue
 
     init(_ row: SeerCursor) throws(SeerDecodeError) {
+        projection = row.value
         id = try row.field("model_id").string()
         guard let provider = SeerProvider(rawValue: try row.field("provider").string()) else { throw row.error("unknown provider") }
         self.provider = provider

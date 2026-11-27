@@ -64,15 +64,17 @@ struct SeerQuestion: Equatable, Sendable, Identifiable {
     let work: SeerWork?
     let packetRef: String?
     let citations: [SeerCitation]?
+    let modelID: String
+    /// The exact detail row, including the entity version, attempt, work record and desk timestamps.
+    let projection: JSONValue
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.id == rhs.id && lhs.owner == rhs.owner && lhs.stack == rhs.stack && lhs.card == rhs.card &&
-        lhs.mode == rhs.mode && lhs.prompt == rhs.prompt && lhs.status == rhs.status && lhs.response == rhs.response &&
-        lhs.before == rhs.before && lhs.after == rhs.after && lhs.modelLabel == rhs.modelLabel && lhs.modelRole == rhs.modelRole &&
-        lhs.created == rhs.created && lhs.work == rhs.work && lhs.packetRef == rhs.packetRef && lhs.citations == rhs.citations
+        lhs.projection == rhs.projection
     }
 
     init(_ row: SeerCursor) throws(SeerDecodeError) {
+        projection = row.value
+        modelID = try row.text("model_id")
         id = try row.field("question_id").string()
         owner = try row.field("owner").string()
         stack = try row.field("stack_id").string()

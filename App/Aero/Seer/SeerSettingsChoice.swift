@@ -69,7 +69,7 @@ struct SeerSourceInventory: Sendable {
         async let contexts = client.read(SeerReadQuery(kind: .context))
         async let captures = client.read(SeerReadQuery(kind: .capture))
         async let changes = client.read(SeerReadQuery(kind: .change))
-        return try await Self(contexts: contexts.map(SeerSource.init),
+        return try await Self(contexts: contexts.map(SeerSource.metadata),
                               captures: Set(captures.map { try $0.field("capture_id").string() }),
                               changes: Set(changes.map { try $0.field("change_id").string() }))
     }
