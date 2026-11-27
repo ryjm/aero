@@ -250,14 +250,18 @@ struct SeerClient: Sendable {
     /// A library form's or prediction batch's receipt. Transport and decode failures are thrown, distinct from the
     /// desk's synthetic lookup results; neither is ever sent again, whatever this returns.
     func readReceipt(_ envelope: SeerEnvelope) async throws -> SeerWriteResult {
+        try await receipt(at: envelope.lookupRoute).result(for: envelope)
+    }
+
+    func receipt(at route: ShipRoute) async throws -> SeerReceipt {
         try Task.checkCancellation()
-        let response = try await access.request(.get, route: envelope.lookupRoute)
+        let response = try await access.request(.get, route: route)
         try Task.checkCancellation()
         guard (200..<300).contains(response.status) else { throw AeroError.http(status: response.status, body: "") }
         guard let value = try? JSONValue.parse(response.body) else {
             throw SeerDecodeError(path: "/apps/seer/operation-result", reason: "expected a JSON receipt")
         }
-        return try SeerReceipt(value).result(for: envelope)
+        return try SeerReceipt(value)
     }
 
     func lookup(_ envelope: SeerEnvelope) async -> SeerWriteResult {

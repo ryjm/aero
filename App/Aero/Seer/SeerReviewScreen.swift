@@ -223,7 +223,7 @@ struct SeerReviewScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("seer-grade-library-hold")
-            if hold == .unconfirmed {
+            if hold == .unconfirmed || hold == .retirementUnconfirmed {
                 Button("Check result") { _ = store.checkMutation() }
                     .buttonStyle(SeerSecondaryButtonStyle())
                     .accessibilityIdentifier("seer-grade-check-library")

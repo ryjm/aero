@@ -68,6 +68,7 @@ final class SeerStore {
     /// What holds a grade of `card`: a library change (`SeerLibraryMutations.gradeHold`), or, for a plain grade, a
     /// prediction batch that can still reach the ship (`predictions`).
     func mutationGradeHold(of card: CardKey, checked: Bool) -> SeerGradeHold? {
+        if let hold = history.retirementHold { return hold }
         if let hold = mutations.gradeHold(of: card, checked: checked) { return hold }
         guard !checked else { return nil }
         switch predictions {
@@ -132,6 +133,13 @@ final class SeerStore {
         return mutations.submit(action, chosen: chosen ?? action.chosenStack(our: our).map { choice(of: $0) }, in: self)
     }
 
+    @discardableResult
+    func submit(_ action: SeerSettingsAction, for choice: SeerSettingsChoice,
+                while stillShown: @escaping @MainActor () -> Bool = { true }) -> Task<SeerMutationOutcome, Never>? {
+        guard acceptsLibraryWrites, stillShown(), choice.allows(action) else { return nil }
+        return mutations.submit(.settings(action), chosen: nil, settingsChoice: choice, stillShown: stillShown, in: self)
+    }
+
     /// A prediction batch the store sent that can still reach the ship: `sending` while it is sent and its receipt read,
     /// `unconfirmed` once its outcome stays unknown. Accepted, it makes the ship serve its order while fresh
     /// (`+all-reviews`, desk `31c3f8f`, `app/seer.hoon:2977–2985,5563–5567`), which can put another card first, and a ship
@@ -144,8 +152,10 @@ final class SeerStore {
         return predictionDelivery == nil ? .unconfirmed : .sending
     }
 
+    var predictionOutstanding: Bool { predictionDelivery != nil || history.batch != nil }
+
     func canPredict(from visit: UUID) -> Bool {
-        !Task.isCancelled && libraryWritesInScope && review.visit == visit && webPage?.isCurrent() != false
+        !Task.isCancelled && libraryWritesInScope && review.visit == visit && webPage?.isCurrent() != false && history.retirementHold == nil
     }
 
     /// A review visit supplies inference; the module owns its single delivery.
@@ -259,6 +269,7 @@ final class SeerStore {
         ended = true
         primaryWatch = nil
         primaryGeneration += 1
+        if history.retirementAdmission == ObjectIdentifier(mutations) { history.retirementAdmission = nil }
         mutations.endScope()
         predictionDelivery?.cancel()
         review.endScope()
@@ -556,7 +567,8 @@ final class SeerStore {
     }
 
     func finishDeferredHandoff() async {
-        guard handoff == .deferred, !review.hasPendingIntent, !mutationPending, history.batch == nil, !ended else { return }
+        guard handoff == .deferred, !review.hasPendingIntent, !mutationPending,
+              history.batch == nil, history.retirement == nil, !ended else { return }
         handoff = .opened
         await openWeb()
     }
