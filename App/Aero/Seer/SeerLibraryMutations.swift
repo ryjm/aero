@@ -8,18 +8,26 @@ enum SeerMutationOutcome: Equatable, Sendable {
     case notSent(String)
 }
 
-/// Why grades of the presented card wait for a library change.
+/// Why grades of the presented card wait for a library change, or for Seer's own update of the review order.
 enum SeerGradeHold: Equatable, Sendable {
     /// A change that can move the review head is being sent, or its result read.
     case sending
     /// Its outcome is unknown, so it can still reach the ship and apply. Check result reads its receipt.
     case unconfirmed
+    /// A prediction batch the store sends is on its way, or its receipt is being read (`SeerStore.submitPredictions`).
+    case predictionsSending
+    /// That batch's outcome is unknown, so it can still reach the ship and reorder the queue. Check result reads its
+    /// receipt.
+    case predictionsUnconfirmed
 
     var reason: String {
         switch self {
         case .sending: "Grading waits for your library change to finish. It can change which card comes next."
         case .unconfirmed:
             "Grading waits for your last library change. Seer can’t tell whether it ran, and if it did, another card may come first. Check its result to go on."
+        case .predictionsSending: "Grading waits while Seer updates your review order. It can change which card comes next."
+        case .predictionsUnconfirmed:
+            "Grading waits for Seer’s last update to your review order. Seer can’t tell whether it reached your ship, and if it did, another card may come first. Check its result to go on."
         }
     }
 }
@@ -94,7 +102,8 @@ final class SeerLibraryMutations {
 
     private static func canMoveCheckedHead(_ action: SeerAction, of card: CardKey) -> Bool {
         switch action {
-        case .answer, .newStack, .follow: false
+        // A prediction batch is the store's, never a learner's change being sent: it holds no checked grade.
+        case .answer, .rwkvPredictions, .newStack, .follow: false
         // These forms can enqueue a new head, even from another stack.
         case .newItem, .raiseItem, .reviewStack: true
         case let .deleteItem(stack, item): card.stack == stack && card.item == item
@@ -118,7 +127,11 @@ final class SeerLibraryMutations {
         case .idle, .receiptLimit: break
         case .working, .checking, .unknown, .awaitingReload, .ended: return nil
         }
-        if case .answer = action { return nil }
+        // A grade is the review's, and a prediction batch the store's: neither is a learner's library change.
+        switch action {
+        case .answer, .rwkvPredictions: return nil
+        case .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: break
+        }
         state = .working(action, "Sending to Seer…")
         worker = Task { await send(action, chosen: chosen, in: store) }
         return worker
@@ -215,7 +228,7 @@ final class SeerLibraryMutations {
             return nil
         case let .deleteStack(name):
             return library.own[name] == nil ? "This stack is no longer in your library." : nil
-        case .answer, .newStack, .follow, .copyStack:
+        case .answer, .rwkvPredictions, .newStack, .follow, .copyStack:
             return nil
         }
     }
@@ -224,7 +237,7 @@ final class SeerLibraryMutations {
 
     /// Whether a grade's lookup shows it can no longer apply: its receipt says what the ship did, or the ship cannot take
     /// it any more, its activity history being full or its epoch retired (desk `31c3f8f`, `app/seer.hoon:2586–2592`).
-    private static func settles(_ lookup: SeerWriteResult) -> Bool {
+    static func settles(_ lookup: SeerWriteResult) -> Bool {
         switch lookup {
         case .confirmed, .refused, .cardChanged, .cardNotGradable, .receiptLimit: true
         case let .unknown(receipt): receipt?.isExpired == true
@@ -233,14 +246,13 @@ final class SeerLibraryMutations {
     }
 
     private func send(_ action: SeerAction, chosen: SeerChoice?, in store: SeerStore) async -> SeerMutationOutcome {
-        // A plain answer the learner left unconfirmed can still reach the ship, whose plain route grades the card it names
-        // whatever the head is when it arrives. A form that can move the head goes only once a lookup settles each one.
+        // A head-moving form cannot race a plain answer left unconfirmed, including one forwarded by an earlier open.
         if action.movesReviewHead {
-            for answer in store.review.leftAnswers {
+            for answer in store.history.plainAnswers {
                 let result = await store.client.lookup(answer)
                 if case .ended = state { return .notSent("Seer closed before sending.") }
                 guard Self.settles(result) else { return await finish(.notSent(Self.leftAnswerWait), in: store) }
-                store.review.forgetLeftAnswer(answer)
+                store.history.forgetPlainAnswer(answer)
             }
         }
 
@@ -287,7 +299,7 @@ final class SeerLibraryMutations {
             }
         case .follow(let ship, _) where ship == store.our:
             return await finish(.notSent("You cannot follow your own ship."), in: store)
-        case .answer, .newStack, .follow:
+        case .answer, .rwkvPredictions, .newStack, .follow:
             break
         }
         guard !Task.isCancelled, store.libraryWritesInScope else {
@@ -398,7 +410,7 @@ final class SeerLibraryMutations {
             return "\(queued) of \(SeerHome.cards(stack.cards.count)) in this stack \(queued == 1 ? "is" : "are") in your review queue."
         case .copyStack:
             return changed ? receipt.outcome : "Nothing changed. Your library already had this copy."
-        case .answer, .newStack, .newItem, .deleteStack:
+        case .answer, .rwkvPredictions, .newStack, .newItem, .deleteStack:
             return receipt.outcome
         }
     }

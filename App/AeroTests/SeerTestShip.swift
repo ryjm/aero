@@ -32,7 +32,7 @@ actor SeerTestShip: ShipAccess {
         case notAdmitted
     }
 
-    enum Endpoint: Hashable, Sendable { case epoch, library, queue, render, postResponse, receipt, primaryWatch, tileWatch, primaryUnwatch }
+    enum Endpoint: Hashable, Sendable { case epoch, rwkvConfig, library, queue, render, postResponse, receipt, primaryWatch, tileWatch, primaryUnwatch }
 
     enum ReceiptFault: Sendable {
         case malformed, missingField, wrongOperation, wrongEpoch, wrongAction
@@ -41,6 +41,7 @@ actor SeerTestShip: ShipAccess {
 
     struct ReviewEntry: Equatable, Sendable {
         let card: CardKey
+        let servedHead: CardKey?
         let grade: SeerGrade
         let shownAt: Int
         let answeredAt: Int
@@ -74,6 +75,7 @@ actor SeerTestShip: ShipAccess {
     private var failures: [Endpoint: AeroError] = [:]
     private var receiptFault: ReceiptFault?
     private var renderReply: ShipResponse?
+    private var postReply: ShipResponse?
     private var queueResponse: JSONValue?
     private var receipts: [String: JSONValue] = [:]
     private var occupiedReceiptSlots = 0
@@ -137,7 +139,7 @@ actor SeerTestShip: ShipAccess {
     /// revision, and changes nothing the review shows (A:2851–2892).
     func logAnswerElsewhere(_ card: CardKey) {
         clock += 1
-        revlog.append(ReviewEntry(card: card, grade: .good, shownAt: clock, answeredAt: clock))
+        revlog.append(ReviewEntry(card: card, servedHead: queue.first, grade: .good, shownAt: clock, answeredAt: clock))
     }
 
     func drop(_ drops: Drop...) { self.drops.append(contentsOf: drops) }
@@ -184,6 +186,14 @@ actor SeerTestShip: ShipAccess {
     /// The predictions expire: the desk serves the SM-2 order again, without any fact (A:5498–5513).
     func expirePredictions() { predicted = nil }
 
+    /// The ranking an accepted prediction batch makes the ship serve while fresh (`rwkv-predictions`), as `predict`
+    /// does. A batch must name the replay input the ship has now, `rwkvHead`, which every logged answer changes
+    /// (`+live-head`, desk `31c3f8f`, `app/seer.hoon:2977–2985,5656–5665`); any other is stale.
+    private var batchRanking: [CardKey]?
+    func rankAcceptedBatches(_ ranking: [CardKey]) { batchRanking = ranking }
+    var rwkvHead: Int { revlog.count }
+    static let rwkvArtifact = String(repeating: "a", count: 64)
+
     private static func check(_ queue: [CardKey], in stacks: JSONValue, maps: [String], _ refusal: String) -> Bool {
         var seen: Set<CardKey> = []
         var valid = true
@@ -199,13 +209,15 @@ actor SeerTestShip: ShipAccess {
         return valid
     }
 
-    /// An entry of `pubs[stack].<map>[item]` for each map, `review-items` (SM-2) or `items` (a prediction), authored
-    /// by the key's owner.
+    /// Both queue sources enumerate row values. The filing key need not equal the embedded item name.
     private static func isQueueable(_ card: CardKey, in stacks: JSONValue, maps: [String]) -> Bool {
         maps.contains { map in
-            let author = try? SeerCursor(stacks).field("pubs").field(card.stack.rawValue).field(map)
-                .field(card.item.rawValue).field("content").field("author").string()
-            return author == card.owner.name
+            guard let rows = try? SeerCursor(stacks).field("pubs").field(card.stack.rawValue).field(map).object() else { return false }
+            return rows.values.contains { value in
+                let row = SeerCursor(value)
+                return (try? row.field("name").string()) == card.item.rawValue
+                    && (try? row.field("content").field("author").string()) == card.owner.name
+            }
         }
     }
 
@@ -230,6 +242,7 @@ actor SeerTestShip: ShipAccess {
     func release(_ endpoint: Endpoint) { held.removeValue(forKey: endpoint)?.resume() }
     func failNext(_ endpoint: Endpoint, with error: AeroError = .http(status: 0, body: "")) { failures[endpoint] = error }
     func nextReceipt(_ fault: ReceiptFault) { receiptFault = fault }
+    func nextPost(_ response: ShipResponse) { postReply = response }
     func nextRender(status: Int, html: String) {
         renderReply = ShipResponse(status: status, contentType: "text/html", body: Data(html.utf8))
     }
@@ -255,6 +268,18 @@ actor SeerTestShip: ShipAccess {
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
         let path = "/" + route.segments.joined(separator: "/")
         switch (request, path) {
+        case (.get, "/~/scry/seer/rwkv.json"):
+            reads.append(path)
+            let config: JSONValue = .object([
+                "idempotency_epoch": .string(epoch), "head": .int(Int64(rwkvHead)),
+                "artifact_hash": .string(Self.rwkvArtifact),
+                "revlog": .array(revlog.map { entry in
+                    .object(["owner": .string(entry.card.owner.name), "stack": .string(entry.card.stack.rawValue),
+                             "item": .string(entry.card.item.rawValue)])
+                }),
+            ])
+            try await arrive(.rwkvConfig)
+            return ShipResponse(status: 200, contentType: "application/json", body: config.utf8())
         case (.get, "/apps/seer/review"):
             reads.append(path)
             try await arrive(.render)
@@ -299,6 +324,7 @@ actor SeerTestShip: ShipAccess {
             }
             let post = Post(route: action, body: body)
             posts.append(post)
+            if let reply = postReply { postReply = nil; return reply }
             let drop = drops.isEmpty ? nil : drops.removeFirst()
             if drop == .beforeShip { throw AeroError.http(status: 0, body: "") }
             if drop == .delayed { delayed = post; throw AeroError.http(status: 0, body: "") }
@@ -314,6 +340,13 @@ actor SeerTestShip: ShipAccess {
             var page = action == "answer" || action == "conditional-answer" || action == "review-stack"
                 ? render() : ShipResponse(status: 200, contentType: "text/html", body: Data())
             if refusedConditionally(action, post.form) { page = ShipResponse(status: 409, contentType: page.contentType, body: page.body) }
+            if action == "rwkv-predictions" {
+                // A background request: the route answers with the batch's receipt, 409 unless the ship took it
+                // (desk `31c3f8f`, `app/seer.hoon:1213–1228`).
+                let receipt = lookup(["idempotency-epoch": post.form["idempotency-epoch"] ?? "", "operation-id": post.form["operation-id"] ?? ""])
+                let taken = (try? SeerCursor(receipt).field("status").string()) == "ok"
+                page = ShipResponse(status: taken ? 200 : 409, contentType: "application/json", body: receipt.utf8())
+            }
             try await arrive(.postResponse)
             if drop == .afterApply { throw AeroError.http(status: 0, body: "") }
             return page
@@ -551,12 +584,10 @@ actor SeerTestShip: ShipAccess {
     private func localGrade(_ card: CardKey, _ grade: SeerGrade, source: JSONValue) throws {
         let path = ["pubs", card.stack.rawValue]
         let name = try SeerCursor(source).field("name").string()
-        let named = CardKey(owner: card.owner, stack: card.stack, item: try ItemName(stored: name))
-        // The review snapshot is keyed by author, not item name alone: a fork's item can share its name with the
-        // publisher's review entry, which stays due under the publisher's key (A:812–843, 5602–5608).
-        if Self.isQueueable(named, in: stacks, maps: ["review-items"]) {
+        if let slot = try stackData(card)?.field("review-items").optional(name) {
+            let occupant = try seerCard(slot.field("content").field("author").string(), card.stack.rawValue, slot.field("name").string())
             stacks = try seerReplacing(stacks, path + ["review-items", name], with: nil)
-            sm2.removeAll { $0 == named }
+            if !Self.isQueueable(occupant, in: stacks, maps: ["review-items"]) { sm2.removeAll { $0 == occupant } }
         }
         emitStack(card)
         emitPrimary()
@@ -598,9 +629,9 @@ actor SeerTestShip: ShipAccess {
                 effect = "none"
             } else if let source = itemData(card) {
                 clock += 1
-                revlog.append(ReviewEntry(card: card, grade: grade, shownAt: shownAt.removeValue(forKey: card) ?? clock, answeredAt: clock))
+                revlog.append(ReviewEntry(card: card, servedHead: queue.first, grade: grade,
+                                          shownAt: shownAt.removeValue(forKey: card) ?? clock, answeredAt: clock))
                 if owner.name == "~zod" {
-                    sm2.removeAll { $0 == card }
                     predicted?.removeAll { $0 == card }
                     do { try localGrade(card, grade, source: source) }
                     catch { Issue.record("Invalid grade fixture: \(error)"); return }
@@ -793,6 +824,14 @@ actor SeerTestShip: ShipAccess {
             emitPrimary(.object([replaced ? "update-stack" : "add-stack": .object(["~zod": .object([name: copy])])]))
             return ("ok", "ok", "committed")
         case "import":
+            return ("ok", "ok", "none")
+        case "rwkv-predictions":
+            // `%rwkv-predictions` (desk `31c3f8f`, `app/seer.hoon:2977–2985`): a batch made from another replay input is
+            // stale; an accepted one is served while fresh (`+all-reviews`), here as the ranking the test set.
+            guard form["head"] == String(rwkvHead) else { return ("conflict", "stale-predictions", "none") }
+            if let ranking = batchRanking, Self.check(ranking, in: stacks, maps: ["items"], "A prediction cannot rank") {
+                predicted = ranking
+            }
             return ("ok", "ok", "none")
         default: return nil
         }

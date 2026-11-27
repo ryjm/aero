@@ -16,11 +16,21 @@ final class FakeSeerAgent: @unchecked Sendable {
     }
 
     struct Reply {
-        let status: Int
+        var status: Int
         let contentType: String
-        let body: String
+        let body: Data
         var tile: Int?
         var primary: [String] = []
+
+        init(status: Int = 200, contentType: String, body: String) {
+            self.init(status: status, contentType: contentType, data: Data(body.utf8))
+        }
+
+        init(status: Int = 200, contentType: String, data: Data) {
+            self.status = status
+            self.contentType = contentType
+            self.body = data
+        }
     }
 
     enum CopyOutcome: Equatable, Sendable {
@@ -57,6 +67,8 @@ final class FakeSeerAgent: @unchecked Sendable {
     /// GETs of the review page since the last form POST. The POST's own reply renders the page too (`apply`), so only
     /// this counter proves the app read the head again independently of its answer.
     private var pageReadsAfterPost = 0
+    private var rwkv: FakeRwkv?
+    private var servedRwkvConfigs: [Data] = []
     private var currentEpoch = "~2026.11.23..21.00.00"
     var epoch: String { locked { currentEpoch } }
     /// The desk that checks answers (9aa0d9d): `/seer/stacks.json` and the review page return the head's
@@ -85,7 +97,8 @@ final class FakeSeerAgent: @unchecked Sendable {
         return "0v" + String(UInt64(bitPattern: Int64(hasher.finalize())), radix: 32)
     }
 
-    private var headRevision: String? { queue.first.map { revision(of: $0) } }
+    /// The served head's revision: with fresh predictions the head is the card they rank first.
+    private var headRevision: String? { ordered.first.map { revision(of: $0) } }
 
     /// `+answer-refusal` and its last check, `+misaddressed-grade` (desk 44815e8, `app/seer.hoon:1762–1776`,
     /// `lib/seer.hoon:442–466`): why a conditional answer citing `cited` may not grade the card it names, in the desk's
@@ -94,7 +107,7 @@ final class FakeSeerAgent: @unchecked Sendable {
     /// reads (`[author stack name]`) as another card.
     private func refusal(of fields: [String: String], citing cited: String) -> String? {
         let named = ["who": fields["owner"] ?? "", "stack": fields["stack"] ?? "", "item": fields["item"] ?? ""]
-        guard queue.first == named else { return "review-head-moved" }
+        guard ordered.first == named else { return "review-head-moved" }
         guard cited == revision(of: named) else { return "review-card-changed" }
         let row = item(owner: named["who"] ?? "", stack: named["stack"] ?? "", name: named["item"] ?? "")
         guard row?["name"] as? String == named["item"] else { return "review-card-misfiled" }
@@ -195,7 +208,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             pubs[name] = stack
             root["pubs"] = pubs
             predicted = nil
-            let deleted = json(["delete-item": ["who": our, "stack": name, "item": card.id]]).body
+            let deleted = fact(["delete-item": ["who": our, "stack": name, "item": card.id]])
             return [deleted, stackFact(owner: our, name: name, stack: stack), reviewFact()]
         }
     }
@@ -298,7 +311,11 @@ final class FakeSeerAgent: @unchecked Sendable {
     }
 
     var formPosts: [Post] { locked { posts } }
-    var queueCount: Int { locked { queue.count } }
+    var queueCount: Int { locked { ordered.count } }
+    var acceptedPredictions: Int { locked { rwkv?.accepted ?? 0 } }
+    var rwkvConfigs: [Data] { locked { servedRwkvConfigs } }
+
+    func enableRwkv(_ model: FakeRwkv) { locked { rwkv = model } }
     var revlog: [Grade] { locked { grades } }
     func shownAt(_ key: String) -> UInt64? { locked { shown[key] } }
     var lookupOperations: [String] { locked { lookupIDs } }
@@ -331,7 +348,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             var pubs = root["pubs"] as! [String: [String: Any]]
             pubs.removeValue(forKey: name)
             root["pubs"] = pubs
-            return [json(["delete-stack": ["who": our, "stack": name]]).body, reviewFact()]
+            return [fact(["delete-stack": ["who": our, "stack": name]]), reviewFact()]
         }
     }
 
@@ -343,8 +360,8 @@ final class FakeSeerAgent: @unchecked Sendable {
             let stack = deck.encoded()
             pubs[deck.name] = stack
             root["pubs"] = pubs
-            return [json(["delete-stack": ["who": our, "stack": deck.name]]).body,
-                    json(["add-stack": [our: [deck.name: stack]]]).body, reviewFact()]
+            return [fact(["delete-stack": ["who": our, "stack": deck.name]]),
+                    fact(["add-stack": [our: [deck.name: stack]]]), reviewFact()]
         }
     }
 
@@ -368,7 +385,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             let stack = deck.encoded()
             subs[peer, default: [:]][deck.name] = stack
             root["subs"] = subs
-            return json(["add-stack": [deck.owner: [deck.name: stack]]]).body
+            return fact(["add-stack": [deck.owner: [deck.name: stack]]])
         }
     }
 
@@ -429,7 +446,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             ]
             pubs[stackName] = created
             root["pubs"] = pubs
-            return (outcome: CopyOutcome.added, facts: [json(["add-stack": [our: [stackName: created]]]).body])
+            return (outcome: CopyOutcome.added, facts: [fact(["add-stack": [our: [stackName: created]]])])
         }
         var items = stack["items"] as? [String: Any] ?? [:]
         items[name] = item
@@ -443,7 +460,7 @@ final class FakeSeerAgent: @unchecked Sendable {
         predicted = nil
         order.append(["who": our, "stack": stackName, "item": name])
         return (outcome: CopyOutcome.added, facts: [
-            json(["add-item": [our: [stackName: item]]]).body, added,
+            fact(["add-item": [our: [stackName: item]]]), added,
             stackFact(owner: our, name: stackName, stack: stack), reviewFact()
         ])
     }
@@ -513,10 +530,10 @@ final class FakeSeerAgent: @unchecked Sendable {
         order.insert(key, at: 0)
     }
 
-    private func reviewFact() -> String { json(["update-review": Array(queue.reversed())]).body }
+    private func reviewFact() -> String { fact(["update-review": Array(ordered.reversed())]) }
 
     private func stackFact(owner: String, name: String, stack: [String: Any]) -> String {
-        json(["update-stack": [owner: [name: stack]]]).body
+        fact(["update-stack": [owner: [name: stack]]])
     }
 
     func refuse(_ route: String, status: String, reason: String) {
@@ -536,7 +553,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             switch (method, path) {
             case ("GET", "/seer/stacks.json"):
                 var library = root
-                library["review"] = queue
+                library["review"] = ordered
                 if library["subs"] == nil { library["subs"] = [String: Any]() }
                 // The key's presence is the capability; null when nothing is due (desk 9aa0d9d, `app/seer.hoon:5527`).
                 library["head-revision"] = checksAnswers ? (headRevision.map { $0 as Any } ?? NSNull()) : nil
@@ -547,12 +564,28 @@ final class FakeSeerAgent: @unchecked Sendable {
                     requeue(next)
                     return Reply(status: 500, contentType: "text/plain", body: "Queue unavailable")
                 }
-                return json(queue)
+                return json(ordered)
             case ("GET", "/apps/seer/review"):
                 pageReadsAfterPost += 1
                 return render()
             case ("GET", "/~/scry/seer/agent-context.json"):
                 return json(["schema_version": 3, "status": "ok", "idempotency_epoch": currentEpoch, "work": [Any]()])
+            case ("GET", "/~/scry/seer/rwkv.json"):
+                let reply = json(rwkv?.config(epoch: currentEpoch) ?? [
+                    "enabled": false, "target_ppm": 900_000, "max_daily": 200, "min_daily": 20,
+                    "artifact_url": NSNull(), "artifact_hash": NSNull(), "head": NSNull(), "fresh": false,
+                    "idempotency_epoch": currentEpoch, "now_ms": 0, "revlog": [],
+                ])
+                if rwkv != nil { servedRwkvConfigs.append(reply.body) }
+                return reply
+            case ("GET", "/apps/seer/rwkv-loader.js"):
+                guard let loader = Self.loader else { return Reply(status: 404, contentType: "text/plain", body: "Missing loader fixture") }
+                return Reply(contentType: "text/javascript", data: loader)
+            case ("GET", _) where path.hasPrefix("/apps/seer/rwkv/"):
+                guard let blob = rwkv?.files[String(path.dropFirst("/apps/seer/rwkv/".count))] else {
+                    return Reply(status: 404, contentType: "text/plain", body: "Not in the store")
+                }
+                return Reply(contentType: "application/octet-stream", data: blob)
             case ("GET", "/apps/seer/operation-result"):
                 lookupIDs.append(query["operation-id"] ?? "")
                 var receipt = lookup(query)
@@ -567,9 +600,10 @@ final class FakeSeerAgent: @unchecked Sendable {
                     pageReadsAfterPost = 0
                     return Reply(status: 404, contentType: "text/plain", body: "Not found")
                 }
-                let reply = apply(route, fields: fields)
+                var reply = apply(route, fields: fields)
                 guard refusedConditionally(route, fields) else { return reply }
-                return Reply(status: 409, contentType: reply.contentType, body: reply.body, tile: reply.tile, primary: reply.primary)
+                reply.status = 409
+                return reply
             default:
                 return nil
             }
@@ -591,7 +625,21 @@ final class FakeSeerAgent: @unchecked Sendable {
         (deck(owner: owner, name: stack)?["items"] as? [String: [String: Any]])?[name]
     }
 
+    private var ordered: [[String: String]] {
+        guard let rwkv, rwkv.fresh, let pubs = root["pubs"] as? [String: [String: Any]] else { return queue }
+        var cards: [[String: String]] = []
+        for (name, stack) in pubs {
+            guard let items = stack["items"] as? [String: [String: Any]] else { continue }
+            for (id, item) in items {
+                let content = item["content"] as! [String: Any]
+                cards.append(["who": content["author"] as! String, "stack": name, "item": id])
+            }
+        }
+        return rwkv.order(due: queue, cards: cards)
+    }
+
     private func render() -> Reply {
+        let queue = ordered
         var card: SeerReviewDocument.Card?
         if let head = queue.first, let owner = head["who"], let stack = head["stack"], let name = head["item"] {
             let key = "\(owner)|\(stack)|\(name)"
@@ -623,16 +671,27 @@ final class FakeSeerAgent: @unchecked Sendable {
             XCTFail("A form citing head-revision went to the plain answer route, which grades it whatever its card is now")
         }
         guard ["answer", "conditional-answer", "new-stack", "new-item", "delete-stack", "delete-item", "raise-item",
-               "review-stack", "import", "copy-stack"].contains(route) else {
+               "review-stack", "import", "copy-stack", "rwkv-predictions"].contains(route) else {
             return Reply(status: 404, contentType: "text/plain", body: "Unknown action")
+        }
+        let prediction = route == "rwkv-predictions" ? FakeRwkv.Batch(fields) : nil
+        if route == "rwkv-predictions", prediction == nil {
+            return json(["code": "invalid-predictions", "field": "predictions"], status: 400)
         }
         if skipNextCommand {
             skipNextCommand = false
             return Reply(status: 200, contentType: "text/html", body: "<p>No operation was applied.</p>")
         }
         func landingPage() -> Reply {
+            if prediction != nil {
+                let receipt = lookup(fields)
+                return json(receipt, status: (receipt["status"] as? String) == "ok" ? 200 : 409)
+            }
             if route == "answer" || route == "conditional-answer" || route == "review-stack" { return render() }
             return Reply(status: 200, contentType: "text/html", body: "<!doctype html><title>Seer</title>")
+        }
+        if prediction != nil, fields["idempotency-epoch", default: ""].isEmpty || fields["operation-id", default: ""].isEmpty {
+            return json(["code": "invalid-operation", "field": "operation"], status: 400)
         }
         guard let operation = fields["operation-id"], !operation.isEmpty, fields["idempotency-epoch"] == currentEpoch else { return landingPage() }
         let key = currentEpoch + "|" + operation
@@ -647,7 +706,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             if let head = queue.first { dropReview(head) }
             var reply = landingPage()
             reply.primary = [reviewFact()]
-            reply.tile = queue.count
+            reply.tile = ordered.count
             return reply
         }
         var status = "ok"
@@ -660,7 +719,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             // same. Hold the refused form to the head the page renders (`render`), like the accepted path's lookup.
             if route == "answer" || route == "conditional-answer" {
                 let named = [fields["owner"], fields["stack"], fields["item"]]
-                let head = queue.first.map { [$0["who"], $0["stack"], $0["item"]] }
+                let head = ordered.first.map { [$0["who"], $0["stack"], $0["item"]] }
                 let graded = ["again", "hard", "good", "easy"].contains(fields["answer"] ?? "")
                 if named != head || !graded {
                     XCTFail("A refused answer names \(named) \(fields["answer"] ?? "nil"), not the rendered head \(head ?? [])")
@@ -669,6 +728,13 @@ final class FakeSeerAgent: @unchecked Sendable {
             status = refusal.status
             reason = refusal.reason
             effect = "none"
+        } else if let prediction {
+            (status, reason) = rwkv?.apply(prediction) ?? ("conflict", "stale-predictions")
+            effect = "none"
+            if status == "ok" {
+                primary = [reviewFact()]
+                sendsTile = true
+            }
         } else if route == "conditional-answer", let refused = refusal(of: fields, citing: fields["head-revision"] ?? "") {
             // The first statement of `%answered-item` (desk 9aa0d9d, `app/seer.hoon:2889–2893`): nothing is logged,
             // no shown time is consumed, nothing is learned or copied. A missing field is an empty one, which matches none.
@@ -684,6 +750,8 @@ final class FakeSeerAgent: @unchecked Sendable {
             if owner == our {
                 // Only the owner branch publishes facts, and only then does the desk send a tile.
                 sendsTile = true
+                rwkv?.answer(owner: owner, stack: stack, item: name, grade: answer,
+                             kind: source["last-review"] is NSNull ? "learn" : "review")
                 var pubs = root["pubs"] as! [String: [String: Any]]
                 var deck = pubs[stack]!
                 var due = deck["review-items"] as! [String: Any]
@@ -722,6 +790,13 @@ final class FakeSeerAgent: @unchecked Sendable {
             "submission": "0x2", "action": route.hasSuffix("answer") ? "answered-item" : route, "status": status, "reason": reason,
             "effect": effect, "authority": "operator", "revision": receipts.count + 1, "observed_at": currentEpoch,
         ]
+        if prediction != nil {
+            receipts[key]?.merge([
+                "before": [], "after": [], "before_count": 0, "after_count": 0, "complete": true, "omissions": [],
+                "work_ref": NSNull(), "attempt": NSNull(), "plan_digest": NSNull(), "retry_authorized": false,
+                "legal_next_actions": ["seer/get-operation-result", "seer/agent-context"],
+            ]) { _, value in value }
+        }
         if retireAfterCommand {
             retireAfterCommand = false
             retirements += 1
@@ -731,7 +806,7 @@ final class FakeSeerAgent: @unchecked Sendable {
         }
         var reply = landingPage()
         reply.primary = primary
-        if sendsTile { reply.tile = queue.count }
+        if sendsTile { reply.tile = ordered.count }
         return reply
     }
 
@@ -754,7 +829,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             let stack = FakeSeerDeck(owner: our, name: name, title: title, cards: []).encoded()
             pubs[name] = stack
             root["pubs"] = pubs
-            return LibraryMutation(facts: [json(["add-stack": [our: [name: stack]]]).body])
+            return LibraryMutation(facts: [fact(["add-stack": [our: [name: stack]]])])
         }
         guard let name = fields["stack"] else { return .refused("invalid-command") }
         if route == "import", let owner = fields["ship"] {
@@ -777,7 +852,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             let previous = pubs.updateValue(copy, forKey: name)
             root["pubs"] = pubs
             let update = stackFact(owner: our, name: name, stack: copy)
-            return LibraryMutation(facts: previous != nil ? [update, update] : [json(["add-stack": [our: [name: copy]]]).body])
+            return LibraryMutation(facts: previous != nil ? [update, update] : [fact(["add-stack": [our: [name: copy]]])])
         }
         guard var stack = pubs[name] else {
             return route == "new-item" ? .refused("action-not-applicable", status: "blocked") : .refused("action-trapped")
@@ -785,7 +860,7 @@ final class FakeSeerAgent: @unchecked Sendable {
         if route == "delete-stack" {
             pubs[name] = nil
             root["pubs"] = pubs
-            return LibraryMutation(facts: [json(["delete-stack": ["who": our, "stack": name]]).body, reviewFact()], updatesReview: true)
+            return LibraryMutation(facts: [fact(["delete-stack": ["who": our, "stack": name]]), reviewFact()], updatesReview: true)
         }
         var items = stack["items"] as! [String: [String: Any]]
         var due = stack["review-items"] as! [String: [String: Any]]
@@ -799,7 +874,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             let item = FakeSeerCard(id: id, title: title, front: front, back: back).encoded(owner: our)
             items[id] = item
             stack["items"] = items
-            facts = [json(["add-item": [our: [name: item]]]).body, stackFact(owner: our, name: name, stack: stack)]
+            facts = [fact(["add-item": [our: [name: item]]]), stackFact(owner: our, name: name, stack: stack)]
             due[id] = item
         case "raise-item":
             guard let id = fields["item"], let item = items[id] else { return .refused("action-trapped") }
@@ -817,7 +892,7 @@ final class FakeSeerAgent: @unchecked Sendable {
             pubs[name] = stack
             root["pubs"] = pubs
             // No update-review or tile accompanies delete-item.
-            let deleted = json(["delete-item": ["who": our, "stack": name, "item": id]]).body
+            let deleted = fact(["delete-item": ["who": our, "stack": name, "item": id]])
             return LibraryMutation(effect: removed ? "committed" : "none", facts: [deleted, stackFact(owner: our, name: name, stack: stack)])
         default:
             return .refused("invalid-command")
@@ -847,9 +922,20 @@ final class FakeSeerAgent: @unchecked Sendable {
         ]
     }
 
-    private func json(_ value: Any) -> Reply {
-        let data = (try? JSONSerialization.data(withJSONObject: value)) ?? Data("null".utf8)
-        return Reply(status: 200, contentType: "application/json", body: String(decoding: data, as: UTF8.self))
+    private func fact(_ value: Any) -> String {
+        String(decoding: json(value).body, as: UTF8.self)
+    }
+
+    private static let loader: Data? = {
+        let bundle = Bundle(for: FakeSeerAgent.self)
+        let url = bundle.url(forResource: "seer-rwkv-loader", withExtension: "js", subdirectory: "Fixtures")
+            ?? bundle.url(forResource: "seer-rwkv-loader", withExtension: "js")
+        return url.flatMap { try? Data(contentsOf: $0) }
+    }()
+
+    private func json(_ value: Any, status: Int = 200) -> Reply {
+        let data = try! JSONSerialization.data(withJSONObject: value)
+        return Reply(status: status, contentType: "application/json", data: data)
     }
 
     private func locked<T>(_ body: () -> T) -> T {

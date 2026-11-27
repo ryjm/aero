@@ -15,6 +15,7 @@ final class GestureClock {
 struct ReviewDesk {
     let first: CardKey
     let next: CardKey
+    let module: SeerModule
     let ship: SeerTestShip
     let store: SeerStore
     let running: Task<Void, Never>
@@ -22,18 +23,24 @@ struct ReviewDesk {
     let visit = UUID()
     var review: SeerReviewSession { store.review }
 
-    init(twoCards: Bool = false, checksAnswers: Bool = false,
+    init(reopening previous: ReviewDesk? = nil, twoCards: Bool = false, checksAnswers: Bool = false,
          pause: @escaping @MainActor (Duration) async throws -> Void = { _ in },
          settle: @escaping @MainActor (Duration) async throws -> Void = { _ in },
          openWeb: @escaping @MainActor () async -> Void = { Issue.record("unexpected web handoff") }) async throws {
         first = try seerCard("~zod", "practice", "reviewed")
         next = try seerCard("~zod", "practice", "new-card")
-        ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"), checksAnswers: checksAnswers)
-        await ship.setQueue(twoCards ? [first, next] : [first])
+        if let previous {
+            ship = previous.ship
+            module = previous.module
+        } else {
+            ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"), checksAnswers: checksAnswers)
+            await ship.setQueue(twoCards ? [first, next] : [first])
+            module = try SeerModule()
+        }
         let clock = GestureClock()
         self.clock = clock
         let review = SeerReviewSession(now: { clock.now }, pause: pause, settle: settle)
-        let store = SeerStore(client: SeerClient(access: ship, our: first.owner), review: review, openWeb: openWeb)
+        let store = module.makeStore(client: SeerClient(access: ship, our: first.owner), review: review, openWeb: openWeb)
         self.store = store
         running = Task { await store.run() }
         try await seerUntil { store.library.value != nil }
@@ -1877,13 +1884,15 @@ func seerTestShipRefusesOrdersTheDeskCannotServe() async throws {
     #expect(await ship.queue == [reviewed, followed])
 }
 
-/// An owned grade deletes the review entry under its own key only: our fork's item can share its name with the
-/// publisher's review entry, which stays due under the publisher's key (A:812–843, 5602–5608).
+/// Same embedded name, different filing key: grading the local row does not clear the publisher's slot at `alias`.
 @Test(.timeLimit(.minutes(1)))
 func seerTestShipOwnedGradeKeepsAnotherAuthorsReviewEntry() async throws {
     let ship = try SeerTestShip(stacks: seerFixture("stacks-synthetic.json"))
     let followed = try seerCard("~nec", "remote", "reviewed")
     let fork = try seerCard("~zod", "remote", "reviewed")
+    let root = await ship.stacks
+    let slot = try SeerCursor(root).field("pubs").field("remote").field("review-items").field("reviewed").value
+    await ship.replaceStacks(try seerReplacing(root, ["pubs", "remote", "review-items"], with: .object(["alias": slot])))
     await ship.setQueue([followed])
     let client = SeerClient(access: ship, our: fork.owner)
     let envelope = try await client.prepare(.answer(fork, .good))
@@ -1894,6 +1903,120 @@ func seerTestShipOwnedGradeKeepsAnotherAuthorsReviewEntry() async throws {
     // Still a review item authored by ~nec: an SM-2 order can hold it.
     await ship.setQueue([followed])
     #expect(await ship.sm2 == [followed])
+}
+
+/// A score can put the local card first without giving it a review slot. An empty slot is safe;
+/// neither a different author nor a different embedded name under the local ID may be cleared by its grade.
+@Test(.timeLimit(.minutes(1)), arguments: ["free", "publisher", "other item"]) @MainActor
+func seerScoredPlainGradeProtectsTheSlotUnderItsName(_ occupant: String) async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    let fork = CardKey(owner: desk.first.owner, stack: try StackName("remote"), item: desk.first.item)
+    let publisher = try #require(desk.store.library.value?.own[fork.stack]?.slots[fork.item])
+    let root = await desk.ship.stacks
+    let pubs = try SeerCursor(root).field("pubs")
+    let slot: JSONValue? = switch occupant {
+    case "free": nil
+    case "publisher": try pubs.field("remote").field("review-items").field("reviewed").value
+    default: try pubs.field("practice").field("items").field("new-card").value
+    }
+    let other = occupant == "publisher" ? publisher : CardKey(owner: fork.owner, stack: fork.stack, item: desk.next.item)
+    let due = slot == nil ? [] : [other]
+    await desk.ship.logAnswerElsewhere(fork)
+    let history = await desk.ship.revlog
+    await desk.ship.replaceStacks(try seerReplacing(root, ["pubs", "remote", "review-items", "reviewed"], with: slot))
+    await desk.ship.setQueue(due)
+    await desk.ship.predict([fork])
+    #expect(await desk.store.refreshLibrary())
+    desk.review.enter(desk.store, visit: desk.visit)
+    try await desk.waitForFace(fork)
+    desk.flip()
+    desk.clock.settle()
+    #expect(desk.review.canGrade == (slot == nil))
+    await desk.grade(.good)?.value
+    #expect(await desk.ship.posts.map(\.route) == (slot == nil ? ["answer"] : []))
+    #expect(desk.review.done == (slot == nil ? 1 : 0))
+    #expect(await desk.ship.sm2 == due)
+    let after = try SeerCursor(await desk.ship.stacks).field("pubs").field("remote").field("review-items")
+    #expect(try after.optional("reviewed")?.value == slot)
+    if slot != nil { #expect(await desk.ship.revlog == history) }
+}
+
+/// The slot changes without a fact. The last full read, not the revealed face, decides whether a send can
+/// clear it. In both replay cases the original POST did not apply; a replay would be the first application.
+@Test(.timeLimit(.minutes(1)), arguments: ["admission", "automatic replay", "manual replay"]) @MainActor
+func seerPlainGradeRechecksTheScoredCardsSlotBeforeEachSend(_ send: String) async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    let fork = CardKey(owner: desk.first.owner, stack: try StackName("remote"), item: desk.first.item)
+    let publisher = try #require(desk.store.library.value?.own[fork.stack]?.slots[fork.item])
+    let root = await desk.ship.stacks
+    let slot = try SeerCursor(root).field("pubs").field("remote").field("review-items").field("reviewed").value
+    await desk.ship.replaceStacks(try seerReplacing(root, ["pubs", "remote", "review-items", "reviewed"], with: nil))
+    await desk.ship.setQueue([])
+    await desk.ship.logAnswerElsewhere(fork)
+    let history = await desk.ship.revlog
+    await desk.ship.predict([fork])
+    #expect(await desk.store.refreshLibrary())
+    try await reveal(fork, in: desk)
+
+    let held: SeerTestShip.Endpoint = send == "admission" ? .epoch : .receipt
+    let writing: Task<Void, Never>
+    if send == "manual replay" {
+        await desk.ship.drop(.htmlWithoutReceipt)
+        let original = try #require(desk.grade(.good))
+        await original.value
+        await desk.ship.holdNext(held)
+        writing = try #require(desk.resend())
+    } else {
+        if send == "automatic replay" { await desk.ship.drop(.beforeShip) }
+        await desk.ship.holdNext(held)
+        writing = try #require(desk.grade(.good))
+    }
+    await desk.ship.waitUntilHeld(held)
+    await desk.ship.replaceStacks(root)
+    await desk.ship.setQueue([publisher])
+    await desk.ship.release(held)
+    await writing.value
+    #expect(await desk.ship.posts.map(\.route) == (send == "admission" ? [] : ["answer"]))
+    #expect(await desk.ship.revlog == history)
+    #expect(await desk.ship.sm2 == [publisher])
+    let after = try SeerCursor(await desk.ship.stacks).field("pubs").field("remote").field("review-items")
+    #expect(try after.optional("reviewed")?.value == slot)
+    #expect(desk.review.done == 0)
+    if send != "admission" { #expect(desk.review.canLeaveUnconfirmed) }
+}
+
+/// `alias` contributes the scored key `reviewed`; looking up that key reads a row named `new-card`.
+/// Writing the graded row under its embedded name would replace `new-card`.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func seerScoredMisfiledPlainHeadCannotOverwriteItsDestination() async throws {
+    let desk = try await ReviewDesk()
+    defer { desk.running.cancel() }
+    let root = await desk.ship.stacks
+    let practice = try SeerCursor(root).field("pubs").field("practice")
+    let rows = try practice.field("items")
+    let reviewed = try rows.field("reviewed").value
+    let destination = try rows.field("new-card").value
+    let misfiled = try seerReplacing(reviewed, ["name"], with: .string("new-card"))
+    var deck = try seerReplacing(practice.value, ["items"], with: .object(["alias": reviewed, "reviewed": misfiled, "new-card": destination]))
+    deck = try seerReplacing(deck, ["review-items"], with: .object([:]))
+    await desk.ship.replaceStacks(try seerReplacing(root, ["pubs", "practice"], with: deck))
+    await desk.ship.setQueue([])
+    await desk.ship.logAnswerElsewhere(desk.first)
+    let history = await desk.ship.revlog
+    await desk.ship.predict([desk.first])
+    #expect(await desk.store.refreshLibrary())
+    desk.review.enter(desk.store, visit: desk.visit)
+    try await desk.waitForFace(desk.first)
+    desk.flip()
+    desk.clock.settle()
+    #expect(!desk.review.canGrade)
+    await desk.grade(.good)?.value
+    #expect(await desk.ship.posts.isEmpty)
+    #expect(await desk.ship.revlog == history)
+    let after = try SeerCursor(await desk.ship.stacks).field("pubs").field("practice").field("items")
+    #expect(try after.field("new-card").value == destination)
 }
 
 /// A second stack of ours, `field-notes`, holding copies of `practice`'s cards, none of them due.

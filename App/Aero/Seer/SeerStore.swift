@@ -19,6 +19,7 @@ enum SeerLoad<Value: Equatable & Sendable>: Equatable, Sendable {
 final class SeerStore {
     let client: SeerClient
     let review: SeerReviewSession
+    let history: SeerWriteHistory
     private(set) var library: SeerLoad<SeerLibrary> = .loading
     private(set) var due: Int?
     private(set) var readProblem: String?
@@ -63,30 +64,45 @@ final class SeerStore {
         return mutations.message
     }
     func didPresentMutationOutcome() { mutations.outcomePresented = true }
-    func mutationGradeHold(of card: CardKey, checked: Bool) -> SeerGradeHold? { mutations.gradeHold(of: card, checked: checked) }
+    /// What holds a grade of `card`: a library change (`SeerLibraryMutations.gradeHold`), or, for a plain grade, a
+    /// prediction batch that can still reach the ship (`predictions`).
+    func mutationGradeHold(of card: CardKey, checked: Bool) -> SeerGradeHold? {
+        if let hold = mutations.gradeHold(of: card, checked: checked) { return hold }
+        guard !checked else { return nil }
+        switch predictions {
+        case .idle: return nil
+        case .sending: return .predictionsSending
+        case .unconfirmed: return .predictionsUnconfirmed
+        }
+    }
     var mutationNeedsSettings: Bool { mutations.needsSettings }
     var mutationFormPresented = false
 
     private enum Feed: String { case tile = "/seertile", primary = "/seer-primary" }
-    private enum Read { case queue, library }
+    private enum Read { case predictions, queue, library }
     private enum Handoff { case native, deferred, opened }
 
     @ObservationIgnored private let openWeb: @MainActor () async -> Void
+    @ObservationIgnored let webPage: NativeWebPage?
     @ObservationIgnored private var handoff: Handoff = .native
     @ObservationIgnored private var ended = false
     @ObservationIgnored private var reader: Task<Void, Never>?
+    private var predictionDelivery: Task<Void, Never>?
     @ObservationIgnored private var pending: Read?
     @ObservationIgnored private var needsFullRetry = false
-    @ObservationIgnored private var readingFull = false
+    @ObservationIgnored private var activeRead: Read?
     @ObservationIgnored private var staged: SeerLibrary?
     @ObservationIgnored private var tileRevision = 0
     @ObservationIgnored private var primaryGap: Int?
     @ObservationIgnored private var waiters: [CheckedContinuation<Bool, Never>] = []
 
-    init(client: SeerClient, review: SeerReviewSession = SeerReviewSession(), openWeb: @escaping @MainActor () async -> Void) {
+    init(client: SeerClient, review: SeerReviewSession = SeerReviewSession(), history: SeerWriteHistory = SeerWriteHistory(),
+         webPage: NativeWebPage? = nil, openWeb: @escaping @MainActor () async -> Void) {
         self.review = review
         self.client = client
+        self.history = history
         self.openWeb = openWeb
+        self.webPage = webPage
     }
 
     var our: Ship { client.our }
@@ -115,6 +131,91 @@ final class SeerStore {
         return mutations.submit(action, chosen: chosen ?? action.chosenStack(our: our).map { choice(of: $0) }, in: self)
     }
 
+    /// A prediction batch the store sent that can still reach the ship: `sending` while it is sent and its receipt read,
+    /// `unconfirmed` once its outcome stays unknown. Accepted, it makes the ship serve its order while fresh
+    /// (`+all-reviews`, desk `31c3f8f`, `app/seer.hoon:2977–2985,5563–5567`), which can put another card first, and a ship
+    /// that does not check answers grades the card a plain answer names whatever the head is when it arrives. So a plain
+    /// grade waits for it until a receipt settles it, as for a library change that can move the head (`mutationGradeHold`).
+    /// It is never sent again.
+    enum PredictionsState: Equatable { case idle, sending, unconfirmed }
+    var predictions: PredictionsState {
+        guard history.batch != nil else { return .idle }
+        return predictionDelivery == nil ? .unconfirmed : .sending
+    }
+
+    func canPredict(from visit: UUID) -> Bool {
+        !Task.isCancelled && libraryWritesInScope && review.visit == visit && webPage?.isCurrent() != false
+    }
+
+    /// A review visit supplies inference; the module owns its single delivery.
+    /// Neither the POST nor a missing receipt creates a learner intent.
+    ///
+    /// A plain answer that can still reach the ship grades the card it names whatever the head is when it arrives, and an
+    /// accepted batch can put another card first. So no batch goes while an answer is pending, and none until a lookup,
+    /// which sends nothing, settles each plain answer the learner left unconfirmed, as for a library change that can move
+    /// the head (`SeerLibraryMutations`). A batch not sent is dropped; the loader runs again on the review's next request.
+    func submitPredictions(_ batch: SeerPredictionBatch, from visit: UUID) -> Task<Void, Never>? {
+        guard canPredict(from: visit), predictionDelivery == nil, history.batch == nil, !review.hasPendingIntent else { return nil }
+        let delivery = Task {
+            defer { predictionDelivery = nil }
+            for answer in history.plainAnswers {
+                let result = await client.lookup(answer)
+                guard SeerLibraryMutations.settles(result) else { return }
+                history.forgetPlainAnswer(answer)
+                guard canPredict(from: visit) else { return }
+            }
+            guard let envelope = try? await client.prepare(.rwkvPredictions(batch)),
+                  (try? await client.predictionsMatch(batch)) == true,
+                  canPredict(from: visit), history.batch == nil, !review.hasPendingIntent, history.plainAnswers.isEmpty else { return }
+            // No suspension between these checks, reserving the pair, and admission to the once-only send.
+            guard history.dispatched[batch.epoch, default: []].insert(batch.operation).inserted else { return }
+            history.batch = (envelope, answered: false)
+            await settle(envelope, await client.deliver(predictions: envelope))
+        }
+        predictionDelivery = delivery
+        return delivery
+    }
+
+    /// Reads the original receipt of the prediction batch whose outcome is unknown. Nothing is sent.
+    @discardableResult
+    func checkPredictions() -> Task<Void, Never>? {
+        guard !ended, handoff != .opened, predictionDelivery == nil, let (envelope, answered) = history.batch else { return nil }
+        let check = Task {
+            defer { predictionDelivery = nil }
+            let read = try? await client.readReceipt(envelope)
+            await settle(envelope, read.flatMap { SeerClient.delivery(after: $0, answered: answered) } ?? .unknown(answered: answered))
+        }
+        predictionDelivery = check
+        return check
+    }
+
+    private func settle(_ envelope: SeerEnvelope, _ delivery: SeerPredictionDelivery) async {
+        // A lookup from a previous open may finish after another open settled the batch and sent the next one.
+        func stillHeld() -> Bool {
+            history.batch?.envelope.epoch == envelope.epoch && history.batch?.envelope.operation == envelope.operation
+        }
+        guard stillHeld() else { return }
+        switch delivery {
+        case .notSent:
+            history.dispatched[envelope.epoch]?.remove(envelope.operation)
+        case .settled: break
+        case let .unknown(answered):
+            if answered { history.batch?.answered = true }
+            return
+        case .accepted:
+            // The ship serves the batch's order now: read it before a plain grade goes. The read is optional ordering.
+            if !Task.isCancelled, !ended {
+                let ready = await awaitCurrentSnapshot()
+                if (ready && settledLibrary != nil) || (handoff == .deferred && library.value != nil) {
+                    _ = await refresh(.predictions)
+                }
+            }
+            guard stillHeld() else { return }
+        }
+        history.batch = nil
+        await finishDeferredHandoff()
+    }
+
     @discardableResult
     func checkMutation() -> Task<SeerMutationOutcome, Never>? {
         guard !ended, handoff != .opened else { return nil }
@@ -127,9 +228,13 @@ final class SeerStore {
         if handoff == .deferred { Task { await finishDeferredHandoff() } }
     }
 
+    private var hasRequiredRead: Bool {
+        activeRead == .library || activeRead == .queue || pending == .library || pending == .queue
+    }
+
     /// A known primary change may still be waiting for its ordered read.
     var settledLibrary: SeerLibrary? {
-        guard !ended, handoff == .native, primaryGap == nil, reader == nil, readProblem == nil else { return nil }
+        guard !ended, handoff == .native, primaryGap == nil, !hasRequiredRead, readProblem == nil else { return nil }
         return library.value
     }
 
@@ -154,6 +259,7 @@ final class SeerStore {
         primaryWatch = nil
         primaryGeneration += 1
         mutations.endScope()
+        predictionDelivery?.cancel()
         review.endScope()
         reader?.cancel()
         pending = nil
@@ -326,7 +432,7 @@ final class SeerStore {
     private func receivedPrimary(_ delta: JSONValue) {
         // A full GET in flight may have captured the state before this fact.
         // Don't patch an older base and then overwrite it with that response.
-        guard !readingFull, pending != .library, !needsFullRetry, var next = staged ?? library.value else {
+        guard activeRead != .library, pending != .library, !needsFullRetry, var next = staged ?? library.value else {
             lineage.hear(delta)
             review.primaryChanged(nil)
             enqueue(.library)
@@ -351,7 +457,7 @@ final class SeerStore {
     /// Wait for a fact's ordered reconciliation without scheduling another GET.
     func awaitCurrentSnapshot() async -> Bool {
         guard !Task.isCancelled, !ended, handoff != .opened else { return false }
-        if primaryGap == nil, reader == nil { return library.value != nil && readProblem == nil }
+        if primaryGap == nil, !hasRequiredRead { return library.value != nil && readProblem == nil }
         return await withCheckedContinuation { waiters.append($0) }
     }
 
@@ -365,6 +471,10 @@ final class SeerStore {
             waiter?.resume(returning: false)
             return
         }
+        if read == .predictions, hasRequiredRead || needsFullRetry || mutations.requiresReload {
+            waiter?.resume(returning: false)
+            return
+        }
         if let waiter { waiters.append(waiter) }
         if pending != .library { pending = mutations.requiresReload ? .library : read }
         if reader == nil, primaryGap == nil { reader = Task { await drainReads() } }
@@ -375,9 +485,9 @@ final class SeerStore {
         while primaryGap == nil, let demand = pending {
             pending = nil
             let full = demand == .library || needsFullRetry || (staged == nil && library.value == nil)
-            readingFull = full
+            activeRead = full ? .library : demand
             let published = await readSnapshot(full: full)
-            readingFull = false
+            activeRead = nil
             needsFullRetry = full && !published
             if pending == nil {
                 for waiter in waiters { waiter.resume(returning: published) }
@@ -422,6 +532,9 @@ final class SeerStore {
             return true
         } catch {
             guard !ended, handoff != .opened, !Task.isCancelled else { return false }
+            // The queue read after an accepted batch is optional ordering, not a failed learner read, and no proof
+            // waited on it: keep the proved face.
+            if activeRead == .predictions { return false }
             // A newer read owns what is published, but this one was the reconciliation a proof waited on.
             if pending == nil { review.snapshotFailed(Self.describe(error)) } else { review.orderedReadFailed() }
             await handleReadError(error)
@@ -442,7 +555,7 @@ final class SeerStore {
     }
 
     func finishDeferredHandoff() async {
-        guard handoff == .deferred, !review.hasPendingIntent, !mutationPending, !ended else { return }
+        guard handoff == .deferred, !review.hasPendingIntent, !mutationPending, history.batch == nil, !ended else { return }
         handoff = .opened
         await openWeb()
     }

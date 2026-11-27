@@ -236,7 +236,7 @@ extension SeerUITests {
             XCTAssertEqual(post.status, 200)
             let lookup = try XCTUnwrap(agent.handle(method: "GET", target: "/apps/seer/operation-result?\(identity)", body: Data()))
             XCTAssertEqual(lookup.status, 200)
-            let receipt = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(lookup.body.utf8)) as? [String: Any])
+            let receipt = try XCTUnwrap(JSONSerialization.jsonObject(with: lookup.body) as? [String: Any])
             XCTAssertEqual(receipt["idempotency_epoch"] as? String, agent.epoch)
             XCTAssertEqual(receipt["operation_id"] as? String, route)
             XCTAssertEqual(receipt["action"] as? String, route)
@@ -850,7 +850,7 @@ extension SeerUITests {
 
     private func snapshot(_ agent: FakeSeerAgent) throws -> [String: Any] {
         let reply = try XCTUnwrap(agent.handle(method: "GET", target: "/seer/stacks.json", body: Data()))
-        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(reply.body.utf8)) as? [String: Any])
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: reply.body) as? [String: Any])
     }
 
     private func queue(_ ship: FakeSeerShip) throws -> [String] {

@@ -13,6 +13,14 @@ final class FakeSeerShip: @unchecked Sendable {
         let json: String
     }
 
+    struct PredictionExchange {
+        let form: Data
+        let wasFormEncoded: Bool
+        let fromWebKit: Bool
+        let status: Int
+        let receipt: Data
+    }
+
     private struct Request {
         let method: String
         let path: String
@@ -53,6 +61,7 @@ final class FakeSeerShip: @unchecked Sendable {
     private var recordedActions: [ChannelAction] = []
     let seer: FakeSeerAgent
     private var recordedRequests: [String: Int] = [:]
+    private var recordedPredictions: [PredictionExchange] = []
     private let cookie: String
     private var rejectsLogin = false
     private var pageBehaviors: [String: PageBehavior] = [:]
@@ -136,6 +145,12 @@ final class FakeSeerShip: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         return recordedRequests[path, default: 0]
+    }
+
+    var predictions: [PredictionExchange] {
+        condition.lock()
+        defer { condition.unlock() }
+        return recordedPredictions
     }
 
     var pokeCount: Int {
@@ -355,9 +370,20 @@ final class FakeSeerShip: @unchecked Sendable {
             }
         }
         if let reply = seer.handle(method: request.method, target: request.path, body: request.body) {
+            if request.method == "POST", request.path == "/apps/seer/actions/rwkv-predictions" {
+                let type = request.headers["content-type", default: ""].split(separator: ";").first
+                let exchange = PredictionExchange(
+                    form: request.body, wasFormEncoded: type == "application/x-www-form-urlencoded",
+                    fromWebKit: request.headers["user-agent", default: ""].contains("AppleWebKit/"),
+                    status: reply.status, receipt: reply.body
+                )
+                condition.lock()
+                recordedPredictions.append(exchange)
+                condition.unlock()
+            }
             if !reply.primary.isEmpty { emitPrimary(reply.primary) }
             if let tile = reply.tile { emitReview(tile) }
-            respond(fd, status: reply.status, contentType: reply.contentType, body: reply.body)
+            respond(fd, status: reply.status, contentType: reply.contentType, data: reply.body)
             return
         }
         if workbenchRoutes {
@@ -560,6 +586,10 @@ final class FakeSeerShip: @unchecked Sendable {
     }
 
     private func respond(_ fd: Int32, status: Int = 200, contentType: String = "application/json", headers: String = "", body: String = "") {
+        respond(fd, status: status, contentType: contentType, headers: headers, data: Data(body.utf8))
+    }
+
+    private func respond(_ fd: Int32, status: Int, contentType: String, headers: String = "", data: Data) {
         let reason: String
         switch status {
         case 200: reason = "OK"
@@ -570,11 +600,16 @@ final class FakeSeerShip: @unchecked Sendable {
         case 500: reason = "Internal Server Error"
         default: reason = "Not Found"
         }
-        _ = sendAll(fd, "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\(headers)\r\n\(body)")
+        let head = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\nContent-Length: \(data.count)\r\nConnection: close\r\n\(headers)\r\n"
+        if sendAll(fd, head) { _ = sendAll(fd, data) }
     }
 
     private func sendAll(_ fd: Int32, _ text: String) -> Bool {
-        Data(text.utf8).withUnsafeBytes { bytes in
+        sendAll(fd, Data(text.utf8))
+    }
+
+    private func sendAll(_ fd: Int32, _ data: Data) -> Bool {
+        data.withUnsafeBytes { bytes in
             guard let base = bytes.baseAddress else { return true }
             var offset = 0
             while offset < bytes.count {

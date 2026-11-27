@@ -3,6 +3,7 @@ import Observation
 import os
 import Security
 import SwiftUI
+@preconcurrency import WebKit
 
 protocol NativeScreen: NativeModule {
     @MainActor func makeView(_ context: NativeContext) -> AnyView
@@ -50,6 +51,72 @@ func resolveNativeSiblings(rows: [Charge], excluding opened: Charge, session: an
     }
 }
 
+/// A hidden page can use the ship's web session only while the native module that requested it is current.
+@MainActor
+struct NativeWebPage {
+    let isCurrent: @MainActor () -> Bool
+    let makePage: @MainActor () async -> (any NativePageSession)?
+}
+
+@MainActor
+protocol NativePageSession: AnyObject {
+    func load(_ html: String, section: Term) async -> Bool
+    func evaluate(_ script: String) async throws -> Any?
+    func close()
+}
+
+@MainActor
+private final class ShellPageSession: NSObject, NativePageSession, WKNavigationDelegate {
+    private var view: WKWebView?
+    private let baseURL: URL
+    private let isCurrent: @MainActor () -> Bool
+    private var loading: CheckedContinuation<Bool, Never>?
+
+    init(view: WKWebView, baseURL: URL, isCurrent: @escaping @MainActor () -> Bool) {
+        self.view = view
+        self.baseURL = baseURL
+        self.isCurrent = isCurrent
+        super.init()
+        view.navigationDelegate = self
+    }
+
+    func load(_ html: String, section: Term) async -> Bool {
+        guard isCurrent(), let view, loading == nil else { return false }
+        return await withCheckedContinuation { continuation in
+            loading = continuation
+            if view.loadHTMLString(html, baseURL: baseURL.appending(path: section.value)) == nil { close() }
+        }
+    }
+
+    func evaluate(_ script: String) async throws -> Any? {
+        guard isCurrent(), let view else { throw CancellationError() }
+        let result = try await view.callAsyncJavaScript(script, contentWorld: .page)
+        guard isCurrent(), self.view === view else { throw CancellationError() }
+        return result
+    }
+
+    func close() {
+        guard let view else { return }
+        self.view = nil
+        view.navigationDelegate = nil
+        view.stopLoading()
+        // Replace the document to terminate its worker and outstanding fetches.
+        view.loadHTMLString("", baseURL: nil)
+        loading?.resume(returning: false)
+        loading = nil
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard view === webView else { return }
+        loading?.resume(returning: isCurrent())
+        loading = nil
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { close() }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { close() }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { close() }
+}
+
 @MainActor
 struct NativeContext {
     let id = UUID()
@@ -58,6 +125,7 @@ struct NativeContext {
     let access: any ShipAccess
     let siblings: NativeSiblings
     let selectCharge: @MainActor (Charge) -> Void
+    let webPage: NativeWebPage
     private let requestWeb: @MainActor (Term?, @escaping @MainActor () -> Bool) async -> Void
 
     func openWeb() async { await requestWeb(nil, { true }) }
@@ -69,12 +137,13 @@ struct NativeContext {
         await requestWeb(section, wanted)
     }
 
-    fileprivate init(charge: Charge, ship: Ship, access: any ShipAccess, siblings: NativeSiblings, selectCharge: @escaping @MainActor (Charge) -> Void, requestWeb: @escaping @MainActor (Term?, @escaping @MainActor () -> Bool) async -> Void) {
+    fileprivate init(charge: Charge, ship: Ship, access: any ShipAccess, siblings: NativeSiblings, selectCharge: @escaping @MainActor (Charge) -> Void, webPage: NativeWebPage, requestWeb: @escaping @MainActor (Term?, @escaping @MainActor () -> Bool) async -> Void) {
         self.charge = charge
         self.ship = ship
         self.access = access
         self.siblings = siblings
         self.selectCharge = selectCharge
+        self.webPage = webPage
         self.requestWeb = requestWeb
     }
 }
@@ -303,13 +372,28 @@ final class ShipShell {
             self.scope = scope
             let siblings = NativeSiblings()
             let workbench = screen as? any WorkbenchModule
+            let current: @MainActor () -> Bool = { [weak self] in
+                guard let self, !Task.isCancelled, self.openToken == token, self.displayedToken == token,
+                      self.scope === scope, self.session === session, case let .ready(active, _, _) = self.connection else { return false }
+                return active == address
+            }
+            let webPage = NativeWebPage(isCurrent: current) { [weak self] in
+                guard let self, current(), let auth = await session.urbauth(), current() else { return nil }
+                let harbor = self.harbor ?? self.web.harbor(for: ShipKey(address))
+                self.harbor = harbor
+                guard let baseURL = charge.pageURL(on: address.url),
+                      let seed = await harbor.seed(url: baseURL, auth: auth), current() else { return nil }
+                let configuration = WKWebViewConfiguration()
+                configuration.websiteDataStore = seed.store
+                return ShellPageSession(view: WKWebView(frame: .zero, configuration: configuration), baseURL: baseURL, isCurrent: current)
+            }
             let context = NativeContext(charge: charge, ship: ship, access: scope, siblings: siblings, selectCharge: { [weak self] selected in
                 guard let self, self.displayedToken == token, self.session === session,
                       self.scope === scope, case .ready = self.connection else { return }
                 guard selected == charge || workbench.map({ workbenchEntries(opened: charge, module: $0, siblings: siblings.entries)
                     .contains { $0.charge == selected } }) == true else { return }
                 self.openedCharge = selected
-            }) { [weak self] section, wanted in
+            }, webPage: webPage) { [weak self] section, wanted in
                 guard let self else { return }
                 guard self.openToken == token, self.scope === scope, self.session === session,
                       case .ready = self.connection, let selected = self.openedCharge else { return }
