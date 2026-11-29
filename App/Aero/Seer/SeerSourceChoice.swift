@@ -12,6 +12,11 @@ struct SeerSourceChoice: Equatable, Sendable {
     }
 
     @MainActor func matches(_ action: SeerAssistantAction, in store: SeerStore) async throws -> Bool {
+        try await Self.matches(action, source: source, scope: scope, in: store)
+    }
+
+    @MainActor static func matches(_ action: SeerAssistantAction, source: SeerSource?, scope: SeerSource.Scope,
+                                   in store: SeerStore) async throws -> Bool {
         if case let .addSource(target, _, _) = action { return source == nil && target == scope }
         guard let source, source.active, source.hasDetailVersion(ownedBy: store.our), source.scope == scope else { return false }
         switch action {

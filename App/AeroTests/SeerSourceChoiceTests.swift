@@ -6,6 +6,7 @@ import Testing
 private actor SourceReads: ShipAccess {
     let ship: SeerTestShip
     let path: String
+    private var parentPage: (path: String, value: JSONValue)?
     private var rows: [JSONValue]
     private let inventoryPaths: [String: String]
     private var nextPreparationEpoch: String?
@@ -21,12 +22,19 @@ private actor SourceReads: ShipAccess {
         inventoryPaths = inventory
     }
 
+    func serveParent(_ kind: SeerReadQuery.Kind, collection: String, row: JSONValue, epoch: String) throws {
+        let path = try "/~/scry/seer" + SeerReadQuery(kind: kind, id: "draft", detail: true).path.wire + ".json"
+        parentPage = (path, .object(["status": .string("ok"), "idempotency_epoch": .string(epoch),
+                                     "complete": .bool(true), collection: .array([row])]))
+    }
+
     func replace(with row: JSONValue) { rows = [row] }
     func prepareOnce(in epoch: String) { nextPreparationEpoch = epoch }
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse {
         try await ship.request(request, route: route)
     }
     func fetchJSON(path: ShipPath) async throws -> JSONValue {
+        if let parentPage, path.wire == parentPage.path { return parentPage.value }
         if path.wire == "/~/scry/seer/agent-context.json", let epoch = nextPreparationEpoch {
             nextPreparationEpoch = nil
             return .object(["idempotency_epoch": .string(epoch)])
@@ -239,7 +247,7 @@ struct SeerSourceChoiceTests {
         let target = try await rig.choice(source: nil)
         var presented = true
         var draft = SeerAssistantAction.addSource(target.scope, .localFile(name: "notes.txt", text: "Original"), label: "File")
-        let form = SeerSourceForm(choice: target, shows: { draft == $0 })
+        let form = SeerSourceForm(choice: .assistant(target), shows: { draft == $0 })
         await rig.ship.holdNext(.epoch)
         let pending = form.submit(draft, in: store, while: { presented })
         let command = try #require(pending)
@@ -274,5 +282,94 @@ struct SeerSourceChoiceTests {
             #expect(await rig.ship.posts.count == 1)
             #expect(await rig.ship.receiptQueries.map { $0["operation-id"] } == [operation.rawValue, operation.rawValue])
         }
+    }
+}
+
+private enum InboxSourceParent: String, CaseIterable, Sendable {
+    case capture, change
+
+    var scope: SeerSource.Scope { self == .capture ? .capture("draft") : .change("draft") }
+
+    @MainActor func choice(in rig: SourceRig, sources: [SeerSource]) async throws -> SeerInboxChoice {
+        let owner = rig.store.our.name, epoch = try await rig.store.client.currentEpoch()
+        let ref: JSONValue = .object(["kind": .string(rawValue), "owner": .string(owner), "scope": .string("root"),
+                                      "id": .string("draft"), "present": .bool(true), "incarnation": .int(1),
+                                      "content_revision": .int(2), "review_revision": .int(1)])
+        let row: JSONValue
+        switch self {
+        case .capture:
+            row = .object(["ref": ref, "capture_id": .string("draft"), "title": .string("Practice"), "status": .string("open"),
+                           "approved_count": .int(0), "rejected_count": .int(0), "proposal_count": .int(0)])
+            try await rig.reads.serveParent(.capture, collection: "captures", row: row, epoch: epoch.rawValue)
+            return .captureSources(try SeerCapture(SeerCursor(row)), sources: sources, epoch: epoch, revision: rig.store.contentRevision)
+        case .change:
+            row = .object(["ref": ref, "change_id": .string("draft"), "target": .string("library"), "status": .string("draft"),
+                           "prompt": .string("Edit"), "operations": .array([])])
+            try await rig.reads.serveParent(.change, collection: "changes", row: row, epoch: epoch.rawValue)
+            return .changeSources(try SeerChange(SeerCursor(row)), sources: sources, epoch: epoch, revision: rig.store.contentRevision)
+        }
+    }
+
+    @MainActor func source(in rig: SourceRig) async throws -> (JSONValue, SeerSource) {
+        let json = try seerReplacing(rig.json, ["scope"], with: .object(["kind": .string(rawValue), "id": .string("draft")]))
+        await rig.reads.replace(with: json)
+        return try (json, SeerSource(SeerCursor(json)))
+    }
+}
+
+struct SeerInboxSourceChoiceTests {
+    @Test(arguments: InboxSourceParent.allCases) @MainActor private func sharingUsesOnlyTheDisplayedDraftAndPermissions(_ kind: InboxSourceParent) async throws {
+        let rig = try await SourceRig(), (json, source) = try await kind.source(in: rig)
+        let parent = try await kind.choice(in: rig, sources: [source])
+        let choice = SeerPresentedSourceChoice.inbox(parent, SeerInboxSourceSlot(scope: kind.scope, source: source))
+        let sharing = SeerAssistantAction.shareSource(source, providers: [.codex])
+        await rig.reads.replace(with: try seerReplacing(json, ["allowed_providers"], with: .array([])))
+        if let stale = choice.submit(sharing, in: rig.store, while: { true }) {
+            if case .notSent = await stale.value {} else { Issue.record("Changed permissions authorized a form") }
+        }
+        #expect(await rig.ship.posts.isEmpty)
+        #expect(await rig.ship.receiptQueries.isEmpty)
+        await rig.reads.replace(with: json)
+        if let stale = choice.submit(sharing, in: rig.store, while: { true }) {
+            if case .notSent = await stale.value {} else { Issue.record("The invalidated source sheet sent a form") }
+        }
+        #expect(await rig.ship.posts.isEmpty)
+        let reopened = try await kind.choice(in: rig, sources: [source])
+        let fresh = SeerPresentedSourceChoice.inbox(reopened, SeerInboxSourceSlot(scope: kind.scope, source: source))
+        await rig.ship.drop(.delayed)
+        let sent = try #require(fresh.submit(sharing, in: rig.store, while: { true }))
+        #expect(await sent.value == .unknown)
+        let posts = await rig.ship.posts
+        #expect(posts.map(\.route) == ["set-context-egress"])
+        let form = try #require(posts.first?.form)
+        #expect(rig.store.unknownInboxOperation?.rawValue == form["operation-id"])
+        #expect(rig.store.unknownAssistantOperation == nil)
+        #expect(form["scope-kind"] == kind.rawValue && form["scope-id"] == "draft" && form["return"] == "inbox")
+        #expect(form["context-id"] == "source" && form["codex"] == "1" && form["claude"] == nil)
+        #expect(form["stack"] == nil && form["card"] == nil)
+    }
+
+    @Test(arguments: InboxSourceParent.allCases) @MainActor private func draftCannotAddAtAnotherScopeOrImportUndisplayedFile(_ kind: InboxSourceParent) async throws {
+        let rig = try await SourceRig()
+        let other = kind == .capture ? InboxSourceParent.change.scope : InboxSourceParent.capture.scope
+        let note = SeerAssistantAction.NewSource.note("Edited + reviewed")
+        for (scope, source) in [(other, note), (kind.scope, .localFile(name: "notes.txt", text: "Not offered here"))] {
+            let parent = try await kind.choice(in: rig, sources: [])
+            let choice = SeerPresentedSourceChoice.inbox(parent, SeerInboxSourceSlot(scope: scope, source: nil))
+            if let wrong = choice.submit(.addSource(scope, source, label: ""), in: rig.store, while: { true }) {
+                if case .notSent = await wrong.value {} else { Issue.record("A draft sent an undisplayed source form") }
+            }
+        }
+        #expect(await rig.ship.posts.isEmpty)
+        #expect(await rig.ship.receiptQueries.isEmpty)
+        let parent = try await kind.choice(in: rig, sources: [])
+        let choice = SeerPresentedSourceChoice.inbox(parent, SeerInboxSourceSlot(scope: kind.scope, source: nil))
+        let sent = try #require(choice.submit(.addSource(kind.scope, note, label: "Lesson"), in: rig.store, while: { true }))
+        _ = await sent.value
+        let posts = await rig.ship.posts
+        #expect(posts.map(\.route) == ["add-context-source"])
+        let form = try #require(posts.first?.form)
+        #expect(form["scope-kind"] == kind.rawValue && form["scope-id"] == "draft" && form["return"] == "inbox")
+        #expect(form["kind"] == "note" && form["label"] == "Lesson" && form["content"] == "Edited + reviewed")
     }
 }

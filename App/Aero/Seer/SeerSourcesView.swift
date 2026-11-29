@@ -116,7 +116,7 @@ private struct SeerSourcePage: Identifiable {
     enum Page { case add, detail(SeerSource), remove(SeerSource) }
     let id = UUID()
     let page: Page
-    let choice: SeerSourceChoice
+    let choice: SeerPresentedSourceChoice
     let isCurrent: @MainActor () -> Bool
 }
 
@@ -159,7 +159,7 @@ private struct SeerSourceSheets: ViewModifier {
                     case .add:
                         SeerAddSourceSheet(store: store, choice: selection.choice, isPresented: current)
                     case let .detail(source):
-                        SeerSourceDetail(store: store, chosen: selection.choice.chosen, subject: selection.choice.subject, original: source,
+                        SeerSourceDetail(store: store, choice: selection.choice, original: source,
                                          isPresented: presented, parentIsCurrent: selection.isCurrent)
                     case let .remove(source):
                         SeerRemoveSourceSheet(store: store, choice: selection.choice, source: source, isPresented: current)
@@ -173,18 +173,32 @@ private struct SeerSourceSheets: ViewModifier {
 
 struct SeerSourcesSection: View {
     let store: SeerStore
-    let chosen: SeerChoice
-    let revision: Int
-    let subject: SeerAssistantSubject
+    let choice: SeerPresentedSourceChoice
     let sources: [SeerSource]
     let isCurrent: @MainActor () -> Bool
     @Environment(\.seerPresentSource) private var present
 
-    private var scope: SeerSource.Scope { SeerSourceChoice(chosen: chosen, revision: revision, subject: subject, source: nil).scope }
+    init(store: SeerStore, chosen: SeerChoice, revision: Int, subject: SeerAssistantSubject,
+         sources: [SeerSource], isCurrent: @escaping @MainActor () -> Bool) {
+        self.store = store
+        choice = .assistant(SeerSourceChoice(chosen: chosen, revision: revision, subject: subject, source: nil))
+        self.sources = sources
+        self.isCurrent = isCurrent
+    }
+
+    init(store: SeerStore, inbox: SeerInboxChoice, scope: SeerSource.Scope, sources: [SeerSource],
+         isCurrent: @escaping @MainActor () -> Bool) {
+        self.store = store
+        choice = .inbox(inbox, SeerInboxSourceSlot(scope: scope, source: nil))
+        self.sources = sources
+        self.isCurrent = isCurrent
+    }
+
+    private var scope: SeerSource.Scope { choice.scope }
 
     private func open(_ page: SeerSourcePage.Page, source: SeerSource? = nil) {
-        guard revision == store.contentRevision, store.assistantChoiceIsCurrent(chosen), isCurrent() else { return }
-        present(SeerSourcePage(page: page, choice: SeerSourceChoice(chosen: chosen, revision: revision, subject: subject, source: source),
+        guard choice.revision == store.contentRevision, choice.parentIsCurrent(in: store), isCurrent() else { return }
+        present(SeerSourcePage(page: page, choice: choice.selecting(source, revision: choice.revision),
                                isCurrent: isCurrent))
     }
 
@@ -199,11 +213,11 @@ struct SeerSourcesSection: View {
                 .accessibilityIdentifier("seer-source-\(source.id)")
                 .swipeActions(allowsFullSwipe: false) {
                     Button("Remove", role: .destructive) { open(.remove(source), source: source) }
-                        .disabled(!isCurrent() || !source.hasDetailVersion(ownedBy: store.our) || store.assistantActionsDisabled)
+                        .disabled(!isCurrent() || !source.hasDetailVersion(ownedBy: store.our) || choice.actionsDisabled(in: store))
                 }
             }
             Button("Add source", systemImage: "plus") { open(.add) }
-                .disabled(!isCurrent() || store.assistantActionsDisabled)
+                .disabled(!isCurrent() || choice.actionsDisabled(in: store))
                 .accessibilityIdentifier("seer-add-source")
         } header: {
             Text(scope.heading).foregroundStyle(Color(uiColor: .label))
@@ -237,7 +251,7 @@ struct SeerSourceRow: View {
 
 private struct SeerRemoveSourceSheet: View {
     let store: SeerStore
-    let choice: SeerSourceChoice
+    let choice: SeerPresentedSourceChoice
     let source: SeerSource
     let isPresented: @MainActor () -> Bool
 
@@ -250,14 +264,13 @@ private struct SeerRemoveSourceSheet: View {
     }
 
     private var current: Bool {
-        isPresented() && store.assistantChoiceIsCurrent(choice.chosen) && store.contentRevision == choice.revision
+        isPresented() && choice.parentIsCurrent(in: store) && store.contentRevision == choice.revision
     }
 }
 
 private struct SeerSourceDetail: View {
     let store: SeerStore
-    let chosen: SeerChoice
-    let subject: SeerAssistantSubject
+    let choice: SeerPresentedSourceChoice
     let original: SeerSource
     let isPresented: @MainActor () -> Bool
     let parentIsCurrent: @MainActor () -> Bool
@@ -277,7 +290,8 @@ private struct SeerSourceDetail: View {
     private struct ReadKey: Equatable { let active: Bool; let revision: Int; let retry: Int }
     private var readKey: ReadKey { ReadKey(active: phase == .active, revision: store.contentRevision, retry: retry) }
     private var current: Bool {
-        !leaving && isPresented() && parentIsCurrent() && store.assistantChoiceIsCurrent(chosen) &&
+        !leaving && isPresented() && parentIsCurrent() && choice.parentIsCurrent(in: store) &&
+            (!choice.isInbox || source == original) &&
             phase == .active && loadedRevision == store.contentRevision && problem == nil
     }
 
@@ -318,8 +332,8 @@ private struct SeerSourceDetail: View {
     }
 
     @ViewBuilder private func fields(_ source: SeerSource, revision: Int) -> some View {
-        let choice = SeerSourceChoice(chosen: chosen, revision: revision, subject: subject, source: source)
-        let writable = current && source.hasDetailVersion(ownedBy: store.our) && removing.item == nil && !store.assistantActionsDisabled
+        let choice = self.choice.selecting(source, revision: revision)
+        let writable = current && source.hasDetailVersion(ownedBy: store.our) && removing.item == nil && !choice.actionsDisabled(in: store)
         Section {
             SeerSourceRow(source: source)
             if source.acquisition == "failed" {
@@ -376,12 +390,12 @@ private struct SeerSourceDetail: View {
 
     private func heading(_ text: String) -> some View { Text(text).foregroundStyle(Color(uiColor: .label)) }
 
-    private func shows(_ choice: SeerSourceChoice) -> Bool {
+    private func shows(_ choice: SeerPresentedSourceChoice) -> Bool {
         current && loadedRevision == choice.revision && source == choice.source
     }
 
-    private func send(_ action: SeerAssistantAction, for choice: SeerSourceChoice) {
-        store.submit(action, for: .source(choice), while: {
+    private func send(_ action: SeerAssistantAction, for choice: SeerPresentedSourceChoice) {
+        choice.submit(action, in: store, while: {
             guard shows(choice), removing.item == nil else { return false }
             switch action {
             case let .renameSource(_, sent): return label.trimmingCharacters(in: .whitespacesAndNewlines) == sent
@@ -464,7 +478,7 @@ private struct SeerSourcePreview: View {
 
 private struct SeerAddSourceSheet: View {
     let store: SeerStore
-    let choice: SeerSourceChoice
+    let choice: SeerPresentedSourceChoice
     let isPresented: @MainActor () -> Bool
     @Environment(\.seerOpenWeb) private var openWeb
     @State private var kind = Kind.note
@@ -482,7 +496,7 @@ private struct SeerAddSourceSheet: View {
     private enum Kind { case note, clay, file, web }
     private var scope: SeerSource.Scope { choice.scope }
     private var current: Bool {
-        isPresented() && store.contentRevision == choice.revision && store.assistantChoiceIsCurrent(choice.chosen)
+        isPresented() && store.contentRevision == choice.revision && choice.parentIsCurrent(in: store)
     }
     private var dirty: Bool { !label.isEmpty || !text.isEmpty || !clay.isEmpty || !web.isEmpty || file != nil }
     private var action: SeerAction? {
@@ -515,8 +529,12 @@ private struct SeerAddSourceSheet: View {
     var body: some View {
         SeerFormSheet(store: store, title: "Add source", confirm: "Add source", action: action, dirty: dirty,
                       sourceForm: SeerSourceForm(choice: choice, shows: { action == .assistant($0) })) {
-            if store.contentRevision != choice.revision || (store.settledLibrary != nil && !store.assistantChoiceIsCurrent(choice.chosen)) {
-                Text("This source draft is no longer current. Close it and choose the stack or card again.")
+            if store.contentRevision != choice.revision || (store.settledLibrary != nil && !choice.parentIsCurrent(in: store)) {
+                if choice.isInbox {
+                    Text("This source draft is no longer current. Close it and reopen the draft from Inbox.")
+                } else {
+                    Text("This source draft is no longer current. Close it and choose the stack or card again.")
+                }
             }
             Section {
                 Picker("Source type", selection: $kind) {
