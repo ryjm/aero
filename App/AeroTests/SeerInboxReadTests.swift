@@ -234,6 +234,10 @@ extension SeerInboxReadTests {
         let plan = try SeerPlanPreview(wire, owner: owner)
         #expect(try plan.canApply(in: SeerLibrary(root, our: owner)))
         let misfiled = try seerReplacing(root, ["pubs", name, "items", "reviewed", "name"], with: .string(id))
-        #expect(try !plan.canApply(in: SeerLibrary(misfiled, our: owner)))
+        let checked = try SeerLibrary(misfiled, our: owner)
+        #expect(checked.headRevision.checksAnswers && plan.canApply(in: checked))
+        let plain = try SeerLibrary(seerReplacing(misfiled, ["head-revision"], with: nil), our: owner)
+        #expect(!plain.headRevision.checksAnswers)
+        #expect(!plan.canApply(in: plain))
     }
 }
