@@ -185,3 +185,55 @@ struct SeerInboxReadTests {
         #expect(!truncated.approvable && truncated.problem != nil && truncated.diffs.isEmpty)
     }
 }
+
+extension SeerInboxReadTests {
+    @Test @MainActor func stackDeletionMustShowEveryCardAndAccountForEveryReviewSlot() throws {
+        let root = try seerFixture("stacks-synthetic.json"), name = try StackName("practice")
+        let owner = try SeerCursor(root).field("pubs").field(name.rawValue).field("info").field("owner").ship()
+        let library = try SeerLibrary(root, our: owner), stack = try #require(library.own[name])
+        func deletion(_ cards: [SeerItem]) throws -> SeerPlanPreview {
+            let s = JSONValue.string(name.rawValue), who = JSONValue.string(owner.name)
+            func face(_ title: String, _ front: String, _ back: String) -> JSONValue {
+                .object(["title": .string(title), "front": .string(front), "back": .string(back)])
+            }
+            var refs: [JSONValue] = [.object(["kind": .string("stack"), "owner": who, "scope": .string("root"), "id": s])]
+            var rows: [JSONValue] = [.object(["operation": .string("delete-stack"), "stack_id": s, "card_id": .string(""),
+                "before": face(stack.title, "", ""), "after": .null, "review_effect": .string("removed"), "learning_state": .string("removed-with-entity")])]
+            for row in cards {
+                let id = JSONValue.string(row.name.rawValue)
+                refs.append(.object(["kind": .string("card"), "owner": who, "scope": s, "id": id]))
+                rows.append(.object(["operation": .string("delete-card"), "stack_id": s, "card_id": id,
+                    "before": face(row.content.title, row.content.front, row.content.back), "after": .null,
+                    "review_effect": .string(stack.slots[row.name] == nil ? "unchanged" : "removed"), "learning_state": .string("removed-with-entity")]))
+            }
+            var wire = try seerReplacing(inboxJSON(previewWire), ["affected"], with: .array(refs))
+            wire = try seerReplacing(wire, ["affected_count"], with: .int(Int64(refs.count)))
+            wire = try seerReplacing(wire, ["diffs"], with: .array(rows))
+            wire = try seerReplacing(wire, ["diff_count"], with: .int(Int64(rows.count)))
+            return try SeerPlanPreview(wire, owner: owner)
+        }
+        let partial = try deletion(Array(stack.cards.dropLast())), complete = try deletion(stack.cards)
+        #expect(partial.approvable && !partial.canApply(in: library), "The counts in this preview agree with one another but omit an entire card")
+        #expect(complete.canApply(in: library))
+        let row = try #require(stack.cards.first)
+        let occupant = try SeerCursor(root).field("pubs").field(name.rawValue).field("items").field(row.name.rawValue)
+        let orphan = try seerReplacing(root, ["pubs", name.rawValue, "review-items", "unused"], with: occupant.value)
+        #expect(try !complete.canApply(in: SeerLibrary(orphan, our: owner)), "An unlisted occupied slot is not part of the consent")
+    }
+
+    @Test @MainActor func proposedCardCannotBecomeTheDestinationOfAnotherRowsPlainGrade() throws {
+        let root = try seerFixture("stacks-synthetic.json"), name = "practice", id = "fresh"
+        let owner = try SeerCursor(root).field("pubs").field(name).field("info").field("owner").ship()
+        var wire = try inboxJSON(previewWire)
+        for path in [["affected", "0", "id"], ["affected", "1", "scope"], ["diffs", "0", "stack_id"]] {
+            wire = try seerReplacing(wire, path, with: .string(name))
+        }
+        for path in [["affected", "1", "id"], ["diffs", "0", "card_id"]] {
+            wire = try seerReplacing(wire, path, with: .string(id))
+        }
+        let plan = try SeerPlanPreview(wire, owner: owner)
+        #expect(try plan.canApply(in: SeerLibrary(root, our: owner)))
+        let misfiled = try seerReplacing(root, ["pubs", name, "items", "reviewed", "name"], with: .string(id))
+        #expect(try !plan.canApply(in: SeerLibrary(misfiled, our: owner)))
+    }
+}
