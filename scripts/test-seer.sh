@@ -33,7 +33,7 @@ printf '%s\n' 'swift build && swift test'
 ) >"$root/capture.log" 2>&1 &
 watcher=$!
 trap 'kill "$watcher" 2>/dev/null || :; wait "$watcher" 2>/dev/null || :' EXIT
-# SeerLibraryUITests.swift extends SeerUITests; Xcode discovers its cases in that suite.
+# Feature files extend SeerUITests. Xcode discovers their cases in that suite.
 cmd=(env -u LIBRARY_PATH xcodebuild build test -project App/Aero.xcodeproj -scheme Aero
      -destination "platform=iOS Simulator,id=$sim" -derivedDataPath DerivedData -parallel-testing-enabled NO
      -resultBundlePath "$root/app.xcresult" -only-testing:AeroTests -only-testing:AeroUITests/AeroUITests
@@ -74,8 +74,9 @@ for name, totals in sorted(counts.items()):
     print(name, dict(totals))
 # Xcode can accept an unmatched test selector. Check every declared UI case.
 ui = pathlib.Path('App/AeroUITests')
-files = ['AeroUITests', 'SeerUITests', 'SeerShotTests', 'SeerAuditPixelTests']
-files += [p.stem for p in sorted(ui.glob('SeerLibrary*UITests.swift'))]
+files = ['AeroUITests', 'SeerShotTests', 'SeerAuditPixelTests']
+# Traversal has a separate run; this invocation selects the SeerUITests extensions.
+files += [p.stem for p in sorted(ui.glob('Seer*UITests.swift')) if p.stem != 'SeerTraversalUITests']
 assert 'SeerLibraryUITests' in files
 for file in files:
     source = (ui / (file + '.swift')).read_text()

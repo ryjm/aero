@@ -80,9 +80,10 @@ struct SeerReceipt: Equatable, Sendable {
     let authority: String?
     let revision: Int?
     let observedAt: String?
+    let plan: String?
 
     init(epoch: String, operation: String, action: String, status: String, reason: String, effect: String,
-         authority: String? = nil, revision: Int? = nil, observedAt: String? = nil) {
+         authority: String? = nil, revision: Int? = nil, observedAt: String? = nil, plan: String? = nil) {
         self.epoch = epoch
         self.operation = operation
         self.action = action
@@ -92,6 +93,7 @@ struct SeerReceipt: Equatable, Sendable {
         self.authority = authority
         self.revision = revision
         self.observedAt = observedAt
+        self.plan = plan
     }
 
     init(_ json: JSONValue) throws(SeerDecodeError) {
@@ -112,6 +114,8 @@ struct SeerReceipt: Equatable, Sendable {
             revision = nil
         }
         observedAt = try root.optional("observed_at")?.string()
+        // Only an approval uses the plan as receipt evidence. Other writes don't depend on Activity metadata.
+        plan = action == "approve-proposal" || action == "apply-change" ? try root.optional("plan_digest")?.string() : nil
     }
 
     var isExpired: Bool {
@@ -127,11 +131,13 @@ struct SeerReceipt: Equatable, Sendable {
     }
 
     func result(for expected: SeerAction, epoch expectedEpoch: SeerEpoch, operation expectedID: SeerOperationID) -> SeerWriteResult {
-        result(forAction: expected.receiptAction, epoch: expectedEpoch, operation: expectedID, acceptsSuccess: expected.acceptsSuccess)
+        let digest: String? = if case let .inbox(form) = expected { form.approvalDigest } else { nil }
+        return result(forAction: expected.receiptAction, epoch: expectedEpoch, operation: expectedID,
+                      approvalDigest: digest, acceptsSuccess: expected.acceptsSuccess)
     }
 
     func result(forAction expectedAction: String, epoch expectedEpoch: SeerEpoch, operation expectedID: SeerOperationID,
-                acceptsSuccess: (String, String) -> Bool) -> SeerWriteResult {
+                approvalDigest: String? = nil, acceptsSuccess: (String, String) -> Bool) -> SeerWriteResult {
         guard epoch == expectedEpoch.rawValue, operation == expectedID.rawValue else { return .unknown(nil) }
         if action == "unknown" {
             // These are synthesized by the lookup, not acknowledgements of the submitted action.
@@ -140,6 +146,14 @@ struct SeerReceipt: Equatable, Sendable {
             return .unknown(nil)
         }
         guard action == expectedAction else { return .unknown(nil) }
+        if let expected = approvalDigest, plan != expected {
+            // The desk retains these two refusals before assigning the plan digest.
+            if plan == nil, effect == "none",
+               (status == "invalid" && reason == "action-trapped") || (status == "budget-exhausted" && reason == "affected-limit") {
+                return .refused(self)
+            }
+            return .unknown(nil)
+        }
         if status == "ok", acceptsSuccess(reason, effect) { return .confirmed(self) }
         if status == "outcome-unknown", effect == "unknown", !isMissing { return .unknown(self) }
         // `+answer-refusal` (desk 44815e8, `app/seer.hoon:1762–1776,2900`) and its last check, `+misaddressed-grade`

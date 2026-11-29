@@ -17,6 +17,7 @@ struct SeerSubmittedForm {
         case form(SeerAction)
         // Recovery needs the receipt contract, never the message, excerpts, file, or question transcript.
         case assistant(route: String, acceptsNoChange: Bool, edit: CardKey?)
+        case inboxRelated(route: String, acceptsNoChange: Bool)
     }
 
     let epoch: SeerEpoch
@@ -28,6 +29,9 @@ struct SeerSubmittedForm {
     var retired = false
     var isRetirement: Bool { action == .form(.settings(.retireOperationEpoch)) }
     var isAssistant: Bool { if case .assistant = action { true } else { false } }
+    var isInbox: Bool {
+        switch action { case .inboxRelated, .form(.inbox): true; default: false }
+    }
     var editCard: CardKey? {
         if case let .assistant(_, _, card) = action { card } else { nil }
     }
@@ -41,6 +45,10 @@ struct SeerSubmittedForm {
         lookupRoute = envelope.lookupRoute
         self.slot = slot
         switch envelope.action {
+        case let .inbox(form) where form.approvalDigest == nil:
+            action = .inboxRelated(route: form.route, acceptsNoChange: form.acceptsSuccess(reason: "no-change", effect: "none"))
+        case let .assistant(request) where envelope.action.isInboxCommand:
+            action = .inboxRelated(route: request.route, acceptsNoChange: request.acceptsSuccess(reason: "no-change", effect: "none"))
         case let .assistant(request):
             action = .assistant(route: request.route, acceptsNoChange: request.acceptsSuccess(reason: "no-change", effect: "none"),
                                 edit: envelope.action.assistantEditCard)
@@ -56,7 +64,7 @@ struct SeerSubmittedForm {
         let receipt = try await client.receipt(at: lookupRoute)
         switch action {
         case let .form(form): return receipt.result(for: form, epoch: epoch, operation: operation)
-        case let .assistant(route, acceptsNoChange, _):
+        case let .assistant(route, acceptsNoChange, _), let .inboxRelated(route, acceptsNoChange):
             return receipt.result(forAction: route, epoch: epoch, operation: operation) { reason, effect in
                 effect == "none" && (reason == "ok" || (reason == "no-change" && acceptsNoChange))
             }

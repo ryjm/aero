@@ -21,6 +21,7 @@ struct FakeSeerAI {
     struct Source {
         enum Scope: Equatable {
             case capture(String)
+            case change(String)
             case stack(owner: String, stack: String, card: String?)
 
             func applies(owner: String, stack: String, card: String) -> Bool {
@@ -48,6 +49,9 @@ struct FakeSeerAI {
             case let .capture(id):
                 (owner, stack, card) = (nil, nil, nil)
                 scopeJSON = ["kind": "capture", "id": id]
+            case let .change(id):
+                (owner, stack, card) = (nil, nil, nil)
+                scopeJSON = ["kind": "change", "id": id]
             case let .stack(who, name, item):
                 (owner, stack, card) = (who, name, item)
                 scopeJSON = ["kind": "stack", "owner": who, "stack_id": name, "card_id": item as Any? ?? NSNull()]
@@ -137,7 +141,7 @@ struct FakeSeerAI {
         return SHA256.hash(data: pair.jam()).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func reference(_ key: String) -> String {
+    static func reference(_ key: String) -> String {
         let hex = key.drop(while: { $0 == "0" })
         var digits = ""
         for (i, digit) in hex.enumerated() {
@@ -187,22 +191,42 @@ struct FakeSeerAI {
             questions.remove(at: index)
         case .cancel:
             guard fields["work-owner"] == our else { return ("unauthorized", "wrong-owner") }
+            if fields["work-kind"] == "change", fields["work-scope"] == "root" {
+                guard let status = inbox.changes[id]?["status"] as? String, ["pending", "working"].contains(status) else { return ("blocked", "work-already-settled") }
+                inbox.changes[id]?["status"] = "failed"
+                let attempt = inbox.changes[id]?["attempt"] as? Int ?? 0
+                inbox.changes[id]?["work"] = ["attempt": attempt, "execution": "cancelled", "effect": "none", "stop_reason": "cancelled"] as [String: Any]
+                inbox.changes[id]?["response"] = "cancelled"
+                return ("ok", "ok")
+            }
             guard fields["work-kind"] == "question", fields["work-scope"] == "root",
                   let index = questions.firstIndex(where: { $0.id == id }) else { return ("blocked", "work-not-found") }
             guard questions[index].status == "working" else { return ("blocked", "work-already-settled") }
             questions[index].status = "failed"
             questions[index].response = "cancelled"
         case .add:
-            guard stackExists, let owner = fields["owner"], let stack = fields["stack"], let kind = fields["kind"] else { return blocked }
-            let card = fields["card"].flatMap { $0.isEmpty ? nil : $0 }
-            guard card == nil || cardText != nil else { return blocked }
+            guard let kind = fields["kind"] else { return blocked }
+            let scope: Source.Scope
+            switch fields["scope-kind"] {
+            case "capture":
+                guard let id = fields["scope-id"], inbox.captures[id] != nil else { return blocked }
+                scope = .capture(id)
+            case "change":
+                guard let id = fields["scope-id"], inbox.changes[id] != nil else { return blocked }
+                scope = .change(id)
+            default:
+                guard stackExists, let owner = fields["owner"], let stack = fields["stack"] else { return blocked }
+                let card = fields["card"].flatMap { $0.isEmpty ? nil : $0 }
+                guard card == nil || cardText != nil else { return blocked }
+                scope = .stack(owner: owner, stack: stack, card: card)
+            }
             let locator = fields[kind == "web" ? "web-locator" : "locator"] ?? ""
             let label = fields["label", default: ""]
             let text = fields["content", default: ""]
             let inline = kind == "note" || kind == "file"
             guard inline ? !text.isEmpty : (["web", "clay"].contains(kind) && !locator.isEmpty) else { return blocked }
             notes.append(Source(id: id, label: label.isEmpty ? (kind == "note" ? "Context note" : locator) : label,
-                                scope: .stack(owner: owner, stack: stack, card: card), snapshot: inline ? Self.reference(key) : nil,
+                                scope: scope, snapshot: inline ? Self.reference(key) : nil,
                                 kind: kind, locator: locator, text: text, acquisition: inline ? "ready" : "pending"))
         case .remove, .rename, .share, .refresh, .retrySource:
             guard let index = notes.firstIndex(where: { $0.id == id && $0.active }) else { return blocked }
@@ -281,6 +305,7 @@ struct FakeSeerAI {
     }
 
     func packet(_ ref: String) -> [String: Any]? {
+        if let packet = inbox.packets[ref] { return packet }
         guard let q = (questions.first { $0.packet == ref } ?? learningRecords.first { $0.packet == ref }) else { return nil }
         var entries: [[String: Any]] = q.sources.map {
             ["source_id": $0.id, "label": $0.label, "snapshot_ref": $0.snapshot as Any? ?? NSNull(),
@@ -345,6 +370,7 @@ struct FakeSeerAI {
     private var loginStarts = 0
     private var catalogPending: Set<String> = []
     var captures: Set<String> = []
+    var inbox = FakeSeerInbox()
     var notes: [Source] = []
     var models: [[String: String]] = []
     private(set) var questions: [Question] = []
@@ -425,7 +451,8 @@ struct FakeSeerAI {
             rows = notes.filter { source in
                 guard id == nil || source.id == id else { return false }
                 if case let .cell(.atom([]), .cell(kind, key)) = fields[11] {
-                    return kind.text == "capture" && key.text.map { source.scope == .capture($0) } == true
+                    guard let id = key.text else { return false }
+                    return (kind.text == "capture" && source.scope == .capture(id)) || (kind.text == "change" && source.scope == .change(id))
                 }
                 guard stack != nil || card != nil else { return true }
                 guard case let .stack(_, name, item) = source.scope else { return false }
@@ -433,8 +460,12 @@ struct FakeSeerAI {
             }.map { $0.row(at: epoch, detail: detail) }
             collection = "contexts"
         case "capture":
-            rows = captures.sorted().map { ["capture_id": $0] }
+            rows = (Array(inbox.captures.values) + captures.sorted().map { inbox.capture($0, title: $0, goal: "", source: "") })
+                .filter { id == nil || $0["capture_id"] as? String == id }
             collection = "captures"
+        case "proposal":
+            rows = (inbox.proposals[stack ?? ""] ?? []).filter { id == nil || $0["proposal_id"] as? String == id }
+            collection = "proposals"
         case "question":
             rows = questions.filter { (stack == nil || $0.stack == stack) && (card == nil || $0.card == card) && (id == nil || $0.id == id) }
                 .map { $0.row(at: epoch, detail: detail) }
@@ -448,8 +479,8 @@ struct FakeSeerAI {
                 }
             collection = "models"
         case "change":
-            rows = []
-            collection = kind + "s"
+            rows = inbox.changes.values.filter { id == nil || $0["change_id"] as? String == id }
+            collection = "changes"
         case "login":
             collection = "logins"
             let id = fields[4].unitText
@@ -528,7 +559,8 @@ struct FakeSeerAI {
             var archived = false
             for i in notes.indices where notes[i].active {
                 switch notes[i].scope {
-                case let .capture(id): if captures.contains(id) { continue }
+                case let .capture(id): if captures.contains(id) || inbox.captures[id] != nil { continue }
+                case let .change(id): if inbox.changes[id] != nil { continue }
                 case let .stack(owner, stack, card): if linkedStack(owner, stack, card) { continue }
                 }
                 notes[i].active = false

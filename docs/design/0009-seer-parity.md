@@ -70,9 +70,9 @@ Slice 1 did not implement these features. Each row names the later slice that im
 | Latest 20 recall ratings and dates (`W:455–471`; `A:560–565,5515–5525`) | 5 | Open the authenticated stack page. `/x/revlog` returns a noun; `/x/rwkv` is not the list the page renders. |
 | Stack/card sources, selection, packet budget, rename/remove/retry/refresh/sharing (`W:844,874,5720,6076,6361`; `A:1086–1323`) | 5 | Select linked sources and manage each source's provider permissions separately. Inspect a bounded saved copy. Render-time staleness and Clay browsing remain web reads. |
 | Add Note, Ship file, Web page, Local file (`W:1600–1628,6163–6175,6208–6214`; `A:1284`) | 5 | Local file submits text and filename, not a filesystem URL or an upload handle. Reject oversized, invalid or blank text before dispatch. |
-| Pending questions, changes, sources, sign-in (`W:4226–4228,6254–6264,5729–5738,4895–4911`) | 4–6 | Refresh while work is pending (web: 2 s; sign-in: 3 s); check terminal state appears without reopening and refresh stops on exit |
-| Prepare drafts, proposals, change requests (`W:4238,4265,4290–4307,4312–4319,4452–4488,4512,4580–4584,4614–4637`; `A:1156–1181,1257–1282`) | 6 | Preview before approval; send matching digest and refuse incomplete/stale preview. Test reject with/without reason, discard draft, delete draft history, retry/delete change. A desk improvement is a written developer proposal; do not apply it to the library |
-| Prepared sources, omissions and quotations (`W:330–352,391–408,6489`; `A:542–555`) | 5–6 | Read bounded `/x/context-packet` projection; show included/omitted reasons and incomplete material. For quotation validation, full prompt or dependent text not reproducible from projection and question detail, hand off to the rendered panel rather than inventing evidence |
+| Pending work (`W:4226–4228,6254–6264,5729–5738,4895–4911`) | 4–6 | Refresh the visible sign-in panel while a login is in flight and refresh question/source/change details while work is pending. The receipt does not represent provider completion. |
+| Prepare drafts, proposals, changes (`W:4238,4265,4290–4307,4312–4319,4452–4488,4512,4580–4584,4614–4637`; `A:1156–1181,1257–1282`) | 6 | See [Inbox](#inbox). Approve a complete rendered native preview with its own digest, not a newer digest obtained while submitting. A desk improvement is a written proposal, not a library command. |
+| Prepared sources, omissions and quotations (`W:330–352,391–408,6489`; `A:542–555`) | 5–6 | Read the bounded packet. Show included bytes, omission reasons and returned quotations. If the projection omits the full prompt or source details, open the rendered panel rather than inferring them. |
 | Provider accounts, sign-in steps, paste credentials, sign out, refresh models (`W:4890,5164,5188`; `A:581,631–634,1421–1511`) | 4 | Settings compares the displayed account with the scoped account slot and sign-in. A replacement with the same label or login ID is a different target. Only the public challenge is shown. If the target cannot be read, continue in web Settings. See [Settings](#settings). |
 | Recent actions vs background updates; related items and technical details (`W:546–595,617–640`) | 4 | Open web Activity for the two lists. The native search shows one receipt, not the history. |
 | Find by ID, optional epoch and payload digest (`A:945–978`; `W:558–587`) | 4 | A user search with no history date reads the current one. Recovery only reads the original pair. A different stored fingerprint can explain a conflict; it cannot confirm the searched request. Activity details do not take part in grade confirmation. |
@@ -227,6 +227,8 @@ Open after the restack and the fixes above, with what each needs.
 - **Checked grade, opposite delivery order.** The held-batch journey lets the checked answer arrive first. Let the batch move the head after Good is pressed but before the conditional answer lands. Require a 409, no new answer event and no tally increment.
 - **UI fake ordering.** The fake feeds its prior queue to the SM-2 fallback and scores filing keys instead of the names in the rows. Use the actual SM-2 order and embedded identities. Test a new partial ranking over an old one and a row filed under an alias.
 
+At `0a3529c`, the held-batch case graded the displayed card before releasing its prediction POST. The stale 409 left the next card gradable without a notice or a recovery control. The fixture verified one complete loader form per head. All six selected UI cases passed, including the pinned loader hash; 558 app unit cases passed and one opt-in case was skipped. The separate package run had one failure in `reapedWatchDoesNotTimeOutTheReplacement` (`WaitTimeout`), outside the native Seer module.
+
 ## Settings
 
 The orientation read supplies account summaries. The scoped `/~/scry/seer/logins.noun` keeps the challenge URL and display code, but the ship removes the pasted code, device ID, verifier and nonce before serialization (`A:631–634`). This corrects the slice 1 assumption that a new read was needed for every sign-in challenge. The client does not send the ship session to the provider.
@@ -236,6 +238,10 @@ Sign-in, cancel, retry, paste-back, account import, sign-out, model refresh, sou
 `seerSettingsFormsMatchWebCommandsNotJustRouteNames` checks each route's fields, receipt action, effect and permitted no-change result. `seerImportValidationPageIsNotAnAccountOrAnUncertainDelivery` checks the explanatory HTML path without storing a credential. The full activity lists and the permanent-deletion inventory remain web reads. No provider credentials, live provider sign-in or user ship are part of the native gate.
 
 Pre-rebase at `8fe45cc`, the Settings bundle had 580 passed, 0 failed and 1 live test skipped. The displayed account changed only after the corrected `clear-account` receipt. After retirement, searching the old epoch found the retirement acknowledgement but not the earlier logout. The invalid import test received a mismatch followed by the exact miss: one POST, no account. All four appearance captures read the entire sign-in label at 4.5:1 or better. The pre-rebase capture at `95dcb34` compared a form row's bounds, not its visible caption. No spoken VoiceOver or live provider flow was observed.
+
+At `a48520b`, the Settings simulator log recorded two failures before the test process ended: the AX5 sign-in frame did not settle, and Claude's submit button was not hittable after text entry. The completed light capture does not verify either failed case. `fe771cf` makes Done dismiss the secure keyboard without submitting; the named form button remains the only submit action.
+
+At `fe771cf`, a completed Settings retry passed all four appearance checks and 578 app unit cases (one opt-in skip). Five of eight UI cases passed. The Claude and retirement journeys reached action lookup, then scrolled the keyboard bar instead of the form; the AX5 credential test could not locate the reopened field. Lookup now uses single-line ID fields with a Done key, and the interaction tests scroll the visible form above the keyboard.
 
 ### Settings on the merged main
 
@@ -279,6 +285,8 @@ Pre-rebase at `8991119`, `testAssistantCardNotePermissionSelectionAndAnswerFromS
 
 Pre-rebase at `4cc35a6`, the assistant answer and saved text passed exact-word OCR in light and dark at regular and AX5 size. The lowest word ratio was 13.94:1 for the answer and 12.67:1 for the saved text. Those measurements cover those words, not every control. No real provider usage, hardware VoiceOver or haptic output was tested.
 
+Pre-rebase at `4d4d4d5`, the four focused Assistant cases passed with 594 app unit passes and one opt-in skip. Eight appearance PNGs cover the answer and saved text at standard and AX5 sizes in light and dark. The separate package run had the same SDK channel timeout as the RWKV gate.
+
 ### Assistant on the merged main
 
 The fifteen Assistant commits were replayed from `ae3a088` onto `e8284ee`. The five conflicts below changed or combined behavior. The other ten commits applied cleanly.
@@ -316,6 +324,53 @@ The gate runs on the PR head, including this record. Its exact counts, removed-f
 - The provider slot, model, source permissions and subject reads are not one transaction. Another device can change them after the client checks. Recovery survives leaving and reopening Seer on the same authenticated account, not ending the app process. A timeout cannot prove that a lost form will never arrive.
 - Dated recall, full prompt details and file browsing stay on the web. Native previous answers are for the card, not a separate lookup for each old question. Prepared-source failure reasons can show desk terms; missing labels, polling the model list, and announcing a newly arrived answer remain reading or presentation work.
 - The file picker can offer a non-text file, but the bounded reader refuses invalid UTF-8, NULs and blank content. It checks the size before and after reading, not a same-size in-place rewrite. It does not strip a byte-order mark. The captures measure the named answer and saved text; they do not establish spoken focus, a physical keyboard journey or a real provider result.
+
+## Inbox
+
+The Home count uses metadata. Inbox rows show titles and status, not hashed IDs. Creating a capture does not return a `work_ref`, but the desk's `form-id` is deterministic (`A:1077,1240,1592–1596`). It hashes the jammed pair of epoch text and operation text, prints the hash as `@uv`, removes the dots and adds the `capture-` or `change-` prefix. Only the composer that receives its matching confirmation can open that item. Identical titles, the newest row and a late receipt from a different visit cannot select a destination. Creating a change request and starting it remain separate forms.
+
+An approval binds the displayed preview digest to the proposal or change ID. A `ready` library change must name that same plan. The desk checks the digest at commit (`A:3104–3128,3726–3747`). Acceptance requires a matching operation, epoch, action and `plan_digest`. Two refusals precede plan assignment: `invalid/action-trapped` and `budget-exhausted/affected-limit`, both with no effect (`A:2596–2606,2635–2636`). A missing digest on any other approval, or a different digest, remains unconfirmed. No recovery resends the form. Confirmed approvals invalidate and reload the library head. A written desk proposal has no Apply action.
+
+`seerInboxBindsEveryBrowserFormAndNeverReplaysAnApproval` asserts the fields of all twelve forms, including an empty or supplied rejection reason. The approval cases distinguish a matched refusal, the wrong or missing receipt digest and a staged receipt from a confirmed commit. The desk and its real provider are not run by these tests.
+
+The pre-rebase Inbox invocation at `e392e00` executed zero simulator cases because its destination was unavailable. At pre-rebase `e1036c6`, `testInboxAppearanceShots` passed and produced 12 Inbox captures. The log stopped before any Inbox interaction case finished. The result bundle did not finalize. Neither run verifies the revised composers, named destructive buttons or native Settings navigation.
+
+Pre-rebase at `271933d`, 602 app unit cases passed and one opt-in case was skipped. Ten of eleven Inbox UI cases passed, including native Settings and Back, stale-plan rejection at AX5, recovery after closing the composer, and twelve appearance captures. The creation journey failed on the detail container identifier. The captured accessibility hierarchy showed the “Card draft” navigation bar, “Back to Inbox,” the matching title and the unique selected lesson source. The destination was correct; the container did not expose its identifier. The detail heading now carries that identifier. None of these checks records spoken VoiceOver.
+
+### Inbox on the merged main
+
+The eighteen Inbox commits from `77f7bd2..bcc236b` were replayed onto `76685a2`. The conditional grade, its watch and showing, the library's chosen targets, prediction delivery, Settings retirement and Assistant recovery remain the contracts for writes. These were the replay conflicts:
+
+| Original commit | Resolution |
+| --- | --- |
+| `e6d091f` | Add Inbox fields to the merged envelope. They carry neither a grade revision nor permission to replay. Keep the loader's original bytes. Match an approval's digest after matching the operation, epoch and action. Do not make Activity detail a requirement for grading. Put approval holds, readback and the draft-validation notice in the existing learner writer; do not restore a second writer. |
+| `456700a`, `4824c63` | A named destructive confirmation uses the same presented form as its button and keyboard action. Keep the chosen library stack, versioned Assistant source and sheet-instance checks. Draft setup opens native Settings. |
+| `a385802` | Refresh recounts Inbox and still restarts a stopped library feed. Add Inbox routes and a Back action bound to its presentation without changing the notice inset, reading layout or synchronous retirement of the old Review visit. A web handoff checks the presentation at publication. |
+| `d72bc4a` | The fixture accepts Inbox forms beside conditional answers. Keep the wrong-answer-route assertion, redacted recorder, render counter and content revision for both a later provider edit and an applied change. |
+| `fe83b2c` | A matched refusal, including an exact miss after a completed 2xx, invalidates the old Inbox controls. Keep the merged Settings and Assistant rules and their design sections beside the Inbox matrix. |
+| `75206ab` | Keep the two exact pre-plan refusals in the merged receipt matcher. Neither a different digest nor a committed effect gets that exception. |
+| `45145b2`, `366adeb` | Keep both earlier comparison runs as historical observations, distinct from the merged Settings and Assistant reviews and from the Inbox gate. The creation journey identifies the actual title heading. |
+| `bcc236b` | A confirmed approval withdraws the render proof before the ordered library read, even if the next snapshot looks equal. The receipt is not evidence that the next card was shown. |
+
+The following rows use the desk at `31c3f8f`. The tests name what the fixture or learner can observe. The PR verification records what ran at the final commit.
+
+| Decision | What can authorize it | Regression coverage |
+| --- | --- | --- |
+| Create a card draft or request a change | The same composer, epoch, fields and selected model registration, checked again after preparing the form. A catalog refresh cannot redirect an existing prompt. Only the admitted draft gets its own confirmation and opens the ID derived from that receipt. Checking an older receipt cannot close a new sheet. | `SeerInboxComposerTests`: changed fields, replaced registration, refusal, unknown outcome, recovery after dismissal and a different composer's receipt. |
+| Reject or discard; remove finished history | A confirmation retains the displayed heading and versioned capture, suggestion or change. Both the list and detail recheck the complete target. Rejecting a suggestion retains its reason. A different observation followed by the old text does not restore the previous confirmation. | `historyRequiresTheNamedRowAtConfirmationAndAfterPreparation`, `seerInboxSuggestionRefusalAndDiscardBindHeadingAndIncarnation`, `seerInboxReturnedPlanCannotReusePreviousConfirmation`. |
+| Prepare sources, start, retry or cancel work | The capture or change, selected profile, redacted account slot, source versions and permissions must match. The receipt for starting a paid attempt does not mean it finished or authorize a second attempt. Cancel names the current change work in the operator's namespace, not the card Assistant's work. | `seerInboxPacketAndPaidRequestRecheckModelAccountAndSource`, `seerInboxRefusedPaidAttemptCannotSubmitAgainFromSameDetail`, `testInboxReturningWorkCannotRestoreAnOldCancelSheet`. |
+| Add or change a draft source | Keep its capture or change as the parent. Recheck the detailed source, its version, owner and permissions. A file chosen on a stack cannot be submitted as a draft source. The wire route stays the browser's source form; the receipt belongs to Inbox. | `SeerInboxSourceChoiceTests` covers both kinds of parent. The existing stack and card source journeys keep their own bindings. |
+| Approve a suggestion or apply a plan | Compare the complete displayed effects, not just a digest fetched on Send. Keep the chosen digest through the form and its original receipt. In the ordered library, check each row and review slot that the plan would change. A stack deletion must show every card and may not silently drop an unrelated slot. On the older desk, a new card cannot take an ID that another row's plain grade would overwrite. | `seerInboxApprovalsRecheckTheCompleteReviewedEffectsAfterPrepare`, `approvalNeverQueuesOverThePublishersSlotInACopy`, `stackDeletionMustShowEveryCardAndAccountForEveryReviewSlot`, `proposedCardCannotBecomeTheDestinationOfAnotherRowsPlainGrade`. |
+| Grade, predict or change Settings beside an Inbox request | An approval waits for forwarded plain answers, outstanding predictions and a provider edit to the card it affects. In the other direction an unsettled approval holds grades and predictions, including after Stop waiting and a native reopen. A retained Inbox form cannot supply a different form's receipt. Check reads the original operation and epoch; it never posts. Transport non-dispatch sends nothing and needs no lookup. | `SeerInboxInterlockTests` exercises both delivery orders, the shown head, the submitted forms and the saved grade. The control run also covers the library, grade, prediction, Settings and Assistant journeys. |
+
+The desk applies plan operations to filing keys rather than to the owner and card held in each review slot (`E:248–329`). Its expanded deletion lists cards from `items` (`E:348–361`). A slot without a card is not in that list. The Inbox checks above are needed even when the preview is complete by its own counts and the desk accepts its digest.
+
+### Inbox known follow-ups
+
+- Ordinary history, source, cancel and paid-work forms name IDs, not the displayed entity version or work attempt. Another device can replace the target after the final native read. The applying event needs to compare an expected version. Approval already has a desk-side plan digest, but the related source and provider reads are not one transaction.
+- The account used for a later provider dispatch can change after the receipt that queued the work. The phone cannot freeze that account. Native recovery survives closing and reopening Seer for the same account, not process termination. A timeout cannot establish that a lost form will never arrive.
+- The Inbox list reads detailed rows for their titles and a poll may read them again. Suggestion previews are fetched in order. The Home count can briefly disappear on a recount. These change reading cost or presentation, not what a form can do.
+- Clay browsing and source material missing from the bounded projection still open on the web. Simulator captures do not establish spoken focus, physical keyboard behavior or a real provider result. The earlier Cards header and two text-size failures remain separate from Inbox write evidence.
 
 ## Historical decision trail
 
@@ -886,7 +941,7 @@ The library slice was written on slice 1's `92add41` and is restacked onto main 
 
 The editing capture waits for a quiet frame rather than a count of AX reads. The editor must keep the submitted field value across Return and dismiss the keyboard before the test scrolls. The results below belong to their named revisions.
 
-The outside review examined `db95cb8`, not the reviewed slice 1. Native line numbers in this table refer to that old library slice; `A`, `W`, `E` and `T` still refer to the pinned desk. These are source dispositions, not observations from a live ship.
+The outside review examined the pre-rebase library slice `db95cb8`, not slice 1. Native line numbers in this table refer to that old library slice; `A`, `W`, `E` and `T` still refer to the pinned desk. These are source dispositions, not observations from a live ship.
 
 | Finding | Evidence and decision |
 | --- | --- |

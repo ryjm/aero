@@ -60,7 +60,10 @@ final class SeerStore {
     var mutationPending: Bool { mutations.pending }
     var mutationUnknown: Bool { mutations.unknown }
     var unknownAssistantOperation: SeerOperationID? { mutations.unknownAssistantOperation }
-    var hasPreviousAssistantRequest: Bool { history.forms.contains(where: \.isAssistant) }
+    var unknownInboxOperation: SeerOperationID? { mutations.unknownInboxOperation }
+    var hasOutstandingAssistantOrInboxForm: Bool { history.forms.contains { $0.isAssistant || $0.isInbox } }
+    var inboxWaitsForPreviousForm: Bool { !mutationPending && !history.forms.isEmpty }
+    var inboxActionsDisabled: Bool { libraryActionsDisabled || !history.forms.isEmpty }
     var assistantWaitsForPreviousForm: Bool { !mutationPending && !history.forms.isEmpty }
     var assistantActionsDisabled: Bool { libraryActionsDisabled || !history.forms.isEmpty }
     var mutationMessage: String? { mutations.message }
@@ -74,6 +77,8 @@ final class SeerStore {
     func mutationGradeHold(of card: CardKey, checked: Bool) -> SeerGradeHold? {
         if let hold = history.retirementHold { return hold }
         if let hold = mutations.gradeHold(of: card, checked: checked) { return hold }
+        // An approval may have been forwarded by an earlier native open.
+        if history.forms.contains(where: { $0.isInbox && $0.holdsGrades }) { return .unconfirmed }
         guard !checked else { return nil }
         if history.forms.contains(where: { $0.editCard == card }) || history.providerEdits[card] != nil { return .assistantEdit }
         switch predictions {
@@ -146,13 +151,14 @@ final class SeerStore {
         guard !libraryActionsDisabled else { return nil }
         if case .settings = action { return nil }
         if case .assistant = action { return nil }
+        if case .inbox = action { return nil }
         return mutations.submit(action, chosen: chosen ?? action.chosenStack(our: our).map { choice(of: $0) }, in: self)
     }
 
     @discardableResult
     func submit(_ action: SeerSettingsAction, for choice: SeerSettingsChoice,
                 while stillShown: @escaping @MainActor () -> Bool = { true }) -> Task<SeerMutationOutcome, Never>? {
-        guard acceptsLibraryWrites, !hasPreviousAssistantRequest, stillShown(), choice.allows(action) else { return nil }
+        guard acceptsLibraryWrites, !hasOutstandingAssistantOrInboxForm, stillShown(), choice.allows(action) else { return nil }
         return mutations.submit(.settings(action), chosen: nil, settingsChoice: choice, stillShown: stillShown, in: self)
     }
 
@@ -161,6 +167,19 @@ final class SeerStore {
                 while stillShown: @escaping @MainActor () -> Bool) -> Task<SeerMutationOutcome, Never>? {
         guard !assistantActionsDisabled, choice.revision == contentRevision, stillShown() else { return nil }
         return mutations.submit(.assistant(action), chosen: choice.chosen, assistantChoice: choice, stillShown: stillShown, in: self)
+    }
+
+    @discardableResult
+    func submitInbox(_ action: SeerAction, for choice: SeerInboxChoice,
+                     while stillShown: @escaping @MainActor () -> Bool) -> Task<SeerMutationOutcome, Never>? {
+        guard action.isInboxCommand, !inboxActionsDisabled, choice.revision == contentRevision, stillShown() else { return nil }
+        return mutations.submit(action, chosen: nil, inboxChoice: choice, stillShown: stillShown, in: self)
+    }
+
+    @discardableResult
+    func checkPreviousInboxRequest() -> Task<SeerMutationOutcome, Never>? {
+        guard !ended, handoff != .opened, let previous = history.forms.first(where: \.isInbox) ?? history.forms.first else { return nil }
+        return mutations.checkPrevious(previous, in: self)
     }
 
     @discardableResult
@@ -197,7 +216,8 @@ final class SeerStore {
     var predictionOutstanding: Bool { predictionDelivery != nil || history.batch != nil }
 
     func canPredict(from visit: UUID) -> Bool {
-        !Task.isCancelled && libraryWritesInScope && review.visit == visit && webPage?.isCurrent() != false && history.retirementHold == nil
+        !Task.isCancelled && libraryWritesInScope && review.visit == visit && webPage?.isCurrent() != false &&
+            history.retirementHold == nil && !mutations.sendingInboxApproval && !history.forms.contains { $0.isInbox && $0.holdsGrades }
     }
 
     /// A review visit supplies inference; the module owns its single delivery.
@@ -610,7 +630,7 @@ final class SeerStore {
 
     func finishDeferredHandoff() async {
         guard handoff == .deferred, !review.hasPendingIntent, !mutationPending,
-              history.batch == nil, history.retirement == nil, !hasPreviousAssistantRequest, !ended else { return }
+              history.batch == nil, history.retirement == nil, !hasOutstandingAssistantOrInboxForm, !ended else { return }
         handoff = .opened
         await openWeb()
     }

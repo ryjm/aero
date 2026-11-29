@@ -35,6 +35,9 @@ enum SeerRoute: Hashable {
     case stack(StackKey)
     case settings
     case activity
+    case inbox
+    case capture(String)
+    case change(String)
 }
 
 /// The Settings page a receipt-limit page asked for. It belongs to that page in that visit: a later
@@ -162,11 +165,15 @@ struct SeerScreen: View {
         case let .stack(key): store.library.value?.stack(key)?.title ?? key.name.rawValue
         case .settings: "Settings"
         case .activity: "Find an action"
+        case .inbox: "Inbox"
+        case .capture: "Card draft"
+        case .change: "Change request"
         }
     }
 
     var body: some View {
         let instance = presentation
+        let back: @MainActor @Sendable () -> Void = { if presentation == instance { pop() } }
         ZStack {
             level
         }
@@ -201,7 +208,7 @@ struct SeerScreen: View {
         .toolbar {
             if chrome == nil, !path.isEmpty {
                 ToolbarItem(placement: .navigation) {
-                    Button(backTitle, systemImage: "chevron.backward") { pop() }
+                    Button(backTitle, systemImage: "chevron.backward", action: back)
                         .labelStyle(.titleAndIcon)
                         .accessibilityLabel("Back to \(backTitle)")
                         .accessibilityIdentifier("seer-toolbar-back")
@@ -215,7 +222,7 @@ struct SeerScreen: View {
             }
         }
         .onChange(of: path, initial: true) {
-            chrome?.inner = path.isEmpty ? nil : InnerBack(title: backTitle) { pop() }
+            chrome?.inner = path.isEmpty ? nil : InnerBack(title: backTitle, action: back)
         }
         .onDisappear {
             settings.withdraw()
@@ -231,12 +238,15 @@ struct SeerScreen: View {
 
     @ViewBuilder private var level: some View {
         let instance = presentation
+        let isPresented = { presentation == instance && context.webPage.isCurrent() }
+        let close = { if isPresented() { pop() } }
         let open: (SeerRoute) -> Void = { route in
-            if presentation == instance { push(route) }
+            if isPresented() { push(route) }
         }
         switch path.last {
         case nil:
-            SeerHome(store: store, open: open)
+            SeerHome(store: store, isPresented: isPresented, open: open)
+                .id(instance)
                 .transition(.opacity)
         case .review:
             SeerReviewScreen(store: store, isPresented: { presentation == instance }, openLibrary: {
@@ -261,6 +271,18 @@ struct SeerScreen: View {
             }
             .id(instance)
             .transition(.opacity)
+        case .inbox:
+            SeerInboxScreen(store: store, isPresented: isPresented, open: open)
+                .id(instance)
+                .transition(.opacity)
+        case let .capture(id):
+            SeerCaptureScreen(store: store, id: id, isPresented: isPresented, openSettings: { open(.settings) }, close: close)
+                .id(instance)
+                .transition(.opacity)
+        case let .change(id):
+            SeerChangeScreen(store: store, id: id, isPresented: isPresented, close: close)
+                .id(instance)
+                .transition(.opacity)
         }
     }
 
@@ -280,7 +302,7 @@ struct SeerScreen: View {
         guard presentation == instance, let path = destination.path else { return }
         webPageRequest?.cancel()
         webPageRequest = Task {
-            await context.openWebPage(path, while: { presentation == instance })
+            await context.openWebPage(path, while: { presentation == instance && context.webPage.isCurrent() })
         }
     }
 

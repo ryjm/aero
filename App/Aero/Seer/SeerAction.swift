@@ -34,6 +34,7 @@ enum SeerAction: Equatable, Sendable {
     case rwkvPredictions(SeerPredictionBatch)
     case settings(SeerSettingsAction)
     case assistant(SeerAssistantAction)
+    case inbox(SeerInboxAction)
     case newStack(id: StackName, title: String)
     case deleteStack(StackName)
     case newItem(stack: StackName, id: ItemName, title: String, front: String, back: String)
@@ -53,6 +54,7 @@ enum SeerAction: Equatable, Sendable {
         case .rwkvPredictions: "rwkv-predictions"
         case let .settings(action): action.route
         case let .assistant(action): action.route
+        case let .inbox(action): action.route
         case .newStack: "new-stack"
         case .deleteStack: "delete-stack"
         case .newItem: "new-item"
@@ -73,7 +75,7 @@ enum SeerAction: Equatable, Sendable {
     var isGrade: Bool {
         switch self {
         case .answer: true
-        case .assistant, .settings, .rwkvPredictions, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: false
+        case .inbox, .assistant, .settings, .rwkvPredictions, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: false
         }
     }
 
@@ -86,6 +88,7 @@ enum SeerAction: Equatable, Sendable {
     var movesReviewHead: Bool {
         switch self {
         case .newItem, .raiseItem, .reviewStack, .deleteItem, .deleteStack, .copyStack, .rwkvPredictions: true
+        case let .inbox(form): form.approvalDigest != nil
         case .assistant, .settings, .answer, .newStack, .follow: false
         }
     }
@@ -98,7 +101,7 @@ enum SeerAction: Equatable, Sendable {
              let .raiseItem(stack, _):
             StackKey(owner: our, name: stack)
         case let .copyStack(source): source
-        case .assistant, .settings, .answer, .rwkvPredictions, .newStack, .follow: nil
+        case .inbox, .assistant, .settings, .answer, .rwkvPredictions, .newStack, .follow: nil
         }
     }
 
@@ -106,6 +109,7 @@ enum SeerAction: Equatable, Sendable {
     var readback: Readback {
         switch self {
         case .settings, .assistant: .related
+        case let .inbox(action): action.approvalDigest == nil ? .related : .library
         default: .library
         }
     }
@@ -116,6 +120,7 @@ enum SeerAction: Equatable, Sendable {
         switch self {
         case let .settings(action): action.acceptsSuccess(reason: reason, effect: effect)
         case let .assistant(action): action.acceptsSuccess(reason: reason, effect: effect)
+        case let .inbox(action): action.acceptsSuccess(reason: reason, effect: effect)
         case .newStack, .newItem, .deleteStack: reason == "ok" && effect == "committed"
         case .follow, .rwkvPredictions: reason == "ok" && effect == "none"
         case .answer, .deleteItem, .raiseItem, .reviewStack, .copyStack: reason == "ok" && (effect == "committed" || effect == "none")
@@ -126,7 +131,7 @@ enum SeerAction: Equatable, Sendable {
     var headRevision: SeerReviewRevision? {
         switch self {
         case let .answer(_, _, revision): revision
-        case .assistant, .settings, .rwkvPredictions, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: nil
+        case .inbox, .assistant, .settings, .rwkvPredictions, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: nil
         }
     }
 
@@ -147,6 +152,8 @@ enum SeerAction: Equatable, Sendable {
         case let .settings(action):
             action.fields
         case let .assistant(action):
+            action.fields
+        case let .inbox(action):
             action.fields
         case let .newStack(id, title):
             SeerForm([("name", id.rawValue), ("title", title)])
@@ -174,6 +181,7 @@ enum SeerAction: Equatable, Sendable {
         case .rwkvPredictions: true
         case let .settings(action): action.isFormAddressable
         case let .assistant(action): action.isFormAddressable
+        case let .inbox(action): action.isFormAddressable
         }
     }
 }
