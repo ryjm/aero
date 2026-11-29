@@ -10,6 +10,7 @@ func seerInboxID(_ raw: String) throws(SeerDecodeError) -> String {
 }
 
 struct SeerCapture: Equatable, Sendable, Identifiable {
+    let projection: JSONValue
     let id: String
     let title: String
     let goal: String
@@ -23,6 +24,7 @@ struct SeerCapture: Equatable, Sendable, Identifiable {
     let proposals: Int
 
     init(_ row: SeerCursor) throws(SeerDecodeError) {
+        projection = row.value
         id = try seerInboxID(row.field("capture_id").string())
         title = try row.field("title").string()
         goal = try row.text("goal")
@@ -40,6 +42,7 @@ struct SeerCapture: Equatable, Sendable, Identifiable {
 }
 
 struct SeerProposal: Equatable, Sendable, Identifiable {
+    let projection: JSONValue
     let id: String
     let stack: String
     let card: String
@@ -57,6 +60,7 @@ struct SeerProposal: Equatable, Sendable, Identifiable {
     let citations: [SeerCitation]?
 
     init(_ row: SeerCursor) throws(SeerDecodeError) {
+        projection = row.value
         id = try seerInboxID(row.field("proposal_id").string())
         stack = try seerInboxID(row.field("stack_id").string())
         card = try seerInboxID(row.field("card_id").string())
@@ -76,6 +80,8 @@ struct SeerProposal: Equatable, Sendable, Identifiable {
 }
 
 struct SeerChange: Equatable, Sendable, Identifiable {
+    /// Retain the versioned reference, exact timestamps, stored model and complete work attempt.
+    let projection: JSONValue
     let id: String
     let target: String
     let prompt: String
@@ -93,6 +99,7 @@ struct SeerChange: Equatable, Sendable, Identifiable {
     let citations: [SeerCitation]?
 
     init(_ row: SeerCursor) throws(SeerDecodeError) {
+        projection = row.value
         id = try seerInboxID(row.field("change_id").string())
         target = try row.field("target").string()
         guard target == "library" || target == "desk" else { throw row.error("unknown change target") }

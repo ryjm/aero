@@ -27,6 +27,7 @@ enum SeerInboxAction: Equatable, Sendable {
     case discardCapture(String), deleteCapture(String)
     case requestChange(prompt: String, target: String, model: String)
     case startChange(String), retryChange(String), rejectChange(String), deleteChange(String)
+    case cancelChange(String, operator: Ship)
     case applyChange(String, digest: String)
 
     var route: String {
@@ -40,6 +41,7 @@ enum SeerInboxAction: Equatable, Sendable {
         case .requestChange: SeerInboxCreation.change.rawValue
         case .startChange: "start-change"
         case .retryChange: "retry-change"
+        case .cancelChange: "cancel-work"
         case .rejectChange: "reject-change"
         case .deleteChange: "delete-change"
         case .applyChange: "apply-change"
@@ -59,6 +61,7 @@ enum SeerInboxAction: Equatable, Sendable {
         switch self {
         case .beginCapture: return true
         case let .requestChange(_, target, model): return (target == "library" || target == "desk") && term(model)
+        case let .cancelChange(id, _): return term(id)
         case let .prepareCapture(id, model, sources, _, _): return term(id) && term(model) && sources.allSatisfy(term)
         case let .approveProposal(capture, proposal, _), let .rejectProposal(capture, proposal, _): return term(capture) && term(proposal)
         case let .discardCapture(id), let .deleteCapture(id), let .startChange(id), let .retryChange(id), let .rejectChange(id), let .deleteChange(id), let .applyChange(id, _): return term(id)
@@ -66,6 +69,7 @@ enum SeerInboxAction: Equatable, Sendable {
     }
 
     func acceptsSuccess(reason: String, effect: String) -> Bool {
+        if case .cancelChange = self, reason == "no-change" { return effect == "none" }
         guard reason == "ok" else { return false }
         switch self {
         case .approveProposal: return effect == "committed"
@@ -89,7 +93,28 @@ enum SeerInboxAction: Equatable, Sendable {
         case let .requestChange(prompt, target, model):
             SeerForm([("start", "false"), ("prompt", prompt), ("target", target), ("model", model)])
         case let .startChange(id), let .retryChange(id), let .rejectChange(id), let .deleteChange(id): SeerForm([("change-id", id)])
+        case let .cancelChange(id, owner):
+            SeerForm([("work-kind", "change"), ("work-owner", owner.name), ("work-scope", "root"), ("work-id", id), ("return", "inbox")])
         case let .applyChange(id, digest): SeerForm([("change-id", id), ("digest", digest)])
+        }
+    }
+}
+
+extension SeerAction {
+    /// Inbox may submit its own forms and sources attached to the displayed draft. Never a card request.
+    var isInboxCommand: Bool {
+        switch self {
+        case .inbox: return true
+        case let .assistant(request):
+            let scope: SeerSource.Scope
+            switch request {
+            case let .addSource(target, _, _): scope = target
+            case let .removeSource(row), let .renameSource(row, _), let .shareSource(row, _), let .retrySource(row), let .refreshSource(row):
+                scope = row.scope
+            case .askCard, .cancelQuestion, .deleteQuestion, .retryQuestion: return false
+            }
+            switch scope { case .capture, .change: return true; case .stack: return false }
+        default: return false
         }
     }
 }

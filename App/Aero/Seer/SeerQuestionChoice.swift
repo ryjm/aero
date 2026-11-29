@@ -154,10 +154,10 @@ struct SeerQuestionChoice: Equatable, Sendable {
     }
 }
 
-private func hasEntityRef(_ projection: JSONValue, kind: String, id: String, owner: Ship) -> Bool {
+func hasEntityRef(_ projection: JSONValue, kind: String, id: String, owner: Ship, scope: String = "root") -> Bool {
     guard let ref = try? SeerCursor(projection).field("ref"),
           (try? ref.field("incarnation").count()) != nil, (try? ref.field("content_revision").count()) != nil else { return false }
     return (try? ref.field("kind").string()) == kind && (try? ref.field("id").string()) == id &&
-        (try? ref.field("owner").string()) == owner.name && (try? ref.field("scope").string()) == "root" &&
+        (try? ref.field("owner").string()) == owner.name && (try? ref.field("scope").string()) == scope &&
         (try? ref.field("present").bool()) == true
 }

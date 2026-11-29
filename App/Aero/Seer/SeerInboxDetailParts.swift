@@ -1,9 +1,17 @@
 import SwiftUI
 
+struct SeerInboxStamp: Sendable {
+    let epoch: SeerEpoch
+    let revision: Int
+    let generation = UUID()
+}
+
 protocol SeerInboxDetailSnapshot: Sendable {
     static var missing: String { get }
     var waiting: Bool { get }
-    static func read(_ client: SeerClient, id: String) async throws -> Self?
+    var stamp: SeerInboxStamp { get }
+    func sameContent(as other: Self) -> Bool
+    static func read(_ client: SeerClient, id: String, stamp: SeerInboxStamp) async throws -> Self?
 }
 
 @MainActor @Observable
@@ -12,6 +20,19 @@ final class SeerInboxDetailRead<Value: SeerInboxDetailSnapshot> {
     var problem: String?
     var revision: Int?
     var request = 0
+
+    func publish(_ next: Value?, revision: Int) {
+        if let value, let next, self.revision == revision, value.stamp.epoch == next.stamp.epoch, value.sameContent(as: next) {
+            return // An unchanged poll does not invalidate an open confirmation.
+        }
+        value = next
+        self.revision = revision
+        problem = next == nil ? Value.missing : nil
+    }
+
+    func shows(_ stamp: SeerInboxStamp) -> Bool {
+        problem == nil && revision == stamp.revision && value?.stamp.generation == stamp.generation
+    }
 
     func refresh() {
         revision = nil
@@ -31,14 +52,18 @@ struct SeerInboxDetailForm<Value: SeerInboxDetailSnapshot, Fields: View>: View {
 
     private struct Key: Equatable {
         let active: Bool
+        let id: String
         let request: Int
         let revision: Int
     }
 
-    private var key: Key { Key(active: phase == .active && isPresented(), request: read.request, revision: store.contentRevision) }
+    private var key: Key { Key(active: phase == .active && isPresented(), id: id, request: read.request, revision: store.contentRevision) }
 
     var body: some View {
         Form {
+            if store.inboxWaitsForPreviousForm, !store.hasOutstandingAssistantOrInboxForm {
+                Button("Check previous request") { _ = store.checkPreviousInboxRequest() }
+            }
             if let problem = read.problem {
                 Section {
                     Text(problem).foregroundStyle(SeerTone.danger)
@@ -54,18 +79,17 @@ struct SeerInboxDetailForm<Value: SeerInboxDetailSnapshot, Fields: View>: View {
         .lineLimit(nil)
         .tint(Color(uiColor: .label))
         .scrollDismissesKeyboard(.interactively)
-        .seerSourceSheets(store: store)
+        .seerSourceSheets(store: store, isPresented: isPresented)
         .refreshable { if isPresented() { read.refresh() } }
         .onChange(of: phase) { if phase != .active { read.refresh() } }
         .task(id: key) { [key] in
             guard key.active else { return }
             while !Task.isCancelled, self.key == key {
                 do {
-                    let next = try await Value.read(store.client, id: id)
+                    let stamp = try await SeerInboxStamp(epoch: store.client.currentEpoch(), revision: key.revision)
+                    let next = try await Value.read(store.client, id: id, stamp: stamp)
                     guard !Task.isCancelled, self.key == key else { return }
-                    read.value = next
-                    read.problem = next == nil ? Value.missing : nil
-                    read.revision = key.revision
+                    read.publish(next, revision: key.revision)
                     guard next?.waiting == true else { return }
                     try await Task.sleep(for: .seconds(2))
                 } catch {
@@ -79,7 +103,7 @@ struct SeerInboxDetailForm<Value: SeerInboxDetailSnapshot, Fields: View>: View {
     }
 }
 
-enum SeerInboxPreview: Sendable {
+enum SeerInboxPreview: Equatable, Sendable {
     case loaded(SeerPlanPreview), unavailable(String)
 
     var plan: SeerPlanPreview? { if case let .loaded(plan) = self { plan } else { nil } }
@@ -166,6 +190,7 @@ struct SeerInboxDecision: Identifiable {
     let confirm: String
     let message: String
     var allowsReason = false
+    let choice: SeerInboxChoice
     let action: (String) -> SeerAction
     let current: () -> Bool
     var done: () -> Void = {}
@@ -180,7 +205,10 @@ struct SeerInboxDecisionSheet: View {
     var body: some View {
         SeerFormSheet(store: store, title: decision.title, confirm: decision.confirm,
                       action: reason.utf16.count <= 1024 ? decision.action(reason) : nil, dirty: !reason.isEmpty,
-                      destructive: true, canSubmit: { isPresented() && decision.current() }, done: { _, _ in decision.done() }) {
+                      destructive: true, canSubmit: { isPresented() && decision.current() },
+                      inboxForm: SeerInboxForm(choice: decision.choice, shows: { action in
+                          isPresented() && decision.current() && action == decision.action(reason)
+                      }), done: { _, _ in decision.done() }) {
             SeerReadingLabel(text: decision.message, id: "seer-confirm-consequence", alignment: .left)
             if decision.allowsReason {
                 TextField("Reason (optional)", text: $reason, axis: .vertical)
