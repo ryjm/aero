@@ -93,6 +93,8 @@ actor SeerTestShip: ShipAccess {
     private var drops: [Drop] = []
     private(set) var savedTexts: [String: String] = [:]
     private var questions: [String: (card: CardKey, mode: String, front: String, status: String)] = [:]
+    private var inboxQueueChange: (id: String, digest: String, card: CardKey)?
+    private(set) var inboxDrafts: [String: String] = [:]
     private var stackIncarnations: [StackKey: Int64] = [:]
     private var cardIncarnations: [CardKey: Int64] = [:]
     private var cardContentRevisions: [CardKey: Int64] = [:]
@@ -174,6 +176,10 @@ actor SeerTestShip: ShipAccess {
     func deliverDelayedPost(beforeNext route: String) { deliverBefore = route }
 
     func refuse(_ route: String, status: String, reason: String) { refusals[route] = (status, reason) }
+
+    func offerQueueChange(_ id: String, digest: String, card: CardKey) {
+        inboxQueueChange = (id, digest, card)
+    }
 
     func replaceAssistantStack(_ stack: StackKey) { stackIncarnations[stack, default: 1] += 1 }
     func replaceAssistantSubject(of card: CardKey) { cardIncarnations[card, default: 1] += 1 }
@@ -758,7 +764,10 @@ actor SeerTestShip: ShipAccess {
             "schema_version": .int(3), "idempotency_epoch": .string(sent), "operation_id": .string(operation),
             "payload_digest": .string("0x1"), "submission": .string("0x2"), "action": .string(Self.semantic(action)),
             "status": .string(status), "reason": .string(reason), "effect": .string(effect), "authority": .string("operator"),
-            "work_ref": .null, "attempt": .null, "plan_digest": .null, "revision": .int(Int64(receipts.count + 1)),
+            "work_ref": .null, "attempt": .null,
+            "plan_digest": action == "apply-change" && reason != "action-trapped" && reason != "affected-limit"
+                ? form["digest"].map(JSONValue.string) ?? .null : .null,
+            "revision": .int(Int64(receipts.count + 1)),
             "observed_at": .string(epoch), "before_count": .int(0), "after_count": .int(0), "retry_authorized": .bool(false),
         ])
     }
@@ -791,6 +800,29 @@ actor SeerTestShip: ShipAccess {
     // Model the edits exercised by the store tests. An unimplemented route never creates a success receipt.
     private func applyLibrary(_ action: String, form: [String: String]) throws -> (String, String, String)? {
         switch action {
+        case "begin-capture":
+            guard let title = form["title"], !title.isEmpty, let goal = form["goal"], !goal.isEmpty else { return nil }
+            inboxDrafts[try Self.formID("capture", form)] = title
+            return ("ok", "ok", "none")
+        case "apply-change":
+            guard let plan = inboxQueueChange, form["change-id"] == plan.id else { return nil }
+            guard form["digest"] == plan.digest else { return ("conflict", "plan-digest-mismatch", "none") }
+            // A queue-card plan puts the stored row in the slot under the requested key, not its embedded name.
+            let card = plan.card, parent = ["pubs", card.stack.rawValue], id = card.item.rawValue
+            guard let row = itemData(card) else { return ("conflict", "missing-card", "none") }
+            let slots = try SeerCursor(stacks).field("pubs").field(card.stack.rawValue).field("review-items")
+            if let old = try? slots.field(id) {
+                let previous = try seerCard(old.field("content").field("author").string(), card.stack.rawValue, old.field("name").string())
+                sm2.removeAll { $0 == previous }
+            }
+            let queued = try seerCard(SeerCursor(row).field("content").field("author").string(), card.stack.rawValue, SeerCursor(row).field("name").string())
+            stacks = try seerReplacing(stacks, parent + ["review-items", id], with: row)
+            sm2.removeAll { $0 == queued }
+            sm2.insert(queued, at: 0)
+            inboxQueueChange = nil
+            emitStack(card)
+            emitPrimary()
+            return ("ok", "ok", (try? slots.field(id)) == nil ? "committed" : "none")
         case "add-context-source":
             guard let kind = form["kind"], ["note", "file"].contains(kind), let text = form["content"], !text.isEmpty,
                   let name = form["stack"], let owner = form["owner"].flatMap(Ship.init),

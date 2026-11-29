@@ -67,6 +67,12 @@ final class SeerLibraryMutations {
     var unknownAssistantOperation: SeerOperationID? {
         if case let .unknown(form, _) = state, form.isAssistant { form.operation } else { nil }
     }
+    var unknownInboxOperation: SeerOperationID? {
+        if case let .unknown(form, _) = state, form.isInbox { form.operation } else { nil }
+    }
+    var sendingInboxApproval: Bool {
+        if case let .working(.inbox(form), _) = state { form.approvalDigest != nil } else { false }
+    }
     var requiresReload: Bool { if case .awaitingReload = state { true } else { false } }
     var needsSettings: Bool { if case .receiptLimit = state { true } else { false } }
 
@@ -126,7 +132,7 @@ final class SeerLibraryMutations {
 
     /// `chosen` is the stack, or card, the learner chose the command on (`SeerStore.submit`).
     func submit(_ action: SeerAction, chosen: SeerChoice?, settingsChoice: SeerSettingsChoice? = nil,
-                assistantChoice: SeerAssistantChoice? = nil,
+                assistantChoice: SeerAssistantChoice? = nil, inboxChoice: SeerInboxChoice? = nil,
                 stillShown: @escaping @MainActor () -> Bool = { true }, in store: SeerStore) -> Task<SeerMutationOutcome, Never>? {
         switch state {
         case .idle, .receiptLimit: break
@@ -155,7 +161,7 @@ final class SeerLibraryMutations {
                 if retiring, history.retirementAdmission == ObjectIdentifier(self) { history.retirementAdmission = nil }
             }
             return await send(action, chosen: chosen, settingsChoice: settingsChoice, assistantChoice: assistantChoice,
-                              stillShown: stillShown, in: store)
+                              inboxChoice: inboxChoice, stillShown: stillShown, in: store)
         }
         return worker
     }
@@ -169,6 +175,9 @@ final class SeerLibraryMutations {
         case .idle, .receiptLimit:
             if let retirement = store.history.retirement {
                 submission = retirement
+            } else if let approval = store.history.forms.first(where: { $0.isInbox && $0.holdsGrades }) {
+                abandoned.removeAll { $0.operation == approval.operation && $0.epoch == approval.epoch }
+                submission = approval
             } else {
                 guard !abandoned.isEmpty else { return nil }
                 submission = abandoned.removeFirst()
@@ -205,7 +214,7 @@ final class SeerLibraryMutations {
         guard case let .unknown(submission, _) = state else { return false }
         if submission.holdsGrades { abandoned.append(submission) }
         let related = switch submission.action {
-        case .assistant: true
+        case .assistant, .inboxRelated: true
         case let .form(form): form.readback == .related
         }
         if related { contentRevision += 1 }
@@ -301,7 +310,8 @@ final class SeerLibraryMutations {
     }
 
     private func send(_ action: SeerAction, chosen: SeerChoice?, settingsChoice: SeerSettingsChoice?,
-                      assistantChoice: SeerAssistantChoice?, stillShown: @MainActor () -> Bool, in store: SeerStore) async -> SeerMutationOutcome {
+                      assistantChoice: SeerAssistantChoice?, inboxChoice: SeerInboxChoice?,
+                      stillShown: @MainActor () -> Bool, in store: SeerStore) async -> SeerMutationOutcome {
         let retiring = action == .settings(.retireOperationEpoch)
         if retiring {
             if store.predictionOutstanding {
@@ -328,6 +338,12 @@ final class SeerLibraryMutations {
                     return await finish(.notSent(reason), in: store)
                 }
                 store.history.forgetPlainAnswer(answer)
+            }
+        }
+        if let plan = inboxChoice?.plan {
+            // A request receipt is not the end of the provider's edit. Read its status before checking the plan.
+            for card in store.history.providerEdits.keys where plan.changes(card) {
+                await store.checkAssistantEdit(of: card)
             }
         }
 
@@ -380,7 +396,7 @@ final class SeerLibraryMutations {
                 contentRevision += 1
                 return await finish(.notSent("Not sent. Review the current settings before trying again."), in: store)
             }
-        case let .assistant(request):
+        case let .assistant(request) where inboxChoice == nil:
             guard let assistantChoice, assistantChoice.subject.epoch == envelope.epoch,
                   (try? await assistantChoice.matches(request, in: store)) == true,
                   (try? await store.client.assistantSubject(for: assistantChoice.chosen)) == assistantChoice.subject,
@@ -390,7 +406,31 @@ final class SeerLibraryMutations {
                 contentRevision += 1
                 return await finish(.notSent("Not sent. Check the card, sources and current request before trying again."), in: store)
             }
-        case .inbox, .answer, .rwkvPredictions, .newStack, .follow:
+        case .inbox, .assistant:
+            guard let inboxChoice, inboxChoice.epoch == envelope.epoch,
+                  (try? await inboxChoice.matches(action, in: store)) == true else {
+                contentRevision += 1
+                return await finish(.notSent("Not sent. Review the current Inbox item before trying again."), in: store)
+            }
+            if case let .inbox(form) = action, let digest = form.approvalDigest {
+                guard let plan = inboxChoice.plan, plan.approvable, plan.digest == digest,
+                      await store.refreshLibrary(), let library = store.settledLibrary,
+                      plan.canApply(in: library) else {
+                    contentRevision += 1
+                    return await finish(.notSent("Not sent. The library no longer matches the changes you reviewed."), in: store)
+                }
+                if store.predictionOutstanding {
+                    if store.predictions == .unconfirmed { await store.checkPredictions()?.value }
+                    return await finish(.notSent("Not applied. Review the last update to the review order first."), in: store)
+                }
+                if !store.history.plainAnswers.isEmpty || store.history.providerEdits.keys.contains(where: plan.changes) {
+                    return await finish(.notSent("Not applied. Check the earlier answer or card edit first."), in: store)
+                }
+            }
+            guard inboxChoice.revision == contentRevision, stillShown(), !store.review.hasPendingIntent, store.history.forms.isEmpty else {
+                return await finish(.notSent("Not sent. The Inbox form is no longer current."), in: store)
+            }
+        case .answer, .rwkvPredictions, .newStack, .follow:
             break
         }
         guard !Task.isCancelled, store.libraryWritesInScope else {
@@ -403,7 +443,7 @@ final class SeerLibraryMutations {
                   history.plainAnswers.isEmpty, history.checkedAnswers.isEmpty else {
                 return await finish(.notSent("History not cleared. Another request still needs its result."), in: store)
             }
-        } else if history.retirementHold != nil || store.hasPreviousAssistantRequest || slot.map({ target in history.forms.contains { $0.slot == target } }) == true {
+        } else if history.retirementHold != nil || store.hasOutstandingAssistantOrInboxForm || slot.map({ target in history.forms.contains { $0.slot == target } }) == true {
             return await finish(.notSent("Not sent. Another request still needs its result."), in: store)
         }
 
@@ -487,11 +527,10 @@ final class SeerLibraryMutations {
             }
         case let .refused(receipt):
             if case .form(.settings) = submission.action { contentRevision += 1 }
-            if case .form(.inbox) = submission.action { contentRevision += 1 }
-            if submission.isAssistant { contentRevision += 1 }
+            if submission.isInbox || submission.isAssistant { contentRevision += 1 }
             return await finish(.refused(receipt.outcome), in: store)
         case let .receiptLimit(receipt):
-            if submission.isAssistant { contentRevision += 1 }
+            if submission.isInbox || submission.isAssistant { contentRevision += 1 }
             return await finish(.refused("Not applied. " + receipt.outcome), in: store, needsSettings: true)
         case let .unknown(receipt):
             // The desk commits receipt and effect in one event. A miss is conclusive only
@@ -499,15 +538,14 @@ final class SeerLibraryMutations {
             if receipt?.isLookupMiss == true {
                 if submission.postCompleted {
                     store.history.forget(submission)
-                    if submission.isAssistant { contentRevision += 1 }
-                    if case .form(.inbox) = submission.action { contentRevision += 1 }
+                    if submission.isInbox || submission.isAssistant { contentRevision += 1 }
                     if case .form(.settings(.importAccount)) = submission.action {
                         return await finish(.refused("Not applied. Seer could not read those credentials. Check the complete value before trying again."), in: store)
                     }
                     if case .assistant("ask-card", _, _) = submission.action {
                         return await finish(.refused("Request not applied. Refresh the available models before trying again."), in: store)
                     }
-                    if case .form(.inbox(.requestChange)) = submission.action {
+                    if case .inboxRelated("request-change", _) = submission.action {
                         return await finish(.refused("Draft not created. Check the available models before trying again."), in: store)
                     }
                     return await finish(.refused("Not applied. The ship completed the request without recording this action."), in: store)
