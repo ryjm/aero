@@ -108,7 +108,7 @@ enum SeerInboxPreview: Equatable, Sendable {
 
     var plan: SeerPlanPreview? { if case let .loaded(plan) = self { plan } else { nil } }
 
-    static func read(_ fetch: () async throws -> SeerPlanPreview) async throws -> Self {
+    static func read(_ fetch: @Sendable () async throws -> SeerPlanPreview) async throws -> Self {
         do { return .loaded(try await fetch()) }
         catch {
             try Task.checkCancellation()
