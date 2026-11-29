@@ -2,17 +2,38 @@ import AeroKit
 import SwiftUI
 
 struct SeerSourceForm {
-    let choice: SeerSourceChoice
+    let choice: SeerPresentedSourceChoice
     let shows: @MainActor (SeerAssistantAction) -> Bool
 
     @MainActor func submit(_ action: SeerAssistantAction, in store: SeerStore,
                            while presented: @escaping @MainActor () -> Bool) -> Task<SeerMutationOutcome, Never>? {
-        store.submit(action, for: .source(choice), while: { presented() && shows(action) })
+        choice.submit(action, in: store, while: { presented() && shows(action) })
     }
 
     /// Check result is always read-only. Only the draft waiting for this operation can use it to finish editing.
     @MainActor static func checkResult(for operation: SeerOperationID?, in store: SeerStore) -> Task<SeerMutationOutcome, Never>? {
         let own = operation != nil && operation == store.unknownAssistantOperation
+        let check = store.checkMutation()
+        return own ? check : nil
+    }
+}
+
+struct SeerInboxForm {
+    let choice: SeerInboxChoice
+    let shows: @MainActor (SeerAction) -> Bool
+    var creation: SeerInboxCreationConsent? = nil
+
+    @MainActor func submit(_ action: SeerAction, in store: SeerStore,
+                           while presented: @escaping @MainActor () -> Bool) -> Task<SeerMutationOutcome, Never>? {
+        func start() -> Task<SeerMutationOutcome, Never>? {
+            store.submitInbox(action, for: choice, while: { presented() && shows(action) })
+        }
+        if let creation { return creation.submit(start) }
+        return start()
+    }
+
+    @MainActor static func checkResult(for operation: SeerOperationID?, in store: SeerStore) -> Task<SeerMutationOutcome, Never>? {
+        let own = operation != nil && operation == store.unknownInboxOperation
         let check = store.checkMutation()
         return own ? check : nil
     }
@@ -30,13 +51,14 @@ struct SeerFormSheet<Fields: View>: View {
     var sourceForm: SeerSourceForm? = nil
     var destructive = false
     var canSubmit: () -> Bool = { true }
+    var inboxForm: SeerInboxForm? = nil
     var done: (SeerReceipt, Bool) -> Void = { _, _ in }
     @ViewBuilder let fields: Fields
     @Environment(\.dismiss) private var dismiss
     @Environment(\.seerOpenSettings) private var openSettings
     @State private var instance = UUID()
     @State private var observing = false
-    @State private var unknownSourceOperation: SeerOperationID?
+    @State private var unknownOperation: SeerOperationID?
     private enum Exit: Hashable { case close, settings }
     @State private var discard: Exit?
     @State private var stoppedWaiting = false
@@ -76,8 +98,10 @@ struct SeerFormSheet<Fields: View>: View {
             if store.mutationUnknown {
                 Section {
                     Button("Check result") {
-                        if sourceForm != nil || store.unknownAssistantOperation != nil {
-                            observe(SeerSourceForm.checkResult(for: unknownSourceOperation, in: store))
+                        if isInboxForm || store.unknownInboxOperation != nil {
+                            observe(SeerInboxForm.checkResult(for: unknownOperation, in: store))
+                        } else if sourceForm != nil || store.unknownAssistantOperation != nil {
+                            observe(SeerSourceForm.checkResult(for: unknownOperation, in: store))
                         } else {
                             observe(store.checkMutation())
                         }
@@ -86,7 +110,7 @@ struct SeerFormSheet<Fields: View>: View {
                         .id("seer-form-check-mutation")
                     Button("Stop waiting") {
                         store.stopWaitingForMutation()
-                        unknownSourceOperation = nil
+                        unknownOperation = nil
                         stoppedWaiting = true
                         problem = nil
                     }
@@ -96,6 +120,8 @@ struct SeerFormSheet<Fields: View>: View {
                         .foregroundStyle(Color(uiColor: .label))
                 }
                 .disabled(observing)
+            } else if isInboxForm, store.inboxWaitsForPreviousForm {
+                Button("Check previous request") { _ = store.checkPreviousInboxRequest() }
             } else if sourceForm != nil, store.assistantWaitsForPreviousForm {
                 Button("Check previous request") { _ = store.checkAssistantRequest() }
             } else if observing || store.mutationPending {
@@ -143,12 +169,22 @@ struct SeerFormSheet<Fields: View>: View {
         }
     }
 
+    private var isInboxForm: Bool { inboxForm != nil || sourceForm?.choice.isInbox == true || action?.isInboxCommand == true }
+
+    private var submitDisabled: Bool {
+        if let sourceForm { return sourceForm.choice.actionsDisabled(in: store) }
+        if isInboxForm { return inboxForm == nil || store.inboxActionsDisabled || inboxForm?.creation?.consumed == true }
+        return store.libraryActionsDisabled
+    }
+
     private var submitButton: some View {
         Button(role: destructive ? .destructive : nil) {
             guard !observing, canSubmit(), let action else { return }
-            if let sourceForm {
+            let origin = instance
+            if let inboxForm {
+                observe(inboxForm.submit(action, in: store, while: { origin == instance && discard == nil }))
+            } else if let sourceForm {
                 guard case let .assistant(assistant) = action else { return }
-                let origin = instance
                 observe(sourceForm.submit(assistant, in: store, while: { origin == instance && discard == nil }))
             } else {
                 observe(store.submit(action, chosen: chosen))
@@ -162,7 +198,7 @@ struct SeerFormSheet<Fields: View>: View {
         }
         .accessibilityShowsLargeContentViewer { Text(confirm) }
         .keyboardShortcut(.return, modifiers: .command)
-        .disabled(action == nil || observing || !canSubmit() || (sourceForm == nil ? store.libraryActionsDisabled : store.assistantActionsDisabled))
+        .disabled(action == nil || observing || !canSubmit() || submitDisabled)
         .accessibilityIdentifier("seer-form-confirm")
     }
 
@@ -196,12 +232,19 @@ struct SeerFormSheet<Fields: View>: View {
             observing = false
             switch outcome {
             case let .confirmed(receipt, refreshed):
-                leave()
-                done(receipt, refreshed)
+                if inboxForm?.creation != nil {
+                    // Navigation belongs to the confirmed composer, not to the next sheet or a dismissed one.
+                    guard discard == nil else { return }
+                    done(receipt, refreshed)
+                    leave()
+                } else {
+                    leave()
+                    done(receipt, refreshed)
+                }
             case let .refused(message), let .notSent(message):
                 report(message)
             case .unknown:
-                if sourceForm != nil { unknownSourceOperation = store.unknownAssistantOperation }
+                unknownOperation = isInboxForm ? store.unknownInboxOperation : store.unknownAssistantOperation
                 report(store.mutationMessage ?? "The result is unknown. Check the original request.")
             }
         }

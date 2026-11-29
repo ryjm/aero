@@ -2,12 +2,14 @@ import SwiftUI
 
 struct SeerDraftCardsSheet: View {
     let store: SeerStore
+    let origin: SeerInboxOrigin
     let isPresented: () -> Bool
     let done: (SeerReceipt, Bool) -> Void
     @Environment(\.scenePhase) private var phase
     @State private var title = ""
     @State private var goal = ""
     @State private var source = ""
+    @State private var consent = SeerInboxCreationConsent()
 
     private var limitProblem: String? {
         if title.utf8.count > 1_024 { return "Use a topic of 1,024 bytes or less." }
@@ -25,7 +27,10 @@ struct SeerDraftCardsSheet: View {
     var body: some View {
         SeerFormSheet(store: store, title: "Draft new cards", confirm: "Create draft", action: action,
                       dirty: !title.isEmpty || !goal.isEmpty || !source.isEmpty,
-                      canSubmit: { isPresented() && phase == .active }, done: done) {
+                      canSubmit: { isPresented() && phase == .active },
+                      inboxForm: origin.form(.capture, consent: consent) {
+                          isPresented() && phase == .active ? action : nil
+                      }, done: done) {
             Section {
                 SeerField(label: "Topic") {
                     TextField("", text: $title, axis: .vertical)
@@ -41,6 +46,11 @@ struct SeerDraftCardsSheet: View {
                         .accessibilityIdentifier("seer-draft-source")
                 }
                 if let limitProblem { Text(limitProblem).foregroundStyle(SeerTone.danger) }
+                if !isPresented() {
+                    Text("Close this draft and reopen it from the current Inbox.")
+                } else if consent.consumed && !store.mutationPending {
+                    Text("To create another draft, close this one and start a new draft.")
+                }
             }
         }
     }
@@ -48,12 +58,14 @@ struct SeerDraftCardsSheet: View {
 
 struct SeerRequestChangeSheet: View {
     let store: SeerStore
+    let origin: SeerInboxOrigin
     let isPresented: () -> Bool
     let done: (SeerReceipt, Bool) -> Void
     @Environment(\.scenePhase) private var phase
     @State private var prompt = ""
     @State private var target = "library"
-    @State private var modelID: String?
+    @State private var selection = SeerInboxModelSelection()
+    @State private var consent = SeerInboxCreationConsent()
     @State private var models: [SeerModel]?
     @State private var initialModelID: String?
     @State private var loaded: ReadKey?
@@ -68,16 +80,23 @@ struct SeerRequestChangeSheet: View {
 
     private var readKey: ReadKey { ReadKey(active: phase == .active, revision: store.contentRevision, retry: retry) }
     private var ready: Bool { isPresented() && readKey.active && readKey == loaded }
-    private var dirty: Bool { !prompt.isEmpty || target != "library" || (modelID != nil && modelID != initialModelID) }
+    private var dirty: Bool {
+        !prompt.isEmpty || target != "library" || (selection.selected != nil && selection.selected?.id != initialModelID)
+    }
     private var action: SeerAction? {
-        guard ready, let modelID, models?.contains(where: { $0.id == modelID }) == true,
+        guard ready, let model = selection.selected, models?.hasOnlyInboxVersion(model) == true,
+              hasEntityRef(model.projection, kind: "model", id: model.id, owner: store.our),
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, prompt.utf8.count <= 131_072 else { return nil }
-        return .inbox(.requestChange(prompt: prompt, target: target, model: modelID))
+        return .inbox(.requestChange(prompt: prompt, target: target, model: model.id))
     }
 
     var body: some View {
+        let model = selection.selected
         SeerFormSheet(store: store, title: "Request a change", confirm: "Create request", action: action, dirty: dirty,
-                      canSubmit: { ready }, done: done) {
+                      canSubmit: { ready },
+                      inboxForm: origin.form(.change, model: model, consent: consent) {
+                          ready && model == selection.selected ? action : nil
+                      }, done: done) {
             Section {
                 SeerField(label: "What should change?") {
                     TextField("", text: $prompt, axis: .vertical)
@@ -101,18 +120,31 @@ struct SeerRequestChangeSheet: View {
                     Text(problem).foregroundStyle(SeerTone.danger)
                     Button("Reload assistants") { retry += 1 }
                 } else if let models, !models.isEmpty {
-                    Picker("Assistant", selection: $modelID) {
-                        if modelID == nil { Text("Select an assistant").tag(String?.none) }
+                    Picker("Assistant", selection: Binding(get: { selection.selected?.id }, set: { id in
+                        guard ready, let chosen = models.first(where: { $0.id == id }),
+                              self.models?.hasOnlyInboxVersion(chosen) == true else { return }
+                        selection.choose(chosen, hasPrompt: !prompt.isEmpty)
+                    })) {
+                        if selection.selected == nil { Text("Select an assistant").tag(String?.none) }
                         ForEach(models) { model in
                             Text(model.optionLabel).fixedSize(horizontal: false, vertical: true).tag(Optional(model.id))
                         }
                     }
                     .pickerStyle(.inline)
+                    .disabled(selection.replaced && !prompt.isEmpty)
                     .accessibilityIdentifier("seer-change-model")
                 } else if models != nil {
                     Text("Connect an assistant in Settings to request a change.")
                 } else {
                     ProgressView("Loading assistants")
+                }
+                if selection.replaced && !prompt.isEmpty {
+                    Text("The selected assistant changed. Clear your request before choosing another assistant.")
+                }
+                if !isPresented() {
+                    Text("Close this request and reopen it from the current Inbox.")
+                } else if consent.consumed && !store.mutationPending {
+                    Text("To create another request, close this one and start a new request.")
                 }
             } footer: {
                 Text("Creating a request does not contact the assistant. Sending it later may incur provider charges.")
@@ -120,22 +152,18 @@ struct SeerRequestChangeSheet: View {
             }
         }
         .task(id: readKey) { [key = readKey] in
-            guard !Task.isCancelled, isPresented(), key == readKey else { return }
+            guard !Task.isCancelled, key == readKey else { return }
             guard key.active else { loaded = nil; return }
             do {
                 let options = try await store.client.models()
-                guard !Task.isCancelled, isPresented(), readKey == key else { return }
-                if initialModelID == nil {
-                    initialModelID = options.first?.id
-                    modelID = initialModelID
-                } else if let modelID, !options.contains(where: { $0.id == modelID }) {
-                    self.modelID = nil
-                }
+                guard !Task.isCancelled, readKey == key else { return }
+                selection.read(options, hasPrompt: !prompt.isEmpty)
+                if models == nil { initialModelID = selection.selected?.id }
                 models = options
                 loaded = key
                 problem = nil
             } catch {
-                guard !Task.isCancelled, isPresented(), readKey == key else { return }
+                guard !Task.isCancelled, readKey == key else { return }
                 loaded = nil
                 problem = SeerStore.describe(error)
             }

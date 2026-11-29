@@ -10,15 +10,17 @@ struct SeerInboxScreen: View {
     @State private var problem: String?
     @State private var retry = 0
     @State private var sheet: Sheet?
+    @State private var foreground = false
 
     private enum Page {
         case create(SeerInboxCreation)
-        case deleteCapture(SeerCapture), deleteChange(SeerChange)
+        case remove(SeerInboxHistoryRow)
     }
 
     private struct Sheet: Identifiable {
         let id = UUID()
         let page: Page
+        let origin: SeerInboxOrigin
     }
 
     private struct ReadKey: Equatable {
@@ -29,13 +31,15 @@ struct SeerInboxScreen: View {
 
     private struct Snapshot {
         let key: ReadKey
+        let origin: SeerInboxOrigin
         let openDrafts: [SeerCapture]
         let finishedDrafts: [SeerCapture]
         var openChanges: [SeerChange] = []
         var finishedChanges: [SeerChange] = []
         var waiting = false
 
-        init(key: ReadKey, captures: [SeerCapture], changes: [SeerChange]) {
+        init(key: ReadKey, epoch: SeerEpoch, captures: [SeerCapture], changes: [SeerChange]) {
+            origin = SeerInboxOrigin(epoch: epoch, revision: key.revision)
             self.key = key
             var active: [SeerCapture] = [], recent: [SeerCapture] = []
             for capture in captures {
@@ -69,7 +73,7 @@ struct SeerInboxScreen: View {
     }
 
     private var readKey: ReadKey { ReadKey(active: phase == .active, revision: store.contentRevision, retry: retry) }
-    private var fresh: Bool { isPresented() && readKey.active && snapshot?.key == readKey && problem == nil }
+    private var fresh: Bool { foreground && isPresented() && readKey.active && snapshot?.key == readKey && problem == nil }
     private var pollKey: ReadKey? {
         guard fresh, sheet == nil, snapshot?.waiting == true else { return nil }
         return readKey
@@ -93,29 +97,30 @@ struct SeerInboxScreen: View {
             }
         }
         .listStyle(.insetGrouped)
+        .onChange(of: phase, initial: true) { _, next in foreground = next == .active }
         .task(id: readKey) { [key = readKey] in await load(key) }
         .task(id: pollKey) { [key = pollKey] in if let key { await pollChanges(key) } }
         .refreshable { retry += 1 }
         .sheet(item: $sheet) { visit in
-            let current = { isPresented() && sheet?.id == visit.id }
+            let current = { foreground && isPresented() && sheet?.id == visit.id }
+            let showsOrigin = { current() && fresh && snapshot?.origin == visit.origin }
             Group {
                 switch visit.page {
                 case let .create(kind):
                     let done: (SeerReceipt, Bool) -> Void = { receipt, _ in
-                        // SeerFormSheet dismisses its own instance before calling done; the binding may already be nil.
-                        guard isPresented(), phase == .active, store.libraryWritesInScope,
-                              sheet == nil || sheet?.id == visit.id, let route = kind.route(for: receipt) else { return }
+                        guard foreground, isPresented(), store.libraryWritesInScope,
+                              let route = kind.route(for: receipt, from: visit.id, presented: sheet?.id) else { return }
                         open(route)
                     }
                     switch kind {
-                    case .capture: SeerDraftCardsSheet(store: store, isPresented: current, done: done)
-                    case .change: SeerRequestChangeSheet(store: store, isPresented: current, done: done)
+                    case .capture: SeerDraftCardsSheet(store: store, origin: visit.origin, isPresented: showsOrigin, done: done)
+                    case .change: SeerRequestChangeSheet(store: store, origin: visit.origin, isPresented: showsOrigin, done: done)
                     }
-                case let .deleteCapture(capture):
-                    removal(visit, title: "Delete draft history?", name: capture.title,
+                case let .remove(.capture(capture)):
+                    removal(visit, row: .capture(capture), title: "Delete draft history?", name: capture.title,
                             consequence: "Approved cards stay in your library.", action: .deleteCapture(capture.id))
-                case let .deleteChange(change):
-                    removal(visit, title: "Delete change history?", name: change.prompt,
+                case let .remove(.change(change)):
+                    removal(visit, row: .change(change), title: "Delete change history?", name: change.prompt,
                             consequence: "This removes the request, not any edits already applied.", action: .deleteChange(change.id))
                 }
             }
@@ -142,20 +147,23 @@ struct SeerInboxScreen: View {
             } header: { heading("Proposed changes") }
         }
         Section {
-            Button("Draft new cards") { present(.create(.capture)) }
+            Button("Draft new cards") { present(.create(.capture), from: data.origin) }
                 .accessibilityIdentifier("seer-draft-cards")
-            Button("Request a change") { present(.create(.change)) }
+            Button("Request a change") { present(.create(.change), from: data.origin) }
                 .accessibilityIdentifier("seer-request-change")
         }
-        .disabled(!fresh || store.libraryActionsDisabled)
+        .disabled(!fresh || store.inboxActionsDisabled)
+        if store.inboxWaitsForPreviousForm && !store.hasOutstandingAssistantOrInboxForm {
+            Button("Check previous request") { _ = store.checkPreviousInboxRequest() }
+        }
         if !data.finishedDrafts.isEmpty || !data.finishedChanges.isEmpty {
             Section {
                 ForEach(data.finishedDrafts) { capture in
                     captureLink(capture, detail: Self.history(capture))
-                        .swipeActions { deleteButton(.deleteCapture(capture)) }
+                        .swipeActions { deleteButton(.capture(capture), from: data.origin) }
                 }
                 ForEach(data.finishedChanges) { change in
-                    changeLink(change).swipeActions { deleteButton(.deleteChange(change)) }
+                    changeLink(change).swipeActions { deleteButton(.change(change), from: data.origin) }
                 }
             } header: { heading("Completed drafts and changes") } footer: {
                 if data.finishedDrafts.count == 20 {
@@ -170,16 +178,20 @@ struct SeerInboxScreen: View {
     }
 
     private func captureLink(_ capture: SeerCapture, detail: String) -> some View {
-        link(capture.title, detail: detail, identifier: "seer-capture-\(capture.id)", route: .capture(capture.id))
+        link(capture.title, detail: detail, identifier: "seer-capture-\(capture.id)", route: .capture(capture.id)) {
+            (capture.open ? snapshot?.openDrafts : snapshot?.finishedDrafts)?.hasOnlyInboxVersion(capture) == true
+        }
     }
 
     private func changeLink(_ change: SeerChange) -> some View {
         let target = change.target == "desk" ? "Seer proposal" : "Library"
-        return link(change.prompt, detail: "\(target) · \(change.pill)", identifier: "seer-change-\(change.id)", route: .change(change.id))
+        return link(change.prompt, detail: "\(target) · \(change.pill)", identifier: "seer-change-\(change.id)", route: .change(change.id)) {
+            (change.finished ? snapshot?.finishedChanges : snapshot?.openChanges)?.hasOnlyInboxVersion(change) == true
+        }
     }
 
-    private func link(_ title: String, detail: String, identifier: String, route: SeerRoute) -> some View {
-        Button { if sheet == nil { open(route) } } label: {
+    private func link(_ title: String, detail: String, identifier: String, route: SeerRoute, current: @escaping () -> Bool) -> some View {
+        Button { if fresh, sheet == nil, current() { open(route) } } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.headline)
@@ -196,33 +208,34 @@ struct SeerInboxScreen: View {
         .accessibilityIdentifier(identifier)
     }
 
-    private func deleteButton(_ page: Page) -> some View {
-        Button("Delete", role: .destructive) { present(page) }
-            .disabled(!fresh || store.libraryActionsDisabled)
+    private func deleteButton(_ row: SeerInboxHistoryRow, from origin: SeerInboxOrigin) -> some View {
+        Button("Delete", role: .destructive) { present(.remove(row), from: origin) }
+            .disabled(!fresh || store.inboxActionsDisabled)
     }
 
-    private func present(_ page: Page) {
-        guard fresh, !store.libraryActionsDisabled, sheet == nil else { return }
-        sheet = Sheet(page: page)
+    private func present(_ page: Page, from origin: SeerInboxOrigin) {
+        guard fresh, !store.inboxActionsDisabled, sheet == nil, let snapshot, origin == snapshot.origin else { return }
+        if case let .remove(row) = page, !row.shown(in: snapshot.finishedDrafts, changes: snapshot.finishedChanges) { return }
+        sheet = Sheet(page: page, origin: origin)
     }
 
-    private func canRemove(_ visit: Sheet) -> Bool {
-        guard fresh, visit.id == sheet?.id, !store.libraryActionsDisabled, let snapshot else { return false }
-        switch visit.page {
-        case let .deleteCapture(capture): return snapshot.finishedDrafts.contains { $0.id == capture.id }
-        case let .deleteChange(change): return snapshot.finishedChanges.contains { $0.id == change.id }
-        default: return false
-        }
+    private func shows(_ row: SeerInboxHistoryRow, in visit: Sheet) -> Bool {
+        guard fresh, visit.id == sheet?.id, let snapshot, snapshot.origin == visit.origin else { return false }
+        return row.shown(in: snapshot.finishedDrafts, changes: snapshot.finishedChanges)
     }
 
-    private func removal(_ visit: Sheet, title: String, name: String, consequence: String, action: SeerInboxAction) -> some View {
+    private func removal(_ visit: Sheet, row: SeerInboxHistoryRow, title: String, name: String, consequence: String, action: SeerInboxAction) -> some View {
         NavigationStack {
             SeerConfirmation(title: title, message: "Delete “\(name)” from history? \(consequence)", action: "Delete",
                              identifier: "seer-delete-inbox-item",
-                             disabledReason: canRemove(visit) ? nil : "Check outstanding requests and refresh Inbox before deleting this history.",
+                             disabledReason: shows(row, in: visit) && !store.inboxActionsDisabled ? nil : "Check outstanding requests and refresh Inbox before deleting this history.",
                              cancel: { if sheet?.id == visit.id { sheet = nil } }, confirm: {
-                guard canRemove(visit), store.submit(.inbox(action)) != nil else { return }
-                sheet = nil
+                guard let task = store.submitInbox(.inbox(action), for: row.choice(from: visit.origin),
+                                                   while: { shows(row, in: visit) }) else { return }
+                Task {
+                    _ = await task.value
+                    if sheet?.id == visit.id { sheet = nil }
+                }
             })
             .seerSheetMutationStatus(store)
         }
@@ -241,9 +254,10 @@ struct SeerInboxScreen: View {
         guard key.active else { snapshot = nil; problem = nil; return }
         do {
             let client = store.client
+            let epoch = try await client.currentEpoch()
             async let captures = client.captures()
             async let changes = client.changes()
-            let loaded = try await Snapshot(key: key, captures: captures, changes: changes)
+            let loaded = try await Snapshot(key: key, epoch: epoch, captures: captures, changes: changes)
             guard !Task.isCancelled, isPresented(), key == readKey else { return }
             snapshot = loaded
             problem = nil
