@@ -77,9 +77,10 @@ final class SeerStore {
     func mutationGradeHold(of card: CardKey, checked: Bool) -> SeerGradeHold? {
         if let hold = history.retirementHold { return hold }
         if let hold = mutations.gradeHold(of: card, checked: checked) { return hold }
-        // An approval may have been forwarded by an earlier native open.
-        if history.forms.contains(where: { $0.isInbox && $0.holdsGrades }) { return .unconfirmed }
         guard !checked else { return nil }
+        // An approval may have been forwarded by an earlier native open. Like any form that can move the head, it holds a
+        // checked grade only while it is sent (`SeerLibraryMutations.gradeHold`); the ship refuses that grade if the head moved.
+        if history.forms.contains(where: { $0.isInbox && $0.holdsGrades }) { return .unconfirmed }
         if history.forms.contains(where: { $0.editCard == card }) || history.providerEdits[card] != nil { return .assistantEdit }
         switch predictions {
         case .idle: return nil
