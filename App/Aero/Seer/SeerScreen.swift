@@ -46,7 +46,7 @@ final class SeerSettingsRequest {
     /// The page the review shows now, and the visit of the review screen showing it (nil when none is).
     typealias Shown = (page: SeerReviewSession.Page, visit: UUID?)
 
-    private static let section = try! Term("settings")
+    private static let section = try! ShipPath("/settings")
     private let context: NativeContext
     private let shown: @MainActor () -> Shown
     private var owner: (page: SeerReviewSession.Page, visit: UUID, token: UUID, task: Task<Void, Never>)?
@@ -130,12 +130,11 @@ extension EnvironmentValues {
 }
 
 struct SeerScreen: View {
-    private static let settingsSection = try! Term("settings")
-    private static let activitySection = try! Term("activity")
     let context: NativeContext
     @State private var store: SeerStore
     @State private var path: [SeerRoute] = []
     @State private var settings: SeerSettingsRequest
+    @State private var webPageRequest: Task<Void, Never>?
     @State private var presentation = UUID()
     @Environment(AppChrome.self) private var chrome: AppChrome?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -193,6 +192,7 @@ struct SeerScreen: View {
             .ignoresSafeArea()
         }
         .environment(\.seerOpenSettings, { _ = settings.openForLibrary() })
+        .environment(\.seerOpenWeb) { requestWeb($0, from: instance) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-screen")
         .navigationTitle(title)
@@ -219,6 +219,9 @@ struct SeerScreen: View {
         }
         .onDisappear {
             settings.withdraw()
+            webPageRequest?.cancel()
+            // Another sheet can cover the whole native surface without ending its module.
+            guard !context.webPage.isCurrent() else { return }
             presentation = UUID()
             chrome?.inner = nil
             store.endScope()
@@ -236,27 +239,25 @@ struct SeerScreen: View {
             SeerHome(store: store, open: open)
                 .transition(.opacity)
         case .review:
-            SeerReviewScreen(store: store, openLibrary: { navigate { $0.removeAll() } }, settings: settings)
+            SeerReviewScreen(store: store, isPresented: { presentation == instance }, openLibrary: {
+                if presentation == instance { navigate { $0.removeAll() } }
+            }, settings: settings, openAssistantSettings: { open(.settings) })
                 .transition(.opacity)
         case let .stack(key):
-            SeerStackScreen(store: store, key: key, open: open, close: {
+            SeerStackScreen(store: store, key: key, isPresented: { presentation == instance }, open: open, close: {
                 if presentation == instance { pop() }
             })
                 .id(instance)
                 .transition(.opacity)
         case .settings:
             SeerSettingsScreen(store: store, isPresented: { presentation == instance }, open: open) {
-                Task {
-                    await context.openWebPage(Self.settingsSection, while: { presentation == instance })
-                }
+                requestWeb(.settings, from: instance)
             }
             .id(instance)
             .transition(.opacity)
         case .activity:
             SeerActivityLookup(store: store, isPresented: { presentation == instance }) {
-                Task {
-                    await context.openWebPage(Self.activitySection, while: { presentation == instance })
-                }
+                requestWeb(.activity, from: instance)
             }
             .id(instance)
             .transition(.opacity)
@@ -269,8 +270,18 @@ struct SeerScreen: View {
     private func navigate(_ change: (inout [SeerRoute]) -> Void) {
         settings.leaveRoute()
         store.review.leaveRoute()
+        webPageRequest?.cancel()
+        webPageRequest = nil
         presentation = UUID()
         withAnimation(motion) { change(&path) }
+    }
+
+    private func requestWeb(_ destination: SeerWebDestination, from instance: UUID) {
+        guard presentation == instance, let path = destination.path else { return }
+        webPageRequest?.cancel()
+        webPageRequest = Task {
+            await context.openWebPage(path, while: { presentation == instance })
+        }
     }
 
     private func push(_ route: SeerRoute) {

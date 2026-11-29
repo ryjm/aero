@@ -17,15 +17,45 @@ struct SeerSource: Equatable, Sendable, Identifiable {
     let locator: String
     /// `pending`, `working`, `ready`, `failed`, or `archived` once inactive.
     let status: String
+    let acquisition: String
     let error: String
     let active: Bool
     let snapshot: String?
     let providers: Set<SeerProvider>
     let generation: Int?
     let createdAt: String?
+    let created: Date?
     let updated: Date?
 
+    /// Metadata lacks permissions. Only a detailed row from this incarnation can authorize a write.
+    private struct DetailVersion: Equatable, Sendable {
+        let owner: Ship
+        let incarnation: Int
+        let contentRevision: Int
+        let reviewRevision: Int
+        let policy: Int
+        let attempt: Int
+        let updatedAt: String
+    }
+    private let detail: DetailVersion?
+    /// Context entity keys always belong to the local operator, including sources for a followed stack.
+    func hasDetailVersion(ownedBy owner: Ship) -> Bool { detail?.owner == owner }
+
+    func sameAttachment(as other: Self) -> Bool {
+        id == other.id && scope == other.scope && createdAt == other.createdAt &&
+            detail?.owner == other.detail?.owner && detail?.incarnation == other.detail?.incarnation
+    }
+
     init(_ row: SeerCursor) throws(SeerDecodeError) {
+        try self.init(row, detailed: true)
+    }
+
+    /// Archive reads metadata. Assistant-only fields cannot invalidate or replace that observation.
+    static func metadata(_ row: SeerCursor) throws(SeerDecodeError) -> Self {
+        try Self(row, detailed: false)
+    }
+
+    private init(_ row: SeerCursor, detailed: Bool) throws(SeerDecodeError) {
         id = try row.field("context_id").string()
         let scope = try row.field("scope")
         switch try scope.field("kind").string() {
@@ -42,17 +72,60 @@ struct SeerSource: Equatable, Sendable, Identifiable {
         label = try row.field("label").string()
         locator = try row.text("locator")
         status = try row.field("status").string()
+        acquisition = detailed ? try row.optional("acquisition_status")?.string() ?? status : status
         error = try row.text("error")
         active = try row.field("active").bool()
         snapshot = try row.optional("snapshot_ref")?.string()
         var providers: Set<SeerProvider> = []
-        for provider in try row.optional("allowed_providers")?.array() ?? [] {
+        let grants = try row.optional("allowed_providers")?.array()
+        for provider in grants ?? [] {
             if let known = SeerProvider(rawValue: try provider.string()) { providers.insert(known) }
         }
         self.providers = providers
         generation = try row.optional("generation")?.count()
         createdAt = try row.optional("created_at")?.string()
+        created = createdAt.flatMap(SeerTime.date)
         updated = try row.optional("updated_at")?.date()
+        if detailed, let grants, providers.count == grants.count, generation != nil, created != nil,
+           let updatedAt = try row.optional("updated_at")?.string(),
+           let policy = try row.optional("policy_revision")?.count(), let attempt = try row.optional("attempt")?.count(),
+           let ref = try row.optional("ref"), try ref.optional("kind")?.string() == "context",
+           try ref.optional("id")?.string() == id, try ref.optional("scope")?.string() == "root",
+           try ref.optional("present")?.bool() == true, let owner = try ref.optional("owner")?.ship(),
+           let incarnation = try ref.optional("incarnation")?.count(), let content = try ref.optional("content_revision")?.count(),
+           let review = try ref.optional("review_revision")?.count(),
+           try row.optional("locator") != nil, try row.optional("error") != nil,
+           try row.optional("acquisition_status") != nil {
+            detail = DetailVersion(owner: owner, incarnation: incarnation, contentRevision: content, reviewRevision: review,
+                                   policy: policy, attempt: attempt, updatedAt: updatedAt)
+        } else {
+            detail = nil
+        }
+    }
+
+    var cardScoped: Bool {
+        if case .stack(_, _, let card) = scope { return card != nil }
+        return false
+    }
+
+    var loading: Bool { acquisition == "pending" || acquisition == "working" }
+
+    var statusName: String {
+        switch acquisition {
+        case "pending": "Queued"
+        case "working": "Fetching source…"
+        case "ready": "Ready"
+        default: "Needs attention"
+        }
+    }
+
+    var kindName: String { kind == "clay" ? "ship" : kind }
+
+    static func newestFirst(_ sources: [SeerSource]) -> [SeerSource] {
+        sources.sorted { a, b in
+            let x = a.created ?? .distantPast, y = b.created ?? .distantPast
+            return x == y ? SeerAtomOrder.less(b.id, a.id) : x > y
+        }
     }
 
     /// `scope-exists`: whether the card, stack, draft or change request this source belongs to is still there.
@@ -67,5 +140,27 @@ struct SeerSource: Equatable, Sendable, Identifiable {
             guard let item = try? ItemName(stored: card) else { return false }
             return found.item(named: item) != nil
         }
+    }
+}
+
+struct SeerSnapshot: Equatable, Sendable {
+    let text: String
+    let retrieved: Date?
+    let partial: Bool
+
+    init(_ json: JSONValue, reference: String) throws(SeerDecodeError) {
+        let root = SeerCursor(json)
+        let status = try root.field("status").string()
+        guard status == "ok" || status == "budget-exhausted",
+              let text = try root.optional("text")?.string() else {
+            throw root.error("saved copy \(status)")
+        }
+        guard try root.field("snapshot_ref").string() == reference, text.utf8.count <= 32_768 else {
+            throw root.error("invalid saved copy")
+        }
+        self.text = text
+        retrieved = try root.optional("retrieved_at")?.date()
+        let sourceBytes = try root.optional("source_bytes")?.count()
+        partial = status == "budget-exhausted" || (sourceBytes.map { $0 > text.utf8.count } ?? false)
     }
 }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import Aero
@@ -90,6 +91,11 @@ actor SeerTestShip: ShipAccess {
     private var occupiedReceiptSlots = 0
     var receiptCount: Int { receipts.count + occupiedReceiptSlots }
     private var drops: [Drop] = []
+    private(set) var savedTexts: [String: String] = [:]
+    private var questions: [String: (card: CardKey, mode: String, front: String, status: String)] = [:]
+    private var stackIncarnations: [StackKey: Int64] = [:]
+    private var cardIncarnations: [CardKey: Int64] = [:]
+    private var cardContentRevisions: [CardKey: Int64] = [:]
     private var refusals: [String: (status: String, reason: String)] = [:]
     private var missingRoutes: Set<String> = []
     private var tile: AsyncThrowingStream<ChannelEvent, Error>.Continuation?
@@ -168,6 +174,42 @@ actor SeerTestShip: ShipAccess {
     func deliverDelayedPost(beforeNext route: String) { deliverBefore = route }
 
     func refuse(_ route: String, status: String, reason: String) { refusals[route] = (status, reason) }
+
+    func replaceAssistantStack(_ stack: StackKey) { stackIncarnations[stack, default: 1] += 1 }
+    func replaceAssistantSubject(of card: CardKey) { cardIncarnations[card, default: 1] += 1 }
+
+    func assistantQuestions(about card: CardKey) -> [JSONValue] {
+        questions.compactMap { id, q in
+            guard q.card == card else { return nil }
+            return .object(["question_id": .string(id), "owner": .string(card.owner.name), "stack_id": .string(card.stack.rawValue),
+                            "card_id": .string(card.item.rawValue), "mode": .string(q.mode), "status": .string(q.status)])
+        }
+    }
+
+    /// The provider finishes in another event. Neither the POST nor the receipt has changed the card.
+    func finishProviderEdit(of card: CardKey, front: String) throws {
+        let id = try #require(questions.first { $0.value.card == card && $0.value.mode == "edit" && $0.value.status == "working" }?.key)
+        let row = try #require(itemData(card))
+        guard try SeerCursor(row).field("content").field("front").string() == questions[id]?.front else {
+            questions[id]?.status = "failed"
+            return
+        }
+        let name = try SeerCursor(row).field("name").string(), path = ["pubs", card.stack.rawValue]
+        let edited = try seerReplacing(row, ["content", "front"], with: .string(front))
+        stacks = try seerReplacing(stacks, path + ["items", name], with: edited)
+        if try stackData(card)?.field("review-items").optional(name) != nil {
+            stacks = try seerReplacing(stacks, path + ["review-items", name], with: edited)
+        }
+        questions[id]?.status = "answered"
+        cardContentRevisions[card, default: 1] += 1
+        emitStack(card)
+    }
+
+    private static func formID(_ prefix: String, _ form: [String: String]) throws -> String {
+        let epoch = try #require(form["idempotency-epoch"]), op = try #require(form["operation-id"])
+        let digest = SHA256.hash(data: Data(SeerNoun.cell(.cord(epoch), .cord(op)).jam()))
+        return prefix + "-" + SeerAura.uv(Array(digest)).replacingOccurrences(of: ".", with: "")
+    }
     func remove(route: String) { missingRoutes.insert(route) }
 
     /// Only the desk that checks answers has `conditional-answer` (desk 9aa0d9d, `app/seer.hoon:1196–1211`).
@@ -397,9 +439,49 @@ actor SeerTestShip: ShipAccess {
             let snapshot = queueResponse ?? Self.encode(queue)
             try await arrive(.queue)
             return snapshot
+        case let path where path.hasPrefix("/~/scry/seer/agent-read/"):
+            if let page = try assistantSubjectPage(path) { return page }
+            throw AeroError.http(status: 404, body: "")
         default:
             throw AeroError.http(status: 404, body: "")
         }
+    }
+
+    private func assistantSubjectPage(_ path: String) throws -> JSONValue? {
+        let root = SeerCursor(stacks)
+        func match(_ row: SeerCursor, owner: Ship, name: StackName) throws -> JSONValue? {
+            let key = StackKey(owner: owner, name: name)
+            func page(_ kind: String, scope: String, id: String, life: Int64, revision: Int64) -> JSONValue {
+                var item: [String: JSONValue] = ["owner": .string(owner.name), "stack_id": .string(name.rawValue)]
+                if kind == "card" { item["card_id"] = .string(id) }
+                item["ref"] = .object(["kind": .string(kind), "owner": .string(owner.name), "scope": .string(scope), "id": .string(id),
+                                       "present": .bool(true), "incarnation": .int(life), "content_revision": .int(revision)])
+                return .object(["status": .string("ok"), "complete": .bool(true), "idempotency_epoch": .string(epoch),
+                                kind + "s": .array([.object(item)])])
+            }
+            func matches(_ query: SeerReadQuery) throws -> Bool { path == (try "/~/scry/seer" + query.path.wire + ".json") }
+            if try matches(SeerReadQuery(kind: .stack, id: name.rawValue, limit: 1, owner: owner)) {
+                return page("stack", scope: "root", id: name.rawValue, life: stackIncarnations[key, default: 1], revision: 1)
+            }
+            for id in try row.field("items").object().keys {
+                if try matches(SeerReadQuery(kind: .card, stack: name.rawValue, id: id, limit: 1, owner: owner)) {
+                    let card = CardKey(owner: owner, stack: name, item: try ItemName(stored: id))
+                    return page("card", scope: name.rawValue, id: id, life: cardIncarnations[card, default: 1], revision: cardContentRevisions[card, default: 1])
+                }
+            }
+            return nil
+        }
+        for (name, row) in try root.field("pubs").entries() {
+            if let owner = try? row.field("info").field("owner").ship(),
+               let page = try match(row, owner: owner, name: StackName(stored: name)) { return page }
+        }
+        for (bare, decks) in try root.field("subs").entries() {
+            guard let owner = Ship("~" + bare) else { continue }
+            for (name, row) in try decks.entries() {
+                if let page = try match(row, owner: owner, name: StackName(stored: name)) { return page }
+            }
+        }
+        return nil
     }
 
     /// Like `AeroSession`, the subscribe call itself carries the first acknowledgement; the stream
@@ -458,10 +540,12 @@ actor SeerTestShip: ShipAccess {
     /// The session rebound the primary watch before the store heard of the interruption: nothing is delivered.
     func restorePrimaryUnheard() { primaryLive = true }
 
-    private func stackData(_ card: CardKey) -> SeerCursor? {
+    private func stackData(_ card: CardKey) -> SeerCursor? { stackData(card.stackKey) }
+
+    private func stackData(_ key: StackKey) -> SeerCursor? {
         let root = SeerCursor(stacks)
-        if card.owner.name == "~zod" { return try? root.field("pubs").field(card.stack.rawValue) }
-        return try? root.field("subs").field(card.owner.bare).field(card.stack.rawValue)
+        if key.owner.name == "~zod" { return try? root.field("pubs").field(key.name.rawValue) }
+        return try? root.field("subs").field(key.owner.bare).field(key.name.rawValue)
     }
 
     private func itemData(_ card: CardKey) -> JSONValue? {
@@ -707,6 +791,25 @@ actor SeerTestShip: ShipAccess {
     // Model the edits exercised by the store tests. An unimplemented route never creates a success receipt.
     private func applyLibrary(_ action: String, form: [String: String]) throws -> (String, String, String)? {
         switch action {
+        case "add-context-source":
+            guard let kind = form["kind"], ["note", "file"].contains(kind), let text = form["content"], !text.isEmpty,
+                  let name = form["stack"], let owner = form["owner"].flatMap(Ship.init),
+                  let stack = try stackData(StackKey(owner: owner, name: StackName(name))),
+                  let rows = try? stack.field("items").object(), form["card", default: ""].isEmpty || rows[form["card", default: ""]] != nil else {
+                return ("blocked", "action-not-applicable", "none")
+            }
+            savedTexts[try Self.formID("ctx", form)] = text
+            return ("ok", "ok", "none")
+        case "ask-card":
+            guard let owner = form["owner"].flatMap(Ship.init), let stack = try? StackName(form["stack"] ?? ""),
+                  let item = try? ItemName(form["item"] ?? ""), let mode = form["mode"], let prompt = form["question"],
+                  !prompt.isEmpty else { return ("blocked", "action-not-applicable", "none") }
+            let card = CardKey(owner: owner, stack: stack, item: item)
+            guard let row = itemData(card), let front = try? SeerCursor(row).field("content").field("front").string() else {
+                return ("blocked", "subject-not-found", "none")
+            }
+            questions[try Self.formID("q", form)] = (card, mode, front, "working")
+            return ("ok", "ok", "none")
         case "collect-retained":
             // This fixture has no retained source text to collect.
             return ("ok", "no-change", "none")

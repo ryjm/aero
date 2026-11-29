@@ -8,7 +8,26 @@ public struct Ship: Hashable, Sendable {
     }
 
     public let name: String
-    public let clan: Class
+    private let obscured: UInt128
+    public var clan: Class { Phonemes.clan(obscured) }
+
+    /// Canonical little-endian noun atom, with no high zero bytes.
+    public var atomBytes: [UInt8] {
+        var atom = obscured
+        if atom.hi == 0 {
+            let low = UInt32(truncatingIfNeeded: atom.lo)
+            if low >= 0x1_0000 {
+                atom.lo = (atom.lo & 0xffff_ffff_0000_0000) | UInt64(Phonemes.planetAtom(low))
+            }
+        }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(Phonemes.byteLength(atom))
+        while atom != UInt128() {
+            bytes.append(UInt8(truncatingIfNeeded: atom.lo))
+            atom = atom >> 8
+        }
+        return bytes
+    }
 
     public var bare: String {
         String(name.dropFirst())
@@ -19,7 +38,7 @@ public struct Ship: Hashable, Sendable {
             return nil
         }
         name = raw
-        clan = Phonemes.clan(value)
+        obscured = value
     }
 }
 
@@ -29,6 +48,34 @@ private enum Phonemes {
     static let suffixes = chunks(of: "zodnecbudwessevpersutletfulpensytdurwepserwylsunrypsyxdyrnuphebpeglupdepdysputlughecryttyvsydnexlunmeplutseppesdelsulpedtemledtulmetwenbynhexfebpyldulhetmevruttylwydtepbesdexsefwycburderneppurrysrebdennutsubpetrulsynregtydsupsemwynrecmegnetsecmulnymtevwebsummutnyxrextebfushepbenmuswyxsymselrucdecwexsyrwetdylmynmesdetbetbeltuxtugmyrpelsyptermebsetdutdegtexsurfeltudnuxruxrenwytnubmedlytdusnebrumtynseglyxpunresredfunrevrefmectedrusbexlebduxrynnumpyxrygryxfeptyrtustyclegnemfermertenlusnussyltecmexpubrymtucfyllepdebbermughuttunbylsudpemdevlurdefbusbeprunmelpexdytbyttyplevmylwedducfurfexnulluclennerlexrupnedlecrydlydfenwelnydhusrelrudneshesfetdesretdunlernyrsebhulrylludremlysfynwerrycsugnysnyllyndyndemluxfedsedbecmunlyrtesmudnytbyrsenwegfyrmurtelreptegpecnelnevfes")
     static let prefixIndex = Dictionary(uniqueKeysWithValues: prefixes.enumerated().map { ($1, $0) })
     static let suffixIndex = Dictionary(uniqueKeysWithValues: suffixes.enumerated().map { ($1, $0) })
+
+    /// `++fynd:ob`: invert the four-round permutation of the planet portion of a name.
+    static func planetAtom(_ value: UInt32) -> UInt32 {
+        let a: UInt32 = 65_535
+        func inverse(_ n: UInt32) -> UInt32 {
+            let quotient = n / a, remainder = n % a
+            var left = quotient == a ? remainder : quotient
+            var right = quotient == a ? quotient : remainder
+            for i in (0..<4).reversed() {
+                let modulus = i.isMultiple(of: 2) ? a : a + 1
+                let delta = roundHash(left, seed: roundSeeds[i]) % modulus
+                (left, right) = ((right + modulus - delta) % modulus, left)
+            }
+            return a * right + left
+        }
+        return 0x1_0000 + inverse(value - 0x1_0000)
+    }
+
+    private static let roundSeeds: [UInt32] = [0xb76d5eed, 0xee281300, 0x85bcae01, 0x4b387af7]
+
+    /// `muk(seed, 2, half)`: MurmurHash3 x86_32 over exactly two little-endian bytes.
+    private static func roundHash(_ half: UInt32, seed: UInt32) -> UInt32 {
+        let k = half &* 0xcc9e2d51
+        var h = seed ^ (((k << 15) | (k >> 17)) &* 0x1b873593) ^ 2
+        h = (h ^ (h >> 16)) &* 0x85ebca6b
+        h = (h ^ (h >> 13)) &* 0xc2b2ae35
+        return h ^ (h >> 16)
+    }
 
     static func obscured(_ raw: String) -> UInt128? {
         guard raw.first == "~" else { return nil }
@@ -85,14 +132,9 @@ private enum Phonemes {
         prefixes[Int((log >> 8) & 0xff)] + suffixes[Int(log & 0xff)]
     }
 
-    private static func byteLength(_ value: UInt128) -> Int {
-        var count = 0
-        var rest = value
-        while rest != UInt128() {
-            rest = rest >> 8
-            count += 1
-        }
-        return count
+    static func byteLength(_ value: UInt128) -> Int {
+        let bits = value.hi == 0 ? 64 - value.lo.leadingZeroBitCount : 128 - value.hi.leadingZeroBitCount
+        return (bits + 7) / 8
     }
 
     private static func chunks(of text: String) -> [String] {
@@ -104,7 +146,7 @@ private enum Phonemes {
     }
 }
 
-private struct UInt128: Equatable {
+private struct UInt128: Hashable, Sendable {
     var hi: UInt64 = 0
     var lo: UInt64 = 0
 

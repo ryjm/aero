@@ -5,12 +5,15 @@ import SwiftUI
 struct SeerStackScreen: View {
     let store: SeerStore
     let key: StackKey
+    let isPresented: () -> Bool
     let open: (SeerRoute) -> Void
     let close: () -> Void
     @Environment(\.scenePhase) private var phase
     @State private var query = ""
     @FocusState private var searchFocused: Bool
     @State private var adding: SeerChoice?
+    @State private var assisting = SeerSheetSelection<SeerAssistantVisit>()
+    @State private var sourceVisit = SeerSheetSelection<SeerStackSourceVisit>()
     @State private var confirmation: Confirmation?
     @State private var requestedDeletion = false
     @State private var removals = 0
@@ -67,6 +70,15 @@ struct SeerStackScreen: View {
             if !owned, phase == .active { await store.refreshLibrary() }
         }
         .sheet(item: $adding) { chosen in SeerAddCardSheet(store: store, chosen: chosen) }
+        .sheet(item: assisting.binding) { selection in
+            SeerAssistantSheet(store: store, selection: selection,
+                               isPresented: { [assisting] in isPresented() && assisting.shows(selection) },
+                               openSettings: { open(.settings) })
+        }
+        .sheet(item: sourceVisit.binding) { visit in
+            SeerStackSourcesSheet(store: store, chosen: visit.chosen,
+                                  isPresented: { [sourceVisit] in isPresented() && sourceVisit.shows(visit) })
+        }
         .sensoryFeedback(.success, trigger: removals)
         .sensoryFeedback(.error, trigger: errors)
         .sheet(item: $confirmation) { choice in
@@ -222,6 +234,20 @@ struct SeerStackScreen: View {
                 .accessibilityIdentifier("seer-review-stack-unavailable")
         }
         if !owned { followedActions(stack, library: library) }
+        let shown = store.choice(of: key)
+        Button {
+            guard isPresented(), sourceVisit.item == nil, adding == nil, confirmation == nil, assisting.item == nil,
+                  let visit = SeerStackSourceVisit(shown: shown, in: store) else { return }
+            sourceVisit.item = visit
+        } label: {
+            Text("Stack sources")
+                .font(.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("seer-stack-sources")
         cardSearch
         Text(needle.isEmpty ? "Cards" : "\(cards.count) of \(stack.cards.count) cards")
             .font(.headline)
@@ -342,6 +368,10 @@ struct SeerStackScreen: View {
         let deleteProblem = writableID ? SeerLibraryMutations.refusal(of: .deleteItem(stack: key.name, item: item.name), shown: nil, in: library) : nil
         // The card as this page shows it (`ownerActions`).
         let chosen = store.choice(of: key, row: item)
+        let assist = {
+            guard isPresented(), assisting.item == nil else { return }
+            assisting.item = SeerAssistantVisit(chosen: chosen)
+        }
         let raise: (() -> Void)? = writableID && raiseProblem == nil
             ? { run(.raiseItem(stack: key.name, item: item.name), chosen: chosen) } : nil
         let remove: (() -> Void)? = writableID && deleteProblem == nil ? { confirmation = .deleteCard(chosen) } : nil
@@ -352,8 +382,28 @@ struct SeerStackScreen: View {
         let disclosure = SeerCardRow(item: item, stackName: key.name.rawValue, queued: library.queue.contains(card), expanded: Binding(
             get: { expanded.contains(item.name) },
             set: { if $0 { expanded.insert(item.name) } else { expanded.remove(item.name) } }
-        ), actions: actions)
-        commands(disclosure, raise: unlocked ? raise : nil, remove: unlocked ? remove : nil)
+        ), actions: actions + [(name: "Card assistant", run: assist)])
+        HStack(spacing: 8) {
+            if unlocked, raise != nil || remove != nil {
+                disclosure.contextMenu {
+                    Button("Card assistant", systemImage: "text.bubble", action: assist)
+                    if let raise { Button("Review next", systemImage: "arrow.uturn.up", action: raise) }
+                    if let remove { Button("Delete card", systemImage: "trash", role: .destructive, action: remove) }
+                }
+            } else {
+                disclosure
+            }
+            if expanded.contains(item.name) {
+                Button(action: assist) {
+                    Label("Card assistant", systemImage: "text.bubble")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityShowsLargeContentViewer { Text("Card assistant") }
+                .accessibilityIdentifier("seer-card-assistant-\(item.name.rawValue)")
+            }
+        }
             .layoutValue(key: SeerCardPageRole.self, value: .section)
         if owned, key.name.isFormAddressable, !item.name.isFormAddressable {
             Text("This imported ID cannot be used to queue or delete this card.")
@@ -396,24 +446,14 @@ struct SeerStackScreen: View {
         }
     }
 
-    /// A writable card's long-press menu, with the commands it can take. A followed, imported or locked card has none.
-    @ViewBuilder private func commands(_ row: SeerCardRow, raise: (() -> Void)?, remove: (() -> Void)?) -> some View {
-        if raise != nil || remove != nil {
-            row.contextMenu {
-                if let raise { Button("Review next", systemImage: "arrow.uturn.up", action: raise) }
-                if let remove { Button("Delete card", systemImage: "trash", action: remove) }
-            }
-        } else {
-            row
-        }
-    }
-
     /// `chosen` is the stack, or card, the learner chose the command on.
     private func run(_ action: SeerAction, chosen: SeerChoice? = nil, then: @escaping () -> Void = {}) {
-        guard let task = store.submit(action, chosen: chosen) else { return }
+        guard isPresented(), let task = store.submit(action, chosen: chosen) else { return }
         if case .deleteStack = action { requestedDeletion = true }
         Task {
-            switch await task.value {
+            let result = await task.value
+            guard isPresented() else { return }
+            switch result {
             case let .confirmed(receipt, refreshed):
                 switch action {
                 case .deleteStack: close()

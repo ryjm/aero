@@ -13,15 +13,27 @@ struct SeerSubmittedForm {
         }
     }
 
+    enum Intent: Equatable {
+        case form(SeerAction)
+        // Recovery needs the receipt contract, never the message, excerpts, file, or question transcript.
+        case assistant(route: String, acceptsNoChange: Bool, edit: CardKey?)
+    }
+
     let epoch: SeerEpoch
     let operation: SeerOperationID
     private let lookupRoute: ShipRoute
-    let action: SeerAction
+    let action: Intent
     let slot: Slot?
     var postCompleted = false
     var retired = false
-    var isRetirement: Bool { action == .settings(.retireOperationEpoch) }
-    var holdsGrades: Bool { action.movesReviewHead && !retired }
+    var isRetirement: Bool { action == .form(.settings(.retireOperationEpoch)) }
+    var isAssistant: Bool { if case .assistant = action { true } else { false } }
+    var editCard: CardKey? {
+        if case let .assistant(_, _, card) = action { card } else { nil }
+    }
+    var holdsGrades: Bool {
+        if case let .form(form) = action { form.movesReviewHead && !retired } else { false }
+    }
 
     init(_ envelope: SeerEnvelope, slot: Slot?) {
         epoch = envelope.epoch
@@ -29,17 +41,26 @@ struct SeerSubmittedForm {
         lookupRoute = envelope.lookupRoute
         self.slot = slot
         switch envelope.action {
-        case let .settings(.importAccount(provider, _)): action = .settings(.importAccount(provider, credentials: ""))
-        case let .settings(.submitLoginCode(id, _)): action = .settings(.submitLoginCode(id: id, code: ""))
-        case let .newItem(stack, id, _, _, _): action = .newItem(stack: stack, id: id, title: "", front: "", back: "")
-        case let .newStack(id, _): action = .newStack(id: id, title: "")
-        default: action = envelope.action
+        case let .assistant(request):
+            action = .assistant(route: request.route, acceptsNoChange: request.acceptsSuccess(reason: "no-change", effect: "none"),
+                                edit: envelope.action.assistantEditCard)
+        case let .settings(.importAccount(provider, _)): action = .form(.settings(.importAccount(provider, credentials: "")))
+        case let .settings(.submitLoginCode(id, _)): action = .form(.settings(.submitLoginCode(id: id, code: "")))
+        case let .newItem(stack, id, _, _, _): action = .form(.newItem(stack: stack, id: id, title: "", front: "", back: ""))
+        case let .newStack(id, _): action = .form(.newStack(id: id, title: ""))
+        default: action = .form(envelope.action)
         }
     }
 
     func lookup(in client: SeerClient) async throws -> SeerWriteResult {
         let receipt = try await client.receipt(at: lookupRoute)
-        return receipt.result(for: action, epoch: epoch, operation: operation)
+        switch action {
+        case let .form(form): return receipt.result(for: form, epoch: epoch, operation: operation)
+        case let .assistant(route, acceptsNoChange, _):
+            return receipt.result(forAction: route, epoch: epoch, operation: operation) { reason, effect in
+                effect == "none" && (reason == "ok" || (reason == "no-change" && acceptsNoChange))
+            }
+        }
     }
 }
 
@@ -51,6 +72,8 @@ final class SeerWriteHistory {
     var batch: (envelope: SeerEnvelope, answered: Bool)?
     var dispatched: [SeerEpoch: Set<SeerOperationID>] = [:]
     var forms: [SeerSubmittedForm] = []
+    /// A request receipt starts the provider's edit. Only a later question read can show the edit is over.
+    var providerEdits: [CardKey: SeerOperationID] = [:]
     var retirementAdmission: ObjectIdentifier?
     var retirement: SeerSubmittedForm? { forms.first(where: \.isRetirement) }
     var retirementHold: SeerGradeHold? {

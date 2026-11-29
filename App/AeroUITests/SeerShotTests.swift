@@ -361,6 +361,89 @@ final class SeerShotTests: XCTestCase {
         }
     }
 
+    func testAssistantAndSourcesAppearanceShots() throws {
+        try appearances { scheme, large, suffix in
+            try session(scheme, large: large, reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
+                let ui = SeerAssistantControls(app: app)
+                let saved = "The sample holds the input."
+                ship.seer.assistant {
+                    $0.models = [FakeSeerAI.studyMini]
+                    $0.notes = [.init(id: "gate-notes", label: "Gate notes", scope: .stack(owner: "~zod", stack: "hoon-runes", card: nil),
+                                      snapshot: "0xabcd", text: saved, allowed: ["codex"])]
+                }
+                // Set up settled ship history before presenting the screen. The receipt alone
+                // only queues it; the independent provider event publishes the answer.
+                let form = "idempotency-epoch=\(ship.seer.epoch)&operation-id=shot-ask&owner=~zod&stack=hoon-runes&item=bartis" +
+                    "&return=stack&mode=ask&model=study-mini&question=How+does+a+gate+receive+input%3F" +
+                    "&context-gate-notes=1&max-bytes=32768&excerpt-bytes=8192"
+                let applied = ship.seer.handle(method: "POST", target: "/apps/seer/actions/ask-card", body: Data(form.utf8))
+                XCTAssertEqual(applied?.status, 200)
+                let ask = try XCTUnwrap(ship.seer.formPosts.first)
+                let question = try ship.seer.acceptedWork("question", for: ask)
+                XCTAssertTrue(ship.seer.finishQuestion(question).published)
+                ui.tap("seer-stack-hoon-runes")
+                ui.openCard("bartis")
+                try captureReading("seer-question-answer", text: FakeSeerAI.answer, name: "seer-assistant-\(suffix)", ui: ui)
+                ui.tap("seer-assistant-done")
+                ui.tap("seer-stack-sources")
+                ui.tap("seer-source-gate-notes")
+                XCTAssertTrue(ui.element("seer-source-done").waitForExistence(timeout: 5), "Opening a saved source must keep the stack's sources underneath")
+                try captureReading("seer-source-saved-text", text: saved, name: "seer-sources-\(suffix)", ui: ui)
+                XCTAssertEqual(ship.seer.formPosts.map(\.route), ["ask-card"])
+            }
+        }
+    }
+
+    /// Locate the rendered label by identity, within its own scroll ancestors. Compare
+    /// geometry on the screenshot's pixel grid; only OCR and ink from the entire label count.
+    private func captureReading(_ id: String, text: String, name: String, ui: SeerAssistantControls) throws {
+        let app = ui.app, label = ui.app.staticTexts[id].firstMatch
+        ui.show(label)
+        XCTAssertEqual(label.label, text)
+        let bounds = app.frame
+        // Center the text before measuring, including when only its first line was hittable.
+        let distance = min(bounds.height * 0.32, max(-bounds.height * 0.32, label.frame.midY - bounds.midY))
+        if abs(distance) > bounds.height * 0.12 {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: distance > 0 ? 0.75 : 0.30))
+            start.press(forDuration: 0.12, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -distance)), withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        let scale = try SeerAuditEvidence.pixels(XCUIScreen.main.screenshot(), in: app).scale
+        func edges(_ frame: CGRect) -> [CGFloat] {
+            [frame.minX, frame.minY, frame.maxX, frame.maxY].map { ($0 * scale).rounded() }
+        }
+        var previous: [CGFloat] = [], stable = 0
+        wait {
+            let current = edges(label.frame)
+            stable = current == previous && label.isHittable ? stable + 1 : 0
+            previous = current
+            return stable >= 2
+        }
+        var matches: [(CGRect, CGRect)] = []
+        func visit(_ node: XCUIElementSnapshot, within viewport: CGRect) {
+            let clips = [.window, .scrollView, .table, .collectionView, .textView].contains(node.elementType)
+            let visible = clips ? viewport.intersection(node.frame) : viewport
+            if node.elementType == .staticText && node.identifier == id && node.label == text {
+                matches.append((node.frame, visible))
+            }
+            for child in node.children { visit(child, within: visible) }
+        }
+        visit(try app.snapshot(), within: bounds)
+        XCTAssertEqual(matches.count, 1)
+        let (frame, viewport) = try XCTUnwrap(matches.first)
+        XCTAssertEqual(edges(frame), previous)
+        let image = XCUIScreen.main.screenshot()
+        let pixels = try SeerAuditEvidence.pixels(image, in: app)
+        let crop = try XCTUnwrap(pixels.contrastEvidence(for: text, frame: frame, viewport: viewport, onRejection: { XCTFail($0) }))
+        XCTAssertEqual(edges(label.frame), previous)
+        XCTAssertEqual(label.label, text)
+        SeerAuditEvidence.attach(image, as: name, to: self)
+        let ink = XCTAttachment(string: "\(text) \(frame)\n\(crop.report)")
+        ink.name = "\(name)-contrast"
+        ink.lifetime = .keepAlways
+        add(ink)
+        shot(name)
+    }
+
     func testLibraryAndReviewShots() throws {
         try library("light", large: false)
         try library("dark", large: false)

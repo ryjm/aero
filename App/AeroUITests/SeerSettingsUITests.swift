@@ -229,8 +229,12 @@ extension SeerUITests {
 
     @objc func testSettingsReplacedAccountAndLoginDiscardTheirDrafts() throws {
         try withShip { app, ship in
+            let noStackRead: (String, String, String?) -> Bool = { _, _, _ in
+                XCTFail("Changing a sign-in must not consult a source's stack")
+                return false
+            }
             func startChallenge(_ ai: inout FakeSeerAI) {
-                _ = ai.apply(.start, ["provider": "claude"], importMethod: nil)
+                XCTAssertEqual(ai.apply(.start, ["provider": "claude"], importMethod: nil, linkedStack: noStackRead).status, "ok")
                 XCTAssertTrue(ai.offerChallenge("claude"))
             }
             ship.seer.assistant { startChallenge(&$0) }
@@ -254,7 +258,9 @@ extension SeerUITests {
             finishEditing(code, in: app)
             XCTAssertTrue(complete.isEnabled)
             ship.seer.assistant { ai in
-                for _ in 0..<2 { _ = ai.apply(.cancel, ["login-id": "login-claude"], importMethod: nil) }
+                for _ in 0..<2 {
+                    XCTAssertEqual(ai.apply(.cancel, ["login-id": "login-claude"], importMethod: nil, linkedStack: noStackRead).status, "ok")
+                }
                 startChallenge(&ai)
             }
             waitFor(code.exists && complete.exists && !complete.isEnabled,

@@ -6,7 +6,7 @@ extension StackKey {
 }
 
 extension SeerStore {
-    var libraryActionsDisabled: Bool { mutationPending || !acceptsLibraryWrites || history.retirementHold != nil }
+    var libraryActionsDisabled: Bool { mutationPending || !acceptsLibraryWrites || history.retirementHold != nil || hasPreviousAssistantRequest }
 }
 
 struct SeerLibraryReload: View {
@@ -23,10 +23,29 @@ struct SeerLibraryReload: View {
     }
 }
 
+private struct SeerSheetMutationStatus: ViewModifier {
+    let store: SeerStore
+    @State private var visit = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .top, spacing: 0) { SeerMutationStatus(store: store, owner: visit) }
+            .onAppear { if !store.mutationSheets.contains(visit) { store.mutationSheets.append(visit) } }
+            .onDisappear { store.mutationSheets.removeAll { $0 == visit } }
+    }
+}
+
+extension View {
+    func seerSheetMutationStatus(_ store: SeerStore) -> some View {
+        modifier(SeerSheetMutationStatus(store: store))
+    }
+}
+
 /// The receipt belongs to the module, not to the screen that sent the form.
 struct SeerMutationStatus: View {
     let store: SeerStore
-    let openReview: (() -> Void)?
+    var openReview: (() -> Void)?
+    var owner: UUID?
     @State private var hidden = false
     @State private var showingDetails = false
     @State private var settingsAfterDismissal = false
@@ -34,9 +53,11 @@ struct SeerMutationStatus: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.seerOpenSettings) private var openSettings
 
+    private var visible: Bool { !store.mutationFormPresented && store.mutationSheets.last == owner }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !store.mutationFormPresented, store.review.hasPendingIntent, let openReview {
+            if visible, store.review.hasPendingIntent, let openReview {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Library edits are paused while your answer is unconfirmed.")
                         .font(.subheadline)
@@ -49,7 +70,14 @@ struct SeerMutationStatus: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
             }
-            if !store.mutationFormPresented && (store.mutationPending || (!hidden && store.mutationMessage != nil)) {
+            if visible, store.assistantWaitsForPreviousForm, owner != nil || store.hasPreviousAssistantRequest {
+                Button("Check previous request") { _ = store.checkAssistantRequest() }
+                    .buttonStyle(SeerSecondaryButtonStyle())
+                    .accessibilityHint("Reads the original result without sending another request.")
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+            }
+            if visible && (store.mutationPending || (!hidden && store.mutationMessage != nil)) {
                 if typeSize.isAccessibilitySize {
                     Button(detailTitle) { showingDetails = true }
                         .buttonStyle(SeerSecondaryButtonStyle())
@@ -84,7 +112,7 @@ struct SeerMutationStatus: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: store.mutationPending)
         .onChange(of: store.mutationPending) { if store.mutationPending { hidden = false } }
         .onChange(of: store.mutationMessage) { hidden = false }
-        .onChange(of: store.pendingMutationAnnouncement, initial: true) { _, message in
+        .onChange(of: visible ? store.pendingMutationAnnouncement : nil, initial: true) { _, message in
             if let message {
                 store.didPresentMutationOutcome()
                 AccessibilityNotification.Announcement(message).post()

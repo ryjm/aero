@@ -14,10 +14,10 @@ struct SeerChoice: Equatable, Sendable, Identifiable {
     var id: String { "\(stack.address)/\(row?.name.rawValue ?? "")#\(stackLife).\(rowLife)" }
 }
 
-/// What the store has seen of our stacks and their cards, and of the stacks we follow, since Seer opened, in every
-/// library it read and every primary fact it heard, applied or not. A stack's lifetime moves on each time it is seen to
-/// appear or go, or with another creation date: an edit within it, to its title or a card, leaves it alone. A card's
-/// moves on each time the row filed under its ID in one of our stacks is seen to appear, go or change. The desk acts on
+/// What the store has seen of owned and followed stacks and cards since Seer opened, in every library it read and
+/// primary fact it heard, applied or not. A stack's lifetime moves on each time it is seen to appear or go, or with
+/// another creation date. An edit within it leaves the stack's lifetime alone. A card's lifetime moves on each time
+/// the row filed under its ID is seen to appear, go or change. The desk acts on
 /// whatever is filed under a name when a form arrives (desk `31c3f8f`, `app/seer.hoon:727–813`), and copies whatever
 /// publication it follows under a name (`:2888–2901`), so a choice made in one lifetime does not stand for a stack or
 /// row seen gone or replaced since, even once an equal one is back.
@@ -36,8 +36,8 @@ final class SeerLineage {
     func observe(_ library: SeerLibrary) {
         defer { last = library }
         guard let previous = last else { return }
-        for (name, stack) in library.own { observe(stack, was: previous.own[name], rows: true) }
-        for (key, stack) in library.followed { observe(stack, was: previous.followed[key], rows: false) }
+        for (name, stack) in library.own { observe(stack, was: previous.own[name]) }
+        for (key, stack) in library.followed { observe(stack, was: previous.followed[key]) }
         for (name, stack) in previous.own where library.own[name] == nil { stacks[stack.key, default: 0] += 1 }
         for (key, _) in previous.followed where library.followed[key] == nil { stacks[key, default: 0] += 1 }
     }
@@ -74,15 +74,14 @@ final class SeerLineage {
         return nil
     }
 
-    /// Our stacks' cards are tracked too; a followed stack's only as a whole.
-    private func observe(_ stack: SeerStack, was before: SeerStack?, rows tracked: Bool) {
+    private func observe(_ stack: SeerStack, was before: SeerStack?) {
         guard let before else {
             stacks[stack.key, default: 0] += 1
             return
         }
         if let was = before.created, let now = stack.created, was != now {
             stacks[stack.key, default: 0] += 1
-        } else if tracked, before.cards != stack.cards {
+        } else if before.cards != stack.cards {
             changedRows(in: stack.key, from: before.cards, to: stack.cards)
         }
     }

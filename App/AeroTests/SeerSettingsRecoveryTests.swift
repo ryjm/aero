@@ -114,7 +114,7 @@ func seerReopenedSettingsRechecksAfterTheOriginalPostFinishes() async throws {
                                (.submitLoginCode(id: "exchange", code: sample), .submitLoginCode(id: "exchange", code: ""))] {
         let envelope = try SeerEnvelope(action: .settings(action), epoch: epoch)
         let retained = SeerSubmittedForm(envelope, slot: .provider(.codex))
-        #expect(retained.action == .settings(expected))
+        #expect(retained.action == .form(.settings(expected)))
         #expect(retained.epoch == epoch && retained.operation == envelope.operation)
         await ship.drop(.htmlWithoutReceipt)
         _ = try await ship.request(.postOnce(envelope.body, contentType: "application/x-www-form-urlencoded", whileLive: nil),

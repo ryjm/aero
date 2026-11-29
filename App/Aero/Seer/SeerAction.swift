@@ -33,6 +33,7 @@ enum SeerAction: Equatable, Sendable {
     /// The ship's loader made this batch, with its own operation ID and epoch; it is sent as the loader's bytes.
     case rwkvPredictions(SeerPredictionBatch)
     case settings(SeerSettingsAction)
+    case assistant(SeerAssistantAction)
     case newStack(id: StackName, title: String)
     case deleteStack(StackName)
     case newItem(stack: StackName, id: ItemName, title: String, front: String, back: String)
@@ -51,6 +52,7 @@ enum SeerAction: Equatable, Sendable {
         case let .answer(_, _, revision): revision == nil ? "answer" : "conditional-answer"
         case .rwkvPredictions: "rwkv-predictions"
         case let .settings(action): action.route
+        case let .assistant(action): action.route
         case .newStack: "new-stack"
         case .deleteStack: "delete-stack"
         case .newItem: "new-item"
@@ -71,7 +73,7 @@ enum SeerAction: Equatable, Sendable {
     var isGrade: Bool {
         switch self {
         case .answer: true
-        case .settings, .rwkvPredictions, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: false
+        case .assistant, .settings, .rwkvPredictions, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: false
         }
     }
 
@@ -84,7 +86,7 @@ enum SeerAction: Equatable, Sendable {
     var movesReviewHead: Bool {
         switch self {
         case .newItem, .raiseItem, .reviewStack, .deleteItem, .deleteStack, .copyStack, .rwkvPredictions: true
-        case .settings, .answer, .newStack, .follow: false
+        case .assistant, .settings, .answer, .newStack, .follow: false
         }
     }
 
@@ -96,14 +98,14 @@ enum SeerAction: Equatable, Sendable {
              let .raiseItem(stack, _):
             StackKey(owner: our, name: stack)
         case let .copyStack(source): source
-        case .settings, .answer, .rwkvPredictions, .newStack, .follow: nil
+        case .assistant, .settings, .answer, .rwkvPredictions, .newStack, .follow: nil
         }
     }
 
     enum Readback { case library, related }
     var readback: Readback {
         switch self {
-        case .settings: .related
+        case .settings, .assistant: .related
         default: .library
         }
     }
@@ -113,6 +115,7 @@ enum SeerAction: Equatable, Sendable {
     func acceptsSuccess(reason: String, effect: String) -> Bool {
         switch self {
         case let .settings(action): action.acceptsSuccess(reason: reason, effect: effect)
+        case let .assistant(action): action.acceptsSuccess(reason: reason, effect: effect)
         case .newStack, .newItem, .deleteStack: reason == "ok" && effect == "committed"
         case .follow, .rwkvPredictions: reason == "ok" && effect == "none"
         case .answer, .deleteItem, .raiseItem, .reviewStack, .copyStack: reason == "ok" && (effect == "committed" || effect == "none")
@@ -123,7 +126,7 @@ enum SeerAction: Equatable, Sendable {
     var headRevision: SeerReviewRevision? {
         switch self {
         case let .answer(_, _, revision): revision
-        case .settings, .rwkvPredictions, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: nil
+        case .assistant, .settings, .rwkvPredictions, .newStack, .deleteStack, .newItem, .deleteItem, .raiseItem, .reviewStack, .follow, .copyStack: nil
         }
     }
 
@@ -142,6 +145,8 @@ enum SeerAction: Equatable, Sendable {
         case .rwkvPredictions:
             SeerForm([])
         case let .settings(action):
+            action.fields
+        case let .assistant(action):
             action.fields
         case let .newStack(id, title):
             SeerForm([("name", id.rawValue), ("title", title)])
@@ -168,11 +173,12 @@ enum SeerAction: Equatable, Sendable {
         case let .copyStack(key): key.name.isFormAddressable
         case .rwkvPredictions: true
         case let .settings(action): action.isFormAddressable
+        case let .assistant(action): action.isFormAddressable
         }
     }
 }
 
-enum SeerFormError: Error { case unaddressableID }
+enum SeerFormError: Error { case unaddressableID, notOwner }
 
 enum SeerSlug {
     static func make(from title: String, fallback: String) -> String {
