@@ -75,7 +75,8 @@ for name, totals in sorted(counts.items()):
 # Xcode can accept an unmatched test selector. Check every declared UI case.
 ui = pathlib.Path('App/AeroUITests')
 files = ['AeroUITests', 'SeerShotTests', 'SeerAuditPixelTests']
-files += [p.stem for p in sorted(ui.glob('Seer*UITests.swift'))]
+# Traversal has a separate run; this invocation selects the SeerUITests extensions.
+files += [p.stem for p in sorted(ui.glob('Seer*UITests.swift')) if p.stem != 'SeerTraversalUITests']
 assert 'SeerLibraryUITests' in files
 for file in files:
     source = (ui / (file + '.swift')).read_text()

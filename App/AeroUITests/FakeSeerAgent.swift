@@ -984,6 +984,10 @@ final class FakeSeerAgent: @unchecked Sendable {
     }
 
     private func applyInbox(_ form: FakeSeerInbox.Form, _ fields: [String: String]) -> LibraryMutation {
+        if form == .approve, let changed = ai.inbox.proposalDigestAtNextApproval {
+            ai.inbox.currentProposalDigest = changed
+            ai.inbox.proposalDigestAtNextApproval = nil
+        }
         var next = ai.inbox
         let model = ai.models.first { $0["model_id"] == fields["model"] }
         let (status, reason) = next.perform(form, fields: fields, model: model, notes: ai.notes)

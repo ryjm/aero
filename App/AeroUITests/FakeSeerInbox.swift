@@ -50,14 +50,19 @@ struct FakeSeerInbox {
     var proposals: [String: [Row]] = [:]
     var incomplete = false
     var currentProposalDigest = proposalDigest
+    var proposalDigestAtNextApproval: String?
 
     func capture(_ id: String, title: String, goal: String, source: String) -> Row {
-        ["capture_id": id, "title": title, "goal": goal, "source": source, "status": "open", "created_by": "operator",
+        ["ref": FakeSeerAI.entityRef(kind: "capture", id: id),
+         "capture_id": id, "title": title, "goal": goal, "source": source, "status": "open", "created_by": "operator",
          "created_at": Self.date, "packet_ref": NSNull(), "approved_count": 0, "rejected_count": 0, "proposal_count": 0]
     }
 
-    private func change(_ id: String, target: String, prompt: String, model: String) -> Row {
-        ["change_id": id, "target": target, "prompt": prompt, "model_label": model, "status": "draft", "summary": "", "artifact": "",
+    private func change(_ id: String, target: String, prompt: String, model: [String: String]) -> Row {
+        ["ref": FakeSeerAI.entityRef(kind: "change", id: id), "change_id": id, "target": target, "prompt": prompt,
+         "model_label": model["label", default: ""], "model_id": model["model_id", default: ""],
+         "provider": model["provider", default: ""], "model_role": model["role", default: ""],
+         "model": model["model", default: ""], "model_selector": model["selector", default: ""], "status": "draft", "summary": "", "artifact": "",
          "response": "", "plan_digest": NSNull(), "packet_ref": NSNull(), "operations": [], "created_at": Self.date,
          "updated_at": Self.date, "attempt": 0, "work": NSNull(), "citations": []]
     }
@@ -67,14 +72,15 @@ struct FakeSeerInbox {
         captures[captureID] = capture(captureID, title: "How gates work", goal: "Learn what |= builds and how to call it.", source: "Hoon school, lesson 2")
         captures[captureID]?["proposal_count"] = 1
         var row: Row = Self.suggested
-        row.merge(["ref": ["kind": "proposal", "owner": "~zod", "scope": captureID, "id": proposal], "proposal_id": proposal,
+        let reference = FakeSeerAI.entityRef(kind: "proposal", id: proposal).merging(["scope": captureID]) { _, new in new }
+        row.merge(["ref": reference, "proposal_id": proposal,
                    "stack_id": "hoon-runes", "card_id": "gate-call", "created_by": "Study mini", "created_at": Self.date,
                    "objective": "Recall the call syntax.", "rationale": "Calling is the other half of building.", "source": "lesson 2",
                    "why_new": "No card covers calling yet.", "claim": "", "caveat": "", "packet_ref": "0x123a", "artifact_ref": "0x123b",
                    "citations": [], "preconditions": []]) { _, new in new }
         proposals[captureID] = [row]
         packets["0x123a"] = ["schema_version": 3, "packet_ref": "0x123a", "complete": true, "entries": []]
-        changes["change-1"] = change("change-1", target: target, prompt: "Shorten the answers in Hoon runes.", model: "Study mini")
+        changes["change-1"] = change("change-1", target: target, prompt: "Shorten the answers in Hoon runes.", model: FakeSeerAI.studyMini)
         changes["change-1"]?["status"] = "pending"
         finish("change-1")
     }
@@ -156,7 +162,7 @@ struct FakeSeerInbox {
             proposals[captureID] = nil
         case .request:
             guard let model else { return blocked }
-            changes[changeID] = change(changeID, target: fields["target", default: "library"], prompt: fields["prompt", default: ""], model: model["label", default: ""])
+            changes[changeID] = change(changeID, target: fields["target", default: "library"], prompt: fields["prompt", default: ""], model: model)
         case .start, .retry:
             guard changes[changeID]?["status"] as? String == (form == .start ? "draft" : "failed") else { return blocked }
             changes[changeID]?["status"] = "pending"

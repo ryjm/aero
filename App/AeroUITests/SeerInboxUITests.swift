@@ -314,7 +314,7 @@ extension SeerUITests {
         try inboxSession { ui, ship in
             ui.tap("seer-capture-capture-1")
             let approve = ui.row("seer-approve-proposal-1")
-            ship.seer.assistant { $0.inbox.currentProposalDigest = "0xbeef" }
+            ship.seer.assistant { $0.inbox.proposalDigestAtNextApproval = "0xbeef" }
             approve.tap()
             ui.dismissOutcome()
             let post = try XCTUnwrap(ship.seer.formPosts.first)
