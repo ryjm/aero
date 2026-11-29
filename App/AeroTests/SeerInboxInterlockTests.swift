@@ -164,11 +164,13 @@ struct SeerInboxInterlockTests {
         let epoch = try await first.store.client.currentEpoch()
         let shown = SeerInboxChoice(epoch: epoch, revision: first.store.contentRevision) { candidate, _ in candidate == action }
         await first.ship.drop(.notAdmitted)
-        let unsent = try #require(first.store.submitInbox(action, for: shown, while: { true }))
+        let notAdmitted = first.store.submitInbox(action, for: shown, while: { true })
+        let unsent = try #require(notAdmitted)
         if case .notSent = await unsent.value {} else { Issue.record("A transport refusal is not a dispatch") }
         #expect(await first.ship.receiptQueries.isEmpty)
         await first.ship.drop(.delayed)
-        let delayed = try #require(first.store.submitInbox(action, for: shown, while: { true }))
+        let sending = first.store.submitInbox(action, for: shown, while: { true })
+        let delayed = try #require(sending)
         #expect(await delayed.value == .unknown)
         first.store.stopWaitingForMutation(); first.store.endScope(); first.running.cancel(); await first.running.value
         let second = try await ReviewDesk(reopening: first)

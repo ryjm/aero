@@ -97,7 +97,8 @@ private actor InboxDetailPages: ShipAccess {
 
     func send(_ action: SeerInboxAction, _ choice: SeerInboxChoice) async throws {
         await ship.drop(.htmlWithoutReceipt)
-        let task = try #require(store.submitInbox(.inbox(action), for: choice, while: { true }))
+        let sending = store.submitInbox(.inbox(action), for: choice, while: { true })
+        let task = try #require(sending)
         _ = await task.value
         let posts = await ship.posts
         let expected: (String, [String: String]) = switch action {
@@ -120,7 +121,8 @@ private actor InboxDetailPages: ShipAccess {
     func stale(_ action: SeerInboxAction, _ choice: SeerInboxChoice, replace: () async throws -> Void) async throws {
         await ship.refuse(action.route, status: "blocked", reason: "stale-subject")
         await ship.holdNext(.epoch)
-        let task = try #require(store.submitInbox(.inbox(action), for: choice, while: { true }))
+        let sending = store.submitInbox(.inbox(action), for: choice, while: { true })
+        let task = try #require(sending)
         await ship.waitUntilHeld(.epoch)
         do { try await replace() } catch { await ship.release(.epoch); throw error }
         await ship.release(.epoch)
@@ -219,7 +221,8 @@ private actor InboxDetailPages: ShipAccess {
     shown.publish(same, revision: same.stamp.revision)
     try #require(shown.shows(original.stamp), "An unchanged poll did not replace the displayed decision")
     await rig.ship.holdNext(.epoch)
-    let request = try #require(rig.store.submitInbox(.inbox(action), for: original.choice(for: action), while: { shown.shows(original.stamp) }))
+    let submitting = rig.store.submitInbox(.inbox(action), for: original.choice(for: action), while: { shown.shows(original.stamp) })
+    let request = try #require(submitting)
     await rig.ship.waitUntilHeld(.epoch)
     try await rig.pages.set(.plan, ["diffs", "0", "after", "back"], .string("Revised"))
     let changed = try await rig.change()
@@ -239,7 +242,8 @@ private actor InboxDetailPages: ShipAccess {
     try await rig.pages.set(.change, ["status"], .string("draft"))
     await rig.ship.refuse("start-change", status: "blocked", reason: "change-not-draft")
     let page = try await rig.change()
-    let first = try #require(request.send(page, in: rig.store, while: { true }))
+    let sending = request.send(page, in: rig.store, while: { true })
+    let first = try #require(sending)
     if case .refused = await first.value {} else { Issue.record("Expected a bound refusal") }
     let reloaded = try await rig.change()
     let repeated = request.send(reloaded, in: rig.store, while: { true })

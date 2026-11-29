@@ -101,7 +101,8 @@ struct SeerInboxComposerTests {
             visit.row = original
             let live = try await rig.origin()
             await rig.ship.holdNext(.epoch)
-            let held = try #require(rig.store.submitInbox(action, for: original.choice(from: live), while: { visit.shows(original) }))
+            let holding = rig.store.submitInbox(action, for: original.choice(from: live), while: { visit.shows(original) })
+            let held = try #require(holding)
             await rig.ship.waitUntilHeld(.epoch)
             let replacement = try await rig.historyRow(change: change, name: "Read contours")
             await rig.ship.release(.epoch)
@@ -112,7 +113,8 @@ struct SeerInboxComposerTests {
             visit.row = replacement
             let fresh = try await rig.origin()
             await rig.ship.drop(.htmlWithoutReceipt)
-            let sent = try #require(rig.store.submitInbox(action, for: replacement.choice(from: fresh), while: { visit.shows(replacement) }))
+            let submitting = rig.store.submitInbox(action, for: replacement.choice(from: fresh), while: { visit.shows(replacement) })
+            let sent = try #require(submitting)
             _ = await sent.value
             let post = try #require(await rig.ship.posts.first)
             #expect(post.route == (change ? "delete-change" : "delete-capture"))
@@ -127,7 +129,8 @@ struct SeerInboxComposerTests {
         let action = SeerAction.inbox(.requestChange(prompt: "Review these cards", target: "library", model: first.id))
         let form = origin.form(.change, model: first, consent: .init()) { action }
         await rig.ship.holdNext(.epoch)
-        let held = try #require(form.submit(action, in: rig.store, while: { true }))
+        let holding = form.submit(action, in: rig.store, while: { true })
+        let held = try #require(holding)
         await rig.ship.waitUntilHeld(.epoch)
         let replacement = try seerReplacing(rig.model, ["ref", "incarnation"], with: .int(2))
         try await rig.pages.serve(.init(kind: .model), collection: "models", row: replacement)
@@ -140,7 +143,8 @@ struct SeerInboxComposerTests {
         #expect(first.optionLabel == next.optionLabel && first.id == next.id)
         let fresh = try await rig.origin().form(.change, model: next, consent: .init()) { action }
         await rig.ship.drop(.htmlWithoutReceipt)
-        let sent = try #require(fresh.submit(action, in: rig.store, while: { true }))
+        let submitting = fresh.submit(action, in: rig.store, while: { true })
+        let sent = try #require(submitting)
         _ = await sent.value
         let post = try #require(await rig.ship.posts.first)
         #expect(post.route == "request-change" && post.form["model"] == "one" && post.form["prompt"] == "Review these cards")
@@ -193,7 +197,8 @@ struct SeerInboxComposerTests {
             #expect(await rig.ship.posts.isEmpty)
             visit.prompt = "Review these cards"
             await rig.ship.holdNext(.epoch)
-            let held = try #require(form.submit(shown, in: rig.store, while: { true }))
+            let holding = form.submit(shown, in: rig.store, while: { true })
+            let held = try #require(holding)
             await rig.ship.waitUntilHeld(.epoch)
             visit.prompt = "A different draft"
             await rig.ship.release(.epoch)
@@ -215,7 +220,8 @@ struct SeerInboxComposerTests {
                 let origin = try await rig.origin(), form = origin.form(kind, model: model, consent: consent) { action }
                 await rig.ship.refuse(kind.rawValue, status: "invalid", reason: "action-trapped")
                 if recovery { await rig.ship.nextReceipt(.wrongOperation) }
-                let task = try #require(form.submit(action, in: rig.store, while: { true }))
+                let sending = form.submit(action, in: rig.store, while: { true })
+                let task = try #require(sending)
                 if recovery {
                     #expect(await task.value == .unknown)
                     let own = try #require(rig.store.unknownInboxOperation)
@@ -232,7 +238,8 @@ struct SeerInboxComposerTests {
                 #expect(lookups.count == (recovery ? 2 : 1))
                 #expect(lookups.allSatisfy { $0["operation-id"] == post.form["operation-id"] && $0["idempotency-epoch"] == post.form["idempotency-epoch"] })
                 let fresh = try await rig.origin().form(kind, model: model, consent: .init()) { action }
-                let restart = try #require(fresh.submit(action, in: rig.store, while: { true }))
+                let restarting = fresh.submit(action, in: rig.store, while: { true })
+                let restart = try #require(restarting)
                 _ = await restart.value
                 #expect(await rig.ship.posts.count == 2)
                 #expect(await rig.ship.posts.last?.form["operation-id"] != post.form["operation-id"])
@@ -250,7 +257,8 @@ struct SeerInboxComposerTests {
             }
             let form = try await rig.origin().form(kind, model: model, consent: .init()) { action }
             await rig.ship.holdNext(.receipt)
-            let task = try #require(form.submit(action, in: rig.store, while: { original == visit.id }))
+            let sending = form.submit(action, in: rig.store, while: { original == visit.id })
+            let task = try #require(sending)
             await rig.ship.waitUntilHeld(.receipt)
             let post = try #require(await rig.ship.posts.first)
             visit.id = nil
@@ -277,7 +285,8 @@ extension SeerInboxComposerTests {
         let model = try #require(try await rig.store.client.models().first)
         let action = SeerAction.inbox(.requestChange(prompt: "Check bearings", target: "library", model: model.id))
         let form = try await rig.origin().form(.change, model: model, consent: .init()) { action }
-        let task = try #require(form.submit(action, in: rig.store, while: { true }))
+        let sending = form.submit(action, in: rig.store, while: { true })
+        let task = try #require(sending)
         if case .notSent = await task.value {} else { Issue.record("An unversioned assistant received the draft") }
         #expect(await rig.ship.posts.isEmpty)
         #expect(await rig.ship.receiptQueries.isEmpty)
@@ -288,7 +297,8 @@ extension SeerInboxComposerTests {
         let action = SeerAction.inbox(.beginCapture(title: "Map", goal: "Read charts", source: ""))
         let form = try await rig.origin().form(.capture, consent: .init()) { action }
         await rig.ship.nextReceipt(.wrongOperation)
-        let task = try #require(form.submit(action, in: rig.store, while: { true }))
+        let sending = form.submit(action, in: rig.store, while: { true })
+        let task = try #require(sending)
         #expect(await task.value == .unknown)
         let original = try #require(await rig.ship.posts.first)
         let other = SeerOperationID()

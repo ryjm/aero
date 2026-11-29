@@ -337,7 +337,8 @@ struct SeerInboxSourceChoiceTests {
         let reopened = try await kind.choice(in: rig, sources: [source])
         let fresh = SeerPresentedSourceChoice.inbox(reopened, SeerInboxSourceSlot(scope: kind.scope, source: source))
         await rig.ship.drop(.delayed)
-        let sent = try #require(fresh.submit(sharing, in: rig.store, while: { true }))
+        let submission = fresh.submit(sharing, in: rig.store, while: { true })
+        let sent = try #require(submission)
         #expect(await sent.value == .unknown)
         let posts = await rig.ship.posts
         #expect(posts.map(\.route) == ["set-context-egress"])
@@ -364,7 +365,8 @@ struct SeerInboxSourceChoiceTests {
         #expect(await rig.ship.receiptQueries.isEmpty)
         let parent = try await kind.choice(in: rig, sources: [])
         let choice = SeerPresentedSourceChoice.inbox(parent, SeerInboxSourceSlot(scope: kind.scope, source: nil))
-        let sent = try #require(choice.submit(.addSource(kind.scope, note, label: "Lesson"), in: rig.store, while: { true }))
+        let submission = choice.submit(.addSource(kind.scope, note, label: "Lesson"), in: rig.store, while: { true })
+        let sent = try #require(submission)
         _ = await sent.value
         let posts = await rig.ship.posts
         #expect(posts.map(\.route) == ["add-context-source"])
