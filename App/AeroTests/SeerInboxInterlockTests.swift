@@ -66,6 +66,7 @@ struct SeerInboxInterlockTests {
         let unknown = try #require(approval.submit(to: first.store))
         #expect(await unknown.value == .unknown)
         let original = try #require(await first.ship.posts.first)
+        var lookups = [try receiptQuery(for: original)]
         first.store.stopWaitingForMutation()
         first.store.endScope()
         first.running.cancel()
@@ -76,23 +77,73 @@ struct SeerInboxInterlockTests {
         await second.ship.deliverDelayedPost(beforeNext: checked ? "conditional-answer" : "answer")
         let lateGrade = second.grade(.good)
         await lateGrade?.value
-        #expect(lateGrade == nil)
-        #expect(await second.ship.posts == [original])
         #expect(await second.ship.revlog.isEmpty)
-        guard lateGrade == nil else { return }
-        let miss = try #require(second.store.checkMutation())
-        #expect(await miss.value == .unknown)
-        await second.ship.deliverDelayedPost()
+        if checked {
+            // Only a plain grade waits for the forwarded approval. A checked one cites the head it was shown; the late
+            // approval moved that head first, so the ship refuses the grade and records nothing.
+            let answer = try #require(await second.ship.posts.last)
+            #expect(lateGrade != nil)
+            #expect(await second.ship.posts == [original, answer])
+            #expect(answer.route == "conditional-answer")
+            #expect(await second.ship.storedReceipt(try #require(answer.form["operation-id"])) == ["conflict", "review-head-moved", "none"])
+            #expect(second.review.message == SeerReviewSession.cardChanged)
+            lookups.append(try receiptQuery(for: answer))
+        } else {
+            #expect(lateGrade == nil)
+            #expect(await second.ship.posts == [original])
+            guard lateGrade == nil else { return }
+            let miss = try #require(second.store.checkMutation())
+            #expect(await miss.value == .unknown)
+            await second.ship.deliverDelayedPost()
+        }
         let known = try #require(second.store.checkMutation())
         guard case let .confirmed(receipt, true) = await known.value else { Issue.record("The approval receipt should reload the library"); return }
         #expect(receipt.plan == approval.plan.digest)
-        #expect(await second.ship.receiptQueries.allSatisfy { $0 == ["idempotency-epoch": original.form["idempotency-epoch"]!, "operation-id": original.form["operation-id"]!] })
+        #expect(await second.ship.receiptQueries.allSatisfy { lookups.contains($0) })
         try await second.waitForFace(second.first)
         #expect(!second.review.canGrade)
         second.flip(); second.clock.settle()
         let fresh = try #require(second.grade(.hard))
         await fresh.value
         #expect(await second.ship.revlog.map(\.servedHead) == [second.first])
+    }
+
+    @Test @MainActor func approvalHoldsCheckedGradesOnlyWhileItIsSent() async throws {
+        let first = try await ReviewDesk(checksAnswers: true)
+        defer { first.running.cancel() }
+        let approval = try await unqueueFirst(first)
+        let card = first.next
+        try await reveal(card, in: first)
+        #expect(first.store.canPredict(from: first.visit))
+        await first.ship.drop(.delayed)
+        await first.ship.holdNext(.receipt)
+        let sending = try #require(approval.submit(to: first.store))
+        await first.ship.waitUntilHeld(.receipt)
+        #expect(first.store.mutationGradeHold(of: card, checked: true) == .sending)
+        #expect(first.store.mutationGradeHold(of: card, checked: false) == .sending)
+        #expect(!first.store.canPredict(from: first.visit))
+        await first.ship.release(.receipt)
+        #expect(await sending.value == .unknown)
+        // Unsettled, the approval holds plain grades and predictions. A checked grade goes; the ship checks its head.
+        #expect(first.store.mutationGradeHold(of: card, checked: true) == nil)
+        #expect(first.store.mutationGradeHold(of: card, checked: false) == .unconfirmed)
+        #expect(!first.store.canPredict(from: first.visit))
+        first.store.stopWaitingForMutation()
+        first.store.endScope()
+        first.running.cancel()
+        await first.running.value
+        let second = try await ReviewDesk(reopening: first)
+        defer { second.running.cancel() }
+        try await reveal(card, in: second)
+        #expect(second.store.mutationGradeHold(of: card, checked: true) == nil)
+        #expect(second.review.canGrade)
+        #expect(second.store.mutationGradeHold(of: card, checked: false) == .unconfirmed)
+        #expect(!second.store.canPredict(from: second.visit))
+        await second.ship.deliverDelayedPost()
+        let check = try #require(second.store.checkMutation())
+        guard case .confirmed = await check.value else { Issue.record("Expected the original approval receipt"); return }
+        #expect(second.store.mutationGradeHold(of: card, checked: false) == nil)
+        #expect(second.store.canPredict(from: second.visit))
     }
 
     @Test @MainActor func approvalWaitsForThePlainAnswerFromThePreviousOpen() async throws {
