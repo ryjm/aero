@@ -46,7 +46,7 @@ struct WorkbenchPager: View {
                     }
                 }
                 .animation(LogbookMotion.fade, value: paneOpacity)
-                .coordinateSpace(name: Self.space)
+                .coordinateSpace(.named(Self.space))
                 .task(id: width) {
                     guard let position = held else { return }
                     do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
