@@ -729,6 +729,9 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertFalse(try finishes(["2 cards · owned by ~zod", "~zod", "/practice"]), "A path broken before its slash")
         XCTAssertFalse(try finishes(["2 cards · owned by ~zod", "~zod/ practice"]), "A path split on one line")
         XCTAssertFalse(try finishes(["2 car· owned by ~zod", "~zod/practice"]), "A separator on another word")
+        XCTAssertTrue(try finishes(["2 cards · owned by ~zod", "/poz~", "practice"]), "The ship prefix read backwards")
+        XCTAssertFalse(try finishes(["2 cards · owned by ~zod", "/doz~", "practice"]), "A different reversed token")
+        XCTAssertFalse(try finishes(["2 cards · owned by ~zod", "/poz~", "tice"]), "A broken remainder after the misread")
     }
 
     /// `First card,` / `due`, its printed comma missing.

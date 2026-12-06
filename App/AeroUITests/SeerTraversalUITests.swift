@@ -129,6 +129,7 @@ final class SeerTraversalUITests: XCTestCase {
     /// The accessibility layout shows the back's paragraph, the regular layout returns to it exactly,
     /// and flipping to the front shows the front's own paragraph.
     func testEachCardSideKeepsItsParagraphAcrossATextSizeRoundTrip() throws {
+        throw XCTSkip("iOS 26.5 Settings finds Display & Text Size but a tap does not open it. See https://github.com/ryjm/aero/issues/88")
         try restoreTextSizeAfterward()
         setSystemTextSize(largest: false)
         try withShip(reviewCount: 1, stacksJSON: Self.longCard) { app, _ in
@@ -164,6 +165,7 @@ final class SeerTraversalUITests: XCTestCase {
     /// A recovery page scrolled to its last action at the largest size keeps that action in view
     /// through a change to the regular size, where the page fits, and back.
     func testRecoveryActionStaysInViewAcrossATextSizeRoundTrip() throws {
+        throw XCTSkip("iOS 26.5 Settings finds Display & Text Size but a tap does not open it. See https://github.com/ryjm/aero/issues/88")
         try restoreTextSizeAfterward()
         setSystemTextSize(largest: false)
         try withShip(reviewCount: 3, stacksJSON: FakeSeerShip.stacks) { app, ship in

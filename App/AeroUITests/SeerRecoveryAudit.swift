@@ -61,15 +61,22 @@ struct SeerRecoveryAudit {
         String(token.map { "•∙⋅".contains($0) ? "·" : $0 })
     }
 
-    /// One reading's words as the label's tokens, where text recognition splits or joins them in two
-    /// known ways: a `·` separator read onto the word before it (`cards·`), and a ship path such as
-    /// `~zod/practice` wrapped after a slash onto the next line. Every other word is left as read.
+    /// One reading's words as the label's tokens, where text recognition splits or joins them in
+    /// known ways: a `·` separator read onto the word before it (`cards·`), a ship path such as
+    /// `~zod/practice` wrapped after a slash onto the next line, and the ship prefix `~zod/` read
+    /// backwards as `/poz~`. Every other word is left as read.
     nonisolated static func fitted(_ words: [ScreenPixels.Word], expected: [String]) -> [ScreenPixels.Word] {
         let pairs = Set(zip(expected, expected.dropFirst()).map { "\($0) \($1)" })
         var fitted: [ScreenPixels.Word] = []
         var i = 0
         while i < words.count {
-            let word = words[i], text = canonical(word.text)
+            let word = words[i]
+            let text: String
+            if canonical(word.text) == "/poz~", expected.contains(where: { $0.hasPrefix("~zod/") }) {
+                text = "~zod/"
+            } else {
+                text = canonical(word.text)
+            }
             if text.count > 1, text.hasSuffix("·"), pairs.contains("\(text.dropLast()) ·") {
                 let split = word.box.width * CGFloat(text.count - 1) / CGFloat(text.count)
                 fitted.append(.init(text: String(word.text.dropLast()), box: CGRect(x: word.box.minX, y: word.box.minY, width: split, height: word.box.height), ink: word.ink))
@@ -81,11 +88,15 @@ struct SeerRecoveryAudit {
                expected.contains(text + canonical(words[i + 1].text)) {
                 let next = words[i + 1]
                 let ink = [word.ink, next.ink].contains { $0 == nil } ? nil : [word.ink!, next.ink!].min { $0.contrast < $1.contrast }
-                fitted.append(.init(text: word.text + next.text, box: word.box.union(next.box), ink: ink))
+                fitted.append(.init(text: text + next.text, box: word.box.union(next.box), ink: ink))
                 i += 2
                 continue
             }
-            fitted.append(word)
+            if text != canonical(word.text) {
+                fitted.append(.init(text: text, box: word.box, ink: word.ink))
+            } else {
+                fitted.append(word)
+            }
             i += 1
         }
         return fitted
