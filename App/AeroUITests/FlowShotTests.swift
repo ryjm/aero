@@ -143,10 +143,10 @@ final class FlowShotTests: XCTestCase {
             app.buttons["Show in editor"].tap()
             settled("editor", app)
             shot("wb-show-in-editor", app)
+            dismissKeyboard(app)
             openIsland(app)
             shot("wb-island", app, tree: true)
             closeIsland(app)
-            if app.buttons["Done"].exists { app.buttons["Done"].tap() }
             swipeModule(to: "graph-viz", app)
             XCTAssertTrue(element("workbench-ref-hello/txt", app).waitForExistence(timeout: 5))
             settled("reference", app)
@@ -215,6 +215,14 @@ final class FlowShotTests: XCTestCase {
         XCTAssertTrue(island.waitForExistence(timeout: 5))
         island.tap()
         Thread.sleep(forTimeInterval: 0.5)
+    }
+
+    private func dismissKeyboard(_ app: XCUIApplication) {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return }
+        app.buttons["Done"].tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "the keyboard stayed up")
     }
 
     private func closeIsland(_ app: XCUIApplication) {
