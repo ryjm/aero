@@ -1,5 +1,7 @@
 import SwiftUI
 
+typealias SeerPresentationCheck = @MainActor () -> Bool
+
 /// Both the sheet binding and its late write checks read this selection, not the view value that built the sheet.
 @MainActor @Observable final class SeerSheetSelection<Item: Identifiable> {
     var item: Item?

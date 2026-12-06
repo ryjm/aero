@@ -60,7 +60,7 @@ struct CaptureDetail: SeerInboxDetailSnapshot {
 struct SeerCaptureScreen: View {
     let store: SeerStore
     let id: String
-    let isPresented: () -> Bool
+    let isPresented: SeerPresentationCheck
     let openSettings: () -> Void
     let close: () -> Void
     @Environment(\.scenePhase) private var phase
@@ -335,7 +335,7 @@ struct ChangeDetail: SeerInboxDetailSnapshot {
 struct SeerChangeScreen: View {
     let store: SeerStore
     let id: String
-    let isPresented: () -> Bool
+    let isPresented: SeerPresentationCheck
     let close: () -> Void
     @Environment(\.scenePhase) private var phase
     @Environment(\.seerOpenWeb) private var openWeb

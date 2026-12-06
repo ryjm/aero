@@ -44,7 +44,7 @@ final class SeerInboxDetailRead<Value: SeerInboxDetailSnapshot> {
 struct SeerInboxDetailForm<Value: SeerInboxDetailSnapshot, Fields: View>: View {
     let store: SeerStore
     let id: String
-    let isPresented: () -> Bool
+    let isPresented: SeerPresentationCheck
     let read: SeerInboxDetailRead<Value>
     @ViewBuilder let fields: (Value) -> Fields
     @Environment(\.scenePhase) private var phase
@@ -192,14 +192,14 @@ struct SeerInboxDecision: Identifiable {
     var allowsReason = false
     let choice: SeerInboxChoice
     let action: (String) -> SeerAction
-    let current: () -> Bool
+    let current: SeerPresentationCheck
     var done: () -> Void = {}
 }
 
 struct SeerInboxDecisionSheet: View {
     let store: SeerStore
     let decision: SeerInboxDecision
-    let isPresented: () -> Bool
+    let isPresented: SeerPresentationCheck
     @State private var reason = ""
 
     var body: some View {

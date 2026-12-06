@@ -50,7 +50,7 @@ struct SeerFormSheet<Fields: View>: View {
     var chosen: SeerChoice? = nil
     var sourceForm: SeerSourceForm? = nil
     var destructive = false
-    var canSubmit: () -> Bool = { true }
+    var canSubmit: SeerPresentationCheck = { true }
     var inboxForm: SeerInboxForm? = nil
     var done: (SeerReceipt, Bool) -> Void = { _, _ in }
     @ViewBuilder let fields: Fields
