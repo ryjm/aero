@@ -4,7 +4,7 @@ import XCTest
 struct SeerAssistantControls {
     let app: XCUIApplication
 
-    func element(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+    func element(_ id: String) -> XCUIElement { app.element(id) }
 
     @discardableResult
     func show(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {

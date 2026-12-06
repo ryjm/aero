@@ -5,8 +5,8 @@ final class AeroUITests: XCTestCase {
     func testConnectFieldsExist() {
         let app = launchIsolatedApp()
         defer { app.terminate() }
-        XCTAssertTrue(app.descendants(matching: .any)["ship-url"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.descendants(matching: .any)["access-code"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.element("ship-url").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.element("access-code").waitForExistence(timeout: 10))
     }
 
     func testHomeNamesTheShipOnlyInTheIslandAndDocksEveryAppAsAButton() throws {
@@ -383,7 +383,7 @@ final class AeroUITests: XCTestCase {
             XCTAssertEqual(short.pokeCount, 0)
             XCTAssertEqual(long.pokeCount, 0)
         }
-        let pill = app.descendants(matching: .any)["ship-switcher"].firstMatch
+        let pill = app.element("ship-switcher")
         connect(app, to: short)
         let w1 = settledWidth(pill)
         openShipPanel(app)
@@ -1017,36 +1017,29 @@ final class AeroUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: 5), .completed, file: file, line: line)
         XCTAssertEqual(face.label, label, file: file, line: line)
     }
-
-    private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any)[identifier].firstMatch
-    }
 }
 
 @MainActor
 func waitForAppearance(_ appearance: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-    let probe = app.descendants(matching: .any).matching(identifier: "aero-appearance").firstMatch
+    let probe = app.element("aero-appearance")
     let resolved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", appearance), object: probe)
     XCTAssertEqual(XCTWaiter.wait(for: [resolved], timeout: 10), .completed, "The app never reported the \(appearance) colour scheme", file: file, line: line)
 }
 
 @MainActor
 func connectToFakeShip(_ app: XCUIApplication, to ship: FakeSeerShip, expectedApp: String? = nil, file: StaticString = #filePath, line: UInt = #line) {
-    func element(_ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-    let address = element("ship-url")
+    let address = app.element("ship-url")
     XCTAssertTrue(address.waitForExistence(timeout: 10), file: file, line: line)
     address.tap()
     if let current = address.value as? String, current.hasPrefix("http"), !current.isEmpty {
         address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
     }
     address.typeText(ship.url.absoluteString)
-    let code = element("access-code")
+    let code = app.element("access-code")
     code.tap()
     code.typeText(ship.code)
     app.buttons["Connect"].tap()
-    let face = element("ship-switcher")
+    let face = app.element("ship-switcher")
     XCTAssertTrue(face.waitForExistence(timeout: 15), file: file, line: line)
     let matches = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", ship.shipName), object: face)
     XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: 15), .completed, file: file, line: line)

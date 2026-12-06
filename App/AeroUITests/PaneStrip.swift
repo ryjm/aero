@@ -13,7 +13,7 @@ enum PaneStrip {
 
 @MainActor
 func tapPane(_ index: Int, strip: PaneStrip? = nil, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-    let control = app.descendants(matching: .any).matching(identifier: "workbench-pane-control").firstMatch
+    let control = app.element("workbench-pane-control")
     XCTAssertTrue(control.waitForExistence(timeout: 5), file: file, line: line)
     switch strip ?? PaneStrip() {
     case .dots:

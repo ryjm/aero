@@ -174,10 +174,6 @@ final class TaskLookAuditTests: XCTestCase {
         return matched.isEmpty ? "auditType \(type.rawValue)" : matched.joined(separator: ",")
     }
 
-    private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func tap(_ id: String, _ app: XCUIApplication) {
         let target = element(id, app)
         XCTAssertTrue(target.waitForExistence(timeout: 10), id)

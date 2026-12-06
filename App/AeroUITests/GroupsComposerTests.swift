@@ -58,12 +58,12 @@ final class GroupsComposerTests: XCTestCase {
 
         let name = variant.isEmpty ? "default" : variant
         let label = "\(look.scene)-\(look.name)"
-        let composer = app.descendants(matching: .any)["groups-composer"]
+        let composer = app.element("groups-composer")
         XCTAssertTrue(composer.waitForExistence(timeout: Self.queryTimeout), "COMPOSER \(name) \(label) never showed a composer")
         guard composer.exists else { return }
-        let field = app.descendants(matching: .any)["groups-composer-field"]
+        let field = app.element("groups-composer-field")
         XCTAssertTrue(field.waitForExistence(timeout: Self.queryTimeout))
-        let send = app.descendants(matching: .any)["groups-composer-send"]
+        let send = app.element("groups-composer-send")
         let window = app.windows.firstMatch.frame
 
         let rest = settledFrame(composer)
@@ -94,7 +94,7 @@ final class GroupsComposerTests: XCTestCase {
     }
 
     private func checkQuote(app: XCUIApplication, variant: String) {
-        let chip = app.descendants(matching: .any)["groups-composer-quote"]
+        let chip = app.element("groups-composer-quote")
         XCTAssertTrue(chip.waitForExistence(timeout: 5), "COMPOSER \(variant) compose-quote shows no quote chip")
         let clear = app.buttons["groups-composer-quote-clear"]
         XCTAssertTrue(clear.waitForExistence(timeout: 5), "COMPOSER \(variant) quote chip has no clear button")

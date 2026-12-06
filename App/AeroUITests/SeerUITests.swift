@@ -1199,8 +1199,4 @@ final class SeerUITests: XCTestCase {
         XCTAssertTrue(more.waitForExistence(timeout: 5), "The system overflow button is missing")
         more.tap()
     }
-
-    func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any)[identifier].firstMatch
-    }
 }

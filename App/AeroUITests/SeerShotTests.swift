@@ -642,10 +642,6 @@ final class SeerShotTests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [acknowledged], timeout: 30), .completed, "no screenshot for \(name)")
     }
-
-    private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
 }
 
 /// Decides when an element's frame has stopped moving, from reads that can each take seconds on a loaded host.

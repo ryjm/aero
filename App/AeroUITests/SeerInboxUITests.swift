@@ -4,7 +4,7 @@ import XCTest
 struct SeerInboxControls {
     let app: XCUIApplication
 
-    func element(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
+    func element(_ id: String) -> XCUIElement { app.element(id) }
 
     /// A partly clipped row can be hittable even when its center is under the navigation bar or keyboard.
     @discardableResult

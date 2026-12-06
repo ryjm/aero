@@ -217,10 +217,6 @@ final class TaskLookShotTests: XCTestCase {
         add(attachment)
     }
 
-    private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func settle(_ target: XCUIElement) {
         XCTAssertTrue(target.waitForExistence(timeout: 10))
         var last = target.frame
