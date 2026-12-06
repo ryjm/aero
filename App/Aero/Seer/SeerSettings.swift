@@ -29,7 +29,7 @@ struct SeerSettingsProviders: Sendable {
 
 struct SeerSettingsScreen: View {
     let store: SeerStore
-    let isPresented: () -> Bool
+    let isPresented: SeerPresentationCheck
     let open: (SeerRoute) -> Void
     let openWeb: () -> Void
     @Environment(\.scenePhase) private var phase

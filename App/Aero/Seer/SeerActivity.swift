@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SeerActivityLookup: View {
     let store: SeerStore
-    let isPresented: () -> Bool
+    let isPresented: SeerPresentationCheck
     let openWeb: () -> Void
     @State private var fields = Fields()
     @State private var search: Search?

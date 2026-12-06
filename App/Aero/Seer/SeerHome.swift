@@ -4,7 +4,7 @@ import SwiftUI
 /// The first level: what is due, then the library and the stacks followed from other ships.
 struct SeerHome: View {
     let store: SeerStore
-    let isPresented: () -> Bool
+    let isPresented: SeerPresentationCheck
     let open: (SeerRoute) -> Void
     @State private var sheet: Sheet?
     @Environment(\.scenePhase) private var phase

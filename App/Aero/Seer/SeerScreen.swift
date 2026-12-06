@@ -238,7 +238,7 @@ struct SeerScreen: View {
 
     @ViewBuilder private var level: some View {
         let instance = presentation
-        let isPresented = { presentation == instance && context.webPage.isCurrent() }
+        let isPresented: SeerPresentationCheck = { presentation == instance && context.webPage.isCurrent() }
         let close = { if isPresented() { pop() } }
         let open: (SeerRoute) -> Void = { route in
             if isPresented() { push(route) }

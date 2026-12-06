@@ -3,7 +3,7 @@ import SwiftUI
 struct SeerDraftCardsSheet: View {
     let store: SeerStore
     let origin: SeerInboxOrigin
-    let isPresented: () -> Bool
+    let isPresented: SeerPresentationCheck
     let done: (SeerReceipt, Bool) -> Void
     @Environment(\.scenePhase) private var phase
     @State private var title = ""
@@ -59,7 +59,7 @@ struct SeerDraftCardsSheet: View {
 struct SeerRequestChangeSheet: View {
     let store: SeerStore
     let origin: SeerInboxOrigin
-    let isPresented: () -> Bool
+    let isPresented: SeerPresentationCheck
     let done: (SeerReceipt, Bool) -> Void
     @Environment(\.scenePhase) private var phase
     @State private var prompt = ""

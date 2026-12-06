@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SeerInboxScreen: View {
     let store: SeerStore
-    let isPresented: () -> Bool
+    let isPresented: SeerPresentationCheck
     let open: (SeerRoute) -> Void
     @Environment(\.scenePhase) private var phase
     @Environment(\.seerOpenWeb) private var openWeb
@@ -102,8 +102,8 @@ struct SeerInboxScreen: View {
         .task(id: pollKey) { [key = pollKey] in if let key { await pollChanges(key) } }
         .refreshable { retry += 1 }
         .sheet(item: $sheet) { visit in
-            let current = { foreground && isPresented() && sheet?.id == visit.id }
-            let showsOrigin = { current() && fresh && snapshot?.origin == visit.origin }
+            let current: SeerPresentationCheck = { foreground && isPresented() && sheet?.id == visit.id }
+            let showsOrigin: SeerPresentationCheck = { current() && fresh && snapshot?.origin == visit.origin }
             Group {
                 switch visit.page {
                 case let .create(kind):

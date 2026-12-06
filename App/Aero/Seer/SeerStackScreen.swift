@@ -5,7 +5,7 @@ import SwiftUI
 struct SeerStackScreen: View {
     let store: SeerStore
     let key: StackKey
-    let isPresented: () -> Bool
+    let isPresented: SeerPresentationCheck
     let open: (SeerRoute) -> Void
     let close: () -> Void
     @Environment(\.scenePhase) private var phase

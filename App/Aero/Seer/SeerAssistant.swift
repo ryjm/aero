@@ -32,7 +32,7 @@ struct SeerAssistantVisit: Identifiable {
 struct SeerAssistantSheet: View {
     let store: SeerStore
     let selection: SeerAssistantVisit
-    let isPresented: () -> Bool
+    let isPresented: SeerPresentationCheck
     let openSettings: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
