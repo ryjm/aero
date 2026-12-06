@@ -57,14 +57,20 @@ enum SeerRecoveryScene: String {
     func inventory(in app: XCUIApplication) -> SeerRecoveryAudit.Inventory {
         let page = app.element("seer-screen")
         XCTAssertTrue(page.exists, "\(rawValue): no page to discover text in")
-        return SeerRecoveryAudit.Inventory(expected: expected(in: app), page: "seer-screen", combined: combined)
+        return SeerRecoveryAudit.Inventory(expected: expected(in: app), page: "seer-screen", combined: combined, symbols: symbols)
     }
 
-    /// The card rows of `FakeSeerShip.stacks`' practice stack, both queued: a title over `name · due`.
+    /// The practice stack's header, its count and owner over its address, and the card rows of
+    /// `FakeSeerShip.stacks`' practice stack, both queued: a title over `name · due`.
     private var combined: [SeerRecoveryAudit.Combined] {
         guard self == .stack else { return [] }
-        return [.init(id: "seer-card-first", parts: ["First card", "first · due"]),
+        return [.init(id: "seer-stack-header", parts: ["2 cards · owned by ~zod", "~zod/practice"]),
+                .init(id: "seer-card-first", parts: ["First card", "first · due"]),
                 .init(id: "seer-card-second", parts: ["Second card", "second · due"])]
+    }
+
+    private var symbols: Set<String> {
+        self == .stack ? ["seer-stack-actions"] : []
     }
 
     private func expected(in app: XCUIApplication) -> [SeerRecoveryAudit.Text] {

@@ -21,11 +21,14 @@ struct SeerRecoveryAudit {
     }
 
     /// The independently expected labels, the identifier of the page root inside which every
-    /// other text and button is discovered as it appears, and the combined rows the page must show.
+    /// other text and button is discovered as it appears, the combined rows the page must show, and
+    /// the identifiers of controls drawn as a symbol alone, which have no words to read: each must be
+    /// shown as a hittable control that speaks a name.
     struct Inventory {
         let expected: [Text]
         let page: String
         var combined: [Combined] = []
+        var symbols: Set<String> = []
     }
 
     /// What the live node offered when its pixels were read.
@@ -56,6 +59,36 @@ struct SeerRecoveryAudit {
     /// Vision reads the one middle-dot glyph as any of its look-alikes; never as ".", "-" or nothing.
     nonisolated static func canonical(_ token: String) -> String {
         String(token.map { "•∙⋅".contains($0) ? "·" : $0 })
+    }
+
+    /// One reading's words as the label's tokens, where text recognition splits or joins them in two
+    /// known ways: a `·` separator read onto the word before it (`cards·`), and a ship path such as
+    /// `~zod/practice` wrapped after a slash onto the next line. Every other word is left as read.
+    nonisolated static func fitted(_ words: [ScreenPixels.Word], expected: [String]) -> [ScreenPixels.Word] {
+        let pairs = Set(zip(expected, expected.dropFirst()).map { "\($0) \($1)" })
+        var fitted: [ScreenPixels.Word] = []
+        var i = 0
+        while i < words.count {
+            let word = words[i], text = canonical(word.text)
+            if text.count > 1, text.hasSuffix("·"), pairs.contains("\(text.dropLast()) ·") {
+                let split = word.box.width * CGFloat(text.count - 1) / CGFloat(text.count)
+                fitted.append(.init(text: String(word.text.dropLast()), box: CGRect(x: word.box.minX, y: word.box.minY, width: split, height: word.box.height), ink: word.ink))
+                fitted.append(.init(text: "·", box: CGRect(x: word.box.minX + split, y: word.box.minY, width: word.box.width - split, height: word.box.height), ink: word.ink))
+                i += 1
+                continue
+            }
+            if i + 1 < words.count, text.hasPrefix("~"), text.hasSuffix("/"), words[i + 1].box.minY >= word.box.maxY,
+               expected.contains(text + canonical(words[i + 1].text)) {
+                let next = words[i + 1]
+                let ink = [word.ink, next.ink].contains { $0 == nil } ? nil : [word.ink!, next.ink!].min { $0.contrast < $1.contrast }
+                fitted.append(.init(text: word.text + next.text, box: word.box.union(next.box), ink: ink))
+                i += 2
+                continue
+            }
+            fitted.append(word)
+            i += 1
+        }
+        return fitted
     }
 
     nonisolated static func sameLine(_ a: CGRect, _ b: CGRect) -> Bool {
@@ -357,7 +390,8 @@ struct SeerRecoveryAudit {
             let covers = readable.minX <= frame.minX && readable.maxX >= frame.maxX
             let credible = Set(expected + expected.filter { $0.hasSuffix(",") }.map { String($0.dropLast()) })
             var best: (next: Int, boxes: [CGRect], measured: [Bool], match: Match)?
-            for crop in readings {
+            for reading in readings {
+                let crop = ScreenPixels.Crop(image: reading.image, words: SeerRecoveryAudit.fitted(reading.words, expected: expected))
                 // A measured failure of the label's own words is evidence even when this
                 // reading conflicts with the label or another reading or exposure passes.
                 for word in crop.words where credible.contains(SeerRecoveryAudit.canonical(word.text)) {
@@ -497,7 +531,7 @@ struct SeerRecoveryAudit {
     let scene: String
 
     func inspect(_ inventory: Inventory) throws -> (findings: [String], heights: [String: [[CGFloat]]]) {
-        try inspect(inventory.expected, page: inventory.page, combined: inventory.combined)
+        try inspect(inventory.expected, page: inventory.page, combined: inventory.combined, symbols: inventory.symbols)
     }
 
     /// Read each label as the page scrolls. With `page`, every other text and
@@ -507,7 +541,7 @@ struct SeerRecoveryAudit {
     /// is dragged until a drag moves nothing. Every `combined` row must be found
     /// by its identifier as one node, and only the texts and buttons inside it
     /// that speak its parts are read as those parts.
-    func inspect(_ labels: [Text], page: String? = nil, combined: [Combined] = []) throws -> (findings: [String], heights: [String: [[CGFloat]]]) {
+    func inspect(_ labels: [Text], page: String? = nil, combined: [Combined] = [], symbols: Set<String> = []) throws -> (findings: [String], heights: [String: [[CGFloat]]]) {
         var progress = labels.map(Progress.init)
         var findings: [String] = []
         // Shown nodes no single live element is: never tracked by another node's element.
@@ -536,6 +570,7 @@ struct SeerRecoveryAudit {
         // The known combined rows found in some snapshot, and every snapshot's failure to resolve one.
         var rowsFound: Set<String> = []
         var rowProblems: Set<String> = []
+        var symbolsReached: Set<String> = []
         var lastShot: XCUIScreenshot?
         var previousTracked: [Node?] = []
         var previousShown: [Node] = []
@@ -605,6 +640,12 @@ struct SeerRecoveryAudit {
             if let root {
                 for index in Self.untracked(identities, tracked: tracked) {
                     let node = shown[index].snapshot
+                    if symbols.contains(node.identifier) {
+                        if node.elementType == .button, try Self.element(for: node, in: root)?.isHittable == true {
+                            symbolsReached.insert(node.identifier)
+                        }
+                        continue
+                    }
                     guard let element = try Self.element(for: node, in: root) else {
                         unresolved.insert("\(scene): shown \(node.elementType) '\(node.label)' \(node.identifier) at \(node.frame) is no single live element")
                         continue
@@ -671,6 +712,9 @@ struct SeerRecoveryAudit {
         findings += unresolved.sorted()
         if page != nil, !ended {
             findings.append("\(scene): the page still moved after \(lastStep + 1) views; text below them was never discovered")
+        }
+        for id in symbols.subtracting(symbolsReached).sorted() {
+            findings.append("\(scene): the symbol control \(id) was never shown as a hittable, named button")
         }
         for row in combined where !rowsFound.contains(row.id) {
             findings.append("\(scene): the combined row \(row.id) '\(row.label)' was never shown")

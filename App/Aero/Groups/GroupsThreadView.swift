@@ -36,7 +36,7 @@ struct ThreadView: View {
         .background(Color(.systemGroupedBackground))
         .safeAreaInset(edge: .bottom) { bottomBar }
         .accessibilityElement(children: .contain)
-        .accessibilityValue(threads.channel(nest)?.value.map { "\($0.posts.count) posts" } ?? "")
+        .accessibilityValue(threads.channel(nest)?.value.map { "\($0.posts.count) posts\($0.loadingOlder ? ", loading earlier" : "")" } ?? "")
         .accessibilityIdentifier("groups-thread")
     }
 

@@ -320,32 +320,35 @@ private struct SeerReadingGeometry: Equatable {
 /// restore the place. It restores it when the view first lays out and whenever the text size or the
 /// width changes; while `lead`, the id of a view the reader must see, is set, that view comes first.
 /// Only a new scroll position records a place, and the end of a page now too short to reach the
-/// saved place does not replace it. Each section carries a marker at the saved fraction, so a
-/// `ScrollViewReader` restores the offset inside the section, also on iOS 17.
-@MainActor final class SeerReadingScroll {
+/// saved place does not replace it. The saved section carries a marker at the saved fraction, so a
+/// `ScrollViewReader` restores the offset inside the section, also on iOS 17. The marker moves to
+/// the place being restored as the scroll is requested, so it never lies where the page was before.
+@MainActor @Observable final class SeerReadingScroll {
     private struct Section {
         let frame: CGRect
         let order: Int
     }
 
-    private let places: SeerReadingPlaces
-    private let page: AnyHashable
-    private var sections: [String: Section] = [:]
-    private var layout: (typeSize: DynamicTypeSize, width: CGFloat)?
-    private var lead: String?
-    private var top: CGFloat?
-    private var restoring = false
-    private var reader: ScrollViewProxy?
+    @ObservationIgnored private let places: SeerReadingPlaces
+    @ObservationIgnored private let page: AnyHashable
+    @ObservationIgnored private var sections: [String: Section] = [:]
+    @ObservationIgnored private var layout: (typeSize: DynamicTypeSize, width: CGFloat)?
+    @ObservationIgnored private var lead: String?
+    @ObservationIgnored private var top: CGFloat?
+    @ObservationIgnored private var restoring = false
+    @ObservationIgnored private var reader: ScrollViewProxy?
+    private var mark: (section: String, fraction: CGFloat)?
 
     init(places: SeerReadingPlaces, page: AnyHashable) {
         self.places = places
         self.page = page
+        if case let .section(id, _, fraction) = places[page] { mark = (id, fraction) }
     }
 
-    /// How far into section `id` the saved place lies, as a fraction of its height.
+    /// How far into section `id` its marker lies, as a fraction of its height.
     func fraction(of id: String) -> CGFloat {
-        guard case let .section(saved, _, fraction) = places[page], saved == id else { return 0 }
-        return fraction
+        guard let mark, mark.section == id else { return 0 }
+        return mark.fraction
     }
 
     func locate(_ id: String, order: Int, at frame: CGRect) {
@@ -390,8 +393,9 @@ private struct SeerReadingGeometry: Equatable {
             reader.scrollTo(SeerReadingMarker.top, anchor: .top)
         case .end:
             reader.scrollTo(SeerReadingMarker.end, anchor: .bottom)
-        case let .section(id, order, _):
+        case let .section(id, order, fraction):
             if sections[id] != nil {
+                mark = (id, fraction)
                 reader.scrollTo(SeerReadingMarker.section(id), anchor: .top)
             } else if let next = sections.filter({ $0.value.order > order }).min(by: { $0.value.order < $1.value.order }) {
                 // This layout lacks the section, such as the card's grades below the accessibility sizes.
@@ -478,11 +482,8 @@ private struct SeerReadingSection: ViewModifier {
         if let scroll {
             content
                 .background(alignment: .topLeading) {
-                    GeometryReader { proxy in
-                        Color.clear
-                            .frame(width: 1, height: 1)
-                            .id(SeerReadingMarker.section(id))
-                            .padding(.top, proxy.size.height * scroll.fraction(of: id))
+                    SeerReadingMark(fraction: scroll.fraction(of: id)) {
+                        Color.clear.id(SeerReadingMarker.section(id))
                     }
                     .accessibilityHidden(true)
                 }
@@ -492,6 +493,22 @@ private struct SeerReadingSection: ViewModifier {
                 .onDisappear { scroll.remove(id) }
         } else {
             content
+        }
+    }
+}
+
+/// Places its one point marker `fraction` of the way down the section it backs. A scroll to a marker
+/// padded down inside a `GeometryReader` landed on the section's top, whatever the fraction.
+private struct SeerReadingMark: Layout {
+    let fraction: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews {
+            subview.place(at: CGPoint(x: bounds.minX, y: bounds.minY + bounds.height * fraction), proposal: ProposedViewSize(width: 1, height: 1))
         }
     }
 }
