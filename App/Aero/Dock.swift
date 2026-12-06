@@ -140,7 +140,7 @@ struct DockAppList: View {
                 }
             }
         }
-        .coordinateSpace(name: "dock-reorder")
+        .coordinateSpace(.named("dock-reorder"))
         .background {
             HomeSurface(shape: RoundedRectangle(
                 cornerRadius: isExpanded ? HomeStyle.panelRadius : HomeStyle.dockRadius,

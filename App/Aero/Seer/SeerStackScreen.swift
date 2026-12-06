@@ -281,7 +281,7 @@ struct SeerStackScreen: View {
     private var cardSearch: some View {
         HStack {
             Image(systemName: "magnifyingglass").accessibilityHidden(true)
-            TextField("Search cards", text: $query, prompt: Text("Search").foregroundColor(Color(uiColor: .label)))
+            TextField("Search cards", text: $query, prompt: Text("Search").foregroundStyle(Color(uiColor: .label)))
                 .focused($searchFocused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
