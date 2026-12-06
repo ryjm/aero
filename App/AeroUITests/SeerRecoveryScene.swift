@@ -13,7 +13,7 @@ enum SeerRecoveryScene: String {
 
     /// Enter each state through the UI or a ship event, never via launch state.
     func open(in app: XCUIApplication, ship: FakeSeerShip) {
-        func target(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+        func target(_ id: String) -> XCUIElement { app.element(id) }
         func tap(_ id: String) {
             let control = target(id)
             let viewport = SeerRecoveryAudit.viewport(app)
@@ -55,7 +55,7 @@ enum SeerRecoveryScene: String {
     /// fixture fixes, is read as its parts, and each such row must be shown;
     /// every other node is spelled exactly.
     func inventory(in app: XCUIApplication) -> SeerRecoveryAudit.Inventory {
-        let page = app.descendants(matching: .any)["seer-screen"].firstMatch
+        let page = app.element("seer-screen")
         XCTAssertTrue(page.exists, "\(rawValue): no page to discover text in")
         return SeerRecoveryAudit.Inventory(expected: expected(in: app), page: "seer-screen", combined: combined)
     }

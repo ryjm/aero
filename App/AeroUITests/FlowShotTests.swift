@@ -276,8 +276,4 @@ final class FlowShotTests: XCTestCase {
     private func visiblePane(_ app: XCUIApplication) -> XCUIElement? {
         ["reference", "editor", "result"].map { element("workbench-pane-\($0)", app) }.first { $0.exists }
     }
-
-    private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
 }

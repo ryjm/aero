@@ -87,10 +87,6 @@ final class ConnectionAuditTests: XCTestCase {
         XCTAssertEqual(first.pokeCount + second.pokeCount, 0)
     }
 
-    private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func fill(_ id: String, _ text: String, _ app: XCUIApplication) {
         let field = element(id, app)
         tap(field, app)

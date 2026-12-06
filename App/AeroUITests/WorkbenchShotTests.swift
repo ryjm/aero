@@ -87,9 +87,6 @@ final class WorkbenchShotTests: XCTestCase {
         }
     }
 
-    private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
     private func wait(_ id: String, _ app: XCUIApplication) { XCTAssertTrue(element(id, app).waitForExistence(timeout: 5)) }
     private func tap(_ id: String, _ app: XCUIApplication) {
         wait(id, app)

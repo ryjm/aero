@@ -529,7 +529,7 @@ struct SeerRecoveryAudit {
                 viewport.swipeDown()
             }
         }
-        let root = page.map { app.descendants(matching: .any).matching(identifier: $0).firstMatch }
+        let root = page.map { app.element($0) }
         // Each discovered node as last seen, in `progress` order after the expected labels; nil once it
         // has left the page. A node that left is never credited with a later node's reading.
         var followed: [Node?] = []

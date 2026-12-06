@@ -251,8 +251,4 @@ final class AeroPerfTests: XCTestCase {
         back.tap()
         XCTAssertTrue(app.buttons["Bundle"].waitForExistence(timeout: 10))
     }
-
-    private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any)[identifier].firstMatch
-    }
 }

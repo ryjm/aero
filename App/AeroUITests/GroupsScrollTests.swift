@@ -15,13 +15,13 @@ final class GroupsScrollTests: XCTestCase {
         app.launch()
         defer { app.terminate() }
 
-        let thread = app.descendants(matching: .any)["groups-thread"]
+        let thread = app.element("groups-thread")
         XCTAssertTrue(thread.waitForExistence(timeout: Self.queryTimeout))
         let chat = app.scrollViews["groups-chat"]
         let scope: XCUIElement = chat.waitForExistence(timeout: Self.queryTimeout) ? chat : app
         let posts = scope.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "groups-post-"))
         XCTAssertTrue(posts.firstMatch.waitForExistence(timeout: Self.queryTimeout))
-        let loading = app.descendants(matching: .any)["groups-loading-older"]
+        let loading = app.element("groups-loading-older")
         settle(loading)
 
         let window = app.windows.firstMatch.frame
@@ -131,6 +131,6 @@ final class GroupsScrollTests: XCTestCase {
     }
 
     private func post(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any)[identifier]
+        app.element(identifier)
     }
 }

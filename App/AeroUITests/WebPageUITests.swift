@@ -220,6 +220,6 @@ final class WebPageUITests: XCTestCase {
     }
 
     private func element(_ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
+        app.element(id)
     }
 }

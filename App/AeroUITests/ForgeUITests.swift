@@ -328,7 +328,7 @@ final class ForgeUITests: XCTestCase {
         let first = element("forge-commit-row-a1a1a1a", app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         let failed = reveal("forge-history-more-failed", app)
-        let retry = failed.descendants(matching: .any).matching(identifier: "forge-retry").firstMatch
+        let retry = failed.element("forge-retry")
         XCTAssertTrue(retry.waitForExistence(timeout: 5), "the failed page has no Retry")
         XCTAssertTrue(element("forge-commit-row-0310310", app).exists, "the last row of the first page is gone")
         XCTAssertFalse(element("forge-commit-row-0320320", app).exists, "a row from the failed page is on screen")
@@ -1591,7 +1591,7 @@ final class ForgeUITests: XCTestCase {
                 XCTAssertTrue(element("forge-blame-band-51", app).exists, "the last band is clipped away instead of to the shown lines")
             }
             if scene == "blame-failed" {
-                let retry = target.descendants(matching: .any).matching(identifier: "forge-retry").firstMatch
+                let retry = target.element("forge-retry")
                 XCTAssertTrue(retry.waitForExistence(timeout: 5), "the failed blame has no Retry")
                 XCTAssertTrue(element("forge-line-1", app).exists, "a failed blame took the code with it")
                 XCTAssertFalse(element("forge-blame-band-1", app).exists, "a failed blame still draws a band")
@@ -1628,14 +1628,14 @@ final class ForgeUITests: XCTestCase {
                     XCTAssertEqual(footer.label, scene == "history" ? "120 commits" : "12 commits")
                 }
                 if reach == "forge-history-capped" {
-                    let web = footer.descendants(matching: .any).matching(identifier: "forge-history-capped-web").firstMatch
+                    let web = footer.element("forge-history-capped-web")
                     XCTAssertTrue(web.exists, "the capped footer offers no way to the rest of the history")
                 }
                 if reach == "forge-changes-missing" {
-                    let text = footer.descendants(matching: .any).matching(identifier: "forge-changes-missing-text").firstMatch
+                    let text = footer.element("forge-changes-missing-text")
                     XCTAssertTrue(text.exists, "the missing-changes footer has no sentence")
                     XCTAssertEqual(text.label, "2 more changed files are not listed.")
-                    let web = footer.descendants(matching: .any).matching(identifier: "forge-changes-missing-web").firstMatch
+                    let web = footer.element("forge-changes-missing-web")
                     XCTAssertTrue(web.exists, "the missing-changes footer offers no way to the rest of the commit")
                 }
                 if reach == "forge-diff-no-newline" {
@@ -1976,10 +1976,6 @@ final class ForgeUITests: XCTestCase {
 
     private func spans(_ outer: CGRect, _ inner: CGRect) -> Bool {
         inner.minY >= outer.minY && inner.maxY <= outer.maxY && inner.intersects(outer)
-    }
-
-    private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
     private func nodeRows(_ app: XCUIApplication) -> XCUIElementQuery {

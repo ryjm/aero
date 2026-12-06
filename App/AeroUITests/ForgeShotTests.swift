@@ -153,10 +153,6 @@ final class ForgeShotTests: XCTestCase {
         return target
     }
 
-    private func element(_ id: String, _ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func shot(_ name: String, _ directory: String) {
         let root = URL(fileURLWithPath: directory)
         let ready = root.appendingPathComponent("\(name).ready")
