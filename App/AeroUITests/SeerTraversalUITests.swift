@@ -293,19 +293,14 @@ final class SeerTraversalUITests: XCTestCase {
     private func inLargerText(returningTo app: XCUIApplication? = nil, _ body: (_ toggle: XCUIElement, _ slider: XCUIElement) -> Void) {
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         settings.launch()
-        let toggle = settings.switches["Larger Accessibility Sizes"]
-        func row(_ label: String) -> XCUIElement {
-            settings.cells.containing(NSPredicate(format: "label == %@", label)).firstMatch
-        }
+        let toggle = settings.switches["LARGER_DYNAMIC_TYPE_SWITCH"]
+        let rows = [settings.cells["LARGER_TEXT"], settings.cells["DISPLAY_AND_TEXT"], settings.buttons["com.apple.settings.accessibility"]]
+        let back = settings.buttons["BackButton"]
         for _ in 0..<16 where !toggle.exists {
-            let rows = ["Larger Text", "Display & Text Size", "Accessibility"].map(row)
-            if let next = rows.first(where: { $0.exists && $0.isHittable }) {
-                next.tap()
-            } else if rows.contains(where: \.exists) {
-                settings.swipeUp()
-            } else if settings.navigationBars.buttons.firstMatch.isHittable {
-                // Settings reopened on another page.
-                settings.navigationBars.buttons.firstMatch.tap()
+            if let next = rows.first(where: \.exists) {
+                if next.isHittable { next.tap() } else { settings.swipeUp() }
+            } else if back.exists, back.isHittable {
+                back.tap()
             } else {
                 settings.swipeUp()
             }
