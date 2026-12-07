@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/check-uitest-waits.py.
+
+Proves the lint:
+1. Flags every fixed-time wait it forbids, naming the shared helper that replaces it.
+2. Ignores the same text inside comments and strings.
+3. Accepts a line marked `// uitest-wait: <reason>`, and rejects an empty or stale marker.
+4. Reports the real past mistake: the flow shots' openIsland slept 0.5 s after tapping the island
+   (40cb71c^:App/AeroUITests/FlowShotTests.swift), while the current tree passes.
+"""
+from __future__ import annotations
+
+import importlib.util
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SPEC = importlib.util.spec_from_file_location("check_uitest_waits", ROOT / "scripts/check-uitest-waits.py")
+assert SPEC is not None and SPEC.loader is not None
+lint = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(lint)
+
+
+def swift(*body: str) -> str:
+    """A test method whose body is `body`, one statement per line, starting on line 4."""
+    lines = ["import XCTest", "", "func testSomething() {"]
+    lines += [f"    {line}" for line in body]
+    lines += ["}", ""]
+    return "\n".join(lines)
+
+
+FORBIDDEN = {
+    "Thread.sleep": "Thread.sleep(forTimeInterval: 0.5)",
+    "usleep": "usleep(500_000)",
+    "sleep": "sleep(1)",
+    "Task.sleep": "try await Task.sleep(nanoseconds: 500_000_000)",
+    "RunLoop.current.run": "RunLoop.current.run(until: Date().addingTimeInterval(0.2))",
+    "RunLoop.main.run": "RunLoop.main.run(until: .now)",
+    "Timer.scheduledTimer": "Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { _ in }",
+    "Timer()": "let timer = Timer(timeInterval: 1, repeats: false) { _ in }",
+    "asyncAfter": "DispatchQueue.main.asyncAfter(deadline: .now() + 1) {}",
+    "unfulfilled expectation": "_ = XCTWaiter.wait(for: [XCTestExpectation(description: \"idle\")], timeout: 5)",
+    "wall-clock deadline": "while Date() < deadline, !button.exists {}",
+    "XCTAssertFalse waitForExistence": "XCTAssertFalse(app.buttons[\"Reload\"].waitForExistence(timeout: 1))",
+    "timedOut": "XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 3), .timedOut)",
+}
+
+
+class CheckUITestWaitsTests(unittest.TestCase):
+    def test_flags_each_forbidden_wait_and_names_the_fix(self) -> None:
+        for name, statement in FORBIDDEN.items():
+            with self.subTest(name):
+                errors = lint.check_source(swift(statement), "Test.swift")
+                self.assertEqual(len(errors), 1, errors)
+                self.assertTrue(errors[0].startswith("Test.swift:4: "), errors[0])
+                self.assertIn(lint.CANONICAL, errors[0])
+
+    def test_negative_proofs_point_at_assert_holds(self) -> None:
+        for name in ("XCTAssertFalse waitForExistence", "timedOut"):
+            with self.subTest(name):
+                errors = lint.check_source(swift(FORBIDDEN[name]), "Test.swift")
+                self.assertIn("assertHolds", errors[0])
+
+    def test_ignores_comments_and_strings(self) -> None:
+        source = swift(
+            "// Thread.sleep(forTimeInterval: 1) would be wrong here",
+            "/// usleep(5) in a doc comment",
+            "/* RunLoop.current.run(until: x)",
+            "   sleep(1) */",
+            "let note = \"Task.sleep(nanoseconds: 1) and Date() < deadline\"",
+            "let block = \"\"\"",
+            "    DispatchQueue.main.asyncAfter(deadline: .now()) {}",
+            "    XCTAssertFalse(x.waitForExistence(timeout: 1)) .timedOut",
+            "    \"\"\"",
+            "XCTAssertTrue(button.waitForExistence(timeout: 5))",
+        )
+        self.assertEqual(lint.check_source(source, "Test.swift"), [])
+
+    def test_accepts_a_marked_line(self) -> None:
+        source = swift("Thread.sleep(forTimeInterval: 1) // uitest-wait: the water animates and nothing reports its phase")
+        self.assertEqual(lint.check_source(source, "Test.swift"), [])
+
+    def test_rejects_an_empty_marker(self) -> None:
+        for comment in ("// uitest-wait:", "// uitest-wait:   "):
+            with self.subTest(comment):
+                errors = lint.check_source(swift(f"Thread.sleep(forTimeInterval: 1) {comment}"), "Test.swift")
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("Test.swift:4: ", errors[0])
+                self.assertIn("empty", errors[0])
+
+    def test_rejects_a_stale_marker(self) -> None:
+        errors = lint.check_source(swift("button.tap() // uitest-wait: used to sleep here"), "Test.swift")
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("does not wait", errors[0])
+
+    def test_the_shared_helper_file_is_exempt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = pathlib.Path(tmp) / lint.CANONICAL
+            helper.write_text(swift("XCTAssertEqual(XCTWaiter.wait(for: [broke], timeout: 1), .timedOut)"), encoding="utf-8")
+            self.assertEqual(lint.check_file(helper, pathlib.Path(tmp)), [])
+
+    def test_reports_the_flow_shots_sleep_before_the_keyboard_fix(self) -> None:
+        source = subprocess.run(
+            ["git", "show", "40cb71c^:App/AeroUITests/FlowShotTests.swift"],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        lines = source.splitlines()
+        opener = next(i for i, line in enumerate(lines) if "func openIsland(" in line)
+        offset = next(i for i in range(opener, len(lines)) if "Thread.sleep(forTimeInterval: 0.5)" in lines[i])
+        errors = lint.check_source(source, "FlowShotTests.swift")
+        self.assertIn(f"FlowShotTests.swift:{offset + 1}: fixed Thread.sleep; ", "\n".join(errors))
+
+    def test_the_current_tree_passes(self) -> None:
+        files = lint.collect_files([])
+        self.assertTrue(any(path.name == "FlowShotTests.swift" for path in files))
+        errors = [error for path in files for error in lint.check_file(path, ROOT)]
+        self.assertEqual(errors, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
