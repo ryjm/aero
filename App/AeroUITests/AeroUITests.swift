@@ -94,15 +94,15 @@ final class AeroUITests: XCTestCase {
     func testTheOceanMovesOnHomeAndAgainAfterAnAppCloses() throws {
         try withShip(chargesJSON: Self.bundled) { app, ship in
             connect(app, to: ship)
-            XCTAssertTrue(waterMoves(in: app), "The ocean is frozen on the home screen")
+            waitForWaterToMove(in: app, "The ocean is frozen on the home screen")
             app.buttons["Bundle"].tap()
             XCTAssertTrue(app.webViews.staticTexts["Fake Bundle"].waitForExistence(timeout: 15))
             returnToApps(app)
-            XCTAssertTrue(waterMoves(in: app), "The ocean stayed frozen after the app closed")
+            waitForWaterToMove(in: app, "The ocean stayed frozen after the app closed")
         }
     }
 
-    private func waterMoves(in app: XCUIApplication) -> Bool {
+    private func waitForWaterToMove(in app: XCUIApplication, _ message: String) {
         func band() -> Data? {
             guard let image = app.screenshot().image.cgImage,
                   let band = image.cropping(to: CGRect(x: 0, y: image.height / 2, width: image.width, height: image.height / 10)) else {
@@ -111,11 +111,7 @@ final class AeroUITests: XCTestCase {
             return UIImage(cgImage: band).pngData()
         }
         let first = band()
-        let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline {
-            if let next = band(), next != first { return true }
-        }
-        return false
+        waitFor(band().map { $0 != first } ?? false, message, timeout: 5)
     }
 
     func testOpenedAppsKeepTheirControlsInTheSystemToolbar() throws {
@@ -156,7 +152,7 @@ final class AeroUITests: XCTestCase {
             XCTAssertTrue(app.buttons["Open on web"].waitForExistence(timeout: 5))
             XCTAssertFalse(app.buttons["Reload"].exists)
             dismissMenu(app)
-            XCTAssertFalse(app.buttons["Open on web"].waitForExistence(timeout: 1))
+            XCTAssertTrue(app.buttons["Open on web"].waitForAbsence(timeout: 5), "The overflow menu stayed open")
             returnToApps(app)
         }
     }
@@ -202,11 +198,7 @@ final class AeroUITests: XCTestCase {
             composer.tap()
             let keyboard = app.keyboards.firstMatch
             XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
-            let deadline = Date().addingTimeInterval(5)
-            while Date() < deadline, composer.frame.maxY > keyboard.frame.minY + 1 {
-                Thread.sleep(forTimeInterval: 0.2)
-            }
-            XCTAssertLessThanOrEqual(composer.frame.maxY, keyboard.frame.minY + 1, "composer \(composer.frame) keyboard \(keyboard.frame)")
+            waitFor(composer.frame.maxY <= keyboard.frame.minY + 1, "composer \(composer.frame) keyboard \(keyboard.frame)", timeout: 5)
             XCTAssertGreaterThanOrEqual(composer.frame.minY, island.frame.maxY, "composer \(composer.frame) island \(island.frame)")
             composer.typeText("ahoy")
             XCTAssertEqual(composer.value as? String, "ahoy")
@@ -227,7 +219,7 @@ final class AeroUITests: XCTestCase {
             XCTAssertTrue(reason.waitForExistence(timeout: 10))
             XCTAssertEqual(address.value as? String, ship.url.absoluteString)
             XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-            try waitForSettledFrame(of: reason)
+            assertSettled(reason)
             try auditOverMovingWater(app)
         }
     }
@@ -262,8 +254,7 @@ final class AeroUITests: XCTestCase {
             assertFace(front, label: "First front")
             XCTAssertTrue(element("seer-screen", in: app).exists)
             edgeSwipe(app)
-            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: front)
-            XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "The edge swipe did not close the review like the back button")
+            XCTAssertTrue(front.waitForAbsence(timeout: 5), "The edge swipe did not close the review like the back button")
             XCTAssertTrue(review.waitForExistence(timeout: 5))
             XCTAssertFalse(element("ship-switcher", in: app).exists, "The edge swipe left Seer from inside the review")
             edgeSwipe(app)
@@ -283,13 +274,13 @@ final class AeroUITests: XCTestCase {
             try withShip(chargesJSON: Self.harbor, arguments: ["-ryjm.aero.appearance", scheme] + arguments) { app, ship in
                 waitForAppearance(scheme, in: app)
                 XCTAssertTrue(element("ship-url", in: app).waitForExistence(timeout: 10))
-                try waitForSettledFrame(of: app.buttons["Connect"])
+                assertSettled(app.buttons["Connect"])
                 try auditOverMovingWater(app)
                 connect(app, to: ship)
                 XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
                 try auditOverMovingWater(app)
                 openShipPanel(app)
-                try waitForSettledFrame(of: element("ship-switcher-dismiss", in: app))
+                assertSettled(element("ship-switcher-dismiss", in: app))
                 try auditOverMovingWater(app)
                 element("ship-switcher-dismiss", in: app).tap()
                 XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 5))
@@ -314,26 +305,26 @@ final class AeroUITests: XCTestCase {
                 let talk = app.webViews.firstMatch
                 XCTAssertTrue(talk.waitForExistence(timeout: 10))
                 XCTAssertTrue(talk.staticTexts["Fake Talk"].waitForExistence(timeout: 10))
-                try waitForSettledFrame(of: element("chrome-island", in: app))
+                assertSettled(element("chrome-island", in: app))
                 try audit(app) { issue in
                     print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
                     return false
                 }
                 openOverflow(app)
-                try waitForSettledFrame(of: app.buttons["Reload"])
+                assertSettled(app.buttons["Reload"])
                 try audit(app) { issue in
                     print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
                     return false
                 }
                 dismissMenu(app)
-                XCTAssertFalse(app.buttons["Reload"].waitForExistence(timeout: 1))
+                XCTAssertTrue(app.buttons["Reload"].waitForAbsence(timeout: 5), "The overflow menu stayed open")
                 returnToApps(app)
                 for _ in 0..<6 where !app.buttons["Seer"].isHittable {
                     app.swipeDown()
                 }
                 app.buttons["Seer"].tap()
                 XCTAssertTrue(element("seer-stack-practice", in: app).waitForExistence(timeout: 10))
-                try waitForSettledFrame(of: element("chrome-island", in: app))
+                assertSettled(element("chrome-island", in: app))
                 try auditSeer(app)
                 returnToApps(app)
             }
@@ -385,11 +376,11 @@ final class AeroUITests: XCTestCase {
         }
         let pill = app.element("ship-switcher")
         connect(app, to: short)
-        let w1 = settledWidth(pill)
+        let w1 = try XCTUnwrap(pill.settledFrame(hittable: false), "pill width never settled").width
         openShipPanel(app)
         element("ship-add", in: app).tap()
         connect(app, to: long)
-        let w2 = settledWidth(pill)
+        let w2 = try XCTUnwrap(pill.settledFrame(hittable: false), "pill width never settled").width
         XCTAssertEqual(w2, w1, accuracy: 1, "The ship name leaked into the toolbar item")
 
         openShipPanel(app)
@@ -397,7 +388,7 @@ final class AeroUITests: XCTestCase {
         XCTAssertTrue(shortRow.waitForExistence(timeout: 5))
         shortRow.tap()
         assertFace(pill, label: short.shipName)
-        XCTAssertEqual(settledWidth(pill), w1, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(pill.settledFrame(hittable: false), "pill width never settled").width, w1, accuracy: 1)
         XCTAssertEqual(pill.label, "~sampel-palnet")
 
         openShipPanel(app)
@@ -405,23 +396,8 @@ final class AeroUITests: XCTestCase {
         XCTAssertTrue(longRow.waitForExistence(timeout: 5))
         longRow.tap()
         assertFace(pill, label: long.shipName)
-        XCTAssertEqual(settledWidth(pill), w2, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(pill.settledFrame(hittable: false), "pill width never settled").width, w2, accuracy: 1)
         XCTAssertEqual(pill.label, "~mister-dozzod-sampel-palnet")
-    }
-
-    private func settledWidth(_ element: XCUIElement, timeout: TimeInterval = 6) -> CGFloat {
-        let deadline = Date().addingTimeInterval(timeout)
-        var last = element.frame.width
-        var steady = 0
-        while Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.2)
-            let width = element.frame.width
-            steady = abs(width - last) < 0.5 ? steady + 1 : 0
-            last = width
-            if steady >= 3 { return width }
-        }
-        XCTFail("pill width never settled")
-        return last
     }
 
     func testDockReorderPersistsAcrossRelaunchAndVoiceOverCanMoveTiles() throws {
@@ -563,18 +539,14 @@ final class AeroUITests: XCTestCase {
                     app.scrollViews.firstMatch.swipeDown(velocity: .fast)
                 }
                 XCTAssertTrue(groups.isHittable)
-                try waitForSettledFrame(of: groups)
+                assertSettled(groups)
                 let before = groups.frame.minY
                 let scroll = app.scrollViews.firstMatch
                 let viewport = scroll.frame.intersection(app.frame)
                 let start = scroll.coordinate(withNormalizedOffset: .zero)
                     .withOffset(CGVector(dx: viewport.midX - scroll.frame.minX, dy: viewport.midY - scroll.frame.minY))
                 start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -120)), withVelocity: velocity, thenHoldForDuration: 0.1)
-                let deadline = Date().addingTimeInterval(5)
-                while groups.frame.minY >= before - 60, Date() < deadline {
-                    RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-                }
-                XCTAssertLessThan(groups.frame.minY, before - 60)
+                waitFor(groups.frame.minY < before - 60, "The panel did not scroll: Groups at \(groups.frame.minY), was \(before)", timeout: 5)
                 XCTAssertFalse(element("ship-web", in: app).exists)
                 XCTAssertFalse(element("seer-screen", in: app).exists)
                 XCTAssertEqual(rows.allElementsBoundByIndex.map(\.identifier), originalOrder)
@@ -601,7 +573,7 @@ final class AeroUITests: XCTestCase {
             XCTAssertFalse(element("dock-app-groups", in: app).isHittable)
             XCTAssertFalse(element("dock-app-talk", in: app).isHittable)
             XCTAssertTrue(row.isHittable)
-            try waitForSettledFrame(of: row)
+            assertSettled(row)
             let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "dock-app-"))
             let originalOrder = rows.allElementsBoundByIndex.map(\.identifier)
             let originalIndex = try XCTUnwrap(originalOrder.firstIndex(of: "dock-app-tool-m"))
@@ -616,17 +588,12 @@ final class AeroUITests: XCTestCase {
             start.press(forDuration: 0.9, thenDragTo: edge, withVelocity: 900, thenHoldForDuration: 6)
             XCTAssertTrue(header.waitForExistence(timeout: 2))
             XCTAssertTrue(header.isHittable, "The Dock header did not scroll into view during the edge drag")
-            let deadline = Date().addingTimeInterval(8)
-            var moved = false
-            while Date() < deadline {
+            @MainActor func movedUp() -> Bool {
                 let order = rows.allElementsBoundByIndex.map(\.identifier)
-                if let index = order.firstIndex(of: "dock-app-tool-m"), order.count == originalOrder.count, index <= originalIndex - 3 {
-                    moved = true
-                    break
-                }
-                Thread.sleep(forTimeInterval: 0.2)
+                guard let index = order.firstIndex(of: "dock-app-tool-m") else { return false }
+                return order.count == originalOrder.count && index <= originalIndex - 3
             }
-            XCTAssertTrue(moved, "The dragged app did not move at least three rows above its original position")
+            waitFor(movedUp(), "The dragged app did not move at least three rows above its original position", timeout: 8)
         }
     }
 
@@ -636,20 +603,19 @@ final class AeroUITests: XCTestCase {
         for _ in 0..<12 {
             let safe = scroll.frame.intersection(app.frame).insetBy(dx: 0, dy: 80)
             if tile.isHittable, target.isHittable, safe.contains(tile.frame), safe.contains(target.frame) {
-                try waitForSettledFrame(of: tile)
+                assertSettled(tile)
                 let settled = scroll.frame.intersection(app.frame).insetBy(dx: 0, dy: 80)
                 if tile.isHittable, target.isHittable, settled.contains(tile.frame), settled.contains(target.frame) { return }
                 continue
             }
             let distance = tile.frame.union(target.frame).midY - safe.midY
             let step = max(-140, min(140, distance))
-            if abs(step) < 1 {
-                Thread.sleep(forTimeInterval: 0.2)
-                continue
+            if abs(step) >= 1 {
+                let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -step)), withVelocity: 400, thenHoldForDuration: 0.1)
             }
-            let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -step)), withVelocity: 400, thenHoldForDuration: 0.1)
-            Thread.sleep(forTimeInterval: 0.2)
+            // The loop measures again either way; this only lets a scroll in flight come to rest first.
+            _ = tile.settledFrame(hittable: false, timeout: 5)
         }
         XCTFail("The source and target rows did not fit outside the panel's autoscroll bands")
     }
@@ -717,21 +683,15 @@ final class AeroUITests: XCTestCase {
         in app: XCUIApplication,
         file: StaticString,
         line: UInt,
-        precedes: (XCUIElement, XCUIElement) -> Bool
+        precedes: @escaping (XCUIElement, XCUIElement) -> Bool
     ) {
-        let deadline = Date().addingTimeInterval(8)
-        var matched = false
-        while Date() < deadline {
+        func inOrder() -> Bool {
             let buttons = titles.map { app.buttons[$0] }
             let bounds = app.frame
             let ready = buttons.allSatisfy { $0.exists && !$0.frame.isEmpty && bounds.contains($0.frame) }
-            if ready, zip(buttons, buttons.dropFirst()).allSatisfy(precedes) {
-                matched = true
-                break
-            }
-            Thread.sleep(forTimeInterval: 0.15)
+            return ready && zip(buttons, buttons.dropFirst()).allSatisfy(precedes)
         }
-        XCTAssertTrue(matched, "Order \(titles) was \(titles.map { "\($0) \(app.buttons[$0].frame)" })", file: file, line: line)
+        waitFor(inOrder(), "Order \(titles) was \(titles.map { "\($0) \(app.buttons[$0].frame)" })", timeout: 8, file: file, line: line)
     }
 
     func testSignOutBoardsTheOtherSavedShip() throws {
@@ -846,22 +806,11 @@ final class AeroUITests: XCTestCase {
             return true
         }
         guard flagged else { return }
-        Thread.sleep(forTimeInterval: 1)
+        Thread.sleep(forTimeInterval: 1) // uitest-wait: the element-less findings sample the animated water; audit it again at another phase, which nothing reports
         try audit(app) { issue in
             print("AUDIT", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "", issue.element?.label ?? "", issue.element.map { "\($0.frame)" } ?? "")
             return false
         }
-    }
-
-    private func waitForSettledFrame(of element: XCUIElement) throws {
-        var last = element.frame
-        for _ in 0..<20 {
-            Thread.sleep(forTimeInterval: 0.25)
-            let next = element.frame
-            if next == last, element.isHittable { return }
-            last = next
-        }
-        XCTFail("\(element) never settled")
     }
 
     private func returnToApps(_ app: XCUIApplication) {
@@ -899,16 +848,12 @@ final class AeroUITests: XCTestCase {
         let top = waitForWebMarker(topPrefix, in: app, file: file, line: line)
         let bottom = waitForWebMarker(bottomPrefix, in: app, file: file, line: line)
         let clearance = island.frame.minY > 40 ? CGFloat(20) : 0
-        let deadline = Date().addingTimeInterval(10)
-        var settled = false
-        while Date() < deadline {
-            if viewportSettled(app, web: web, island: island, top: top, bottom: bottom, clearance: clearance, insetsFollowTheObstruction: insetsFollowTheObstruction) {
-                settled = true
-                break
-            }
-            Thread.sleep(forTimeInterval: 0.2)
-        }
-        XCTAssertTrue(settled, "\(top.label) \(top.frame) / \(bottom.label) \(bottom.frame) island \(island.frame) web \(web.frame)", file: file, line: line)
+        waitFor(
+            viewportSettled(app, web: web, island: island, top: top, bottom: bottom, clearance: clearance, insetsFollowTheObstruction: insetsFollowTheObstruction),
+            "\(top.label) \(top.frame) / \(bottom.label) \(bottom.frame) island \(island.frame) web \(web.frame)",
+            file: file,
+            line: line
+        )
         XCTAssertTrue(top.isHittable, file: file, line: line)
         XCTAssertTrue(bottom.isHittable, file: file, line: line)
         XCTAssertGreaterThanOrEqual(top.frame.minX, -0.5, file: file, line: line)
@@ -944,18 +889,11 @@ final class AeroUITests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> XCUIElement {
-        let deadline = Date().addingTimeInterval(10)
         let query = NSPredicate(format: "label BEGINSWITH %@", prefix)
-        while Date() < deadline {
-            for kind in [app.webViews.buttons, app.webViews.staticTexts] {
-                let marker = kind.matching(query).firstMatch
-                if marker.exists, marker.label.contains("px") { return marker }
-            }
-            Thread.sleep(forTimeInterval: 0.2)
-        }
-        let marker = app.webViews.descendants(matching: .any).matching(query).firstMatch
-        XCTAssertTrue(marker.exists, "No web marker beginning with \(prefix)", file: file, line: line)
-        return marker
+        let candidates = [app.webViews.buttons, app.webViews.staticTexts].map { $0.matching(query).firstMatch }
+        func reported() -> XCUIElement? { candidates.first { $0.exists && $0.label.contains("px") } }
+        waitFor(reported() != nil, "No web marker beginning with \(prefix) reports its inset", file: file, line: line)
+        return reported() ?? app.webViews.descendants(matching: .any).matching(query).firstMatch
     }
 
     private static func points(in label: String) -> CGFloat? {
@@ -1010,11 +948,7 @@ final class AeroUITests: XCTestCase {
         line: UInt = #line
     ) {
         XCTAssertTrue(face.waitForExistence(timeout: 5), file: file, line: line)
-        let matches = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label == %@", label),
-            object: face
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: 5), .completed, file: file, line: line)
+        XCTAssertTrue(face.waitForLabel(label, timeout: 5), "face is \(face.label)", file: file, line: line)
         XCTAssertEqual(face.label, label, file: file, line: line)
     }
 }
@@ -1022,8 +956,7 @@ final class AeroUITests: XCTestCase {
 @MainActor
 func waitForAppearance(_ appearance: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
     let probe = app.element("aero-appearance")
-    let resolved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", appearance), object: probe)
-    XCTAssertEqual(XCTWaiter.wait(for: [resolved], timeout: 10), .completed, "The app never reported the \(appearance) colour scheme", file: file, line: line)
+    XCTAssertTrue(probe.waitForValue(appearance, timeout: 10), "The app never reported the \(appearance) colour scheme", file: file, line: line)
 }
 
 @MainActor
@@ -1041,8 +974,7 @@ func connectToFakeShip(_ app: XCUIApplication, to ship: FakeSeerShip, expectedAp
     app.buttons["Connect"].tap()
     let face = app.element("ship-switcher")
     XCTAssertTrue(face.waitForExistence(timeout: 15), file: file, line: line)
-    let matches = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", ship.shipName), object: face)
-    XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: 15), .completed, file: file, line: line)
+    XCTAssertTrue(face.waitForLabel(ship.shipName, timeout: 15), file: file, line: line)
     XCTAssertEqual(face.label, ship.shipName, file: file, line: line)
     XCTAssertTrue(app.buttons[expectedApp ?? (ship.shipName == "~nec" ? "Pals" : "Seer")].waitForExistence(timeout: 15), file: file, line: line)
 }
