@@ -238,7 +238,7 @@ final class SeerUITests: XCTestCase {
             XCTAssertTrue(ship.seer.revlog.isEmpty, "A refused grade reached the revlog")
             ship.seer.allow("answer")
             app.buttons["Dismiss"].tap()
-            XCTAssertFalse(problem.waitForExistence(timeout: 2))
+            XCTAssertTrue(problem.waitForAbsence(timeout: 5), "The problem notice was not dismissed")
             assertFace(back, label: "A gate: a core with one arm, $, and a sample.\n\n|=  a=@ud  (add a 1) is a function that adds one.")
             let good = element("seer-grade-good", in: app)
             waitFor(good.isEnabled, "The refused card is no longer gradable")
@@ -381,9 +381,7 @@ final class SeerUITests: XCTestCase {
             waitFor(!taken.exists, "The notice was not dismissed")
             element("seer-show-answer", in: app).tap()
             assertFace(element("seer-card-back", in: app), label: "Edited back")
-            Thread.sleep(forTimeInterval: 1.5)
-            XCTAssertTrue(good.exists)
-            XCTAssertFalse(good.isEnabled, "A card the ship refuses at this revision is offered for grading again")
+            assertHolds(good.exists && !good.isEnabled, for: 1.5, "A card the ship refuses at this revision is offered for grading again")
             XCTAssertEqual(ship.seer.formPosts.count, 2, "The refused answer is never sent again")
             ship.editBack(stack: "practice", item: "only", back: "Final back")
             assertFace(element("seer-card-front", in: app), label: "Only front")
@@ -1176,15 +1174,9 @@ final class SeerUITests: XCTestCase {
         try body(app, ship)
     }
 
-    func waitFor(_ condition: @autoclosure @escaping () -> Bool, _ message: String, timeout: TimeInterval = 10) {
-        let met = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [met], timeout: timeout), .completed, message)
-    }
-
     func assertFace(_ face: XCUIElement, label: String, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(face.waitForExistence(timeout: 10), file: file, line: line)
-        let matches = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: face)
-        XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: 10), .completed, "face is \(face.label)", file: file, line: line)
+        XCTAssertTrue(face.waitForLabel(label, timeout: 10), "face is \(face.label)", file: file, line: line)
     }
 
     func backInSeer(_ app: XCUIApplication) {

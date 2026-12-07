@@ -222,7 +222,7 @@ final class SeerShotTests: XCTestCase {
                 }
                 @MainActor func notice(_ scene: String, title: String, reason: String, actions: [Reading]) throws {
                     let details = element("seer-library-status-details", app)
-                    wait { details.isHittable && details.label == title }
+                    waitFor(details.isHittable && details.label == title, "\(scene): the status details never read \(title)")
                     settle(details)
                     restAtEnd()
                     findings += try SeerAuditEvidence.audit(app, scene: "library-\(scene)-summary-\(suffix)", test: self)
@@ -240,7 +240,7 @@ final class SeerShotTests: XCTestCase {
                 reach("seer-stack-notes").tap()
                 let card = reach("seer-card-moon")
                 card.tap()
-                wait { card.value as? String == "Expanded" }
+                waitFor(card.value as? String == "Expanded", "The moon card never expanded")
                 _ = reach("seer-raise-moon")
                 _ = reach("seer-delete-moon")
                 // Each command speaks what it shows; their group names the card they act on.
@@ -257,18 +257,18 @@ final class SeerShotTests: XCTestCase {
                 let lookups = ship.seer.lookupOperations.count
                 reach("seer-check-mutation", up: false).tap()
                 let stop = element("seer-stop-waiting", app)
-                wait { ship.seer.lookupOperations.count > lookups && stop.exists && stop.isEnabled }
+                waitFor(ship.seer.lookupOperations.count > lookups && stop.exists && stop.isEnabled, "The check never offered Stop waiting")
                 reach("seer-stop-waiting", up: false).tap()
                 XCTAssertEqual(Set(ship.seer.lookupOperations), [original])
                 XCTAssertEqual(ship.seer.formPosts.map(\.route), ["raise-item"])
                 reach("seer-library-dismiss", up: false).tap()
-                wait { !stop.exists && !app.buttons["Close"].exists }
+                waitFor(!stop.exists && !app.buttons["Close"].exists, "Dismiss left the check on screen")
                 element("chrome-back", app).tap()
 
                 ship.seer.mismatchReceipt(false)
                 reach("seer-followed-nec-stars").tap()
                 let copy = reach("seer-copy-stack")
-                wait { copy.isEnabled }
+                waitFor(copy.isEnabled, "Copy stack never enabled")
                 try inspect("followed-copy", [action("Copy to my library", "seer-copy-stack")])
                 ship.seer.exhaustNextCommand()
                 copy.tap()
@@ -439,12 +439,13 @@ final class SeerShotTests: XCTestCase {
             [frame.minX, frame.minY, frame.maxX, frame.maxY].map { ($0 * scale).rounded() }
         }
         var previous: [CGFloat] = [], stable = 0
-        wait {
+        func settledOnPixels() -> Bool {
             let current = edges(label.frame)
             stable = current == previous && label.isHittable ? stable + 1 : 0
             previous = current
             return stable >= 2
         }
+        waitFor(settledOnPixels(), "\(id) never held one frame on the pixel grid")
         var matches: [(CGRect, CGRect)] = []
         func visit(_ node: XCUIElementSnapshot, within viewport: CGRect) {
             let clips = [.window, .scrollView, .table, .collectionView, .textView].contains(node.elementType)
@@ -521,7 +522,7 @@ final class SeerShotTests: XCTestCase {
             start.tap()
             let front = element("seer-card-front", app)
             XCTAssertTrue(front.waitForExistence(timeout: 10))
-            wait { ship.seer.shownAt("~zod|hoon-runes|bartis") != nil }
+            waitFor(ship.seer.shownAt("~zod|hoon-runes|bartis") != nil, "The ship never heard the card was shown")
             settle(front)
             shot("seer-review-front-\(suffix)")
             let show = app.buttons["Show answer"]
@@ -530,7 +531,7 @@ final class SeerShotTests: XCTestCase {
             let back = element("seer-card-back", app)
             XCTAssertTrue(back.waitForExistence(timeout: 5))
             let good = element("seer-grade-good", app)
-            wait { good.isEnabled }
+            waitFor(good.isEnabled, "Good never enabled")
             settle(back)
             shot("seer-review-back-\(suffix)")
             guard !large else { return }
@@ -542,7 +543,7 @@ final class SeerShotTests: XCTestCase {
             ship.seer.refuse("answer", status: "unauthorized", reason: "operator-entrypoint-required")
             app.buttons["Show answer"].tap()
             let hard = element("seer-grade-hard", app)
-            wait { hard.isEnabled }
+            waitFor(hard.isEnabled, "Hard never enabled")
             hard.tap()
             let problem = element("seer-review-problem", app)
             XCTAssertTrue(problem.waitForExistence(timeout: 10))
@@ -563,7 +564,7 @@ final class SeerShotTests: XCTestCase {
             XCTAssertTrue(element("seer-card-front", app).waitForExistence(timeout: 10))
             app.buttons["Show answer"].tap()
             let easy = element("seer-grade-easy", app)
-            wait { easy.isEnabled }
+            waitFor(easy.isEnabled, "Easy never enabled")
             easy.tap()
             let done = element("seer-review-empty", app)
             XCTAssertTrue(done.waitForExistence(timeout: 10))
@@ -614,18 +615,13 @@ final class SeerShotTests: XCTestCase {
         try body(app, ship)
     }
 
-    private func wait(_ condition: @escaping () -> Bool) {
-        let met = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [met], timeout: 10), .completed)
-    }
-
     private func settle(_ target: XCUIElement) {
         // System uptime is monotonic: a wall clock change cannot shorten or stretch the quiet span.
         let uptime = { ProcessInfo.processInfo.systemUptime }
         let settled = FrameStillness.wait(
             until: uptime() + 20,
             now: uptime,
-            sleep: { Thread.sleep(forTimeInterval: max(0, $0 - uptime())) },
+            sleep: { Thread.sleep(forTimeInterval: max(0, $0 - uptime())) }, // uitest-wait: the shots need three quiet seconds on a monotonic clock; SeerShotSettleTests pins the rule on a virtual one
             read: { target.frame }
         )
         XCTAssertTrue(settled, "\(target) did not read one frame across \(FrameStillness.quiet) s within 20 s")
@@ -668,7 +664,7 @@ private enum FrameStillness {
             let closes = since + quiet
             let start = soon + cost < closes ? soon : max(soon, closes)
             guard start < deadline else { return false }
-            sleep(start)
+            sleep(start) // uitest-wait: the quiet span is measured in time; the caller injects the clock and the sleep
             let began = now()
             let next = read()
             let ended = now()

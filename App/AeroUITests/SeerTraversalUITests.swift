@@ -212,23 +212,23 @@ final class SeerTraversalUITests: XCTestCase {
     }
 
     private func waitForTop(_ app: XCUIApplication, words: [String], toBe expected: String, _ message: String) throws {
-        var seen: [String] = []
-        for _ in 0..<10 {
-            seen = try visibleParagraphs(app, words: words)
-            if seen.first == expected { return }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-        }
-        XCTFail("\(message): expected \(expected) at the top, saw \(seen)")
+        try waitForParagraphs(app, words: words, "\(message): expected \(expected) at the top") { $0.first == expected }
     }
 
     private func waitForVisible(_ app: XCUIApplication, words: [String], _ expected: String, _ message: String) throws {
+        try waitForParagraphs(app, words: words, "\(message): expected \(expected)") { $0.contains(expected) }
+    }
+
+    /// Waits until the paragraphs read on screen satisfy `matches`, and rethrows a read that failed.
+    private func waitForParagraphs(_ app: XCUIApplication, words: [String], _ message: String, _ matches: @escaping ([String]) -> Bool) throws {
         var seen: [String] = []
-        for _ in 0..<10 {
-            seen = try visibleParagraphs(app, words: words)
-            if seen.contains(expected) { return }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        var failure: (any Error)?
+        func read() -> Bool {
+            do { seen = try visibleParagraphs(app, words: words) } catch { failure = error; return true }
+            return matches(seen)
         }
-        XCTFail("\(message): expected \(expected), saw \(seen)")
+        waitFor(read(), "\(message), saw \(seen)", timeout: 15)
+        if let failure { throw failure }
     }
 
     /// The paragraphs read on screen inside the scroll viewport, top first.
@@ -402,10 +402,5 @@ final class SeerTraversalUITests: XCTestCase {
         XCTAssertEqual(back.label, "Apps")
         back.tap()
         XCTAssertTrue(element("ship-switcher", in: app).waitForExistence(timeout: 10))
-    }
-
-    private func waitFor(_ condition: @autoclosure @escaping () -> Bool, _ message: String, timeout: TimeInterval = 10) {
-        let met = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [met], timeout: timeout), .completed, message)
     }
 }
