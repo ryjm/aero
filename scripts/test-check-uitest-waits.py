@@ -3,7 +3,8 @@
 
 Proves the lint:
 1. Flags every fixed-time wait it forbids, naming the shared helper that replaces it.
-2. Ignores the same text inside comments and strings, raw strings included, and reports a wait right after them.
+2. Ignores the same text inside comments and strings, raw strings and interpolations included, and reports a wait
+   right after them.
 3. Accepts a line marked `// uitest-wait: <reason>`, and rejects an empty or stale marker.
 4. Reports the real past mistake: the flow shots' openIsland slept 0.5 s after tapping the island.
    The fixture holds that function verbatim (40cb71c^:App/AeroUITests/FlowShotTests.swift lines 213-218),
@@ -181,17 +182,29 @@ class CheckUITestWaitsTests(unittest.TestCase):
                 self.assertEqual(len(errors), 1, errors)
                 self.assertTrue(errors[0].startswith(f"Test.swift:{4 + len(lines)}: fixed Thread.sleep; "), errors[0])
 
-    def test_scans_past_the_raw_json_in_the_tree(self) -> None:
-        for file, declaration in (("FlowShotTests.swift", 'static let deck = #"'), ("AeroPerfTests.swift", 'static let fleetCharges = #"')):
-            with self.subTest(file):
-                lines = (ROOT / "App/AeroUITests" / file).read_text(encoding="utf-8").split("\n")
-                start = end = next(i for i, line in enumerate(lines) if declaration in line)
-                while lines[end + 1].lstrip().startswith('+ #"'):
-                    end += 1
-                self.assertGreater(end, start, "the declaration no longer wraps")
-                lines.insert(end + 1, "Thread.sleep(forTimeInterval: 1)")
-                errors = lint.check_source("\n".join(lines), file)
-                self.assertEqual(errors, [f"{file}:{end + 2}: fixed Thread.sleep; {lint.FIX}."])
+    def test_skips_interpolations_and_reports_a_sleep_right_after_them(self) -> None:
+        interpolated = {
+            "nested string": [r'let header = "Accept: \(accept ?? "*/*")"'],
+            "nested parentheses": [r'let header = "Accept: \(String(describing: (accept ?? "*/*")))"'],
+            "nested interpolation": [r'let path = "\("/*\(name)" + "/*")"'],
+            "comment inside": [r'let header = "Accept: \(accept /* ) */ ?? "*/*")"'],
+            "escaped backslash before a paren": [r'let path = "C:\\(" + "/*"'],
+            "raw string": [r'let json = #"{"accept":"\#(accept ?? #"x"#)","note":"/*"}"#'],
+            "two-hash raw string": [r'let json = ##"{"accept":"\##(accept ?? ##"x"##)","note":"/*"}"##'],
+            "multi-line string": ['let body = """', r'    \(accept ?? """', "        */*", '        """)', '    """'],
+        }
+        for name, lines in interpolated.items():
+            with self.subTest(name):
+                errors = lint.check_source(swift(*lines, "Thread.sleep(forTimeInterval: 1)"), "Test.swift")
+                self.assertEqual(len(errors), 1, errors)
+                self.assertTrue(errors[0].startswith(f"Test.swift:{4 + len(lines)}: fixed Thread.sleep; "), errors[0])
+
+    def test_scans_past_wrapped_raw_json(self) -> None:
+        fixture = ROOT / "scripts/fixtures/uitest-waits/wrapped-raw-json.swift"
+        lines = fixture.read_text(encoding="utf-8").rstrip("\n").split("\n")
+        lines.append("Thread.sleep(forTimeInterval: 1)")
+        errors = lint.check_source("\n".join(lines), "Fixture.swift")
+        self.assertEqual(errors, [f"Fixture.swift:{len(lines)}: fixed Thread.sleep; {lint.FIX}."])
 
     def test_accepts_a_marked_line(self) -> None:
         source = swift("Thread.sleep(forTimeInterval: 1) // uitest-wait: the water animates and nothing reports its phase")
@@ -261,6 +274,15 @@ class CheckUITestWaitsTests(unittest.TestCase):
             "]",
         ]
         self.assertEqual(lint.check_source(swift(*on_closing_lines), "Test.swift"), [])
+
+    def test_accepts_a_marker_closing_a_trailing_closure_but_not_for_its_body(self) -> None:
+        reason = " // uitest-wait: the deadline fires once the frame cadence settles"
+        closure = ["DispatchQueue.main.asyncAfter(deadline: .now() + 1) {", "    expectation.fulfill()", f"}}{reason}"]
+        self.assertEqual(lint.check_source(swift(*closure), "Test.swift"), [])
+        closure[1] = "    Thread.sleep(forTimeInterval: 1)"
+        errors = lint.check_source(swift(*closure), "Test.swift")
+        self.assertEqual(len(errors), 1, errors)
+        self.assertTrue(errors[0].startswith("Test.swift:5: fixed Thread.sleep; "), errors[0])
 
     def test_the_shared_helper_file_is_exempt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

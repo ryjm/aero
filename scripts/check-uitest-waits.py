@@ -21,8 +21,9 @@ This lint rejects, outside UITestWait.swift:
   .timedOut or false, or not in .completed or true, and inverted expectations
 
 A call that truly has to wait on time (a frame cadence, an idle window for a perf metric) may
-carry a marker comment `// uitest-wait: <reason>` on any of its lines; the reason must not be empty,
-and a marker on a line that does not wait is stale and is reported.
+carry a marker comment `// uitest-wait: <reason>` on any line of its invocation, or on the line
+closing its trailing closure; the reason must not be empty, and a marker on a line that does not
+wait is stale and is reported.
 
 Every rule matches the whole call or expression, however it wraps across lines: whitespace in a
 pattern may span newlines, and a match covers its own invocation, from the receiver to the bracket
@@ -42,8 +43,10 @@ from collections.abc import Callable, Iterator
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CANONICAL = "UITestWait.swift"
 MARKER_RE = re.compile(r"^uitest-wait:(.*)$")
-# A raw string opens with one or more `#` and `"`, or `"""` ending its line for a multi-line one.
-RAW_STRING_OPEN = re.compile(r'(#+)("""(?=[ \t]*\r?\n)|")')
+# A string opens with `"`, or `"""` for a multi-line one; a raw string puts one or more `#` before either.
+STRING_OPEN = re.compile(r'(#*)("""|")')
+# A multi-line raw string's `"""` must end its line; otherwise `#"""` opens a one-line raw string holding `""`.
+LINE_END = re.compile(r"[ \t]*\r?\n")
 
 FIX = (
     f"wait on what the app shows with waitFor, assertSettled or an XCUIElement wait in {CANONICAL}; "
@@ -338,9 +341,101 @@ def call_span(text: str, start: int, end: int) -> tuple[int, int]:
     return begin, end
 
 
+def trailing_closure_end(text: str, end: int) -> int | None:
+    """The offset of the `}` closing a trailing closure that follows, on the same line, the call ending at `end`."""
+    if end == 0 or text[end - 1] != ")":
+        return None
+    after = end
+    while after < len(text) and text[after] in " \t":
+        after += 1
+    if after < len(text) and text[after] == "{":
+        return block_end(text, after + 1)
+    return None
+
+
+def string_open(source: str, i: int) -> tuple[str, str] | None:
+    """The `#`s and quotes of a string literal opening at `i`, or None."""
+    m = STRING_OPEN.match(source, i)
+    if m is None:
+        return None
+    hashes, quotes = m.groups()
+    if hashes and quotes == '"""' and not LINE_END.match(source, m.end()):
+        quotes = '"'
+    return hashes, quotes
+
+
+def block_comment_end(source: str, i: int) -> int:
+    """The offset just past the `*/` closing the `/*` at `i`, nested comments included, or the end of `source`."""
+    depth = 0
+    while i < len(source):
+        if source.startswith("/*", i):
+            depth += 1
+            i += 2
+        elif source.startswith("*/", i):
+            depth -= 1
+            i += 2
+            if depth == 0:
+                return i
+        else:
+            i += 1
+    return len(source)
+
+
+def string_body_end(source: str, i: int, hashes: str, quotes: str) -> int:
+    """The offset of the closer of the string whose body starts at `i`, or where a one-line string meets the end
+    of its line, or the end of `source`. Only `\\` followed by the string's own `#`s escapes: the escaped character
+    never closes the string, and `\\(` (`\\#(`, ...) opens an interpolation, code that may hold its own strings."""
+    closer = quotes + hashes
+    escape = "\\" + hashes
+    one_line = quotes == '"'
+    n = len(source)
+    while i < n and not source.startswith(closer, i) and not (one_line and source[i] == "\n"):
+        if source.startswith(escape, i):
+            i += len(escape)
+            if source.startswith("(", i):
+                i = interpolation_end(source, i + 1, one_line)
+            elif i < n and source[i] != "\n":
+                i += 1
+        else:
+            i += 1
+    return i
+
+
+def string_end(source: str, i: int, hashes: str, quotes: str) -> tuple[int, int]:
+    """For the string whose body starts at `i`: where its body ends and where its closer, if any, ends."""
+    body_end = string_body_end(source, i, hashes, quotes)
+    closer = quotes + hashes
+    return body_end, body_end + len(closer) if source.startswith(closer, body_end) else body_end
+
+
+def interpolation_end(source: str, i: int, one_line: bool) -> int:
+    """The offset just past the `)` closing an interpolation whose code starts at `i`, past nested brackets, strings
+    and comments; in a one-line string, the end of the line stops it."""
+    depth = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if ch == "\n" and one_line:
+            return i
+        if source.startswith("//", i):
+            line_end = source.find("\n", i)
+            i = n if line_end < 0 else line_end
+        elif source.startswith("/*", i):
+            i = block_comment_end(source, i)
+        elif opened := string_open(source, i):
+            hashes, quotes = opened
+            i = string_end(source, i + len(hashes) + len(quotes), hashes, quotes)[1]
+        elif ch == ")" and depth == 0:
+            return i + 1
+        else:
+            depth += {"(": 1, ")": -1}.get(ch, 0)
+            i += 1
+    return n
+
+
 def strip_comments_and_strings(source: str) -> tuple[str, dict[int, list[str]]]:
-    """Blank out comments and string contents, raw (`#"..."#`, any number of `#`, one line or many) or not, preserving
-    line numbers.
+    """Blank out comments and string contents, raw (`#"..."#`, any number of `#`, one line or many) or not,
+    interpolations included, preserving line numbers.
 
     Returns the cleaned source and the text of every `//` comment by line number.
     """
@@ -349,80 +444,34 @@ def strip_comments_and_strings(source: str) -> tuple[str, dict[int, list[str]]]:
     line = 1
     i = 0
     n = len(source)
+
+    def blank(start: int, end: int) -> None:
+        nonlocal line
+        text = source[start:end]
+        out.append(re.sub(r"[^\n]", " ", text))
+        line += text.count("\n")
+
     while i < n:
-        ch = source[i]
-        nxt = source[i + 1] if i + 1 < n else ""
-        if ch == "/" and nxt == "/":
-            start = i + 2
-            while i < n and source[i] != "\n":
-                out.append(" ")
-                i += 1
-            comments.setdefault(line, []).append(source[start:i])
-        elif ch == "/" and nxt == "*":
-            depth = 1
-            out.extend("  ")
-            i += 2
-            while i < n and depth > 0:
-                if source[i : i + 2] == "/*":
-                    depth += 1
-                    out.extend("  ")
-                    i += 2
-                elif source[i : i + 2] == "*/":
-                    depth -= 1
-                    out.extend("  ")
-                    i += 2
-                else:
-                    if source[i] == "\n":
-                        line += 1
-                    out.append("\n" if source[i] == "\n" else " ")
-                    i += 1
-        elif ch == "#" and (raw := RAW_STRING_OPEN.match(source, i)):
-            hashes, quotes = raw.groups()
-            closer = quotes + hashes
-            escape = "\\" + hashes
-            out.extend(raw.group(0))
-            i = raw.end()
-            while i < n and not source.startswith(closer, i) and (quotes != '"' or source[i] != "\n"):
-                # Only `\` followed by the string's own `#`s escapes; the escaped character never closes it.
-                step = len(escape) + 1 if source.startswith(escape, i) else 1
-                for skipped in source[i : i + step]:
-                    if skipped == "\n":
-                        line += 1
-                    out.append("\n" if skipped == "\n" else " ")
-                i += step
-            if source.startswith(closer, i):
-                out.extend(closer)
-                i += len(closer)
-        elif ch == '"':
-            if source[i : i + 3] == '"""':
-                out.extend('"""')
-                i += 3
-                while i < n and source[i : i + 3] != '"""':
-                    if source[i] == "\n":
-                        line += 1
-                    out.append("\n" if source[i] == "\n" else " ")
-                    i += 1
-                if i < n:
-                    out.extend('"""')
-                    i += 3
-            else:
-                out.append('"')
-                i += 1
-                while i < n and source[i] != '"' and source[i] != "\n":
-                    if source[i] == "\\" and i + 1 < n:
-                        out.extend("  ")
-                        i += 2
-                    else:
-                        out.append(" ")
-                        i += 1
-                if i < n and source[i] == '"':
-                    out.append('"')
-                    i += 1
+        if source.startswith("//", i):
+            end = source.find("\n", i)
+            end = n if end < 0 else end
+            comments.setdefault(line, []).append(source[i + 2 : end])
+            blank(i, end)
+        elif source.startswith("/*", i):
+            end = block_comment_end(source, i)
+            blank(i, end)
+        elif opened := string_open(source, i):
+            hashes, quotes = opened
+            body = i + len(hashes) + len(quotes)
+            body_end, end = string_end(source, body, hashes, quotes)
+            out.append(source[i:body])
+            blank(body, body_end)
+            out.append(source[body_end:end])
         else:
-            if ch == "\n":
-                line += 1
-            out.append(ch)
-            i += 1
+            end = i + 1
+            out.append(source[i])
+            line += source[i] == "\n"
+        i = end
     return "".join(out), comments
 
 
@@ -442,11 +491,14 @@ def check_source(source: str, display: str) -> list[str]:
     def line_of(offset: int) -> int:
         return bisect.bisect_left(newlines, offset) + 1
 
-    findings: dict[tuple[int, int], tuple[str, str, range]] = {}
+    findings: dict[tuple[int, int], tuple[str, str, set[int]]] = {}
     for index, (find, what, fix) in enumerate(RULES):
         for start, end in find(clean):
             begin, finish = call_span(clean, start, end)
-            findings.setdefault((line_of(start), index), (what, fix, range(line_of(begin), line_of(finish - 1) + 1)))
+            lines = set(range(line_of(begin), line_of(finish - 1) + 1))
+            if (closure := trailing_closure_end(clean, finish)) is not None:
+                lines.add(line_of(closure))
+            findings.setdefault((line_of(start), index), (what, fix, lines))
     errors: list[str] = []
     waits: set[int] = set()
     for (number, _), (what, fix, lines) in sorted(findings.items()):
