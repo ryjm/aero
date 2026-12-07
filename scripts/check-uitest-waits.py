@@ -25,7 +25,8 @@ carry a marker comment `// uitest-wait: <reason>` on any of its lines; the reaso
 and a marker on a line that does not wait is stale and is reported.
 
 Every rule matches the whole call or expression, however it wraps across lines: whitespace in a
-pattern may span newlines, and a match covers the outermost bracketed expression around it.
+pattern may span newlines, and a match covers its own invocation, from the receiver to the bracket
+closing its arguments, but not an enclosing call or collection literal.
 
 Usage:
     python3 scripts/check-uitest-waits.py [paths...]
@@ -249,24 +250,6 @@ def opening(text: str, closer: int) -> int:
     return 0
 
 
-def outermost_opener(text: str, pos: int) -> int | None:
-    """The outermost `(` or `[` still open at `pos`, looking back no further than the enclosing brace."""
-    outer = None
-    depth = 0
-    for i in range(pos - 1, -1, -1):
-        ch = text[i]
-        if ch in ")]":
-            depth += 1
-        elif ch in "([":
-            if depth:
-                depth -= 1
-            else:
-                outer = i
-        elif ch in "{}" and depth == 0:
-            break
-    return outer
-
-
 def expression_start(text: str, pos: int) -> int:
     """The start of the postfix chain that ends at `pos`: `XCTWaiter()` before `.wait`, or
     `DispatchQueue.main` on the line above `.asyncAfter`."""
@@ -288,11 +271,8 @@ def expression_start(text: str, pos: int) -> int:
 
 
 def call_span(text: str, start: int, end: int) -> tuple[int, int]:
-    """The whole expression around the match at `start`..`end`: the outermost bracketed call holding it,
-    else the match's own call and its arguments."""
-    outer = outermost_opener(text, start)
-    if outer is not None:
-        return expression_start(text, outer), closing(text, outer)
+    """The invocation the match at `start`..`end` belongs to: from its receiver to the bracket closing its arguments.
+    An enclosing call or collection literal is not part of it, so one marker cannot excuse a sibling wait."""
     begin = expression_start(text, start)
     unclosed: list[int] = []
     for i in range(start, end):

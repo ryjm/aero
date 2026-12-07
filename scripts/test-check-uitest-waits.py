@@ -207,6 +207,21 @@ class CheckUITestWaitsTests(unittest.TestCase):
         self.assertTrue(errors[0].startswith("Test.swift:4: wait on an expectation nothing fulfils; "), errors[0])
         self.assertTrue(errors[1].startswith("Test.swift:7: ") and "does not wait" in errors[1], errors[1])
 
+    def test_a_marker_excuses_only_its_own_invocation(self) -> None:
+        reason = " // uitest-wait: measures idle CPU over a fixed window"
+        wait = "XCTWaiter.wait(for: [XCTestExpectation(description: \"idle\")], timeout: 5),"
+        errors = lint.check_source(swift("let results = [", f"    {wait}{reason}", f"    {wait}", "]"), "Test.swift")
+        self.assertEqual(len(errors), 1, errors)
+        self.assertTrue(errors[0].startswith("Test.swift:6: wait on an expectation nothing fulfils; "), errors[0])
+        on_closing_lines = [
+            "let results = [",
+            "    XCTWaiter.wait(for: [XCTestExpectation(description: \"idle\")],",
+            f"                   timeout: 5),{reason}",
+            f"    {wait}{reason}",
+            "]",
+        ]
+        self.assertEqual(lint.check_source(swift(*on_closing_lines), "Test.swift"), [])
+
     def test_the_shared_helper_file_is_exempt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             helper = pathlib.Path(tmp) / lint.CANONICAL
