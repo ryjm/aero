@@ -142,20 +142,11 @@ final class GroupsComposerTests: XCTestCase {
     }
 
     private func settledFrame(_ element: XCUIElement) -> CGRect {
-        let deadline = Date().addingTimeInterval(5)
-        var last = element.frame
-        var since = Date()
-        while Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.1)
-            let frame = element.frame
-            if abs(frame.minY - last.minY) < 0.5 && abs(frame.height - last.height) < 0.5 {
-                if Date().timeIntervalSince(since) >= 0.4 { return frame }
-            } else {
-                since = Date()
-            }
-            last = frame
+        guard let frame = element.settledFrame(hittable: false) else {
+            XCTFail("COMPOSER \(element) never came to rest")
+            return element.frame
         }
-        return last
+        return frame
     }
 
     private func shoot(_ name: String) {

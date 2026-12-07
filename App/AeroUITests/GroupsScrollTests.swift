@@ -86,22 +86,10 @@ final class GroupsScrollTests: XCTestCase {
     }
 
     private func stableFrame(of target: XCUIElement, named identifier: String) -> CGRect? {
-        let deadline = Date().addingTimeInterval(10)
-        var last: CGRect?
-        var since = Date()
-        while Date() < deadline {
-            guard target.exists else { return nil }
-            let frame = target.frame
-            if let last, abs(last.minY - frame.minY) < 0.5 {
-                if Date().timeIntervalSince(since) >= 0.3 { return frame }
-            } else {
-                since = Date()
-            }
-            last = frame
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        XCTFail("SCROLL \(identifier) never came to rest")
-        return last
+        guard target.exists else { return nil }
+        let frame = target.settledFrame(hittable: false)
+        if frame == nil { XCTFail("SCROLL \(identifier) never came to rest") }
+        return frame
     }
 
     private static let loading = NSPredicate(format: "value ENDSWITH %@", ", loading earlier")

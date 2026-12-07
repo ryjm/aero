@@ -171,7 +171,7 @@ final class AeroPerfTests: XCTestCase {
         connectToFakeShip(app, to: ship)
         let metrics: [any XCTMetric] = [XCTCPUMetric(application: app), XCTMemoryMetric(application: app)]
         measure(metrics: metrics, options: Self.options()) {
-            _ = XCTWaiter.wait(for: [XCTestExpectation(description: "idle window")], timeout: 5)
+            _ = XCTWaiter.wait(for: [XCTestExpectation(description: "idle window")], timeout: 5) // uitest-wait: measures idle CPU and memory over a fixed window
         }
     }
 
@@ -185,7 +185,7 @@ final class AeroPerfTests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["Fake Bundle"].waitForExistence(timeout: 15))
         let metrics: [any XCTMetric] = [XCTCPUMetric(application: app), XCTMemoryMetric(application: app)]
         measure(metrics: metrics, options: Self.options()) {
-            _ = XCTWaiter.wait(for: [XCTestExpectation(description: "idle window")], timeout: 5)
+            _ = XCTWaiter.wait(for: [XCTestExpectation(description: "idle window")], timeout: 5) // uitest-wait: measures idle CPU and memory over a fixed window
         }
     }
 
