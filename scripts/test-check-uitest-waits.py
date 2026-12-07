@@ -5,14 +5,14 @@ Proves the lint:
 1. Flags every fixed-time wait it forbids, naming the shared helper that replaces it.
 2. Ignores the same text inside comments and strings.
 3. Accepts a line marked `// uitest-wait: <reason>`, and rejects an empty or stale marker.
-4. Reports the real past mistake: the flow shots' openIsland slept 0.5 s after tapping the island
-   (40cb71c^:App/AeroUITests/FlowShotTests.swift), while the current tree passes.
+4. Reports the real past mistake: the flow shots' openIsland slept 0.5 s after tapping the island.
+   The fixture holds that function verbatim (40cb71c^:App/AeroUITests/FlowShotTests.swift lines 213-218),
+   so the test needs no Git history. The current tree passes.
 """
 from __future__ import annotations
 
 import importlib.util
 import pathlib
-import subprocess
 import tempfile
 import unittest
 
@@ -103,18 +103,10 @@ class CheckUITestWaitsTests(unittest.TestCase):
             self.assertEqual(lint.check_file(helper, pathlib.Path(tmp)), [])
 
     def test_reports_the_flow_shots_sleep_before_the_keyboard_fix(self) -> None:
-        source = subprocess.run(
-            ["git", "show", "40cb71c^:App/AeroUITests/FlowShotTests.swift"],
-            cwd=ROOT,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-        lines = source.splitlines()
-        opener = next(i for i, line in enumerate(lines) if "func openIsland(" in line)
-        offset = next(i for i in range(opener, len(lines)) if "Thread.sleep(forTimeInterval: 0.5)" in lines[i])
-        errors = lint.check_source(source, "FlowShotTests.swift")
-        self.assertIn(f"FlowShotTests.swift:{offset + 1}: fixed Thread.sleep; ", "\n".join(errors))
+        fixture = ROOT / "scripts/fixtures/uitest-waits/openIsland-40cb71c-parent.swift"
+        errors = lint.check_source(fixture.read_text(encoding="utf-8"), "FlowShotTests.swift")
+        self.assertEqual(len(errors), 1, errors)
+        self.assertTrue(errors[0].startswith("FlowShotTests.swift:5: fixed Thread.sleep; "), errors[0])
 
     def test_the_current_tree_passes(self) -> None:
         files = lint.collect_files([])
