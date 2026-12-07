@@ -849,7 +849,7 @@ final class AeroUITests: XCTestCase {
         let bottom = waitForWebMarker(bottomPrefix, in: app, file: file, line: line)
         let clearance = island.frame.minY > 40 ? CGFloat(20) : 0
         waitFor(
-            viewportSettled(app, web: web, island: island, top: top, bottom: bottom, clearance: clearance, insetsFollowTheObstruction: insetsFollowTheObstruction),
+            self.viewportSettled(app, web: web, island: island, top: top, bottom: bottom, clearance: clearance, insetsFollowTheObstruction: insetsFollowTheObstruction),
             "\(top.label) \(top.frame) / \(bottom.label) \(bottom.frame) island \(island.frame) web \(web.frame)",
             file: file,
             line: line

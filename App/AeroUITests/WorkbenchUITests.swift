@@ -121,7 +121,7 @@ final class WorkbenchUITests: XCTestCase {
         pane("reference", app)
         for id in ["obelisk", "graph-viz", "heathcliff"] { XCTAssertFalse(element("workbench-app-\(id)", app).exists) }
         element("workbench-header", app).swipeLeft()
-        assertHolds(element("chrome-island", app).label == "Obelisk", for: 3, "A header swipe switched a solo workbench away from Obelisk")
+        assertHolds(self.element("chrome-island", app).label == "Obelisk", for: 3, "A header swipe switched a solo workbench away from Obelisk")
         for id in ["obelisk", "graph-viz", "heathcliff"] { XCTAssertFalse(element("workbench-app-\(id)", app).exists) }
         settled("reference", app)
         XCTAssertEqual(element("chrome-island", app).label, "Obelisk")
