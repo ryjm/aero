@@ -76,12 +76,12 @@ extension XCUIElement {
     func settledFrame(hittable: Bool = true, quiet: TimeInterval = 0.3, timeout: TimeInterval = 10) -> CGRect? {
         // Reads count and time both, so the rule holds however fast XCTest polls. Uptime is monotonic.
         let now = { ProcessInfo.processInfo.systemUptime }
-        var previous = CGRect.null
+        var previous: CGRect?
         var stable = 0
         var since = now()
         let settled = NSPredicate { _, _ in
             guard self.exists, !hittable || self.isHittable else {
-                previous = .null
+                previous = nil
                 stable = 0
                 return false
             }
