@@ -3,7 +3,7 @@
 
 Proves the lint:
 1. Flags every fixed-time wait it forbids, naming the shared helper that replaces it.
-2. Ignores the same text inside comments and strings.
+2. Ignores the same text inside comments and strings, raw strings included, and reports a wait right after them.
 3. Accepts a line marked `// uitest-wait: <reason>`, and rejects an empty or stale marker.
 4. Reports the real past mistake: the flow shots' openIsland slept 0.5 s after tapping the island.
    The fixture holds that function verbatim (40cb71c^:App/AeroUITests/FlowShotTests.swift lines 213-218),
@@ -126,6 +126,32 @@ class CheckUITestWaitsTests(unittest.TestCase):
             "XCTAssertTrue(button.waitForExistence(timeout: 5))",
         )
         self.assertEqual(lint.check_source(source, "Test.swift"), [])
+
+    def test_ignores_raw_strings_and_reports_a_sleep_right_after_them(self) -> None:
+        raw = {
+            "comment opener": ['let json = #"{"body":"/*"}"#'],
+            "one-hash closer inside two": ['let json = ##"{"a":"x"#, "b":"/*"}"##'],
+            "escaped quote": ['let json = #"say \\#"/*\\#" Thread.sleep(forTimeInterval: 1)"#'],
+            "interpolation": ['let json = #"{"id":"\\#(id)","note":"/*"}"#'],
+            "multi-line": ['let json = #"""', '    """ /* Thread.sleep(forTimeInterval: 1) "#', '    """#'],
+        }
+        for name, lines in raw.items():
+            with self.subTest(name):
+                errors = lint.check_source(swift(*lines, "Thread.sleep(forTimeInterval: 1)"), "Test.swift")
+                self.assertEqual(len(errors), 1, errors)
+                self.assertTrue(errors[0].startswith(f"Test.swift:{4 + len(lines)}: fixed Thread.sleep; "), errors[0])
+
+    def test_scans_past_the_raw_json_in_the_tree(self) -> None:
+        for file, declaration in (("FlowShotTests.swift", 'static let deck = #"'), ("AeroPerfTests.swift", 'static let fleetCharges = #"')):
+            with self.subTest(file):
+                lines = (ROOT / "App/AeroUITests" / file).read_text(encoding="utf-8").split("\n")
+                start = end = next(i for i, line in enumerate(lines) if declaration in line)
+                while lines[end + 1].lstrip().startswith('+ #"'):
+                    end += 1
+                self.assertGreater(end, start, "the declaration no longer wraps")
+                lines.insert(end + 1, "Thread.sleep(forTimeInterval: 1)")
+                errors = lint.check_source("\n".join(lines), file)
+                self.assertEqual(errors, [f"{file}:{end + 2}: fixed Thread.sleep; {lint.FIX}."])
 
     def test_accepts_a_marked_line(self) -> None:
         source = swift("Thread.sleep(forTimeInterval: 1) // uitest-wait: the water animates and nothing reports its phase")

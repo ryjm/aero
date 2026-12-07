@@ -41,6 +41,8 @@ from collections.abc import Callable, Iterator
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CANONICAL = "UITestWait.swift"
 MARKER_RE = re.compile(r"^uitest-wait:(.*)$")
+# A raw string opens with one or more `#` and `"`, or `"""` ending its line for a multi-line one.
+RAW_STRING_OPEN = re.compile(r'(#+)("""(?=[ \t]*\r?\n)|")')
 
 FIX = (
     f"wait on what the app shows with waitFor, assertSettled or an XCUIElement wait in {CANONICAL}; "
@@ -295,7 +297,8 @@ def call_span(text: str, start: int, end: int) -> tuple[int, int]:
 
 
 def strip_comments_and_strings(source: str) -> tuple[str, dict[int, list[str]]]:
-    """Blank out comments and string contents, preserving line numbers.
+    """Blank out comments and string contents, raw (`#"..."#`, any number of `#`, one line or many) or not, preserving
+    line numbers.
 
     Returns the cleaned source and the text of every `//` comment by line number.
     """
@@ -331,6 +334,23 @@ def strip_comments_and_strings(source: str) -> tuple[str, dict[int, list[str]]]:
                         line += 1
                     out.append("\n" if source[i] == "\n" else " ")
                     i += 1
+        elif ch == "#" and (raw := RAW_STRING_OPEN.match(source, i)):
+            hashes, quotes = raw.groups()
+            closer = quotes + hashes
+            escape = "\\" + hashes
+            out.extend(raw.group(0))
+            i = raw.end()
+            while i < n and not source.startswith(closer, i) and (quotes != '"' or source[i] != "\n"):
+                # Only `\` followed by the string's own `#`s escapes; the escaped character never closes it.
+                step = len(escape) + 1 if source.startswith(escape, i) else 1
+                for skipped in source[i : i + step]:
+                    if skipped == "\n":
+                        line += 1
+                    out.append("\n" if skipped == "\n" else " ")
+                i += step
+            if source.startswith(closer, i):
+                out.extend(closer)
+                i += len(closer)
         elif ch == '"':
             if source[i : i + 3] == '"""':
                 out.extend('"""')
