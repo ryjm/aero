@@ -714,6 +714,26 @@ final class SeerAuditPixelTests: XCTestCase {
         }
     }
 
+    func testAShipPathWrapsOnlyAfterItsSlashAndASeparatorMayJoinItsWord() throws {
+        let label = "2 cards · owned by ~zod, ~zod/practice", whole = CGRect(x: 0, y: 0, width: 400, height: 240)
+        func finishes(_ lines: [String]) throws -> Bool {
+            var item = progress(label, parts: ["2 cards · owned by ~zod", "~zod/practice"])
+            item.observe([try reading(lines)], frame: whole, readable: whole, scale: 1)
+            return item.finished
+        }
+        XCTAssertTrue(try finishes(["2 cards · owned by ~zod", "~zod/practice"]), "Unwrapped")
+        XCTAssertTrue(try finishes(["2 cards · owned by ~zod", "~zod/", "practice"]), "Wrapped after the slash")
+        XCTAssertTrue(try finishes(["2 cards· owned by ~zod", "~zod/practice"]), "The separator read onto its word")
+        XCTAssertTrue(try finishes(["2 cards· owned by", "~zod", "~zod/", "practice"]), "Both at the largest size")
+        XCTAssertFalse(try finishes(["2 cards · owned by ~zod", "~zod/prac", "tice"]), "A word broken elsewhere")
+        XCTAssertFalse(try finishes(["2 cards · owned by ~zod", "~zod", "/practice"]), "A path broken before its slash")
+        XCTAssertFalse(try finishes(["2 cards · owned by ~zod", "~zod/ practice"]), "A path split on one line")
+        XCTAssertFalse(try finishes(["2 car· owned by ~zod", "~zod/practice"]), "A separator on another word")
+        XCTAssertTrue(try finishes(["2 cards · owned by ~zod", "/poz~", "practice"]), "The ship prefix read backwards")
+        XCTAssertFalse(try finishes(["2 cards · owned by ~zod", "/doz~", "practice"]), "A different reversed token")
+        XCTAssertFalse(try finishes(["2 cards · owned by ~zod", "/poz~", "tice"]), "A broken remainder after the misread")
+    }
+
     /// `First card,` / `due`, its printed comma missing.
     func testAMissingCommaAtALineBreakPassesOnlyForAKnownCombinedComponent() throws {
         let label = "First card, due", whole = CGRect(x: 0, y: 0, width: 400, height: 80)

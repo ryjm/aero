@@ -233,11 +233,17 @@ final class FlowShotTests: XCTestCase {
     private func swipeModule(to id: String, _ app: XCUIApplication) {
         let tile = element("workbench-app-\(id)", app)
         XCTAssertTrue(tile.waitForExistence(timeout: 5))
-        for attempt in 0..<3 {
-            element("workbench-header", app).swipeLeft()
-            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: tile)
-            if XCTWaiter.wait(for: [selected], timeout: 2) == .completed {
-                if attempt > 0 { XCTContext.runActivity(named: "header swipe to \(id) took \(attempt + 1) tries") { _ in } }
+        let header = element("workbench-header", app)
+        settle(header)
+        let chosen = NSPredicate(format: "selected == true")
+        if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: chosen, object: tile)], timeout: 1) == .completed { return }
+        var attempts = 0
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            header.swipeLeft()
+            attempts += 1
+            if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: chosen, object: tile)], timeout: 5) == .completed {
+                if attempts > 1 { XCTContext.runActivity(named: "header swipe to \(id) took \(attempts) tries") { _ in } }
                 return
             }
         }

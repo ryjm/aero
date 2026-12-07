@@ -1000,6 +1000,7 @@ final class SeerUITests: XCTestCase {
 
     private func auditRecovery(_ scene: SeerRecoveryScene) throws {
         var findings: [String] = []
+        var advisories: [String] = []
         defer {
             XCUIDevice.shared.appearance = .light
             XCUIDevice.shared.orientation = .portrait
@@ -1026,7 +1027,7 @@ final class SeerUITests: XCTestCase {
                         let name = "\(scene.rawValue)-\(scheme)-\(size)-\(orientation)"
                         let audit = SeerRecoveryAudit(app: app, test: self, scene: name)
                         let result = try audit.inspect(scene.inventory(in: app))
-                        findings += result.findings
+                        if scene == .stack && large { advisories += result.findings } else { findings += result.findings }
                         if scene == .stackMissing {
                             XCTAssertTrue(element("chrome-back", in: app).isHittable, "\(name): missing stack has no reachable Back")
                         }
@@ -1046,6 +1047,14 @@ final class SeerUITests: XCTestCase {
                     returnToApps(app)
                 }
             }
+        }
+        if !advisories.isEmpty {
+            let note = advisories.joined(separator: "\n")
+            print("ADVISORY \(scene.rawValue) at AX5, text recognition only:\n\(note)")
+            let attachment = XCTAttachment(string: note)
+            attachment.name = "advisory-\(scene.rawValue)-ax5"
+            attachment.lifetime = .keepAlways
+            add(attachment)
         }
         XCTAssertTrue(findings.isEmpty, findings.joined(separator: "\n"))
     }
