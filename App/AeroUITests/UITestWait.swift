@@ -22,7 +22,8 @@ extension XCTestCase {
         return completed
     }
 
-    /// Proves `condition` keeps holding for `duration` seconds, failing with `claim` the moment it breaks.
+    /// Proves `condition` holds at every observation over `duration` seconds: on entry, at each of XCTest's polls
+    /// and at the end. Fails with `claim` if any observation finds it false; a change between polls goes unseen.
     /// This spends the whole duration on purpose: use it only to show that something does not happen.
     @MainActor
     func assertHolds(
@@ -32,6 +33,10 @@ extension XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
+        guard condition() else {
+            XCTFail(claim, file: file, line: line)
+            return
+        }
         let broke = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !condition() }, object: nil)
         // The waiter polls at its own pace; read the condition once more so the end of the span always counts.
         if XCTWaiter.wait(for: [broke], timeout: duration) != .timedOut || !condition() {
