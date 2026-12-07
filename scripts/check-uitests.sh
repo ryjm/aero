@@ -2,7 +2,7 @@
 # Usage: bash scripts/check-uitests.sh
 # Lints App/AeroUITests (strict element lookups, waits on settled state) and runs the lint and gate unit tests.
 set -uo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 failed=()
 for check in scripts/check-uitest-element.py scripts/check-uitest-waits.py scripts/test-check-uitest-waits.py scripts/test-verify-seer-gate.py; do
     python3 "$check" || failed+=("$check")
