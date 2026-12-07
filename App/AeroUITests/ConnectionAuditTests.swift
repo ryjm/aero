@@ -109,15 +109,7 @@ final class ConnectionAuditTests: XCTestCase {
     }
 
     private func shot(_ name: String, _ app: XCUIApplication, settling target: XCUIElement) {
-        var previous = target.frame
-        var unchanged = 0
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            let frame = target.frame
-            unchanged = frame == previous ? unchanged + 1 : 0
-            previous = frame
-            return unchanged >= 2
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 10), .completed)
+        assertSettled(target, hittable: false, timeout: 10)
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways

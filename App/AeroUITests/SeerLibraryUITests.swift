@@ -737,7 +737,7 @@ extension SeerUITests {
             waitFor(confirm.isEnabled, "Delete stack opened on the stack shown now must go")
             confirm.tap()
             waitFor(ship.seer.formPosts.map(\.route) == ["delete-stack"], "The stack shown now was not deleted")
-            waitFor(ship.seer.ownStack("words") == nil && !element("seer-card-crow", in: app).exists, "The deleted stack is still shown")
+            waitFor(ship.seer.ownStack("words") == nil && !self.element("seer-card-crow", in: app).exists, "The deleted stack is still shown")
         }
     }
 

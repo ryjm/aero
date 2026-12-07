@@ -34,7 +34,7 @@ final class TaskLookShotTests: XCTestCase {
             let app = launch(look)
             let address = element("ship-url", app)
             XCTAssertTrue(address.waitForExistence(timeout: 10))
-            settle(app.buttons["Connect"])
+            assertSettled(app.buttons["Connect"])
             shot(look, "login", app)
             address.tap()
             address.typeText(ship.url.absoluteString)
@@ -45,7 +45,7 @@ final class TaskLookShotTests: XCTestCase {
             let reason = app.staticTexts["connection-error"]
             XCTAssertTrue(reason.waitForExistence(timeout: 10))
             focusedOnCode(code, app)
-            settle(reason)
+            assertSettled(reason)
             shot(look, "login-rejected", app)
             app.terminate()
         }
@@ -62,35 +62,35 @@ final class TaskLookShotTests: XCTestCase {
             app.buttons["Talk"].tap()
             XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 10))
             let island = element("chrome-island", app)
-            settle(island)
+            assertSettled(island)
             shot(look, "web", app)
             island.tap()
-            Thread.sleep(forTimeInterval: 0.5)
+            assertSettled(app.buttons["Seer"].firstMatch)
             shot(look, "web-menu", app)
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.9)).tap()
             back(app)
             app.buttons["Groups"].tap()
             XCTAssertTrue(element("web-failure", app).waitForExistence(timeout: 15))
-            settle(element("web-retry", app))
+            assertSettled(element("web-retry", app))
             shot(look, "web-missing", app)
             back(app)
             ship.setPage("/apps/weather", .held)
             app.buttons["Weather"].tap()
             XCTAssertTrue(element("web-progress", app).waitForExistence(timeout: 15))
-            settle(element("chrome-island", app))
+            assertSettled(element("chrome-island", app))
             shot(look, "web-opening", app)
             ship.setPage("/apps/weather", nil)
             XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 15))
             back(app)
             app.buttons["Seer"].tap()
             XCTAssertTrue(element("seer-due", app).waitForExistence(timeout: 10))
-            settle(element("chrome-island", app))
+            assertSettled(element("chrome-island", app))
             shot(look, "native", app)
             back(app)
             ship.stop()
             app.buttons["Talk"].tap()
             XCTAssertTrue(element("web-failure", app).waitForExistence(timeout: 30))
-            settle(element("web-retry", app))
+            assertSettled(element("web-retry", app))
             shot(look, "web-offline", app)
             back(app)
             forget(app)
@@ -113,7 +113,7 @@ final class TaskLookShotTests: XCTestCase {
             again.launch()
             let retry = element("ship-retry", again)
             XCTAssertTrue(retry.waitForExistence(timeout: 15))
-            settle(retry)
+            assertSettled(retry)
             shot(look, "offline-home", again)
             forget(again)
             again.terminate()
@@ -145,7 +145,7 @@ final class TaskLookShotTests: XCTestCase {
                 let top = editorPane.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05))
                 top.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 240)))
             }
-            settle(revert)
+            assertSettled(revert)
             shot(look, "wb-editor-edited", app)
             if large {
                 let keyboard = app.keyboards.firstMatch
@@ -153,15 +153,14 @@ final class TaskLookShotTests: XCTestCase {
                     let top = editorPane.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05))
                     top.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
                 }
-                let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
-                XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "keyboard stayed up")
+                XCTAssertTrue(keyboard.waitForAbsence(timeout: 5), "keyboard stayed up")
             }
             tapPane(0, strip: strip, in: app)
             settledPane("reference", app)
             tap("workbench-ref-scripts/broken/txt", app)
             let discard = app.buttons["Discard"]
             XCTAssertTrue(discard.waitForExistence(timeout: 5))
-            settle(discard)
+            assertSettled(discard)
             shot(look, "wb-discard", app)
             discard.tap()
             settledPane("editor", app)
@@ -197,7 +196,7 @@ final class TaskLookShotTests: XCTestCase {
             settledPane("result", app)
             shot(look, "wb-heathcliff-preview", app)
             element("chrome-island", app).tap()
-            Thread.sleep(forTimeInterval: 0.5)
+            assertSettled(app.buttons["Obelisk"].firstMatch)
             shot(look, "wb-menu", app)
             app.terminate()
         }
@@ -217,25 +216,10 @@ final class TaskLookShotTests: XCTestCase {
         add(attachment)
     }
 
-    private func settle(_ target: XCUIElement) {
-        XCTAssertTrue(target.waitForExistence(timeout: 10))
-        var last = target.frame
-        var stable = 0
-        let deadline = Date().addingTimeInterval(10)
-        while Date() < deadline, stable < 3 {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-            let next = target.frame
-            stable = next == last && target.isHittable ? stable + 1 : 0
-            last = next
-        }
-        XCTAssertEqual(stable, 3, "\(target) never settled")
-    }
-
     private func settledPane(_ name: String, _ app: XCUIApplication) {
         let pane = element("workbench-pane-\(name)", app)
         XCTAssertTrue(pane.waitForExistence(timeout: 10))
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "settled"), object: pane)
-        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 10), .completed, "pane \(name) never settled")
+        XCTAssertTrue(pane.waitForValue("settled", timeout: 10), "pane \(name) never settled")
     }
 
     private func tap(_ id: String, _ app: XCUIApplication) {
@@ -265,7 +249,7 @@ final class TaskLookShotTests: XCTestCase {
         XCTAssertTrue(back.waitForExistence(timeout: 5))
         back.tap()
         XCTAssertTrue(element("ship-switcher", app).waitForExistence(timeout: 10))
-        settle(element("ship-switcher", app))
+        assertSettled(element("ship-switcher", app))
     }
 
     private func forget(_ app: XCUIApplication) {

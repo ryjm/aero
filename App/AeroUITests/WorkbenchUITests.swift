@@ -121,8 +121,7 @@ final class WorkbenchUITests: XCTestCase {
         pane("reference", app)
         for id in ["obelisk", "graph-viz", "heathcliff"] { XCTAssertFalse(element("workbench-app-\(id)", app).exists) }
         element("workbench-header", app).swipeLeft()
-        let switched = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", "Obelisk"), object: element("chrome-island", app))
-        XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 3), .timedOut)
+        assertHolds(self.element("chrome-island", app).label == "Obelisk", for: 3, "A header swipe switched a solo workbench away from Obelisk")
         for id in ["obelisk", "graph-viz", "heathcliff"] { XCTAssertFalse(element("workbench-app-\(id)", app).exists) }
         settled("reference", app)
         XCTAssertEqual(element("chrome-island", app).label, "Obelisk")
@@ -224,8 +223,7 @@ final class WorkbenchUITests: XCTestCase {
     }
 
     private func settled(_ name: String, _ app: XCUIApplication) {
-        let value = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'settled'"), object: element("workbench-pane-\(name)", app))
-        XCTAssertEqual(XCTWaiter.wait(for: [value], timeout: 10), .completed, "The \(name) pane never reported settled")
+        XCTAssertTrue(element("workbench-pane-\(name)", app).waitForValue("settled", timeout: 10), "The \(name) pane never reported settled")
     }
 
     private func currentApp(_ id: String, title: String, _ app: XCUIApplication) {

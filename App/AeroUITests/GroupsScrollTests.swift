@@ -39,6 +39,9 @@ final class GroupsScrollTests: XCTestCase {
             var before: CGRect?
             if loadingOlder(thread, within: 2) {
                 before = stableFrame(of: trackedElement, named: tracked)
+                // XCTest polls the settle check at its own pace, which can outlast the fixture's 1.5 s page load.
+                // A frame read after the page landed is no baseline: drop it rather than measure a zero jump.
+                if !stillLoading(thread, from: count) { before = nil }
                 settle(thread)
             }
             let frame = stableFrame(of: trackedElement, named: tracked)
@@ -86,28 +89,23 @@ final class GroupsScrollTests: XCTestCase {
     }
 
     private func stableFrame(of target: XCUIElement, named identifier: String) -> CGRect? {
-        let deadline = Date().addingTimeInterval(10)
-        var last: CGRect?
-        var since = Date()
-        while Date() < deadline {
-            guard target.exists else { return nil }
-            let frame = target.frame
-            if let last, abs(last.minY - frame.minY) < 0.5 {
-                if Date().timeIntervalSince(since) >= 0.3 { return frame }
-            } else {
-                since = Date()
-            }
-            last = frame
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        XCTFail("SCROLL \(identifier) never came to rest")
-        return last
+        guard target.exists else { return nil }
+        let frame = target.settledFrame(hittable: false)
+        // A post that left the list is not a failure here; the callers decide what a lost post means.
+        if frame == nil, target.exists { XCTFail("SCROLL \(identifier) never came to rest") }
+        return frame
     }
 
     private static let loading = NSPredicate(format: "value ENDSWITH %@", ", loading earlier")
 
     private func loadingOlder(_ thread: XCUIElement, within timeout: TimeInterval) -> Bool {
         XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: Self.loading, object: thread)], timeout: timeout) == .completed
+    }
+
+    /// Whether the thread still reads `count` posts and loading earlier, from one read of its value.
+    private func stillLoading(_ thread: XCUIElement, from count: Int) -> Bool {
+        guard let value = thread.value as? String else { return false }
+        return Self.loading.evaluate(with: ["value": value]) && Int(value.prefix { $0.isNumber }) == count
     }
 
     private func settle(_ thread: XCUIElement) {
