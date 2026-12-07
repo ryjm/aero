@@ -210,13 +210,11 @@ final class WebPageUITests: XCTestCase {
     }
 
     private func gone(_ target: XCUIElement, _ message: String) {
-        let absent = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: target)
-        XCTAssertEqual(XCTWaiter.wait(for: [absent], timeout: 10), .completed, message)
+        XCTAssertTrue(target.waitForAbsence(timeout: 10), message)
     }
 
     private func labelled(_ target: XCUIElement, _ label: String) {
-        let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: target)
-        XCTAssertEqual(XCTWaiter.wait(for: [match], timeout: 5), .completed, "back reads \(target.label), not \(label)")
+        XCTAssertTrue(target.waitForLabel(label, timeout: 5), "back reads \(target.label), not \(label)")
     }
 
     private func element(_ id: String) -> XCUIElement {
