@@ -42,15 +42,45 @@ FORBIDDEN = {
     "Timer()": "let timer = Timer(timeInterval: 1, repeats: false) { _ in }",
     "asyncAfter": "DispatchQueue.main.asyncAfter(deadline: .now() + 1) {}",
     "unfulfilled expectation": "_ = XCTWaiter.wait(for: [XCTestExpectation(description: \"idle\")], timeout: 5)",
+    "unfulfilled expectation, instance wait": "wait(for: [expectation(description: \"idle\")], timeout: 5)",
+    "unfulfilled expectation, async": "await fulfillment(of: [XCTestExpectation(description: \"idle\")], timeout: 5)",
     "wall-clock deadline": "while Date() < deadline, !button.exists {}",
+    "uptime deadline": "while ProcessInfo.processInfo.systemUptime < deadline, !button.exists {}",
+    "repeat until a deadline": "repeat { button.tap() } while Date() < deadline",
+}
+
+NEGATIVE_PROOFS = {
     "XCTAssertFalse waitForExistence": "XCTAssertFalse(app.buttons[\"Reload\"].waitForExistence(timeout: 1))",
+    "XCTAssertFalse waitForLabel": "XCTAssertFalse(row.waitForLabel(\"Ready\", timeout: 3))",
+    "XCTAssertFalse waitForValue": "XCTAssertFalse(row.waitForValue(\"2 posts\", timeout: 3))",
+    "XCTAssertFalse waitForAbsence": "XCTAssertFalse(banner.waitForAbsence(timeout: 3))",
+    "negated waitForLabel": "XCTAssertTrue(!element(\"row\", app).waitForLabel(\"Ready\", timeout: 3))",
+    "XCTAssertNil settledFrame": "XCTAssertNil(tile.settledFrame(timeout: 2))",
     "timedOut": "XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 3), .timedOut)",
+    "== .timedOut": "XCTAssert(XCTWaiter().wait(for: [switched], timeout: 3) == .timedOut)",
+    "not .completed": "XCTAssertNotEqual(XCTWaiter.wait(for: [switched], timeout: 3), .completed)",
+    "inverted expectation": "switched.isInverted = true",
+}
+
+# Code that reads a clock, a timeout or a wait without waiting on time.
+ALLOWED = {
+    "URLError(.timedOut)": "let failure = URLError(.timedOut)",
+    "URLError code in an assertion": "XCTAssertEqual(error.code, URLError(.timedOut).code)",
+    "if on an expiry": "if Date() < expiry { refresh() }",
+    "guard on an expiry": "guard Date() < expiry else { return }",
+    "while not on the clock": "while index < posts.count { index += 1 }",
+    "positive wait": "XCTAssertTrue(row.waitForLabel(\"Ready\", timeout: 3))",
+    "absent or gone": "XCTAssertTrue(!banner.exists || banner.waitForAbsence(timeout: 2))",
+    "completed wait": "XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 5), .completed)",
+    "not timed out": "XCTAssertNotEqual(XCTWaiter.wait(for: [loaded], timeout: 5), .timedOut)",
+    "XCTAssertFalse on state": "XCTAssertFalse(row.exists)",
+    "XCTAssertNil on a lookup": "XCTAssertNil(posts.first)",
 }
 
 
 class CheckUITestWaitsTests(unittest.TestCase):
     def test_flags_each_forbidden_wait_and_names_the_fix(self) -> None:
-        for name, statement in FORBIDDEN.items():
+        for name, statement in {**FORBIDDEN, **NEGATIVE_PROOFS}.items():
             with self.subTest(name):
                 errors = lint.check_source(swift(statement), "Test.swift")
                 self.assertEqual(len(errors), 1, errors)
@@ -58,11 +88,29 @@ class CheckUITestWaitsTests(unittest.TestCase):
                 self.assertIn(lint.CANONICAL, errors[0])
 
     def test_negative_proofs_point_at_absence_and_assert_holds(self) -> None:
-        for name in ("XCTAssertFalse waitForExistence", "timedOut"):
+        for name, statement in NEGATIVE_PROOFS.items():
             with self.subTest(name):
-                errors = lint.check_source(swift(FORBIDDEN[name]), "Test.swift")
+                errors = lint.check_source(swift(statement), "Test.swift")
                 self.assertIn("waitForAbsence", errors[0])
                 self.assertIn("assertHolds", errors[0])
+
+    def test_accepts_code_that_does_not_wait_on_time(self) -> None:
+        for name, statement in ALLOWED.items():
+            with self.subTest(name):
+                self.assertEqual(lint.check_source(swift(statement), "Test.swift"), [])
+
+    def test_flags_a_local_expectation_that_is_only_waited_on(self) -> None:
+        for declaration in ("let idle = XCTestExpectation(description: \"idle\")", "let idle = expectation(description: \"idle\")"):
+            with self.subTest(declaration):
+                errors = lint.check_source(swift(declaration, "_ = XCTWaiter.wait(for: [idle], timeout: 5)"), "Test.swift")
+                self.assertEqual(len(errors), 1, errors)
+                self.assertTrue(errors[0].startswith("Test.swift:5: wait on an expectation nothing fulfils; "), errors[0])
+
+    def test_accepts_a_local_expectation_that_something_fulfils(self) -> None:
+        for use in ("app.onReady = { ready.fulfill() }", "observe(ready)"):
+            with self.subTest(use):
+                source = swift("let ready = XCTestExpectation(description: \"ready\")", use, "wait(for: [ready], timeout: 5)")
+                self.assertEqual(lint.check_source(source, "Test.swift"), [])
 
     def test_ignores_comments_and_strings(self) -> None:
         source = swift(

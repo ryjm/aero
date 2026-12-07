@@ -12,10 +12,13 @@ This lint rejects, outside UITestWait.swift:
 - Thread.sleep, usleep, sleep(...), Task.sleep
 - RunLoop.current/main.run(...)
 - Timer and DispatchQueue asyncAfter waits
-- XCTWaiter.wait on an XCTestExpectation that nothing fulfils (a sleep by another name)
-- hand-rolled polling on `Date() < deadline`
-- negative proofs that burn time outside assertHolds: XCTAssertFalse(...waitForExistence(...))
-  and waits expected to end in .timedOut
+- a wait on an XCTestExpectation that nothing fulfils (a sleep by another name), inline or bound to
+  a local that is only ever waited on
+- `while` loops whose condition reads the clock (hand-rolled polling on a deadline)
+- negative proofs that burn time outside assertHolds: an assertion that a wait fails
+  (XCTAssertFalse(...waitForExistence/waitForAbsence/waitForLabel/waitForValue(...)), a negated wait,
+  XCTAssertNil(...settledFrame(...))), an assertion that a wait ends in .timedOut or not .completed,
+  and inverted expectations
 
 A call that truly has to wait on time (a frame cadence, an idle window for a perf metric) may
 carry a marker comment `// uitest-wait: <reason>` on any of its lines; the reason must not be empty,
@@ -58,17 +61,58 @@ def token(pattern: str) -> Finder:
     return lambda clean: ((m.start(), m.end()) for m in compiled.finditer(clean))
 
 
-def assertion(name: str, argument: str) -> Finder:
-    """Finds every call to the assertion `name` whose argument list, however it wraps, matches `argument`."""
+def assertion(name: str, test: Callable[[list[str]], bool]) -> Finder:
+    """Finds every call to the assertion `name` whose top-level arguments, however they wrap, pass `test`."""
     head = re.compile(rf"\b{name}\s*\(")
-    inner = re.compile(argument)
 
     def find(clean: str) -> Iterator[tuple[int, int]]:
         for m in head.finditer(clean):
-            if inner.search(clean, m.end(), closing(clean, m.end() - 1)):
+            if test(arguments(clean, m.end() - 1)):
                 yield m.start(), m.end()
 
     return find
+
+
+WAIT_CALL = r"\.\s*(?:waitFor(?:Existence|NonExistence|Absence|Label|Value)|wait)\s*\("
+NEGATED_WAIT = re.compile(rf"!(?!=)\s*(?:[\w.\s\[\]\"]|\([^()]*\))*{WAIT_CALL}")
+TIMED_OUT = re.compile(r"(?:XCTWaiter\s*\.\s*Result\s*)?\.\s*timedOut")
+COMPLETED = re.compile(r"(?:XCTWaiter\s*\.\s*Result\s*)?\.\s*completed")
+EXPECTED_TIMEOUT = re.compile(r"==\s*(?:XCTWaiter\s*\.\s*Result\s*)?\.\s*timedOut\b|\.\s*timedOut\s*==")
+CLOCK = re.compile(
+    r"\bDate\s*\(\s*\)|\bDate\s*\.\s*now\b|\.\s*systemUptime\b|\.\s*timeIntervalSinceNow\b"
+    r"|\bCFAbsoluteTimeGetCurrent\s*\(|\bDispatchTime\s*\.\s*now\s*\("
+)
+NEW_EXPECTATION = r"(?:XCTestExpectation\s*\(|expectation\s*\(\s*description\s*:)"
+WAIT_LIST = r"\b(?:wait\s*\(\s*for|fulfillment\s*\(\s*of)\s*:\s*\["
+LOCAL_EXPECTATION = re.compile(rf"\b(?:let|var)\s+(\w+)\s*(?::\s*XCTestExpectation\s*)?=\s*{NEW_EXPECTATION}")
+
+
+def is_value(argument: str, value: re.Pattern[str]) -> bool:
+    return value.fullmatch(argument.strip()) is not None
+
+
+def clock_loops(clean: str) -> Iterator[tuple[int, int]]:
+    """`while` loops, or `repeat ... while`, whose condition reads the clock."""
+    for m in re.finditer(r"\bwhile\b", clean):
+        before = clean[: m.start()].rstrip()
+        repeat = before.endswith("}")
+        end = condition_end(clean, m.end(), repeat)
+        if CLOCK.search(clean, m.end(), end):
+            yield m.start(), end
+
+
+def unfulfilled_locals(clean: str) -> Iterator[tuple[int, int]]:
+    """Waits on a local expectation that its scope only ever waits on: nothing fulfils it or hands it on."""
+    for decl in LOCAL_EXPECTATION.finditer(clean):
+        name = decl.group(1)
+        scope_end = block_end(clean, decl.end())
+        waits = list(re.finditer(rf"{WAIT_LIST}[^\]]*\b{name}\b", clean[:scope_end]))
+        waits = [w for w in waits if w.start() >= decl.end()]
+        listed = {use for w in waits for use in range(w.start(), w.end())}
+        uses = [u for u in re.finditer(rf"\b{name}\b", clean[:scope_end]) if u.start() >= decl.end() and u.start() not in listed]
+        if waits and not uses:
+            for w in waits:
+                yield w.start(), w.end()
 
 
 RULES: list[tuple[Finder, str, str]] = [
@@ -79,19 +123,88 @@ RULES: list[tuple[Finder, str, str]] = [
     (token(r"\bRunLoop\s*\.\s*(?:current|main)\s*\.\s*run\b"), "run-loop spin", FIX),
     (token(r"\bTimer\s*(?:\.\s*(?:scheduledTimer|publish)\b|\()"), "Timer wait", FIX),
     (token(r"\.\s*asyncAfter\s*\("), "asyncAfter wait", FIX),
+    (token(rf"{WAIT_LIST}\s*{NEW_EXPECTATION}"), "wait on an expectation nothing fulfils", FIX),
+    (unfulfilled_locals, "wait on an expectation nothing fulfils", FIX),
+    (clock_loops, "polling loop on a wall-clock deadline", FIX),
     (
-        token(r"\bXCTWaiter\s*(?:\(\s*\))?\s*\.\s*wait\s*\(\s*for\s*:\s*\[\s*XCTestExpectation\s*\("),
-        "wait on an expectation nothing fulfils",
-        FIX,
-    ),
-    (token(r"\bDate\s*\(\s*\)\s*<"), "polling loop on a wall-clock deadline", FIX),
-    (
-        assertion("XCTAssertFalse", r"\.\s*waitForExistence\s*\("),
+        assertion("XCTAssertFalse", lambda args: bool(args) and re.search(WAIT_CALL, args[0]) is not None),
         "negative proof that spends its timeout",
         NEGATIVE_FIX,
     ),
-    (token(r"\.\s*timedOut\b"), "wait expected to time out", NEGATIVE_FIX),
+    (
+        assertion("XCTAssert(?:True)?", lambda args: bool(args) and NEGATED_WAIT.search(args[0]) is not None),
+        "negative proof that spends its timeout",
+        NEGATIVE_FIX,
+    ),
+    (
+        assertion("XCTAssertNil", lambda args: bool(args) and re.search(r"\.\s*settledFrame\s*\(", args[0]) is not None),
+        "negative proof that spends its timeout",
+        NEGATIVE_FIX,
+    ),
+    (
+        assertion("XCTAssertEqual", lambda args: any(is_value(arg, TIMED_OUT) for arg in args[:2])),
+        "wait expected to time out",
+        NEGATIVE_FIX,
+    ),
+    (
+        assertion("XCTAssert(?:True)?", lambda args: bool(args) and EXPECTED_TIMEOUT.search(args[0]) is not None),
+        "wait expected to time out",
+        NEGATIVE_FIX,
+    ),
+    (
+        assertion("XCTAssertNotEqual", lambda args: any(is_value(arg, COMPLETED) for arg in args[:2])),
+        "wait expected to time out",
+        NEGATIVE_FIX,
+    ),
+    (token(r"\.\s*isInverted\s*=\s*true\b"), "inverted expectation that spends its timeout", NEGATIVE_FIX),
 ]
+
+
+def arguments(text: str, opener: int) -> list[str]:
+    """The top-level arguments of the call whose `(` is at `opener`."""
+    found: list[str] = []
+    depth = 0
+    start = opener + 1
+    for i in range(opener, closing(text, opener)):
+        ch = text[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                found.append(text[start:i])
+        elif ch == "," and depth == 1:
+            found.append(text[start:i])
+            start = i + 1
+    return found
+
+
+def condition_end(text: str, pos: int, repeat: bool) -> int:
+    """Where the condition of a `while` starting at `pos` ends: at the loop body's `{`, or for `repeat ... while`
+    at the end of the line; brackets may wrap it across lines."""
+    depth = 0
+    for i in range(pos, len(text)):
+        ch = text[i]
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif depth == 0 and (ch in "{};" or (repeat and ch == "\n")):
+            return i
+    return len(text)
+
+
+def block_end(text: str, pos: int) -> int:
+    """The offset of the `}` that closes the block holding `pos`, or the end of `text`."""
+    depth = 0
+    for i in range(pos, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            if depth == 0:
+                return i
+            depth -= 1
+    return len(text)
 
 
 def closing(text: str, opener: int) -> int:
