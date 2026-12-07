@@ -44,7 +44,7 @@ extension XCTestCase {
         }
     }
 
-    /// Waits for `target` to exist and then for its frame to settle, hittable unless `hittable` is false.
+    /// Waits for `target` to exist and for its frame to settle, hittable unless `hittable` is false, all within `timeout`.
     @MainActor
     func assertSettled(
         _ target: XCUIElement,
@@ -53,8 +53,10 @@ extension XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        XCTAssertTrue(target.waitForExistence(timeout: timeout), "\(target) does not exist", file: file, line: line)
-        XCTAssertNotNil(target.settledFrame(hittable: hittable, timeout: timeout), "\(target) never settled", file: file, line: line)
+        // settledFrame waits for existence too, so one deadline covers both.
+        if target.settledFrame(hittable: hittable, timeout: timeout) == nil {
+            XCTFail(target.exists ? "\(target) never settled" : "\(target) does not exist", file: file, line: line)
+        }
     }
 }
 
