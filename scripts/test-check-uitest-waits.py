@@ -59,6 +59,10 @@ NEGATIVE_PROOFS = {
     "timedOut": "XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 3), .timedOut)",
     "== .timedOut": "XCTAssert(XCTWaiter().wait(for: [switched], timeout: 3) == .timedOut)",
     "not .completed": "XCTAssertNotEqual(XCTWaiter.wait(for: [switched], timeout: 3), .completed)",
+    "waitForExistence equal to false": "XCTAssertEqual(row.waitForExistence(timeout: 3), false)",
+    "false equal to waitForLabel": "XCTAssertEqual(false, row.waitForLabel(\"Ready\", timeout: 3))",
+    "== false in a clause": "XCTAssertTrue(row.exists && row.waitForExistence(timeout: 3) == false)",
+    "waitForAbsence not true": "XCTAssertNotEqual(banner.waitForAbsence(timeout: 3), true)",
     "inverted expectation": "switched.isInverted = true",
 }
 
@@ -66,6 +70,9 @@ NEGATIVE_PROOFS = {
 ALLOWED = {
     "URLError(.timedOut)": "let failure = URLError(.timedOut)",
     "URLError code in an assertion": "XCTAssertEqual(error.code, URLError(.timedOut).code)",
+    "URLError code against .timedOut": "XCTAssertEqual(error.code, .timedOut)",
+    "URLError code compared to .timedOut": "XCTAssert(error.code == .timedOut)",
+    "wait equal to true": "XCTAssertEqual(row.waitForExistence(timeout: 3), true)",
     "if on an expiry": "if Date() < expiry { refresh() }",
     "guard on an expiry": "guard Date() < expiry else { return }",
     "while not on the clock": "while index < posts.count { index += 1 }",
@@ -110,6 +117,39 @@ class CheckUITestWaitsTests(unittest.TestCase):
         for use in ("app.onReady = { ready.fulfill() }", "observe(ready)"):
             with self.subTest(use):
                 source = swift("let ready = XCTestExpectation(description: \"ready\")", use, "wait(for: [ready], timeout: 5)")
+                self.assertEqual(lint.check_source(source, "Test.swift"), [])
+
+    def test_flags_a_failed_wait_held_in_a_local(self) -> None:
+        cases = {
+            "let result = XCTWaiter.wait(for: [switched], timeout: 3)": (
+                "XCTAssertEqual(result, .timedOut)",
+                "XCTAssert(result == .timedOut)",
+                "XCTAssertNotEqual(result, .completed)",
+            ),
+            "let shown: Bool = row.waitForExistence(timeout: 3)": ("XCTAssertEqual(shown, false)", "XCTAssertFalse(shown)"),
+        }
+        for binding, checks in cases.items():
+            for check in checks:
+                with self.subTest(check):
+                    errors = lint.check_source(swift(binding, check), "Test.swift")
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertTrue(errors[0].startswith("Test.swift:5: "), errors[0])
+                    self.assertIn("assertHolds", errors[0])
+
+    def test_accepts_a_local_that_holds_no_failed_wait(self) -> None:
+        sources = {
+            "a completed wait": swift("let result = XCTWaiter.wait(for: [loaded], timeout: 3)", "XCTAssertEqual(result, .completed)"),
+            "a URLError": swift("let error = URLError(.timedOut)", "XCTAssertEqual(error.code, .timedOut)"),
+            "a wait bound in a closed block": swift(
+                "do {",
+                "    let result = XCTWaiter.wait(for: [loaded], timeout: 3)",
+                "    XCTAssertEqual(result, .completed)",
+                "}",
+                "XCTAssertEqual(result, .timedOut)",
+            ),
+        }
+        for name, source in sources.items():
+            with self.subTest(name):
                 self.assertEqual(lint.check_source(source, "Test.swift"), [])
 
     def test_ignores_comments_and_strings(self) -> None:
