@@ -88,7 +88,8 @@ final class GroupsScrollTests: XCTestCase {
     private func stableFrame(of target: XCUIElement, named identifier: String) -> CGRect? {
         guard target.exists else { return nil }
         let frame = target.settledFrame(hittable: false)
-        if frame == nil { XCTFail("SCROLL \(identifier) never came to rest") }
+        // A post that left the list is not a failure here; the callers decide what a lost post means.
+        if frame == nil, target.exists { XCTFail("SCROLL \(identifier) never came to rest") }
         return frame
     }
 

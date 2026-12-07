@@ -33,7 +33,8 @@ extension XCTestCase {
         line: UInt = #line
     ) {
         let broke = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !condition() }, object: nil)
-        if XCTWaiter.wait(for: [broke], timeout: duration) != .timedOut {
+        // The waiter polls at its own pace; read the condition once more so the end of the span always counts.
+        if XCTWaiter.wait(for: [broke], timeout: duration) != .timedOut || !condition() {
             XCTFail(claim, file: file, line: line)
         }
     }
@@ -69,12 +70,15 @@ extension XCUIElement {
         satisfies(NSPredicate(format: "value == %@", value), within: timeout)
     }
 
-    /// Waits until three reads in a row see the element at one frame, and hittable at each unless `hittable`
-    /// is false. Returns that frame, or nil if the element did not settle within `timeout` seconds.
+    /// Waits until three reads in a row, spanning at least `quiet` seconds, see the element at one frame, and
+    /// hittable at each unless `hittable` is false. Returns that frame, or nil if it did not settle within `timeout`.
     @MainActor
-    func settledFrame(hittable: Bool = true, timeout: TimeInterval = 10) -> CGRect? {
+    func settledFrame(hittable: Bool = true, quiet: TimeInterval = 0.3, timeout: TimeInterval = 10) -> CGRect? {
+        // Reads count and time both, so the rule holds however fast XCTest polls. Uptime is monotonic.
+        let now = { ProcessInfo.processInfo.systemUptime }
         var previous = CGRect.null
         var stable = 0
+        var since = now()
         let settled = NSPredicate { _, _ in
             guard self.exists, !hittable || self.isHittable else {
                 previous = .null
@@ -82,9 +86,14 @@ extension XCUIElement {
                 return false
             }
             let frame = self.frame
-            stable = frame == previous ? stable + 1 : 0
-            previous = frame
-            return stable >= 2
+            if frame == previous {
+                stable += 1
+            } else {
+                previous = frame
+                stable = 0
+                since = now()
+            }
+            return stable >= 2 && now() - since >= quiet
         }
         let met = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], timeout: timeout) == .completed
         return met ? previous : nil
