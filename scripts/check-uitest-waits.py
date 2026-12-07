@@ -38,7 +38,10 @@ FIX = (
     f"wait on what the app shows with waitFor, assertSettled or an XCUIElement wait in {CANONICAL}; "
     f"if nothing shows it, give the app an accessibility value to wait on"
 )
-NEGATIVE_FIX = f"prove it with assertHolds(condition, for: seconds, claim) from {CANONICAL}"
+NEGATIVE_FIX = (
+    f"if the element should go away, wait for it with XCTAssertTrue(element.waitForAbsence(timeout:)); "
+    f"only to prove nothing happens over a quiet period, use assertHolds(condition, for: seconds, claim) from {CANONICAL}"
+)
 
 RULES: list[tuple[re.Pattern[str], str, str]] = [
     (re.compile(r"\bThread\s*\.\s*sleep\b"), "fixed Thread.sleep", FIX),

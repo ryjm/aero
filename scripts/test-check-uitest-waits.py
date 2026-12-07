@@ -57,10 +57,11 @@ class CheckUITestWaitsTests(unittest.TestCase):
                 self.assertTrue(errors[0].startswith("Test.swift:4: "), errors[0])
                 self.assertIn(lint.CANONICAL, errors[0])
 
-    def test_negative_proofs_point_at_assert_holds(self) -> None:
+    def test_negative_proofs_point_at_absence_and_assert_holds(self) -> None:
         for name in ("XCTAssertFalse waitForExistence", "timedOut"):
             with self.subTest(name):
                 errors = lint.check_source(swift(FORBIDDEN[name]), "Test.swift")
+                self.assertIn("waitForAbsence", errors[0])
                 self.assertIn("assertHolds", errors[0])
 
     def test_ignores_comments_and_strings(self) -> None:
