@@ -96,11 +96,25 @@ def is_value(argument: str, value: re.Pattern[str]) -> bool:
 def clock_loops(clean: str) -> Iterator[tuple[int, int]]:
     """`while` loops, or `repeat ... while`, whose condition reads the clock."""
     for m in re.finditer(r"\bwhile\b", clean):
-        before = clean[: m.start()].rstrip()
-        repeat = before.endswith("}")
-        end = condition_end(clean, m.end(), repeat)
+        end = condition_end(clean, m.end(), repeat_tail(clean, m.start()))
         if CLOCK.search(clean, m.end(), end):
             yield m.start(), end
+
+
+def repeat_tail(text: str, pos: int) -> bool:
+    """Whether the `while` at `pos` ends a `repeat { ... }` block, not just follows some other block's `}`."""
+    before = text[:pos].rstrip()
+    if not before.endswith("}"):
+        return False
+    depth = 0
+    for i in range(len(before) - 1, -1, -1):
+        if before[i] == "}":
+            depth += 1
+        elif before[i] == "{":
+            depth -= 1
+            if depth == 0:
+                return re.search(r"\brepeat\s*$", before[:i]) is not None
+    return False
 
 
 def unfulfilled_locals(clean: str) -> Iterator[tuple[int, int]]:

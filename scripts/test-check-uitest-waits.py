@@ -180,6 +180,13 @@ class CheckUITestWaitsTests(unittest.TestCase):
                 "    timeout: 5)",
             ),
             "asyncAfter on a receiver above": (5, "DispatchQueue.main", "    .asyncAfter(deadline: .now() + 1) {}"),
+            "deadline loop after another block": (
+                5,
+                "guard button.exists else { return }",
+                "while !button.isHittable,",
+                "      Date() < deadline {}",
+            ),
+            "repeat around a nested block": (6, "repeat {", "    if button.exists { button.tap() }", "} while Date() < deadline"),
         }
         for name, (line, *statement) in wrapped.items():
             with self.subTest(name):
