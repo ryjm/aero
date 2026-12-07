@@ -98,9 +98,9 @@ final class ForgeShotTests: XCTestCase {
             let landed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label != %@", "Checking the desk"), object: badge)
             XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 10), .completed, "the \(scene) sync badge never landed")
         }
-        settle(ready)
+        assertSettled(ready, hittable: false)
         if let end = capture.reveal {
-            settle(reveal(end, app))
+            assertSettled(reveal(end, app), hittable: false)
         }
         shot("forge-\(capture.name)-\(appearance)\(large ? "-ax5" : "")", directory)
     }
@@ -130,18 +130,6 @@ final class ForgeShotTests: XCTestCase {
         case "desk-sheet": element("forge-desk-sheet-status", app)
         default: element("forge-withheld", app)
         }
-    }
-
-    private func settle(_ target: XCUIElement) {
-        var previous = CGRect.null
-        var stable = 0
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            let frame = target.frame
-            stable = frame == previous ? stable + 1 : 0
-            previous = frame
-            return stable >= 2
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 20), .completed)
     }
 
     private func reveal(_ id: String, _ app: XCUIApplication) -> XCUIElement {

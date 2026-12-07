@@ -55,8 +55,7 @@ final class TaskLookAuditTests: XCTestCase {
                 }
                 let pane = element("workbench-pane-\(name)", app)
                 XCTAssertTrue(pane.waitForExistence(timeout: 10))
-                let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "settled"), object: pane)
-                XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 10), .completed, "\(look) \(name) pane never settled")
+                XCTAssertTrue(pane.waitForValue("settled", timeout: 10), "\(look) \(name) pane never settled")
                 try audit("\(tag(look, large))-wb-\(name)", app, visible: pane.frame)
             }
             app.terminate()
@@ -74,14 +73,14 @@ final class TaskLookAuditTests: XCTestCase {
             ship.setPage("/apps/weather", .held)
             open("Weather", app)
             XCTAssertTrue(element("web-progress", app).waitForExistence(timeout: 15))
-            settle(element("chrome-island", app))
+            assertSettled(element("chrome-island", app))
             try audit("\(tag(look, large))-web-opening", app)
             ship.setPage("/apps/weather", nil)
             XCTAssertTrue(app.webViews.staticTexts["Fake Weather"].waitForExistence(timeout: 15))
             back(app)
             open("Groups", app)
             XCTAssertTrue(element("web-failure", app).waitForExistence(timeout: 15))
-            settle(element("web-retry", app))
+            assertSettled(element("web-retry", app))
             try audit("\(tag(look, large))-web-missing", app)
             back(app)
             app.terminate()
@@ -201,19 +200,5 @@ final class TaskLookAuditTests: XCTestCase {
         XCTAssertTrue(back.waitForExistence(timeout: 5))
         back.tap()
         XCTAssertTrue(element("ship-switcher", app).waitForExistence(timeout: 10))
-    }
-
-    private func settle(_ target: XCUIElement) {
-        XCTAssertTrue(target.waitForExistence(timeout: 10))
-        var last = target.frame
-        var stable = 0
-        let deadline = Date().addingTimeInterval(10)
-        while Date() < deadline, stable < 3 {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-            let next = target.frame
-            stable = next == last && target.isHittable ? stable + 1 : 0
-            last = next
-        }
-        XCTAssertEqual(stable, 3, "\(target) never settled")
     }
 }

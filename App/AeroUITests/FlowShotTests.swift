@@ -54,7 +54,7 @@ final class FlowShotTests: XCTestCase {
             XCTAssertTrue(app.webViews.staticTexts["Fake Talk"].waitForExistence(timeout: 10))
             settle(element("chrome-island", app))
             shot("web-talk", app, tree: true)
-            openIsland(app)
+            openIsland(app, showing: "Seer")
             shot("island-web", app, tree: true)
             closeIsland(app)
             back(app)
@@ -80,8 +80,7 @@ final class FlowShotTests: XCTestCase {
             shot("web-link-dropped", app, tree: true)
             ship.setPage("/apps/weather/forecast", nil)
             element("chrome-back", app).tap()
-            let uncovered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element("web-failure", app))
-            XCTAssertEqual(XCTWaiter.wait(for: [uncovered], timeout: 10), .completed, "back left the failed link over the page")
+            XCTAssertTrue(element("web-failure", app).waitForAbsence(timeout: 10), "back left the failed link over the page")
             back(app)
 
             ship.setPage("/apps/weather", .dropped)
@@ -102,7 +101,7 @@ final class FlowShotTests: XCTestCase {
             XCTAssertTrue(element("seer-stack-practice", app).waitForExistence(timeout: 10))
             settle(element("chrome-island", app))
             shot("native-seer", app)
-            openIsland(app)
+            openIsland(app, showing: "Talk")
             shot("island-native", app, tree: true)
             closeIsland(app)
             back(app)
@@ -144,7 +143,7 @@ final class FlowShotTests: XCTestCase {
             settled("editor", app)
             shot("wb-show-in-editor", app)
             dismissKeyboard(app)
-            openIsland(app)
+            openIsland(app, showing: "Graph Viz")
             shot("wb-island", app, tree: true)
             closeIsland(app)
             swipeModule(to: "graph-viz", app)
@@ -197,8 +196,7 @@ final class FlowShotTests: XCTestCase {
         let back = element("chrome-back", app)
         XCTAssertTrue(back.waitForExistence(timeout: 5))
         back.tap()
-        let left = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: back)
-        XCTAssertEqual(XCTWaiter.wait(for: [left], timeout: 10), .completed, "back never left the app")
+        XCTAssertTrue(back.waitForAbsence(timeout: 10), "back never left the app")
         settle(element("ship-switcher", app), hittable: false)
     }
 
@@ -210,19 +208,19 @@ final class FlowShotTests: XCTestCase {
         XCTAssertTrue(target.isHittable)
     }
 
-    private func openIsland(_ app: XCUIApplication) {
+    /// Opens the island's app menu and waits for `item`, one of the other apps, to come to rest in it.
+    private func openIsland(_ app: XCUIApplication, showing item: String) {
         let island = element("chrome-island", app)
         XCTAssertTrue(island.waitForExistence(timeout: 5))
         island.tap()
-        Thread.sleep(forTimeInterval: 0.5)
+        assertSettled(app.buttons[item].firstMatch)
     }
 
     private func dismissKeyboard(_ app: XCUIApplication) {
         let keyboard = app.keyboards.firstMatch
         guard keyboard.exists else { return }
         app.buttons["Done"].tap()
-        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
-        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "the keyboard stayed up")
+        XCTAssertTrue(keyboard.waitForAbsence(timeout: 5), "the keyboard stayed up")
     }
 
     private func closeIsland(_ app: XCUIApplication) {
@@ -237,13 +235,10 @@ final class FlowShotTests: XCTestCase {
         settle(header)
         let chosen = NSPredicate(format: "selected == true")
         if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: chosen, object: tile)], timeout: 1) == .completed { return }
-        var attempts = 0
-        let deadline = Date().addingTimeInterval(15)
-        while Date() < deadline {
+        for attempt in 1...3 {
             header.swipeLeft()
-            attempts += 1
             if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: chosen, object: tile)], timeout: 5) == .completed {
-                if attempts > 1 { XCTContext.runActivity(named: "header swipe to \(id) took \(attempts) tries") { _ in } }
+                if attempt > 1 { XCTContext.runActivity(named: "header swipe to \(id) took \(attempt) tries") { _ in } }
                 return
             }
         }
@@ -259,8 +254,7 @@ final class FlowShotTests: XCTestCase {
     private func settled(_ pane: String, _ app: XCUIApplication) {
         let target = element("workbench-pane-\(pane)", app)
         XCTAssertTrue(target.waitForExistence(timeout: 5))
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "settled"), object: target)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed, "\(pane) never settled")
+        XCTAssertTrue(target.waitForValue("settled", timeout: 5), "\(pane) never settled")
     }
 
     private func selectPane(_ index: Int, _ app: XCUIApplication) {

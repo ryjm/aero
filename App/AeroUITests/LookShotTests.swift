@@ -23,12 +23,12 @@ final class LookShotTests: XCTestCase {
             defer { app.terminate() }
             connectToFakeShip(app, to: ship)
             let pill = app.buttons["ship-switcher"]
-            settle(pill)
+            assertSettled(pill)
             shot("harbor-\(mode.lowercased())-largest-home")
             XCTAssertFalse(app.buttons["All apps"].exists)
             let terminal = app.buttons["Terminal"]
             for _ in 0..<6 where !terminal.isHittable { app.swipeUp() }
-            settle(terminal)
+            assertSettled(terminal)
             shot("harbor-\(mode.lowercased())-largest-apps")
             for _ in 0..<6 where !pill.isHittable { app.swipeDown() }
             openShips(app)
@@ -52,27 +52,27 @@ final class LookShotTests: XCTestCase {
             app.launch()
             defer { app.terminate() }
             connectToFakeShip(app, to: first)
-            settle(app.buttons["Seer"])
+            assertSettled(app.buttons["Seer"])
             shot("harbor-\(mode)-home")
             app.buttons["All apps"].tap()
-            settle(app.buttons["Close apps"])
+            assertSettled(app.buttons["Close apps"])
             shot("harbor-\(mode)-apps")
             app.buttons["Close apps"].tap()
             openShips(app)
             shot("harbor-\(mode)-ship")
             app.buttons["ship-add"].tap()
             connectToFakeShip(app, to: second, expectedApp: "Pals")
-            settle(app.buttons["Pals"])
+            assertSettled(app.buttons["Pals"])
             shot("harbor-\(mode)-second-home")
             openShips(app)
             shot("harbor-\(mode)-fleet")
             let firstRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(first.shipName),")).firstMatch
-            settle(firstRow)
+            assertSettled(firstRow)
             firstRow.tap()
             let pill = app.buttons["ship-switcher"]
             let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", first.shipName), object: pill)
             XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
-            settle(app.buttons["Seer"])
+            assertSettled(app.buttons["Seer"])
             XCTAssertFalse(app.buttons["Pals"].exists)
             shot("harbor-\(mode)-returned-home")
             app.terminate()
@@ -83,22 +83,9 @@ final class LookShotTests: XCTestCase {
 
     private func openShips(_ app: XCUIApplication) {
         let pill = app.buttons["ship-switcher"]
-        settle(pill)
+        assertSettled(pill)
         pill.tap()
-        settle(app.buttons["ship-switcher-dismiss"])
-    }
-
-    private func settle(_ element: XCUIElement) {
-        XCTAssertTrue(element.waitForExistence(timeout: 15))
-        var previous = CGRect.null
-        var stable = 0
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            let frame = element.frame
-            stable = element.isHittable && frame == previous ? stable + 1 : 0
-            previous = frame
-            return stable >= 2
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 20), .completed)
+        assertSettled(app.buttons["ship-switcher-dismiss"])
     }
 
     private func shot(_ name: String) {

@@ -173,7 +173,7 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(sheet.waitForExistence(timeout: 10))
         let first = element("forge-commit-row-a1a1a1a", app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
-        settle(first)
+        assertSettled(first, hittable: false)
         let tab = reveal("forge-tab-history", inside: sheet, app)
         XCTAssertTrue(tab.isSelected, "the History tab does not read as selected at AX XXXL")
         XCTAssertTrue(sheet.frame.contains(tab.frame), "the History tab left its sheet: \(tab.frame) outside \(sheet.frame)")
@@ -223,7 +223,7 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(sheet.waitForExistence(timeout: 10))
         let first = element("forge-blame-band-1", app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
-        settle(first)
+        assertSettled(first, hittable: false)
         let toggle = element("forge-blame-toggle", app)
         XCTAssertTrue(toggle.isSelected, "the Blame toggle does not read as on at AX XXXL")
         XCTAssertGreaterThanOrEqual(toggle.frame.height, 44, "the Blame toggle is \(toggle.frame.height) pt tall")
@@ -311,7 +311,7 @@ final class ForgeUITests: XCTestCase {
         defer { app.terminate() }
         let first = element("forge-commit-row-a1a1a1a", app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
-        settle(first)
+        assertSettled(first, hittable: false)
         first.press(forDuration: 1.2)
         let copy = app.buttons["Copy SHA"]
         XCTAssertTrue(copy.waitForExistence(timeout: 5), "a long press on a commit row offers no Copy SHA")
@@ -445,7 +445,7 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(subject.exists, "the expanded band shows no subject")
         let line = element("forge-line-1", app)
         XCTAssertTrue(line.exists)
-        settle(line)
+        assertSettled(line, hittable: false)
         let expandedStart = line.frame.minX
         let options = element("forge-code-options", app)
         options.tap()
@@ -458,7 +458,7 @@ final class ForgeUITests: XCTestCase {
         XCTAssertEqual(band.label, "Add ShipRoute, Jake, 3 h", "the collapsed strip no longer tells VoiceOver whose lines these are")
         XCTAssertEqual(band.value as? String, "lines 1 to 3")
         XCTAssertLessThan(band.frame.width, 30, "the collapsed strip is \(band.frame.width) pt wide")
-        settle(line)
+        assertSettled(line, hittable: false)
         XCTAssertLessThan(line.frame.minX, expandedStart - 40, "collapsing blame did not give the code its width back")
         XCTAssertTrue(element("forge-blame-toggle", app).isSelected, "collapsing blame turned blame off")
         options.tap()
@@ -482,7 +482,7 @@ final class ForgeUITests: XCTestCase {
         let lines = element("forge-diff-lines", app)
         let first = element("forge-diff-hunk-1", app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
-        settle(first)
+        assertSettled(first, hittable: false)
         let second = element("forge-diff-hunk-2", app)
         let next = element("forge-diff-next-hunk", app)
         let previous = element("forge-diff-previous-hunk", app)
@@ -522,7 +522,7 @@ final class ForgeUITests: XCTestCase {
         let lines = element("forge-diff-lines", app)
         let first = element("forge-diff-hunk-1", app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
-        settle(first)
+        assertSettled(first, hittable: false)
         let next = element("forge-diff-next-hunk", app)
         let previous = element("forge-diff-previous-hunk", app)
         let position = element("forge-diff-hunk-position", app)
@@ -586,11 +586,11 @@ final class ForgeUITests: XCTestCase {
         let lines = element("forge-diff-lines", app)
         let first = element("forge-diff-line-1-1", app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
-        settle(first)
+        assertSettled(first, hittable: false)
         let header = element("forge-diff-file", app)
         let top = header.frame.minY
         lines.swipeUp(velocity: .slow)
-        settle(header)
+        assertSettled(header, hittable: false)
         XCTAssertLessThan(first.frame.maxY, header.frame.maxY + 1, "the first line did not scroll under the header")
         XCTAssertEqual(header.frame.minY, top, accuracy: 2, "the file header scrolled away with its lines")
     }
@@ -600,7 +600,7 @@ final class ForgeUITests: XCTestCase {
         defer { app.terminate() }
         let long = element("forge-line-18", app)
         XCTAssertTrue(long.waitForExistence(timeout: 10))
-        settle(long)
+        assertSettled(long, hittable: false)
         XCTAssertEqual(long.label, "static func file(_ name: RepositoryName, _ path: FilePath, _ revision: Revision?) throws -> ShipRoute {")
         XCTAssertEqual(long.value as? String, "line 18")
         let single = element("forge-line-17", app).frame.height
@@ -608,7 +608,7 @@ final class ForgeUITests: XCTestCase {
         XCTAssertEqual(long.frame.height, single, accuracy: 1, "the long line is taller than a one-line row, so it wrapped")
         let before = long.frame.minX
         element("forge-file-lines", app).swipeLeft()
-        settle(long)
+        assertSettled(long, hittable: false)
         XCTAssertLessThan(long.frame.minX, before - 40, "the code did not scroll sideways")
         XCTAssertTrue(element("forge-line-1", app).exists, "scrolling sideways dropped the rows above")
         let options = element("forge-code-options", app)
@@ -636,7 +636,7 @@ final class ForgeUITests: XCTestCase {
         defer { app.terminate() }
         let long = element("forge-line-18", app)
         XCTAssertTrue(long.waitForExistence(timeout: 10))
-        settle(long)
+        assertSettled(long, hittable: false)
         XCTAssertLessThanOrEqual(long.frame.maxX, app.frame.maxX, "the wrap scene shows the long line past the edge")
         XCTAssertGreaterThan(long.frame.height, element("forge-line-17", app).frame.height * 1.5)
     }
@@ -646,17 +646,17 @@ final class ForgeUITests: XCTestCase {
         defer { app.terminate() }
         let first = element("forge-line-1", app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
-        settle(first)
+        assertSettled(first, hittable: false)
         let base = first.frame.height
         element("forge-file-lines", app).pinch(withScale: 2.5, velocity: 2)
         let grown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in first.frame.height > base * 1.3 }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [grown], timeout: 5), .completed, "pinching out did not enlarge the code: \(first.frame.height) from \(base)")
-        settle(first)
+        assertSettled(first, hittable: false)
         let pinched = first.frame.height
         back(to: "Kit", app)
         tap("forge-node-Sources/Kit/Routes.swift", app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
-        settle(first)
+        assertSettled(first, hittable: false)
         XCTAssertEqual(first.frame.height, pinched, accuracy: 1, "the code size was lost when the file was opened again")
         element("forge-code-options", app).tap()
         let reset = app.buttons["Reset text size"]
@@ -712,7 +712,7 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(sheet.waitForExistence(timeout: 10))
         let first = element("forge-line-1", app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
-        settle(first)
+        assertSettled(first, hittable: false)
         for id in ["forge-blame-toggle", "forge-code-options", "forge-file-commit"] {
             let control = element(id, app)
             XCTAssertTrue(control.exists, "\(id) is missing at AX XXXL")
@@ -729,7 +729,7 @@ final class ForgeUITests: XCTestCase {
         let sheet = element("forge-file", app)
         let commit = element("forge-file-commit", app)
         XCTAssertTrue(commit.waitForExistence(timeout: 10))
-        settle(commit)
+        assertSettled(commit, hittable: false)
         let line = reveal("forge-line-20", app)
         XCTAssertTrue(spans(sheet.frame, line.frame), "forge-line-20 is not inside the sheet: \(line.frame)")
         XCTAssertFalse(commit.exists && commit.isHittable && sheet.frame.intersects(commit.frame), "the file header stayed pinned over the code at AX XXXL")
@@ -1099,7 +1099,7 @@ final class ForgeUITests: XCTestCase {
         releaseNextActivity()
         let arrived = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "~dister-dozzod pushed to seer, now"), object: ticker)
         XCTAssertEqual(XCTWaiter.wait(for: [arrived], timeout: 10), .completed, "the ticker never showed the second event; it reads \(ticker.label)")
-        settle(ticker)
+        assertSettled(ticker, hittable: false)
         XCTAssertTrue(element("forge-card-aero", app).exists, "the arrival took the repository list with it")
         ticker.tap()
         let feed = element("forge-activity", app)
@@ -1190,7 +1190,7 @@ final class ForgeUITests: XCTestCase {
         releaseNextActivity()
         let arrived = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "~dister-dozzod pushed to seer, now"), object: ticker)
         XCTAssertEqual(XCTWaiter.wait(for: [arrived], timeout: 10), .completed)
-        settle(ticker)
+        assertSettled(ticker, hittable: false)
         XCTAssertGreaterThanOrEqual(ticker.frame.minX, live.frame.minX, "the ticker leaks off the left edge: \(ticker.frame)")
         XCTAssertLessThanOrEqual(ticker.frame.maxX, live.frame.maxX, "the ticker leaks off the right edge: \(ticker.frame)")
         XCTAssertGreaterThanOrEqual(ticker.frame.height, 44)
@@ -1204,7 +1204,7 @@ final class ForgeUITests: XCTestCase {
         XCTAssertTrue(feed.waitForExistence(timeout: 10))
         let row = element("forge-activity-row-0v1a", app)
         XCTAssertTrue(row.waitForExistence(timeout: 10))
-        settle(row)
+        assertSettled(row, hittable: false)
         let short = element("forge-activity-ship-0v1a", app)
         let kind = element("forge-activity-kind-0v1a", app)
         XCTAssertEqual(short.label, "~dister-dozzod")
@@ -1395,10 +1395,10 @@ final class ForgeUITests: XCTestCase {
             if scene == "repos" {
                 waitForCards(app)
             }
-            settle(target)
+            assertSettled(target, hittable: false)
             if let sync = Self.syncLabels[scene] {
                 let badge = waitForSync(sync, app)
-                settle(badge)
+                assertSettled(badge, hittable: false)
             }
             if scene == "desk-sheet" {
                 XCTAssertEqual(target.label, "Desk aero has diverged from main: 3 revisions ahead and 2 commits behind.")
@@ -1424,7 +1424,7 @@ final class ForgeUITests: XCTestCase {
                 releaseNextActivity()
                 let arrived = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "~dister-dozzod pushed to seer, now"), object: target)
                 XCTAssertEqual(XCTWaiter.wait(for: [arrived], timeout: 10), .completed, "the second event never arrived, so the audit would race its slide")
-                settle(target)
+                assertSettled(target, hittable: false)
                 XCTAssertTrue(element("forge-ticker-sentence", app).exists, "the ticker sentence is not queryable, so the audit never sees it")
             }
             if scene == "activity" {
@@ -1617,7 +1617,7 @@ final class ForgeUITests: XCTestCase {
             }
             if let reach {
                 let footer = reveal(reach, app)
-                settle(footer)
+                assertSettled(footer, hittable: false)
                 if let pane, let clips = Self.clippedContent[pane] {
                     let content = clips.map { element($0, app) }.first(where: \.exists) ?? element(clips[0], app)
                     XCTAssertTrue(content.exists, "no clipped content \(clips) bounds the scrolled \(scene) audit")
@@ -1683,18 +1683,6 @@ final class ForgeUITests: XCTestCase {
             XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", subject), object: element(id, app))
         }
         XCTAssertEqual(XCTWaiter.wait(for: landed, timeout: 10), .completed, "a repository card never received its last commit")
-    }
-
-    private func settle(_ target: XCUIElement) {
-        var previous = CGRect.null
-        var stable = 0
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            let frame = target.frame
-            stable = frame == previous ? stable + 1 : 0
-            previous = frame
-            return stable >= 2
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 20), .completed)
     }
 
     private func releaseNextActivity() {
@@ -1912,7 +1900,7 @@ final class ForgeUITests: XCTestCase {
         for _ in 0..<40 where !shown() {
             if target.exists {
                 nudge(pane, by: target.frame.midY - pane.frame.intersection(app.frame).midY, app)
-                settle(target)
+                assertSettled(target, hittable: false)
             } else {
                 drag(pane, up: true, app)
             }
@@ -1964,7 +1952,7 @@ final class ForgeUITests: XCTestCase {
         }
         for _ in 0..<40 where !shown() {
             drag(pane, up: false, app)
-            if target.exists { settle(target) }
+            if target.exists { assertSettled(target, hittable: false) }
         }
         XCTAssertTrue(shown(), "\(id) never came back out from under the header: \(target.exists ? "\(target.frame), hittable \(target.isHittable)" : "gone") in \(pane.frame)")
         return target
