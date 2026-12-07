@@ -17,18 +17,23 @@ This lint rejects, outside UITestWait.swift:
 - negative proofs that burn time outside assertHolds: XCTAssertFalse(...waitForExistence(...))
   and waits expected to end in .timedOut
 
-A line that truly has to wait on time (a frame cadence, an idle window for a perf metric) may
-carry a marker comment `// uitest-wait: <reason>`; the reason must not be empty, and a marker on
-a line that does not wait is stale and is reported.
+A call that truly has to wait on time (a frame cadence, an idle window for a perf metric) may
+carry a marker comment `// uitest-wait: <reason>` on any of its lines; the reason must not be empty,
+and a marker on a line that does not wait is stale and is reported.
+
+Every rule matches the whole call or expression, however it wraps across lines: whitespace in a
+pattern may span newlines, and a match covers the outermost bracketed expression around it.
 
 Usage:
     python3 scripts/check-uitest-waits.py [paths...]
 """
 from __future__ import annotations
 
+import bisect
 import pathlib
 import re
 import sys
+from collections.abc import Callable, Iterator
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CANONICAL = "UITestWait.swift"
@@ -43,27 +48,137 @@ NEGATIVE_FIX = (
     f"only to prove nothing happens over a quiet period, use assertHolds(condition, for: seconds, claim) from {CANONICAL}"
 )
 
-RULES: list[tuple[re.Pattern[str], str, str]] = [
-    (re.compile(r"\bThread\s*\.\s*sleep\b"), "fixed Thread.sleep", FIX),
-    (re.compile(r"\busleep\s*\("), "fixed usleep", FIX),
-    (re.compile(r"(?<![\w.])sleep\s*\("), "fixed sleep(...)", FIX),
-    (re.compile(r"\bTask\s*\.\s*sleep\b"), "fixed Task.sleep", FIX),
-    (re.compile(r"\bRunLoop\s*\.\s*(?:current|main)\s*\.\s*run\b"), "run-loop spin", FIX),
-    (re.compile(r"\bTimer\s*(?:\.\s*(?:scheduledTimer|publish)\b|\()"), "Timer wait", FIX),
-    (re.compile(r"\.\s*asyncAfter\s*\("), "asyncAfter wait", FIX),
+# A finder yields the (start, end) offsets of each offending construct in the cleaned source.
+Finder = Callable[[str], Iterator[tuple[int, int]]]
+
+
+def token(pattern: str) -> Finder:
+    """Finds every match of `pattern`; its `\\s` may span lines, so wrapped calls match too."""
+    compiled = re.compile(pattern)
+    return lambda clean: ((m.start(), m.end()) for m in compiled.finditer(clean))
+
+
+def assertion(name: str, argument: str) -> Finder:
+    """Finds every call to the assertion `name` whose argument list, however it wraps, matches `argument`."""
+    head = re.compile(rf"\b{name}\s*\(")
+    inner = re.compile(argument)
+
+    def find(clean: str) -> Iterator[tuple[int, int]]:
+        for m in head.finditer(clean):
+            if inner.search(clean, m.end(), closing(clean, m.end() - 1)):
+                yield m.start(), m.end()
+
+    return find
+
+
+RULES: list[tuple[Finder, str, str]] = [
+    (token(r"\bThread\s*\.\s*sleep\b"), "fixed Thread.sleep", FIX),
+    (token(r"\busleep\s*\("), "fixed usleep", FIX),
+    (token(r"(?<![\w.])sleep\s*\("), "fixed sleep(...)", FIX),
+    (token(r"\bTask\s*\.\s*sleep\b"), "fixed Task.sleep", FIX),
+    (token(r"\bRunLoop\s*\.\s*(?:current|main)\s*\.\s*run\b"), "run-loop spin", FIX),
+    (token(r"\bTimer\s*(?:\.\s*(?:scheduledTimer|publish)\b|\()"), "Timer wait", FIX),
+    (token(r"\.\s*asyncAfter\s*\("), "asyncAfter wait", FIX),
     (
-        re.compile(r"\bXCTWaiter\s*(?:\(\s*\))?\s*\.\s*wait\s*\(\s*for\s*:\s*\[\s*XCTestExpectation\s*\("),
+        token(r"\bXCTWaiter\s*(?:\(\s*\))?\s*\.\s*wait\s*\(\s*for\s*:\s*\[\s*XCTestExpectation\s*\("),
         "wait on an expectation nothing fulfils",
         FIX,
     ),
-    (re.compile(r"\bDate\s*\(\s*\)\s*<"), "polling loop on a wall-clock deadline", FIX),
+    (token(r"\bDate\s*\(\s*\)\s*<"), "polling loop on a wall-clock deadline", FIX),
     (
-        re.compile(r"\bXCTAssertFalse\s*\([^\n]*\.\s*waitForExistence\s*\("),
+        assertion("XCTAssertFalse", r"\.\s*waitForExistence\s*\("),
         "negative proof that spends its timeout",
         NEGATIVE_FIX,
     ),
-    (re.compile(r"\.\s*timedOut\b"), "wait expected to time out", NEGATIVE_FIX),
+    (token(r"\.\s*timedOut\b"), "wait expected to time out", NEGATIVE_FIX),
 ]
+
+
+def closing(text: str, opener: int) -> int:
+    """The offset just past the bracket that closes the `(` or `[` at `opener`, or the end of `text`."""
+    depth = 0
+    for i in range(opener, len(text)):
+        if text[i] in "([":
+            depth += 1
+        elif text[i] in ")]":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return len(text)
+
+
+def opening(text: str, closer: int) -> int:
+    """The offset of the bracket that opens the `)` or `]` at `closer`, or 0."""
+    depth = 0
+    for i in range(closer, -1, -1):
+        if text[i] in ")]":
+            depth += 1
+        elif text[i] in "([":
+            depth -= 1
+            if depth == 0:
+                return i
+    return 0
+
+
+def outermost_opener(text: str, pos: int) -> int | None:
+    """The outermost `(` or `[` still open at `pos`, looking back no further than the enclosing brace."""
+    outer = None
+    depth = 0
+    for i in range(pos - 1, -1, -1):
+        ch = text[i]
+        if ch in ")]":
+            depth += 1
+        elif ch in "([":
+            if depth:
+                depth -= 1
+            else:
+                outer = i
+        elif ch in "{}" and depth == 0:
+            break
+    return outer
+
+
+def expression_start(text: str, pos: int) -> int:
+    """The start of the postfix chain that ends at `pos`: `XCTWaiter()` before `.wait`, or
+    `DispatchQueue.main` on the line above `.asyncAfter`."""
+    i = pos
+    while True:
+        j = i
+        while j > 0 and (text[j - 1].isalnum() or text[j - 1] in "_."):
+            j -= 1
+        if j > 0 and text[j - 1] in ")]":
+            i = opening(text, j - 1)
+            continue
+        k = j
+        while k > 0 and text[k - 1].isspace():
+            k -= 1
+        if 0 < k < j and "." in (text[j], text[k - 1]) and (text[k - 1].isalnum() or text[k - 1] in "_.)]"):
+            i = k
+            continue
+        return j
+
+
+def call_span(text: str, start: int, end: int) -> tuple[int, int]:
+    """The whole expression around the match at `start`..`end`: the outermost bracketed call holding it,
+    else the match's own call and its arguments."""
+    outer = outermost_opener(text, start)
+    if outer is not None:
+        return expression_start(text, outer), closing(text, outer)
+    begin = expression_start(text, start)
+    unclosed: list[int] = []
+    for i in range(start, end):
+        if text[i] in "([":
+            unclosed.append(i)
+        elif text[i] in ")]" and unclosed:
+            unclosed.pop()
+    if unclosed:
+        return begin, closing(text, unclosed[0])
+    after = end
+    while after < len(text) and text[after] in " \t":
+        after += 1
+    if after < len(text) and text[after] == "(":
+        return begin, closing(text, after)
+    return begin, end
 
 
 def strip_comments_and_strings(source: str) -> tuple[str, dict[int, list[str]]]:
@@ -147,20 +262,27 @@ def marker(comments: list[str]) -> str | None:
 
 def check_source(source: str, display: str) -> list[str]:
     clean, comments = strip_comments_and_strings(source)
+    newlines = [i for i, ch in enumerate(clean) if ch == "\n"]
+
+    def line_of(offset: int) -> int:
+        return bisect.bisect_left(newlines, offset) + 1
+
+    findings: dict[tuple[int, int], tuple[str, str, range]] = {}
+    for index, (find, what, fix) in enumerate(RULES):
+        for start, end in find(clean):
+            begin, finish = call_span(clean, start, end)
+            findings.setdefault((line_of(start), index), (what, fix, range(line_of(begin), line_of(finish - 1) + 1)))
     errors: list[str] = []
     waits: set[int] = set()
-    for number, text in enumerate(clean.split("\n"), start=1):
-        reason = marker(comments.get(number, []))
-        for pattern, what, fix in RULES:
-            if not pattern.search(text):
-                continue
-            waits.add(number)
-            if reason:
-                continue
-            if reason == "":
-                errors.append(f"{display}:{number}: {what} carries an empty '// uitest-wait:' marker; state why this line must wait on time.")
-            else:
-                errors.append(f"{display}:{number}: {what}; {fix}.")
+    for (number, _), (what, fix, lines) in sorted(findings.items()):
+        waits.update(lines)
+        reasons = [reason for n in lines if (reason := marker(comments.get(n, []))) is not None]
+        if any(reasons):
+            continue
+        if reasons:
+            errors.append(f"{display}:{number}: {what} carries an empty '// uitest-wait:' marker; state why this call must wait on time.")
+        else:
+            errors.append(f"{display}:{number}: {what}; {fix}.")
     for number, texts in sorted(comments.items()):
         reason = marker(texts)
         if reason is None or number in waits:

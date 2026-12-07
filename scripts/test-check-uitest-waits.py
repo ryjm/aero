@@ -96,6 +96,36 @@ class CheckUITestWaitsTests(unittest.TestCase):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("does not wait", errors[0])
 
+    def test_flags_calls_wrapped_across_lines(self) -> None:
+        wrapped = {
+            "XCTAssertFalse waitForExistence": (4, "XCTAssertFalse(", "    button.waitForExistence(timeout: 1))"),
+            "unfulfilled expectation": (
+                4,
+                "_ = XCTWaiter.wait(",
+                "    for: [XCTestExpectation(description: \"idle\")],",
+                "    timeout: 5)",
+            ),
+            "asyncAfter on a receiver above": (5, "DispatchQueue.main", "    .asyncAfter(deadline: .now() + 1) {}"),
+        }
+        for name, (line, *statement) in wrapped.items():
+            with self.subTest(name):
+                errors = lint.check_source(swift(*statement), "Test.swift")
+                self.assertEqual(len(errors), 1, errors)
+                self.assertTrue(errors[0].startswith(f"Test.swift:{line}: "), errors[0])
+
+    def test_accepts_a_marker_on_any_line_of_a_wrapped_call(self) -> None:
+        call = ["_ = XCTWaiter.wait(", "    for: [XCTestExpectation(description: \"idle window\")],", "    timeout: 5)"]
+        for at in range(len(call)):
+            with self.subTest(line=at):
+                marked = list(call)
+                marked[at] += " // uitest-wait: measures idle CPU over a fixed window"
+                self.assertEqual(lint.check_source(swift(*marked), "Test.swift"), [])
+        marked = [*call, "button.tap() // uitest-wait: measures idle CPU over a fixed window"]
+        errors = lint.check_source(swift(*marked), "Test.swift")
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(errors[0].startswith("Test.swift:4: wait on an expectation nothing fulfils; "), errors[0])
+        self.assertTrue(errors[1].startswith("Test.swift:7: ") and "does not wait" in errors[1], errors[1])
+
     def test_the_shared_helper_file_is_exempt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             helper = pathlib.Path(tmp) / lint.CANONICAL
