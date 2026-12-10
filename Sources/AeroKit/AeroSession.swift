@@ -2094,47 +2094,46 @@ final class IdleGate: @unchecked Sendable {
 }
 
 struct SSEParser {
-    private var partialLine = Data()
+    private typealias Bytes = UnsafeRawBufferPointer.SubSequence
+    private var partialLine: [UInt8] = []
     private var eventID: String?
     private var payload = Data()
 
     mutating func append(_ chunk: Data) -> [(id: String, data: Data)] {
-        var remaining = chunk[...]
         var frames: [(id: String, data: Data)] = []
-        while let newline = remaining.firstIndex(of: 0x0A) {
-            let line = remaining[..<newline]
-            if partialLine.isEmpty {
-                consumeLine(line, frames: &frames)
-            } else {
-                partialLine.append(line)
-                consumeLine(partialLine, frames: &frames)
-                partialLine.removeAll(keepingCapacity: true)
+        chunk.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            var remaining = bytes[...]
+            while let newline = remaining.firstIndex(of: 0x0A) {
+                let line = remaining[..<newline]
+                if partialLine.isEmpty {
+                    consumeLine(line, frames: &frames)
+                } else {
+                    partialLine.append(contentsOf: line)
+                    partialLine.withUnsafeBytes { consumeLine($0[...], frames: &frames) }
+                    partialLine.removeAll(keepingCapacity: true)
+                }
+                remaining = remaining[(newline + 1)...]
             }
-            remaining = remaining[remaining.index(after: newline)...]
+            partialLine.append(contentsOf: remaining)
         }
-        partialLine.append(remaining)
         return frames
     }
 
-    private mutating func consumeLine(_ bytes: Data, frames: inout [(id: String, data: Data)]) {
+    private mutating func consumeLine(_ bytes: Bytes, frames: inout [(id: String, data: Data)]) {
         let line = bytes.last == 0x0D ? bytes.dropLast() : bytes
         if line.isEmpty {
             if let eventID, !payload.isEmpty {
                 frames.append((eventID, payload))
             }
             eventID = nil
-            payload.removeAll(keepingCapacity: true)
+            payload = Data()
         } else if line.starts(with: "id:".utf8) {
-            eventID = text(line.dropFirst(3))
+            eventID = String(decoding: line.dropFirst(3), as: UTF8.self).trimmingCharacters(in: .whitespaces)
         } else if line.starts(with: "data:".utf8) {
             var body = line.dropFirst(5)
             if body.first == UInt8(ascii: " ") { body = body.dropFirst() }
             if !payload.isEmpty { payload.append(0x0A) }
             payload.append(contentsOf: body)
         }
-    }
-
-    private func text(_ bytes: Data.SubSequence) -> String {
-        String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespaces)
     }
 }
