@@ -95,6 +95,7 @@ public actor AeroSession {
         transport = EyreTransport(shipURL: shipURL)
         self.ackTimeout = ackTimeout
         self.firstAckCap = firstAckCap ?? ackTimeout * 3
+        precondition(self.firstAckCap > .zero)
         self.reconnectBaseMS = reconnectBaseMS
         self.ackEvery = ackEvery
         self.idleLimit = idleLimit

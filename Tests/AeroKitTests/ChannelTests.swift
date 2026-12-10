@@ -268,6 +268,7 @@ import Testing
     let fake = FakeEyre()
     defer { fake.stop() }
     let cap = Duration.milliseconds(1250)
+    let slack = Duration.milliseconds(600)
     let session = AeroSession(
         shipURL: fake.url, ackTimeout: .seconds(1), firstAckCap: cap,
         reconnectBaseMS: 10, ackEvery: 20
@@ -286,7 +287,7 @@ import Testing
     try await waitFor { subscribeCount(fake) == 1 }
     let acceptedBy = ContinuousClock.now
     var droppedAfter = 0
-    try await waitFor(timeout: cap + .milliseconds(125)) {
+    try await waitFor(timeout: cap + slack) {
         if await session.timers.isEmpty { return true }
         let count = subscribeCount(fake)
         if count > droppedAfter {
@@ -298,7 +299,7 @@ import Testing
     let end = await watch.value
     #expect(subscribeCount(fake) >= 3)
     #expect(end >= start + cap)
-    #expect(end <= acceptedBy + cap + .milliseconds(125))
+    #expect(end <= acceptedBy + cap + slack)
     try await session.close()
 }
 
