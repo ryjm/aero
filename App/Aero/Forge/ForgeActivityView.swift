@@ -57,10 +57,11 @@ struct ForgeActivityView: View {
     }
 
     @ViewBuilder private func days(_ feed: ActivityFeed, now: Date) -> some View {
+        let cardsByName = repos.cardsByName
         ForEach(feed.days) { day in
             ForgeActivityDayHeader(title: ActivityDay.title(for: day.start, now: now, calendar: calendar))
             ForEach(day.events) { event in
-                ForgeActivityRow(event: event, card: event.card(in: repos), now: now, open: open)
+                ForgeActivityRow(event: event, card: event.card(in: cardsByName), now: now, open: open)
             }
         }
     }

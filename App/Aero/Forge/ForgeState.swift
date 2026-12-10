@@ -140,6 +140,10 @@ enum ReposState: Equatable, Sendable {
         case .loading, .empty, .failed: nil
         }
     }
+
+    var cardsByName: [String: RepoCard] {
+        Dictionary((cards ?? []).lazy.map { ($0.name.value, $0) }, uniquingKeysWith: { first, _ in first })
+    }
 }
 
 enum ForgeTab: String, CaseIterable, Sendable {
@@ -1450,8 +1454,8 @@ struct ActivityEvent: Equatable, Sendable, Identifiable {
         return pieces.joined(separator: ", ")
     }
 
-    func card(in repos: ReposState) -> RepoCard? {
-        repos.cards?.first { $0.name.value == repository }
+    func card(in cardsByName: [String: RepoCard]) -> RepoCard? {
+        cardsByName[repository]
     }
 
     func isNewer(than other: ActivityEvent) -> Bool {
