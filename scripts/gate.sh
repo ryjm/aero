@@ -64,7 +64,7 @@ for batch in "${batches[@]}"; do
     name=${batch//\//-}
     rc=0
     # Keep input events out of the text log. XCTest includes typed values, even for its local sign-in fixture.
-    "${xcode[@]}" test-without-building -parallel-testing-enabled NO -resultBundlePath "$root/$name.xcresult" \
+    "${xcode[@]}" test-without-building -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -resultBundlePath "$root/$name.xcresult" \
         "-only-testing:$batch" "${live_skip[@]}" 2>&1 |
         awk '!/Type .* into |SecureTextField|access-code/ { print; fflush() }' >"$root/$name.log" || rc=$?
     if [[ ! -d "$root/$name.xcresult" ]]; then
