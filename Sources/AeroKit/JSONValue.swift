@@ -24,36 +24,44 @@ public enum JSONValue: Hashable, Sendable {
     }
 
     public func jsonText() -> String {
+        var out = ""
+        write(to: &out)
+        return out
+    }
+
+    private func write(to out: inout String) {
         switch self {
         case .null:
-            return "null"
+            out += "null"
         case let .bool(value):
-            return value ? "true" : "false"
+            out += value ? "true" : "false"
         case let .int(value):
-            return String(value)
+            out += String(value)
         case let .double(value):
-            return Self.encodeDouble(value)
+            out += value.isFinite ? String(value) : "null"
         case let .string(value):
-            return Self.encodeString(value)
+            Self.writeString(value, to: &out)
         case let .array(values):
-            return "[" + values.map { $0.jsonText() }.joined(separator: ",") + "]"
-        case let .object(fields):
-            let pairs = fields.keys.sorted().map { key in
-                Self.encodeString(key) + ":" + fields[key]!.jsonText()
+            out += "["
+            for (index, value) in values.enumerated() {
+                if index > 0 { out += "," }
+                value.write(to: &out)
             }
-            return "{" + pairs.joined(separator: ",") + "}"
+            out += "]"
+        case let .object(fields):
+            out += "{"
+            for (index, field) in fields.sorted(by: { $0.key < $1.key }).enumerated() {
+                if index > 0 { out += "," }
+                Self.writeString(field.key, to: &out)
+                out += ":"
+                field.value.write(to: &out)
+            }
+            out += "}"
         }
     }
 
-    private static func encodeDouble(_ value: Double) -> String {
-        if value.isNaN || value.isInfinite {
-            return "null"
-        }
-        return String(value)
-    }
-
-    private static func encodeString(_ value: String) -> String {
-        var out = "\""
+    private static func writeString(_ value: String, to out: inout String) {
+        out += "\""
         for scalar in value.unicodeScalars {
             switch scalar {
             case "\"":
@@ -75,7 +83,6 @@ public enum JSONValue: Hashable, Sendable {
             }
         }
         out += "\""
-        return out
     }
 }
 
