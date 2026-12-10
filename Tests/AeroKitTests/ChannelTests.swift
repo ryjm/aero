@@ -186,7 +186,27 @@ import Testing
     await #expect(throws: AeroError.http(status: 500, body: "no")) {
         try await session.unsubscribe(subscription)
     }
-    #expect(fake.subscriptionIDs() == [1])
+    try await waitForRenewalAndRetryUnsubscribe(fake, session, subscription)
+}
+
+@Test func unsubscribeLostResponseStaysRetryable() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.failNextAcceptedChannelPutResponse(status: 500)
+    await #expect(throws: AeroError.http(status: 500, body: "upstream response lost")) {
+        try await session.unsubscribe(subscription)
+    }
+    try await waitForRenewalAndRetryUnsubscribe(fake, session, subscription)
+}
+
+private func waitForRenewalAndRetryUnsubscribe(
+    _ fake: FakeEyre, _ session: AeroSession, _ subscription: Subscription
+) async throws {
+    try await waitFor {
+        let ids = fake.subscriptionIDs()
+        return subscribeCount(fake) == 2 && ids.count == 1 && ids.first != 1
+    }
     try await session.unsubscribe(subscription)
     try await waitFor { fake.subscriptionIDs().isEmpty }
 }
