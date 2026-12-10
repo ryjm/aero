@@ -131,51 +131,23 @@ func forgeFixtureHistoryPagesDecode() async throws {
     let aero = try #require(RepositoryName("aero"))
     let main = try #require(RefName.branch("main"))
     let first = try await client.commits(aero, at: .ref(main))
-    #expect(first.commits.count == 50)
-    #expect(first.offset == 0)
+    checkPage(first, count: 50, offset: 0)
     #expect(first.total == .exact(120))
     guard case let .cursor(second) = first.next else {
         Issue.record("Expected a cursor after the first page, got \(first.next)")
         return
     }
     let secondPage = try await client.commits(second)
-    #expect(secondPage.commits.count == 50)
-    #expect(secondPage.offset == 50)
+    checkPage(secondPage, count: 50, offset: 50)
     guard case let .cursor(third) = secondPage.next else {
         Issue.record("Expected a cursor after the second page, got \(secondPage.next)")
         return
     }
     let thirdPage = try await client.commits(third)
-    #expect(thirdPage.commits.count == 20)
-    #expect(thirdPage.offset == 100)
+    checkPage(thirdPage, count: 20, offset: 100)
     #expect(thirdPage.next == .end)
-    let all = first.commits + secondPage.commits + thirdPage.commits
-    #expect(all.count == ForgeFixtures.historyTotal)
-    #expect(Set(all.map(\.id)).count == 120)
-    #expect(Set(all.map { $0.id.label }).count == 120)
-    for (index, commit) in all.enumerated() {
-        #expect(commit.id == .git(try #require(GitOID(ForgeFixtures.historyOID(index)))))
-    }
-    #expect(all[0].parents == [.git(try #require(GitOID(ForgeFixtures.wireClientOID)))])
-    #expect(all[1].parents == [.git(try #require(GitOID(ForgeFixtures.historyOID(2))))])
-    #expect(all[2].parents.count == 2)
-    func oid(_ index: Int) throws -> CommitID {
-        .git(try #require(GitOID(ForgeFixtures.historyOID(index))))
-    }
-    #expect(ForgeFixtures.historyOID(4) == ForgeFixtures.featureOID)
-    #expect(all[2].parents == [try oid(3), try oid(4)])
-    #expect(all[3].parents == [try oid(5)])
-    #expect(all[4].parents == [try oid(6)])
-    #expect(all[5].parents == [try oid(7)])
-    #expect(all[6].parents == [try oid(7)])
-    #expect(all[7].parents == [try oid(8)])
-    #expect(all.filter { $0.parents.count > 1 }.count == 1)
-    #expect(all[118].parents == [.git(try #require(GitOID(ForgeFixtures.initialOID)))])
-    #expect(all[119].parents.isEmpty)
-    #expect(all[119].author == nil)
-    let whens = all.compactMap { $0.committer?.when?.instant }
-    #expect(whens.count == 119)
-    #expect(zip(whens, whens.dropFirst()).allSatisfy { $0 >= $1 })
+    let all: [CommitSummary] = first.commits + secondPage.commits + thirdPage.commits
+    try checkHistoryCommits(all)
 
     let seer = try #require(RepositoryName("seer"))
     let clay = try await UrgitClient(ForgeStageAccess(scene: .historyClay)).commits(seer, at: .ref(main))
@@ -190,6 +162,53 @@ func forgeFixtureHistoryPagesDecode() async throws {
     #expect(newest.mapped?.commit.hex == ForgeFixtures.seerHeadOID)
     #expect(clay.commits.last?.parents.isEmpty == true)
 
+    try await checkEmptyAndFailedHistory(aero: aero, main: main, second: second)
+}
+
+private func checkPage(_ page: CommitPage, count: Int, offset: Int) {
+    #expect(page.commits.count == count)
+    #expect(page.offset == offset)
+}
+
+private func historyID(_ index: Int) throws -> CommitID {
+    .git(try #require(GitOID(ForgeFixtures.historyOID(index))))
+}
+
+private func checkHistoryCommits(_ all: [CommitSummary]) throws {
+    #expect(all.count == ForgeFixtures.historyTotal)
+    let ids = all.map(\.id)
+    let labels = ids.map(\.label)
+    #expect(Set(ids).count == 120)
+    #expect(Set(labels).count == 120)
+    for (index, commit) in all.enumerated() {
+        let expected = try historyID(index)
+        #expect(commit.id == expected)
+    }
+    try checkHistoryParents(all)
+    #expect(all[119].author == nil)
+    let whens = all.compactMap { $0.committer?.when?.instant }
+    #expect(whens.count == 119)
+    #expect(zip(whens, whens.dropFirst()).allSatisfy { $0 >= $1 })
+}
+
+private func checkHistoryParents(_ all: [CommitSummary]) throws {
+    let firstParent = CommitID.git(try #require(GitOID(ForgeFixtures.wireClientOID)))
+    #expect(all[0].parents == [firstParent])
+    #expect(all[1].parents == [try historyID(2)])
+    #expect(all[2].parents.count == 2)
+    #expect(ForgeFixtures.historyOID(4) == ForgeFixtures.featureOID)
+    let parents: [[Int]] = [[3, 4], [5], [6], [7], [7], [8]]
+    for (index, parentIndices) in parents.enumerated() {
+        let expected = try parentIndices.map(historyID)
+        #expect(all[index + 2].parents == expected)
+    }
+    #expect(all.filter { $0.parents.count > 1 }.count == 1)
+    let initial = CommitID.git(try #require(GitOID(ForgeFixtures.initialOID)))
+    #expect(all[118].parents == [initial])
+    #expect(all[119].parents.isEmpty)
+}
+
+private func checkEmptyAndFailedHistory(aero: RepositoryName, main: RefName, second: CommitCursor) async throws {
     let scratch = try #require(RepositoryName("scratch"))
     let none = try await UrgitClient(ForgeStageAccess(scene: .historyEmpty)).commits(scratch, at: .ref(main))
     #expect(none.commits.isEmpty)
@@ -212,23 +231,7 @@ func forgeFixtureCommitDetailsDecode() async throws {
     let aero = try #require(RepositoryName("aero"))
     let routes = CommitID.git(try #require(GitOID(ForgeFixtures.routesOID)))
     let detail = try await client.commit(aero, routes)
-    #expect(detail.changes.items.count == 5)
-    #expect(detail.changes.total == 7)
-    #expect(!detail.changes.isComplete)
-    #expect(detail.changes.items.map { $0.path.segments.joined(separator: "/") } == [
-        "Sources/Kit/Routes.swift", "NOTES.md", ".gitignore", "data/big.csv", "assets/café.png",
-    ])
-    #expect(detail.changes.items[0].kind == .modified(old: .inline(.text(ForgeFixtures.routesOldText)), new: .inline(.text(ForgeFixtures.routesNewText))))
-    #expect(detail.changes.items[1].kind == .added(new: .inline(.text(ForgeFixtures.notesText))))
-    #expect(detail.changes.items[2].kind == .deleted(old: .inline(.text(ForgeFixtures.gitignoreText))))
-    #expect(detail.changes.items[3].kind == .modified(old: .inline(.text("hello\n")), new: .tooLarge(byteCount: 300_000)))
-    #expect(detail.changes.items[4].kind == .added(new: .inline(.binary(ForgeFixtures.pngSignature))))
-    #expect(detail.commit.subject == "Move the routes into one file")
-    #expect(detail.message.hasPrefix("Move the routes into one file\n\n"))
-    #expect(TextLines(ForgeFixtures.routesOldText).lines.count == 40)
-    #expect(TextLines(ForgeFixtures.routesNewText).lines.count == 40)
-    #expect(TextLines(ForgeFixtures.routesOldText).lines.last?.ending == .lf)
-    #expect(TextLines(ForgeFixtures.routesNewText).lines.last?.ending == TextLines.Ending.none)
+    checkRoutesDetail(detail)
 
     let merge = try await client.commit(aero, .git(try #require(GitOID(ForgeFixtures.mergeOID))))
     #expect(merge.commit.parents.count == 2)
@@ -251,6 +254,34 @@ func forgeFixtureCommitDetailsDecode() async throws {
     await #expect(throws: UrgitError.rejected(status: 404, message: "no such commit")) {
         try await UrgitClient(ForgeStageAccess(scene: .commitGone)).commit(aero, routes)
     }
+}
+
+private func checkRoutesDetail(_ detail: CommitDetail) {
+    #expect(detail.changes.items.count == 5)
+    #expect(detail.changes.total == 7)
+    #expect(!detail.changes.isComplete)
+    let paths = detail.changes.items.map { $0.path.segments.joined(separator: "/") }
+    #expect(paths == [
+        "Sources/Kit/Routes.swift", "NOTES.md", ".gitignore", "data/big.csv", "assets/café.png",
+    ])
+    let expected: [FileChange.Kind] = [
+        .modified(old: .inline(.text(ForgeFixtures.routesOldText)), new: .inline(.text(ForgeFixtures.routesNewText))),
+        .added(new: .inline(.text(ForgeFixtures.notesText))),
+        .deleted(old: .inline(.text(ForgeFixtures.gitignoreText))),
+        .modified(old: .inline(.text("hello\n")), new: .tooLarge(byteCount: 300_000)),
+        .added(new: .inline(.binary(ForgeFixtures.pngSignature))),
+    ]
+    for (index, kind) in expected.enumerated() {
+        #expect(detail.changes.items[index].kind == kind)
+    }
+    #expect(detail.commit.subject == "Move the routes into one file")
+    #expect(detail.message.hasPrefix("Move the routes into one file\n\n"))
+    let oldLines = TextLines(ForgeFixtures.routesOldText).lines
+    let newLines = TextLines(ForgeFixtures.routesNewText).lines
+    #expect(oldLines.count == 40)
+    #expect(newLines.count == 40)
+    #expect(oldLines.last?.ending == .lf)
+    #expect(newLines.last?.ending == TextLines.Ending.none)
 }
 
 @Test(.timeLimit(.minutes(1)))
@@ -285,44 +316,83 @@ func forgeStagePresetsEachScene() async throws {
     let seer = try #require(RepositoryName("seer"))
     let scratch = try #require(RepositoryName("scratch"))
     let mainSwift = try #require(FilePath("Sources/App/Main.swift"))
-    let routesPath = try #require(FilePath("Sources/Kit/Routes.swift"))
-    let notesPath = try #require(FilePath("NOTES.md"))
-    let bigPath = try #require(FilePath("data/big.csv"))
     let routes = CommitID.git(try #require(GitOID(ForgeFixtures.routesOID)))
-    let merge = CommitID.git(try #require(GitOID(ForgeFixtures.mergeOID)))
-    let twelve = CommitID.clay(try #require(ClayRevision(12)))
     let app = try #require(DirectoryPath("Sources/App"))
 
+    try await checkRepositoryPresets(aero)
+    try await checkFilePresets(aero, mainSwift: mainSwift, app: app)
+
+    await checkHistoryPresets(aero: aero, seer: seer, scratch: scratch)
+    let capped = await ForgeStage.initialState(.historyCapped)
+    #expect(capped.stack.repo?.tab == .history)
+    guard case let .loaded(rows, total, more, _)? = capped.stack.repo?.history else {
+        Issue.record("Expected a capped history, got \(String(describing: capped.stack.repo?.history))")
+        return
+    }
+    #expect(rows.count == 50)
+    #expect(rows.first?.label == "a1a1a1a")
+    #expect(rows.allSatisfy { $0.cell != nil })
+    #expect(rows[2].cell?.laneCount == 2)
+    #expect(total == .atLeast(10_000))
+    #expect(more == .capped(beyond: 50))
+
+    try await checkCommitPresets(aero, routes: routes, seer: seer)
+    try await checkDiffPresets(aero, routes: routes)
+    await checkBlamePresets(aero, mainSwift: mainSwift, app: app)
+}
+
+@MainActor private func repositoryPreset(_ scene: ForgeScene, at name: RepositoryName) async -> RepoState? {
+    let state = await ForgeStage.initialState(scene)
+    let routes: [ForgeRoute] = [.repo(name)]
+    #expect(state.stack.routes == routes)
+    return state.stack.repo
+}
+
+@MainActor private func checkHistoryPresets(aero: RepositoryName, seer: RepositoryName, scratch: RepositoryName) async {
+    for scene in [ForgeScene.history, .historyFailed, .historyMoreFailed] {
+        let history = await repositoryPreset(scene, at: aero)
+        #expect(history?.tab == .history)
+        #expect(history?.history == .loading)
+        #expect(history?.tree == .loading)
+    }
+    let clay = await repositoryPreset(.historyClay, at: seer)
+    #expect(clay?.tab == .history)
+    #expect(clay?.history == .loading)
+    let empty = await repositoryPreset(.historyEmpty, at: scratch)
+    #expect(empty?.history == .loading)
+}
+
+@MainActor private func checkRepositoryPresets(_ aero: RepositoryName) async throws {
     for scene in [ForgeScene.repos, .empty, .failed] {
-        #expect(await ForgeStage.initialState(scene) == ForgeScreenState())
+        let initial = await ForgeStage.initialState(scene)
+        #expect(initial == ForgeScreenState())
     }
 
-    let repo = await ForgeStage.initialState(.repo)
-    #expect(repo.stack.routes == [.repo(aero)])
-    #expect(repo.stack.repo?.tree == .loading)
-    #expect(repo.stack.repo?.tab == .code)
-    #expect(repo.stack.repo?.history == .idle)
-    #expect(repo.stack.repo?.directory == .root)
-    #expect(repo.stack.repo?.readme == ReadmeState.none)
-    #expect(repo.stack.repo?.choosingRef == false)
+    let repo = await repositoryPreset(.repo, at: aero)
+    #expect(repo?.tree == .loading)
+    #expect(repo?.tab == .code)
+    #expect(repo?.history == .idle)
+    #expect(repo?.directory == .root)
+    #expect(repo?.readme == ReadmeState.none)
+    #expect(repo?.choosingRef == false)
 
-    let long = await ForgeStage.initialState(.repoLong)
-    #expect(long.stack.routes == [.repo(aero)])
-    #expect(long.stack.repo?.tree == .loading)
-    #expect((long.stack.repo?.repository.description.count ?? 0) > 400)
-    #expect(long.stack.repo?.repository.head == repo.stack.repo?.repository.head)
+    let long = await repositoryPreset(.repoLong, at: aero)
+    #expect(long?.tree == .loading)
+    #expect((long?.repository.description.count ?? 0) > 400)
+    #expect(long?.repository.head == repo?.repository.head)
 
-    let branches = await ForgeStage.initialState(.branches)
-    #expect(branches.stack.routes == [.repo(aero)])
-    #expect(branches.stack.repo?.choosingRef == true)
-    #expect(branches.stack.repo?.tree == .loading)
+    let branches = await repositoryPreset(.branches, at: aero)
+    #expect(branches?.choosingRef == true)
+    #expect(branches?.tree == .loading)
 
-    let readme = await ForgeStage.initialState(.repoReadme)
-    #expect(readme.stack.routes == [.repo(aero)])
-    #expect(readme.stack.repo?.tree.value?.fileCount == 16)
-    #expect(readme.stack.repo?.readme == .loading(try #require(FilePath("README.md"))))
-    #expect(readme.stack.repo?.choosingRef == false)
+    let readme = await repositoryPreset(.repoReadme, at: aero)
+    #expect(readme?.tree.value?.fileCount == 16)
+    let readmePath = try #require(FilePath("README.md"))
+    #expect(readme?.readme == .loading(readmePath))
+    #expect(readme?.choosingRef == false)
+}
 
+@MainActor private func checkFilePresets(_ aero: RepositoryName, mainSwift: FilePath, app: DirectoryPath) async throws {
     let file = await ForgeStage.initialState(.file)
     #expect(file.stack.routes == [.repo(aero), .file(aero, mainSwift)])
     #expect(file.stack.repo?.directory == app)
@@ -338,33 +408,11 @@ func forgeStagePresetsEachScene() async throws {
     let unsent = await ForgeStage.initialState(.notLoaded)
     #expect(unsent.stack.file?.body == .loaded(.notLoaded))
     #expect(unsent.stack.repo?.directory == DirectoryPath("docs/design"))
+}
 
-    for scene in [ForgeScene.history, .historyFailed, .historyMoreFailed] {
-        let history = await ForgeStage.initialState(scene)
-        #expect(history.stack.routes == [.repo(aero)])
-        #expect(history.stack.repo?.tab == .history)
-        #expect(history.stack.repo?.history == .loading)
-        #expect(history.stack.repo?.tree == .loading)
-    }
-    let clay = await ForgeStage.initialState(.historyClay)
-    #expect(clay.stack.routes == [.repo(seer)])
-    #expect(clay.stack.repo?.tab == .history)
-    #expect(clay.stack.repo?.history == .loading)
-    let empty = await ForgeStage.initialState(.historyEmpty)
-    #expect(empty.stack.routes == [.repo(scratch)])
-    #expect(empty.stack.repo?.history == .loading)
-    let capped = await ForgeStage.initialState(.historyCapped)
-    #expect(capped.stack.repo?.tab == .history)
-    guard case let .loaded(rows, total, more, _)? = capped.stack.repo?.history else {
-        Issue.record("Expected a capped history, got \(String(describing: capped.stack.repo?.history))")
-        return
-    }
-    #expect(rows.count == 50)
-    #expect(rows.first?.label == "a1a1a1a")
-    #expect(rows.allSatisfy { $0.cell != nil })
-    #expect(rows[2].cell?.laneCount == 2)
-    #expect(total == .atLeast(10_000))
-    #expect(more == .capped(beyond: 50))
+@MainActor private func checkCommitPresets(_ aero: RepositoryName, routes: CommitID, seer: RepositoryName) async throws {
+    let merge = CommitID.git(try #require(GitOID(ForgeFixtures.mergeOID)))
+    let twelve = CommitID.clay(try #require(ClayRevision(12)))
 
     for scene in [ForgeScene.commit, .commitGone] {
         let commit = await ForgeStage.initialState(scene)
@@ -373,13 +421,20 @@ func forgeStagePresetsEachScene() async throws {
     }
     let pending = await ForgeStage.initialState(.commitPending)
     #expect(pending.stack.routes == [.repo(aero), .commit(aero, routes)])
-    #expect(pending.stack.commit?.detail.value?.files.map(\.diff) == [.pending, .pending, .pending, .tooLarge(byteCount: 300_000), .binary(oldBytes: nil, newBytes: 8)])
+    let diffs: [DiffDisplay] = [.pending, .pending, .pending, .tooLarge(byteCount: 300_000), .binary(oldBytes: nil, newBytes: 8)]
+    #expect(pending.stack.commit?.detail.value?.files.map(\.diff) == diffs)
     let merged = await ForgeStage.initialState(.commitMerge)
     #expect(merged.stack.routes == [.repo(aero), .commit(aero, merge)])
     #expect(merged.stack.commit?.detail == .loading)
     let clayCommit = await ForgeStage.initialState(.commitClay)
     #expect(clayCommit.stack.routes == [.repo(seer), .commit(seer, twelve)])
     #expect(clayCommit.stack.commit?.detail == .loading)
+}
+
+@MainActor private func checkDiffPresets(_ aero: RepositoryName, routes: CommitID) async throws {
+    let routesPath = try #require(FilePath("Sources/Kit/Routes.swift"))
+    let notesPath = try #require(FilePath("NOTES.md"))
+    let bigPath = try #require(FilePath("data/big.csv"))
 
     let diff = await ForgeStage.initialState(.diff)
     #expect(diff.stack.routes == [.repo(aero), .commit(aero, routes), .diff(aero, routes, routesPath)])
@@ -392,16 +447,21 @@ func forgeStagePresetsEachScene() async throws {
     let added = await ForgeStage.initialState(.diffAdded)
     #expect(added.stack.top?.route == .diff(aero, routes, notesPath))
     #expect(added.stack.commit?.detail.value?.files[1].counts != nil)
-    let endings = await ForgeStage.initialState(.diffEndings)
-    #expect(endings.stack.top?.route == .diff(aero, routes, routesPath))
-    #expect(endings.stack.commit?.detail.value?.files[0].diff == .endingsOnly(lineCount: 40))
-    let exceeded = await ForgeStage.initialState(.diffExceeded)
-    #expect(exceeded.stack.top?.route == .diff(aero, routes, routesPath))
-    #expect(exceeded.stack.commit?.detail.value?.files[0].diff == .exceeded(.steps(20_000_000), oldLineCount: 40, newLineCount: 40))
-    let withheld = await ForgeStage.initialState(.diffWithheld)
-    #expect(withheld.stack.top?.route == .diff(aero, routes, bigPath))
-    #expect(withheld.stack.commit?.detail.value?.files[3].diff == .tooLarge(byteCount: 300_000))
+    let cases: [(ForgeScene, FilePath, Int, DiffDisplay)] = [
+        (.diffEndings, routesPath, 0, .endingsOnly(lineCount: 40)),
+        (.diffExceeded, routesPath, 0, .exceeded(.steps(20_000_000), oldLineCount: 40, newLineCount: 40)),
+        (.diffWithheld, bigPath, 3, .tooLarge(byteCount: 300_000)),
+    ]
+    for (scene, path, index, expected) in cases {
+        let state = await ForgeStage.initialState(scene)
+        let route = ForgeRoute.diff(aero, routes, path)
+        let fileDiff = state.stack.commit?.detail.value?.files[index].diff
+        #expect(state.stack.top?.route == route)
+        #expect(fileDiff == expected)
+    }
+}
 
+@MainActor private func checkBlamePresets(_ aero: RepositoryName, mainSwift: FilePath, app: DirectoryPath) async {
     for scene in [ForgeScene.blame, .blameTruncated, .blameMismatched, .blameFailed] {
         let blame = await ForgeStage.initialState(scene)
         #expect(blame.stack.routes == [.repo(aero), .file(aero, mainSwift)])
