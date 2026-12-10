@@ -83,6 +83,8 @@ ALLOWED = {
     "not timed out": "XCTAssertNotEqual(XCTWaiter.wait(for: [loaded], timeout: 5), .timedOut)",
     "XCTAssertFalse on state": "XCTAssertFalse(row.exists)",
     "XCTAssertNil on a lookup": "XCTAssertNil(posts.first)",
+    "a fake's own sleep method": "func sleep(_ duration: Duration) throws { seen.append(duration) }",
+    "calling a fake's sleep": "try sleeps.sleep(.seconds(1))",
 }
 
 
