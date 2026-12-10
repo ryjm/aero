@@ -84,14 +84,14 @@ struct ThreadView: View {
             case .chat:
                 let store = threads
                 let target = place
+                let items = ThreadLayout.items(thread: thread, now: now, calendar: .current)
+                let summaries = Dictionary(thread.posts.map { ($0.id, $0.replies) }, uniquingKeysWith: { first, _ in first })
                 ChatScroll(
                     room: room,
                     thread: thread,
-                    now: now,
+                    rows: ThreadItems(items: items, summaries: summaries, now: now, openReplies: openReplies, reacting: reacting),
                     pending: threads.pending(place),
-                    reacting: reacting,
                     loadOlder: { await threads.loadOlder(nest) },
-                    openReplies: openReplies,
                     retry: { (id: UUID) in Task { await store.retry(id, in: target) } },
                     discard: { (id: UUID) in store.discard(id, in: target) }
                 )
@@ -486,27 +486,23 @@ struct ReadOnlyBar: View {
 private struct ChatScroll: View {
     let room: RoomChannel
     let thread: ChannelThread
-    let now: Date
+    let rows: ThreadItems
     let pending: [PendingPost]
-    let reacting: PostReacting?
     let loadOlder: @MainActor () async -> Void
-    let openReplies: (PostID) -> Void
     let retry: @MainActor (UUID) -> Void
     let discard: @MainActor (UUID) -> Void
     @State private var anchor: String?
     @State private var atBottom = true
 
     var body: some View {
-        let items = ThreadLayout.items(thread: thread, now: now, calendar: .current)
-        let summaries = Dictionary(thread.posts.map { ($0.id, $0.replies) }, uniquingKeysWith: { first, _ in first })
-        let tail = ChatTail.target(items: items, pending: pending)
+        let tail = ChatTail.target(items: rows.items, pending: pending)
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     ChatTop(thread: thread, loadOlder: loadOlder) {
                         ChannelThreshold(room: room)
                     }
-                    ThreadItems(items: items, summaries: summaries, now: now, openReplies: openReplies, reacting: reacting)
+                    rows
                     PendingRows(items: pending, retry: retry, discard: discard)
                     ChatFloor(atBottom: $atBottom)
                 }
@@ -521,7 +517,7 @@ private struct ChatScroll: View {
             .background {
                 OlderProbe(
                     anchor: $anchor,
-                    ids: items.map(\.id),
+                    ids: rows.items.map(\.id),
                     open: thread.older != nil && !thread.loadingOlder && !thread.olderFailed,
                     loadOlder: loadOlder
                 )

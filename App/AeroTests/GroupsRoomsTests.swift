@@ -141,6 +141,7 @@ private func band(_ bands: [RoomBand], _ depth: RoomDepth) -> RoomBand? {
     #expect(bands.first?.channels.last?.unread == .zero)
 }
 
+@MainActor
 @Test func roomsReadTitleKindUnreadAndTime() throws {
     let nest = try #require(ChannelNest("diary/~zod/notices"))
     var activity = GroupsActivity()
