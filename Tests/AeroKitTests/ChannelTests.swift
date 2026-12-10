@@ -264,6 +264,44 @@ import Testing
     try await session.close()
 }
 
+@Test func repeatedRebindsCannotExtendTheFirstAckPastItsCap() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let cap = Duration.milliseconds(1250)
+    let session = AeroSession(
+        shipURL: fake.url, ackTimeout: .seconds(1), firstAckCap: cap,
+        reconnectBaseMS: 10, ackEvery: 20
+    )
+    try await fake.login(session)
+    try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .null)
+    fake.setHoldWatchAck(true)
+    let start = ContinuousClock.now
+    let watch = Task {
+        await #expect(throws: AeroError.subscribeTimedOut) {
+            try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+        }
+        return ContinuousClock.now
+    }
+    defer { watch.cancel() }
+    try await waitFor { subscribeCount(fake) == 1 }
+    let acceptedBy = ContinuousClock.now
+    var droppedAfter = 0
+    try await waitFor(timeout: cap + .milliseconds(125)) {
+        if await session.timers.isEmpty { return true }
+        let count = subscribeCount(fake)
+        if count > droppedAfter {
+            droppedAfter = count
+            fake.dropStreams()
+        }
+        return false
+    }
+    let end = await watch.value
+    #expect(subscribeCount(fake) >= 3)
+    #expect(end >= start + cap)
+    #expect(end <= acceptedBy + cap + .milliseconds(125))
+    try await session.close()
+}
+
 @Test func proxyAndAuthErrorsRestartTheEventStream() async throws {
     let (fake, session) = try await loggedIn()
     defer { fake.stop() }
