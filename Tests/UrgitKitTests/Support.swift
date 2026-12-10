@@ -373,3 +373,26 @@ func waitUntil(_ condition: @Sendable () async -> Bool) async throws {
     }
     Issue.record("condition never became true")
 }
+
+func fastestOfThree<Result>(_ work: () -> Result) -> (elapsed: Duration, result: Result) {
+    func threadCPUTime() -> Duration {
+        var time = timespec()
+        guard clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) == 0 else {
+            preconditionFailure("Could not read the thread CPU clock")
+        }
+        return .seconds(time.tv_sec) + .nanoseconds(time.tv_nsec)
+    }
+
+    func sample() -> (elapsed: Duration, result: Result) {
+        let start = threadCPUTime()
+        let result = work()
+        return (threadCPUTime() - start, result)
+    }
+
+    var best = sample()
+    for _ in 1..<3 {
+        let next = sample()
+        if next.elapsed < best.elapsed { best = next }
+    }
+    return best
+}
