@@ -249,7 +249,6 @@ Sources/AeroKit/ModuleScope.swift	ModuleScope.request	// comment	1	predates the 
 Sources/AeroKit/Ship.swift	Phonemes	// comment	1	predates the rule
 Tests/AeroKitTests/ChannelTests.swift	ackOfARenewalCutOffByASecondDropProvesNothing	// comment	5	predates the rule
 Tests/AeroKitTests/ChannelTests.swift	assertSameChannelReconnect	// comment	1	predates the rule
-Tests/AeroKitTests/ChannelTests.swift	attributedFactsRefillMalformedRecoveryBudget	// comment	3	predates the rule
 Tests/AeroKitTests/ChannelTests.swift	deferredUnsubscribeFailureRemainsRetryable	// comment	3	predates the rule
 Tests/AeroKitTests/ChannelTests.swift	failedRemovalAcrossAReopenRestoresAWatchOwedItsResume	// comment	3	predates the rule
 Tests/AeroKitTests/ChannelTests.swift	lostWatchReportsTheInterruptionBeforeItsReplacement	// comment	2	predates the rule
