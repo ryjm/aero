@@ -34,7 +34,7 @@ public struct TextLines: Hashable, Sendable {
         lines.map(\.text)
     }
 
-    static func count(_ text: String) -> Int {
+    public static func count(_ text: String) -> Int {
         var count = 0
         var last: UInt8?
         for byte in text.utf8 {

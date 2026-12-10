@@ -116,12 +116,6 @@ private struct Lookahead {
     var found: Int?
 }
 
-private struct ByteToken {
-    var start: Int
-    var end: Int
-    let kind: Syntax.Kind
-}
-
 private enum Byte {
     static let space = UInt8(ascii: " ")
     static let tab = UInt8(ascii: "\t")
@@ -192,6 +186,9 @@ private enum Words {
 
     static let jsonKeywords: Set<String> = ["true", "false", "null"]
 
+    static let longestKeyword = [swiftKeywords, javascriptKeywords, javascriptTypes, shellKeywords, jsonKeywords]
+        .lazy.flatMap { $0 }.map { $0.utf8.count }.max() ?? 0
+
     static let hoonRuneStarts: Set<UInt8> = Set("|$%:./^~;=?!+-&*<>".utf8)
     static let hoonRuneFollowers: Set<UInt8> = Set("|$%:./^~;=?!+-&*<>@_,#".utf8)
     static let hoonRuneBefore: Set<UInt8> = Set(" \t([{".utf8)
@@ -203,7 +200,7 @@ private enum Words {
 private struct Scanner {
     let bytes: UnsafeBufferPointer<UInt8>
     var index = 0
-    var tokens: [ByteToken] = []
+    var tokens: [Syntax.Token] = []
     var closeSquare = Lookahead()
     var closeParen = Lookahead()
     var closeAngle = Lookahead()
@@ -214,7 +211,6 @@ private struct Scanner {
     }
 
     var count: Int { bytes.count }
-    var atEnd: Bool { index >= bytes.count }
 
     func byte(_ at: Int) -> UInt8? {
         at >= 0 && at < bytes.count ? bytes[at] : nil
@@ -230,21 +226,12 @@ private struct Scanner {
         return true
     }
 
-    func has(_ pattern: [UInt8], at position: Int) -> Bool {
-        guard position >= 0, position + pattern.count <= bytes.count else { return false }
-        for (offset, unit) in pattern.enumerated() where bytes[position + offset] != unit {
-            return false
-        }
-        return true
-    }
-
     mutating func emit(_ start: Int, _ end: Int, _ kind: Syntax.Kind) {
         guard end > start else { return }
-        if var last = tokens.last, last.kind == kind, last.end == start {
-            last.end = end
-            tokens[tokens.count - 1] = last
+        if let last = tokens.last, last.kind == kind, last.range.upperBound == start {
+            tokens[tokens.count - 1] = Syntax.Token(last.range.lowerBound..<end, kind)
         } else {
-            tokens.append(ByteToken(start: start, end: end, kind: kind))
+            tokens.append(Syntax.Token(start..<end, kind))
         }
     }
 
@@ -274,7 +261,7 @@ private struct Scanner {
     }
 
     func word(_ start: Int, _ end: Int) -> String? {
-        guard end - start <= 24 else { return nil }
+        guard end - start <= Words.longestKeyword else { return nil }
         return String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<end]), as: UTF8.self)
     }
 
@@ -305,14 +292,15 @@ private struct Scanner {
         return length
     }
 
-    mutating func scanUntil(_ terminator: [UInt8], escape: Int?, from start: Int) -> Bool {
+    mutating func scanUntil(_ terminator: StaticString, escape: Int?, closingHashes: Int = 0, from start: Int) -> Bool {
         while index < count {
             if let length = escapeLength(at: index, hashes: escape) {
                 index += length
                 continue
             }
-            if has(terminator, at: index) {
-                index += terminator.count
+            let end = index + terminator.utf8CodeUnitCount
+            if has(terminator, at: index), closingHashes == 0 || hashes(at: end) >= closingHashes {
+                index = end + closingHashes
                 emit(from: start, .string)
                 return true
             }
@@ -396,18 +384,17 @@ private struct Scanner {
         case let (.javascript, .comment(depth)):
             closeComment(depth: depth, nesting: false, mode: &mode)
         case let (.swift, .text(.double(hashes))):
-            let terminator = Array("\"\"\"".utf8) + Array(repeating: Byte.hash, count: hashes)
-            if scanUntil(terminator, escape: hashes, from: 0) { mode = .code }
+            if scanUntil("\"\"\"", escape: hashes, closingHashes: hashes, from: 0) { mode = .code }
         case (.javascript, .text(.backtick)):
-            if scanUntil([Byte.backtick], escape: 0, from: 0) { mode = .code }
+            if scanUntil("`", escape: 0, from: 0) { mode = .code }
         case (.hoon, .text(.single)):
-            if scanUntil(Array("'''".utf8), escape: nil, from: 0) { mode = .code }
+            if scanUntil("'''", escape: nil, from: 0) { mode = .code }
         case (.hoon, .text(.double)):
-            if scanUntil(Array("\"\"\"".utf8), escape: nil, from: 0) { mode = .code }
+            if scanUntil("\"\"\"", escape: nil, from: 0) { mode = .code }
         case (.shell, .text(.single)):
-            if scanUntil([Byte.apostrophe], escape: nil, from: 0) { mode = .code }
+            if scanUntil("'", escape: nil, from: 0) { mode = .code }
         case (.shell, .text(.double)):
-            if scanUntil([Byte.quote], escape: 0, from: 0) { mode = .code }
+            if scanUntil("\"", escape: 0, from: 0) { mode = .code }
         default:
             mode = .code
         }
@@ -439,7 +426,7 @@ private struct Scanner {
             } else if has("\"\"\"", at: index) {
                 let start = index
                 index += 3
-                if !scanUntil(Array("\"\"\"".utf8), escape: 0, from: start) {
+                if !scanUntil("\"\"\"", escape: 0, from: start) {
                     mode = .text(.double(hashes: 0))
                 }
             } else if b == Byte.quote {
@@ -485,8 +472,7 @@ private struct Scanner {
         let after = index + hashes
         if has("\"\"\"", at: after) {
             index = after + 3
-            let terminator = Array("\"\"\"".utf8) + Array(repeating: Byte.hash, count: hashes)
-            if !scanUntil(terminator, escape: hashes, from: start) {
+            if !scanUntil("\"\"\"", escape: hashes, closingHashes: hashes, from: start) {
                 mode = .text(.double(hashes: hashes))
             }
         } else if byte(after) == Byte.quote {
@@ -524,7 +510,7 @@ private struct Scanner {
             } else if b == Byte.backtick {
                 let start = index
                 index += 1
-                if !scanUntil([Byte.backtick], escape: 0, from: start) {
+                if !scanUntil("`", escape: 0, from: start) {
                     mode = .text(.backtick)
                 }
             } else if b == Byte.at, let next, Byte.isWordStart(next) {
@@ -588,13 +574,13 @@ private struct Scanner {
             } else if b == Byte.apostrophe {
                 let start = index
                 index += 1
-                if !scanUntil([Byte.apostrophe], escape: nil, from: start) {
+                if !scanUntil("'", escape: nil, from: start) {
                     mode = .text(.single)
                 }
             } else if b == Byte.quote {
                 let start = index
                 index += 1
-                if !scanUntil([Byte.quote], escape: 0, from: start) {
+                if !scanUntil("\"", escape: 0, from: start) {
                     mode = .text(.double(hashes: 0))
                 }
             } else if b == Byte.backtick {
@@ -664,13 +650,13 @@ private struct Scanner {
             } else if has("'''", at: index) {
                 let start = index
                 index += 3
-                if !scanUntil(Array("'''".utf8), escape: nil, from: start) {
+                if !scanUntil("'''", escape: nil, from: start) {
                     mode = .text(.single)
                 }
             } else if has("\"\"\"", at: index) {
                 let start = index
                 index += 3
-                if !scanUntil(Array("\"\"\"".utf8), escape: nil, from: start) {
+                if !scanUntil("\"\"\"", escape: nil, from: start) {
                     mode = .text(.double(hashes: 0))
                 }
             } else if b == Byte.apostrophe || b == Byte.quote {
@@ -889,15 +875,8 @@ private struct Scanner {
         }
     }
 
-    func utf16Tokens() -> [Syntax.Token] {
-        var result: [Syntax.Token] = []
-        result.reserveCapacity(tokens.count)
-        if !bytes.contains(where: { $0 >= 0x80 }) {
-            for token in tokens {
-                result.append(Syntax.Token(token.start..<token.end, token.kind))
-            }
-            return result
-        }
+    mutating func utf16Tokens() -> [Syntax.Token] {
+        guard bytes.contains(where: { $0 >= 0x80 }) else { return tokens }
         var cursor = 0
         var units = 0
         func advance(to position: Int) -> Int {
@@ -908,11 +887,12 @@ private struct Scanner {
             }
             return units
         }
-        for token in tokens {
-            let lower = advance(to: token.start)
-            let upper = advance(to: token.end)
-            result.append(Syntax.Token(lower..<upper, token.kind))
+        for i in tokens.indices {
+            let token = tokens[i]
+            let lower = advance(to: token.range.lowerBound)
+            let upper = advance(to: token.range.upperBound)
+            tokens[i] = Syntax.Token(lower..<upper, token.kind)
         }
-        return result
+        return tokens
     }
 }

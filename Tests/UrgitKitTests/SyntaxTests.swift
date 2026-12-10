@@ -90,6 +90,7 @@ private func checkCoverage(_ line: String, _ tokens: [Syntax.Token], sourceLocat
     #expect(spans("let `default` = nil", .swift) == [Span("let", .keyword), Span(" `default` = ", .plain), Span("nil", .keyword)])
     #expect(spans("let s = \"unterminated", .swift) == [Span("let", .keyword), Span(" s = ", .plain), Span("\"unterminated", .string)])
     #expect(next("let s = \"unterminated", .swift) == .initial)
+    #expect(spans("precedencegroup precedencegroups", .swift) == [Span("precedencegroup", .keyword), Span(" precedencegroups", .plain)])
 }
 
 @Test func swiftBlockCommentsNestAndCarryAcrossLines() {
@@ -124,6 +125,9 @@ private func checkCoverage(_ line: String, _ tokens: [Syntax.Token], sourceLocat
     #expect(raw != opened.next)
     #expect(spans("\"\"\" not closed", .swift, from: raw) == [Span("\"\"\" not closed", .string)])
     #expect(next("\"\"\"#", .swift, from: raw) == .initial)
+    let twoHashes = next("let r = ##\"\"\"", .swift)
+    #expect(next("\"\"\"#", .swift, from: twoHashes) == twoHashes)
+    #expect(spans("\"\"\"### let", .swift, from: twoHashes) == [Span("\"\"\"##", .string), Span("# ", .plain), Span("let", .keyword)])
 }
 
 @Test func swiftRawStringsHonourHashedEscapes() {
