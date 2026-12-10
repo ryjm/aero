@@ -42,9 +42,23 @@ public struct Urbauth: Equatable, Sendable, CustomStringConvertible, CustomRefle
     }
 }
 
+protocol AckTimerClock: Sendable {
+    var now: ContinuousClock.Instant { get }
+    func sleep(until deadline: ContinuousClock.Instant) async throws
+}
+
+private struct ContinuousAckTimerClock: AckTimerClock {
+    var now: ContinuousClock.Instant { ContinuousClock.now }
+
+    func sleep(until deadline: ContinuousClock.Instant) async throws {
+        try await Task.sleep(until: deadline, clock: .continuous)
+    }
+}
+
 public actor AeroSession {
     private static let retryLimit = 5
     private let transport: EyreTransport
+    private let ackClock: any AckTimerClock
     private let ackTimeout: Duration
     private let watchAckCap: Duration
     private let reconnectBaseMS: Int
@@ -83,6 +97,7 @@ public actor AeroSession {
         shipURL: URL,
         ackTimeout: Duration,
         firstAckCap: Duration? = nil,
+        ackClock: any AckTimerClock = ContinuousAckTimerClock(),
         reconnectBaseMS: Int,
         reconnectCapMS: Int = 5000,
         ackEvery: Int,
@@ -95,6 +110,7 @@ public actor AeroSession {
         precondition(idleLimit > .zero)
         precondition(closeTimeout > .zero)
         transport = EyreTransport(shipURL: shipURL)
+        self.ackClock = ackClock
         self.ackTimeout = ackTimeout
         watchAckCap = firstAckCap ?? ackTimeout * 3
         precondition(watchAckCap > .zero)
@@ -265,7 +281,7 @@ public actor AeroSession {
             mark: mark.value,
             ship: try targetShip(ship),
             json: json,
-            deadline: ContinuousClock.now + ackTimeout
+            deadline: ackClock.now + ackTimeout
         )
         pokes[token] = poke
         armTimer(token, deadline: poke.deadline, poke: true)
@@ -291,7 +307,7 @@ public actor AeroSession {
         continuation.onTermination = { [token] _ in
             Task { await self.subscriberEnded(token) }
         }
-        let acceptedAt = ContinuousClock.now
+        let acceptedAt = ackClock.now
         let watch = Watch(
             token: token,
             app: app.value,
@@ -614,7 +630,7 @@ public actor AeroSession {
     /// Rebinds share the pending ack deadline. The first rebind after an ack starts a fresh window.
     private func bind(_ watch: Watch, on channel: Incarnation, id: Int) {
         if watch.bound != nil {
-            let now = ContinuousClock.now
+            let now = ackClock.now
             if !watch.awaiting {
                 watch.ackCapDeadline = now + watchAckCap
             }
@@ -1478,7 +1494,7 @@ public actor AeroSession {
         timers[token]?.cancel()
         timers[token] = Task {
             do {
-                try await Task.sleep(until: deadline, clock: .continuous)
+                try await ackClock.sleep(until: deadline)
             } catch {
                 return
             }

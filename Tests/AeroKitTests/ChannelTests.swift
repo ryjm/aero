@@ -82,6 +82,7 @@ import Testing
     let session = AeroSession(
         shipURL: fake.url,
         ackTimeout: .seconds(2),
+        ackClock: ManualClock(),
         reconnectBaseMS: 30,
         ackEvery: 20
     )
@@ -161,6 +162,7 @@ import Testing
     let session = AeroSession(
         shipURL: fake.url,
         ackTimeout: .seconds(2),
+        ackClock: ManualClock(),
         reconnectBaseMS: 30,
         ackEvery: 100
     )
@@ -258,10 +260,9 @@ private func waitForRenewalAndRetryUnsubscribe(
 }
 
 @Test func reapedWatchDoesNotTimeOutTheReplacement() async throws {
-    let fake = FakeEyre()
+    let clock = ManualClock()
+    let (fake, session) = try await loggedIn(ackTimeout: .seconds(1), ackClock: clock)
     defer { fake.stop() }
-    let session = AeroSession(shipURL: fake.url)
-    try await fake.login(session)
     fake.setHoldWatchAck(true)
     fake.holdNextSubscribeResponse()
     let watch = Task {
@@ -270,7 +271,7 @@ private func waitForRenewalAndRetryUnsubscribe(
     defer { watch.cancel() }
     try await waitFor { fake.heldSubscribeResponseCount() == 1 }
     let oldUID = try #require(channelUID(fake.requests()))
-    let (token, oldTimer) = try #require(await session.timers.first)
+    clock.advance(by: .milliseconds(750))
     fake.reap()
     fake.releaseSubscribeResponses()
 
@@ -278,119 +279,70 @@ private func waitForRenewalAndRetryUnsubscribe(
     let replacement = try #require(fake.requests().last { $0.body.contains("\"subscribe\"") })
     let uid = String(replacement.path.dropFirst("/~/channel/".count))
     try #require(uid != oldUID)
-    try #require(oldTimer.isCancelled)
-    await oldTimer.value
-    let replacementTimer = try #require(await session.timers[token])
-    try #require(!replacementTimer.isCancelled)
+    clock.advance(by: .milliseconds(500))
+    try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .null)
 
     fake.releaseWatchAcks()
     let subscription = try await watch.value
-    try #require(replacementTimer.isCancelled)
-    await replacementTimer.value
+    clock.advance(by: .seconds(3))
     fake.pushFact(.string("replacement"), uid: uid, subscription: 1)
     #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("replacement"), mark: nil))
     try await session.close()
 }
 
 @Test func repeatedRebindsCannotExtendTheFirstAckPastItsCap() async throws {
-    let fake = FakeEyre()
+    let clock = ManualClock()
+    let (fake, session) = try await loggedIn(ackTimeout: .seconds(1), firstAckCap: .milliseconds(1250), ackClock: clock)
     defer { fake.stop() }
-    let cap = Duration.milliseconds(1250)
-    let slack = Duration.milliseconds(600)
-    let session = AeroSession(
-        shipURL: fake.url, ackTimeout: .seconds(1), firstAckCap: cap,
-        reconnectBaseMS: 10, ackEvery: 20
-    )
-    try await fake.login(session)
     try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .null)
     fake.setHoldWatchAck(true)
-    let start = ContinuousClock.now
+    let finished = CloseFlag()
     let watch = Task {
-        await #expect(throws: AeroError.subscribeTimedOut) {
-            try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
-        }
-        return ContinuousClock.now
+        defer { finished.done = true }
+        return try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     }
     defer { watch.cancel() }
     try await waitFor { subscribeCount(fake) == 1 }
-    let acceptedBy = ContinuousClock.now
-    var droppedAfter = 0
-    try await waitFor(timeout: cap + slack) {
-        if await session.timers.isEmpty { return true }
-        let count = subscribeCount(fake)
-        if count > droppedAfter {
-            droppedAfter = count
-            fake.dropStreams()
-        }
-        return false
-    }
-    let end = await watch.value
-    #expect(subscribeCount(fake) >= 3)
-    #expect(end >= start + cap)
-    #expect(end <= acceptedBy + cap + slack)
+
+    try await rebindUntilJustBeforeAckCap(fake, clock)
+    #expect(!finished.done)
+    clock.advance(by: .milliseconds(1))
+    try await waitFor { finished.done }
+    await #expect(throws: AeroError.subscribeTimedOut) { try await watch.value }
     try await session.close()
 }
 
 @Test func repeatedRebindsCannotExtendTheRenewalAckPastItsCap() async throws {
-    let fake = FakeEyre()
+    let clock = ManualClock()
+    let (fake, session) = try await loggedIn(ackTimeout: .seconds(1), firstAckCap: .milliseconds(1250), ackClock: clock)
     defer { fake.stop() }
-    let cap = Duration.milliseconds(1250)
-    let slack = Duration.milliseconds(600)
-    let session = AeroSession(
-        shipURL: fake.url, ackTimeout: .seconds(1), firstAckCap: cap,
-        reconnectBaseMS: 10, ackEvery: 20
-    )
-    try await fake.login(session)
     let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    clock.advance(by: .seconds(5))
     fake.setHoldWatchAck(true)
-    fake.holdNextStreamHeaders(1)
     fake.dropStreams()
     #expect(try await firstEvent(subscription) == .interrupted(id: 1))
-    try await waitFor { fake.heldStreamHeaderCount() == 1 }
-    let streamEnded = CloseFlag()
-    let terminal = Task {
-        defer { streamEnded.done = true }
-        await #expect(throws: AeroError.subscribeTimedOut) {
-            for try await event in subscription.events {
-                Issue.record("Unexpected event while the renewal ack was held: \(event)")
-            }
-        }
-        return ContinuousClock.now
-    }
-    defer { terminal.cancel() }
-    let renewalStarted = ContinuousClock.now
-    fake.releaseStreamHeaders()
-    var droppedAfter = 1
-    do {
-        try await waitFor(timeout: cap + slack) {
-            if streamEnded.done { return true }
-            let count = subscribeCount(fake)
-            if count > droppedAfter {
-                droppedAfter = count
-                fake.dropStreams()
-            }
-            return false
-        }
-    } catch is WaitTimeout {
-        Issue.record("Subscriber still waiting after \(ContinuousClock.now - renewalStarted), cap \(cap), slack \(slack), \(droppedAfter - 1) rebinds")
-        return
-    }
-    let elapsed = await terminal.value - renewalStarted
-    let rebinds = subscribeCount(fake) - 1
-    #expect(rebinds >= 3, "Saw \(rebinds) rebinds in \(elapsed)")
-    #expect((cap...cap + slack).contains(elapsed), "Renewal timed out after \(elapsed), cap \(cap), slack \(slack), \(rebinds) rebinds")
+    try await waitFor { subscribeCount(fake) == 2 }
+
+    try await rebindUntilJustBeforeAckCap(fake, clock)
+    clock.advance(by: .milliseconds(1))
+    await #expect(throws: AeroError.subscribeTimedOut) { try await firstEvent(subscription) }
     try await session.close()
 }
 
+private func rebindUntilJustBeforeAckCap(_ fake: FakeEyre, _ clock: ManualClock) async throws {
+    for step in [500, 500, 249] {
+        let before = subscribeCount(fake)
+        clock.advance(by: .milliseconds(step))
+        fake.dropStreams()
+        try await waitFor { subscribeCount(fake) == before + 1 }
+    }
+}
+
 @Test func acknowledgedRenewalStartsAFreshAckWindowOnTheNextRebind() async throws {
-    let fake = FakeEyre()
-    defer { fake.stop() }
+    let clock = ManualClock()
     let cap = Duration.milliseconds(1250)
-    let session = AeroSession(
-        shipURL: fake.url, ackTimeout: .seconds(1), firstAckCap: cap,
-        reconnectBaseMS: 10, ackEvery: 20
-    )
-    try await fake.login(session)
+    let (fake, session) = try await loggedIn(ackTimeout: .seconds(1), firstAckCap: cap, ackClock: clock)
+    defer { fake.stop() }
     let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     func acknowledgeAndReadFact(_ value: Int64) async throws {
         fake.releaseWatchAcks()
@@ -403,13 +355,13 @@ private func waitForRenewalAndRetryUnsubscribe(
     fake.setHoldWatchAck(true)
     fake.dropStreams()
     try await waitFor { subscribeCount(fake) == 2 }
-    let t0 = ContinuousClock.now
     try await acknowledgeAndReadFact(1)
-    try await waitFor { ContinuousClock.now >= t0 + cap + .milliseconds(300) }
+    clock.advance(by: cap + .milliseconds(300))
 
     fake.setHoldWatchAck(true)
     fake.dropStreams()
     try await waitFor { subscribeCount(fake) == 3 }
+    clock.advance(by: .milliseconds(999))
     try await acknowledgeAndReadFact(2)
     try await session.close()
 }
@@ -467,35 +419,33 @@ private func waitForRenewalAndRetryUnsubscribe(
 }
 
 @Test func pokeAckTimeoutFailsThePoke() async throws {
-    let fake = FakeEyre()
+    let clock = ManualClock()
+    let timeout = Duration.milliseconds(200)
+    let (fake, session) = try await loggedIn(ackEvery: 20, ackTimeout: timeout, ackClock: clock)
     defer { fake.stop() }
-    let session = AeroSession(
-        shipURL: fake.url,
-        ackTimeout: .milliseconds(200),
-        reconnectBaseMS: 30,
-        ackEvery: 20
-    )
-    try await session.login(code: "lidlut-tabwed-pillex-ridrup")
     fake.setHoldPokeAck(true)
-    await #expect(throws: AeroError.pokeTimedOut) {
+    let pending = Task {
         try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("hi"))
     }
+    defer { pending.cancel() }
+    try await waitFor { fake.pokeExecutions() == ["hi"] }
+    clock.advance(by: timeout)
+    await #expect(throws: AeroError.pokeTimedOut) { try await pending.value }
 }
 
 @Test func subscribeAckTimeoutFailsTheWatch() async throws {
-    let fake = FakeEyre()
+    let clock = ManualClock()
+    let timeout = Duration.milliseconds(200)
+    let (fake, session) = try await loggedIn(ackEvery: 20, ackTimeout: timeout, ackClock: clock)
     defer { fake.stop() }
-    let session = AeroSession(
-        shipURL: fake.url,
-        ackTimeout: .milliseconds(200),
-        reconnectBaseMS: 30,
-        ackEvery: 20
-    )
-    try await session.login(code: "lidlut-tabwed-pillex-ridrup")
     fake.setHoldWatchAck(true)
-    await #expect(throws: AeroError.subscribeTimedOut) {
+    let pending = Task {
         try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     }
+    defer { pending.cancel() }
+    try await waitFor { subscribeCount(fake) == 1 }
+    clock.advance(by: timeout)
+    await #expect(throws: AeroError.subscribeTimedOut) { try await pending.value }
 }
 
 @Test func subscribeYieldsFactThenKickEndsTheStream() async throws {
@@ -643,7 +593,7 @@ enum SecondLoss: Sendable {
 func secondLossDuringRebindInterruptsTheReconciledWatchAtOnce(_ loss: SecondLoss) async throws {
     let (fake, session) = try await loggedIn(
         ackEvery: 100, ackTimeout: .seconds(10),
-        idleLimit: loss == .idle ? .milliseconds(800) : .seconds(45)
+        idleLimit: loss == .idle ? .seconds(3) : .seconds(45)
     )
     defer {
         fake.releaseHeldPuts()
@@ -656,7 +606,7 @@ func secondLossDuringRebindInterruptsTheReconciledWatchAtOnce(_ loss: SecondLoss
         fake.failNextChannelGets([404])
         fake.dropStreams()
     }
-    try await waitFor(timeout: .seconds(3)) { fake.heldPutCount() == 1 }
+    try await waitFor { fake.heldPutCount() == 1 }
     #expect(try await firstEvent(first) == .interrupted(id: 1))
     #expect(try await firstEvent(first) == .watchAck(id: 1, result: .ok))
     let replacement = try #require(fake.requests().last { $0.body.contains("\"subscribe\"") })
@@ -667,7 +617,7 @@ func secondLossDuringRebindInterruptsTheReconciledWatchAtOnce(_ loss: SecondLoss
         fake.failNextChannelGets([404])
         fake.dropStreams()
     }
-    #expect(try await firstEvent(first, timeout: .seconds(3)) == .interrupted(id: 1))
+    #expect(try await firstEvent(first) == .interrupted(id: 1))
     #expect(fake.heldPutCount() == 1)
     #expect(subscribeCount(fake) == 4)
     fake.releaseHeldPuts()
@@ -1439,12 +1389,14 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     let session = AeroSession(
         shipURL: fake.url,
         ackTimeout: .seconds(5),
+        ackClock: ManualClock(),
         reconnectBaseMS: 30,
         ackEvery: 100,
-        idleLimit: .milliseconds(400)
+        idleLimit: .seconds(3)
     )
     try await fake.login(session)
     fake.holdNextStreamHeaders(1)
+    fake.setSubscribeTrailingEvents([#"{"id":1,"response":"diff","json":"headers recovered"}"#])
     let watch = Task {
         try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     }
@@ -1453,9 +1405,7 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     try await waitFor { subscribeCount(fake) == 2 }
     let replacement = try #require(fake.requests().last { $0.body.contains("\"subscribe\"") })
     #expect(replacement.path != first.path)
-    let uid = String(replacement.path.dropFirst("/~/channel/".count))
     let subscription = try await watch.value
-    fake.pushFact(.string("headers recovered"), uid: uid, subscription: 1)
     #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("headers recovered"), mark: nil))
     #expect(fake.requests().filter { $0.method == "GET" && $0.path == first.path }.count == 1)
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
@@ -1642,20 +1592,16 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
 }
 
 @Test func timeoutBeforeSubscribeSettlesStillUnsubscribes() async throws {
-    let fake = FakeEyre()
+    let clock = ManualClock()
+    let timeout = Duration.milliseconds(200)
+    let (fake, session) = try await loggedIn(ackEvery: 100, ackTimeout: timeout, ackClock: clock)
     defer { fake.stop() }
-    let session = AeroSession(
-        shipURL: fake.url,
-        ackTimeout: .milliseconds(200),
-        reconnectBaseMS: 30,
-        ackEvery: 100
-    )
-    try await session.login(code: "lidlut-tabwed-pillex-ridrup")
     fake.holdNextPuts(1)
     let watch = Task {
         try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     }
     try await waitFor { fake.heldPutCount() == 1 }
+    clock.advance(by: timeout)
     await #expect(throws: AeroError.subscribeTimedOut) { try await watch.value }
     fake.releaseHeldPuts()
     try await waitFor { fake.requests().contains { $0.body.contains("unsubscribe") } }
@@ -1709,6 +1655,7 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     let session = AeroSession(
         shipURL: fake.url,
         ackTimeout: .seconds(5),
+        ackClock: ManualClock(),
         reconnectBaseMS: 30,
         ackEvery: 100,
         idleLimit: .milliseconds(800)
@@ -1776,10 +1723,11 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
 @Test func heartbeatsHoldTheChannelUntilTheyStop() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }
-    let idle = Duration.milliseconds(300)
+    let idle = Duration.seconds(3)
     let session = AeroSession(
         shipURL: fake.url,
         ackTimeout: .seconds(2),
+        ackClock: ManualClock(),
         reconnectBaseMS: 30,
         ackEvery: 100,
         idleLimit: idle
@@ -1796,12 +1744,12 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
         try await waitFor { await session.receivedStreamBytes > received }
         try await Task.sleep(for: .milliseconds(20))
     }
-    #expect(await session.recoveries == recoveries)
+    try #require(await session.recoveries == recoveries)
     #expect(channelUID(fake.requests()) == uid)
+    fake.setSubscribeTrailingEvents([#"{"id":1,"response":"diff","json":"held"}"#])
     try await waitFor { await session.recoveries > recoveries }
     let revived = try #require(fake.requests().last { $0.body.contains("\"action\":\"subscribe\"") })
     #expect(revived.path != "/~/channel/\(uid)")
-    fake.pushFact(.string("held"))
     #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("held"), mark: nil))
 }
 
@@ -2613,6 +2561,8 @@ private func loggedIn(
     recoveryCompletion: (@Sendable () async -> Void)? = nil,
     closeTimeout: Duration = .seconds(30),
     ackTimeout: Duration = .seconds(2),
+    firstAckCap: Duration? = nil,
+    ackClock: ManualClock = ManualClock(),
     idleLimit: Duration = .seconds(45),
     recoveryStarting: (@Sendable () async -> Void)? = nil,
     streamTeardown: (@Sendable () async -> Void)? = nil
@@ -2621,6 +2571,8 @@ private func loggedIn(
     let session = AeroSession(
         shipURL: fake.url,
         ackTimeout: ackTimeout,
+        firstAckCap: firstAckCap,
+        ackClock: ackClock,
         reconnectBaseMS: reconnectBaseMS,
         reconnectCapMS: reconnectCapMS,
         ackEvery: ackEvery,
@@ -2655,7 +2607,7 @@ private func channelUID<S: Sequence>(_ requests: S) -> String? where S.Element =
 
 private struct WaitTimeout: Error {}
 
-func firstEvent(_ subscription: Subscription, timeout: Duration = .seconds(2)) async throws -> ChannelEvent? {
+func firstEvent(_ subscription: Subscription, timeout: Duration = .seconds(20)) async throws -> ChannelEvent? {
     try await withThrowingTaskGroup(of: ChannelEvent?.self) { group in
         group.addTask {
             var iterator = subscription.events.makeAsyncIterator()
@@ -2770,13 +2722,16 @@ final class EventLog: @unchecked Sendable {
 /// interruption owed is a failure, and at least one such ack must arrive.
 func eventAfterRebind(
     _ subscription: Subscription,
-    timeout: Duration = .seconds(2),
+    timeout: Duration = .seconds(20),
     sourceLocation: SourceLocation = #_sourceLocation
 ) async throws -> ChannelEvent? {
+    let deadline = ContinuousClock.now + timeout
     var owed = false
     var acks = 0
     while true {
-        let event = try await firstEvent(subscription, timeout: timeout)
+        let remaining = ContinuousClock.now.duration(to: deadline)
+        guard remaining > .zero else { throw WaitTimeout() }
+        let event = try await firstEvent(subscription, timeout: remaining)
         switch event {
         case .interrupted?:
             #expect(!owed, "second interruption before the ack ending the first", sourceLocation: sourceLocation)
@@ -2796,7 +2751,7 @@ func eventAfterRebind(
 }
 
 func waitFor(
-    timeout: Duration = .seconds(2),
+    timeout: Duration = .seconds(20),
     _ predicate: () async -> Bool
 ) async throws {
     let clock = ContinuousClock()
@@ -2810,7 +2765,7 @@ func waitFor(
 }
 
 func waitFor(
-    timeout: Duration = .seconds(2),
+    timeout: Duration = .seconds(20),
     _ predicate: () -> Bool
 ) async throws {
     let clock = ContinuousClock()

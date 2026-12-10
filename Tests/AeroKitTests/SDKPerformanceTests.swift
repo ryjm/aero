@@ -116,7 +116,7 @@ final class SDKPerformanceTests: XCTestCase, @unchecked Sendable {
         for iteration in 0...7 {
             let fake = FakeEyre()
             defer { fake.stop() }
-            let session = AeroSession(shipURL: fake.url, ackTimeout: .seconds(10), reconnectBaseMS: 1, ackEvery: 20)
+            let session = AeroSession(shipURL: fake.url, ackTimeout: .seconds(10), ackClock: ManualClock(), reconnectBaseMS: 1, ackEvery: 20)
             try await fake.login(session)
             let app = try Term("docket")
             let path = try ShipPath("/charges")
