@@ -35,7 +35,7 @@ if [[ $# -eq 0 ]]; then
         echo 'SUMMARY swift result=Passed'
     else
         echo 'SUMMARY swift result=Failed'
-        grep -E 'error:|failed' "$root/swift.log" | head -20
+        grep -E 'error:|failed after' "$root/swift.log" | head -20
         failed=1
     fi
 fi
