@@ -1108,8 +1108,9 @@ struct CommitDisplay: Equatable, Sendable {
     let row: CommitRow
     let body: String
     let parents: [CommitID]
-    var files: [FileChangeRow]
+    private(set) var files: [FileChangeRow]
     let missing: Int
+    private let indexByPath: [FilePath: Int]
 
     init(_ detail: CommitDetail) {
         row = CommitRow(detail.commit)
@@ -1117,10 +1118,11 @@ struct CommitDisplay: Equatable, Sendable {
         parents = detail.commit.parents
         files = detail.changes.items.map(FileChangeRow.init)
         missing = detail.changes.total - detail.changes.items.count
+        indexByPath = Dictionary(zip(files.lazy.map(\.id), files.indices), uniquingKeysWith: { first, _ in first })
     }
 
     mutating func set(_ diff: DiffDisplay, at path: FilePath) {
-        guard let index = files.firstIndex(where: { $0.id == path }) else { return }
+        guard let index = indexByPath[path] else { return }
         files[index].diff = diff
     }
 
