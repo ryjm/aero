@@ -311,6 +311,89 @@ import Testing
     try await session.close()
 }
 
+@Test func repeatedRebindsCannotExtendTheRenewalAckPastItsCap() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let cap = Duration.milliseconds(1250)
+    let slack = Duration.milliseconds(600)
+    let session = AeroSession(
+        shipURL: fake.url, ackTimeout: .seconds(1), firstAckCap: cap,
+        reconnectBaseMS: 10, ackEvery: 20
+    )
+    try await fake.login(session)
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.setHoldWatchAck(true)
+    fake.holdNextStreamHeaders(1)
+    fake.dropStreams()
+    #expect(try await firstEvent(subscription) == .interrupted(id: 1))
+    try await waitFor { fake.heldStreamHeaderCount() == 1 }
+    let streamEnded = CloseFlag()
+    let terminal = Task {
+        defer { streamEnded.done = true }
+        await #expect(throws: AeroError.subscribeTimedOut) {
+            for try await event in subscription.events {
+                Issue.record("Unexpected event while the renewal ack was held: \(event)")
+            }
+        }
+        return ContinuousClock.now
+    }
+    defer { terminal.cancel() }
+    let renewalStarted = ContinuousClock.now
+    fake.releaseStreamHeaders()
+    var droppedAfter = 1
+    do {
+        try await waitFor(timeout: cap + slack) {
+            if streamEnded.done { return true }
+            let count = subscribeCount(fake)
+            if count > droppedAfter {
+                droppedAfter = count
+                fake.dropStreams()
+            }
+            return false
+        }
+    } catch is WaitTimeout {
+        Issue.record("Subscriber still waiting after \(ContinuousClock.now - renewalStarted), cap \(cap), slack \(slack), \(droppedAfter - 1) rebinds")
+        return
+    }
+    let elapsed = await terminal.value - renewalStarted
+    let rebinds = subscribeCount(fake) - 1
+    #expect(rebinds >= 3, "Saw \(rebinds) rebinds in \(elapsed)")
+    #expect((cap...cap + slack).contains(elapsed), "Renewal timed out after \(elapsed), cap \(cap), slack \(slack), \(rebinds) rebinds")
+    try await session.close()
+}
+
+@Test func acknowledgedRenewalStartsAFreshAckWindowOnTheNextRebind() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let cap = Duration.milliseconds(1250)
+    let session = AeroSession(
+        shipURL: fake.url, ackTimeout: .seconds(1), firstAckCap: cap,
+        reconnectBaseMS: 10, ackEvery: 20
+    )
+    try await fake.login(session)
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    func acknowledgeAndReadFact(_ value: Int64) async throws {
+        fake.releaseWatchAcks()
+        fake.pushFact(.int(value))
+        let event = try await eventAfterRebind(subscription)
+        let id = try #require(fake.subscriptionIDs().first)
+        #expect(event == .fact(id: id, json: .int(value), mark: nil))
+    }
+
+    fake.setHoldWatchAck(true)
+    fake.dropStreams()
+    try await waitFor { subscribeCount(fake) == 2 }
+    let t0 = ContinuousClock.now
+    try await acknowledgeAndReadFact(1)
+    try await waitFor { ContinuousClock.now >= t0 + cap + .milliseconds(300) }
+
+    fake.setHoldWatchAck(true)
+    fake.dropStreams()
+    try await waitFor { subscribeCount(fake) == 3 }
+    try await acknowledgeAndReadFact(2)
+    try await session.close()
+}
+
 @Test func proxyAndAuthErrorsRestartTheEventStream() async throws {
     let (fake, session) = try await loggedIn()
     defer { fake.stop() }
