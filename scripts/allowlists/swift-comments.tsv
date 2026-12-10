@@ -46,10 +46,11 @@ App/Aero/Seer/SeerReview.swift	SeerReviewSession.readHead	// comment	11	predates
 App/Aero/Seer/SeerReview.swift	SeerReviewSession.receive	// comment	5	predates the rule
 App/Aero/Seer/SeerReviewScreen.swift	SeerCardFace.body	// comment	1	predates the rule
 App/Aero/Seer/SeerReviewScreen.swift	SeerCardPageLayout.frames	// comment	4	predates the rule
-App/Aero/Seer/SeerReviewScreen.swift	SeerReviewScreen.body	// comment	1	predates the rule
+App/Aero/Seer/SeerReviewScreen.swift	SeerReviewScreen.card	// comment	1	predates the rule
 App/Aero/Seer/SeerRwkv.swift	SeerRwkvRunner	// comment	2	predates the rule
 App/Aero/Seer/SeerRwkv.swift	SeerRwkvRunner.predict	// comment	1	predates the rule
-App/Aero/Seer/SeerScreen.swift	SeerScreen.body	// comment	3	predates the rule
+App/Aero/Seer/SeerScreen.swift	SeerScreen.body	// comment	1	predates the rule
+App/Aero/Seer/SeerScreen.swift	SeerScreen.page	// comment	2	predates the rule
 App/Aero/Seer/SeerStackScreen.swift	SeerStackScreen.page	// comment	2	predates the rule
 App/Aero/Seer/SeerStackScreen.swift	SeerStackScreen.row	// comment	4	predates the rule
 App/Aero/Seer/SeerStore.swift	SeerStore.consume	// comment	4	predates the rule
