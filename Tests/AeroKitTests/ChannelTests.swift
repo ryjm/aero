@@ -156,6 +156,47 @@ import Testing
     try await session.close()
 }
 
+@Test func recoveryTimesOutAnAcknowledgedWatchWaitingBehindAHeldSubscribe() async throws {
+    let clock = ManualClock()
+    let cap = Duration.milliseconds(1250)
+    let (fake, session) = try await loggedIn(ackEvery: 100, ackTimeout: .seconds(1), firstAckCap: cap, ackClock: clock)
+    defer { fake.stop() }
+    let first = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let second = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
+    fake.holdNextPuts(1)
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { fake.heldPutCount() == 1 }
+    #expect(try await firstEvent(second) == .interrupted(id: 2))
+    clock.advance(by: cap)
+    await #expect(throws: AeroError.subscribeTimedOut) { try await firstEvent(second) }
+    fake.releaseHeldPuts()
+    withExtendedLifetime(first) {}
+    try await session.close()
+}
+
+@Test func repeatedRecoveryRestartsKeepTheCapOfAWatchThatIsNeverReached() async throws {
+    let clock = ManualClock()
+    let cap = Duration.milliseconds(1250)
+    let (fake, session) = try await loggedIn(ackEvery: 100, ackTimeout: .seconds(1), firstAckCap: cap, ackClock: clock)
+    defer { fake.stop() }
+    let first = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let second = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
+    fake.holdNextPuts(1)
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    try await waitFor { fake.heldPutCount() == 1 }
+    #expect(try await firstEvent(second) == .interrupted(id: 2))
+    fake.holdNextPuts(1)
+    fake.releaseHeldPuts(status: 403)
+    try await waitFor { fake.heldPutCount() == 1 }
+    clock.advance(by: cap)
+    await #expect(throws: AeroError.subscribeTimedOut) { try await firstEvent(second) }
+    fake.releaseHeldPuts()
+    withExtendedLifetime(first) {}
+    try await session.close()
+}
+
 @Test func cancellingAPokeAndASubscribeStopsTheWait() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }
