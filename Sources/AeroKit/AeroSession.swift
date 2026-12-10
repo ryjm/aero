@@ -59,7 +59,7 @@ public actor AeroSession {
     private var live: Incarnation?
     private var watches: [UUID: Watch] = [:]
     private var pokes: [UUID: PokeOp] = [:]
-    private var timers: [UUID: Task<Void, Never>] = [:]
+    private(set) var timers: [UUID: Task<Void, Never>] = [:]
     private var recoveryTask: Task<Void, Never>?
     private var closeTask: Task<Void, Never>?
     private var closeAttempt: CloseAttempt?
@@ -289,11 +289,10 @@ public actor AeroSession {
             app: app.value,
             path: path.wire,
             ship: try targetShip(ship),
-            events: continuation,
-            deadline: ContinuousClock.now + ackTimeout
+            events: continuation
         )
         watches[token] = watch
-        armTimer(token, deadline: watch.deadline, poke: false)
+        armTimer(token, deadline: .now + ackTimeout, poke: false)
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 if Task.isCancelled {
@@ -604,6 +603,10 @@ public actor AeroSession {
     /// watch live only if the subscription was made since the stream last ended, and, once the stream has
     /// ended at all, while it was open: an ack read from a later stream's replay may be stale.
     private func bind(_ watch: Watch, on channel: Incarnation, id: Int) {
+        if watch.bound != nil {
+            watch.awaiting = true
+            armTimer(watch.token, deadline: .now + ackTimeout, poke: false)
+        }
         channel.wires[id] = watch.token
         watch.bound = (channel, id)
         watch.subscribeSettled = false
@@ -1035,9 +1038,6 @@ public actor AeroSession {
         if channel.wires[old] == watch.token { channel.wires[old] = nil }
         let id = allocate(channel)
         bind(watch, on: channel, id: id)
-        watch.awaiting = true
-        watch.deadline = ContinuousClock.now + ackTimeout
-        armTimer(watch.token, deadline: watch.deadline, poke: false)
         let leave: JSONValue = .object([
             "id": .int(Int64(allocate(channel))),
             "action": .string("unsubscribe"),
@@ -1488,6 +1488,7 @@ public actor AeroSession {
     }
 
     private func fireTimer(_ token: UUID, poke: Bool) async {
+        guard !Task.isCancelled else { return }
         if poke {
             guard let poke = pokes[token], !poke.finished else { return }
             failPoke(poke, AeroError.pokeTimedOut)
@@ -1602,15 +1603,10 @@ public actor AeroSession {
             if watch.finished || watch.dropping { continue }
             let id = allocate(channel)
             bind(watch, on: channel, id: id)
-            watch.awaiting = true
             pendingSubscribeAttempts += 1
             defer {
                 settleSubscribePUT(watch, channel: channel, id: id)
                 pendingSubscribeAttempts -= 1
-            }
-            if timers[watch.token] == nil {
-                watch.deadline = ContinuousClock.now + ackTimeout
-                armTimer(watch.token, deadline: watch.deadline, poke: false)
             }
             do {
                 try await put(channel, [subscribeAction(watch, id: id)])
@@ -1828,7 +1824,6 @@ private final class Watch: @unchecked Sendable {
     let ship: String
     let events: AsyncThrowingStream<ChannelEvent, Error>.Continuation
     var wait: CheckedContinuation<Void, Error>?
-    var deadline: ContinuousClock.Instant
     var awaiting = true
     var dropping = false
     var finished = false
@@ -1854,15 +1849,13 @@ private final class Watch: @unchecked Sendable {
         app: String,
         path: String,
         ship: String,
-        events: AsyncThrowingStream<ChannelEvent, Error>.Continuation,
-        deadline: ContinuousClock.Instant
+        events: AsyncThrowingStream<ChannelEvent, Error>.Continuation
     ) {
         self.token = token
         self.app = app
         self.path = path
         self.ship = ship
         self.events = events
-        self.deadline = deadline
     }
 }
 
