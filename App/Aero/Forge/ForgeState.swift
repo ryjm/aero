@@ -1471,18 +1471,49 @@ struct ActivityDay: Equatable, Sendable, Identifiable {
         let back = calendar.dateComponents([.day], from: day, to: today).day ?? 0
         if back <= 0 { return "Today" }
         if back == 1 { return "Yesterday" }
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = calendar.locale ?? .current
-        formatter.timeZone = calendar.timeZone
+        let template: String
         if back < 7 {
-            formatter.setLocalizedDateFormatFromTemplate("EEEE")
+            template = "EEEE"
         } else if calendar.component(.year, from: day) == calendar.component(.year, from: today) {
-            formatter.setLocalizedDateFormatFromTemplate("MMMd")
+            template = "MMMd"
         } else {
-            formatter.setLocalizedDateFormatFromTemplate("yMMMd")
+            template = "yMMMd"
         }
-        return formatter.string(from: day)
+        return formatters.string(from: day, template: template, calendar: calendar)
+    }
+
+    private static let formatters = DayFormatters()
+}
+
+private final class DayFormatters: @unchecked Sendable {
+    private struct Setting: Equatable {
+        let calendar: Calendar.Identifier
+        let locale: String
+        let timeZone: String
+    }
+
+    private let lock = NSLock()
+    private var setting: Setting?
+    private var cache: [String: DateFormatter] = [:]
+
+    func string(from date: Date, template: String, calendar: Calendar) -> String {
+        let locale = calendar.locale ?? .current
+        let timeZone = calendar.timeZone
+        let current = Setting(calendar: calendar.identifier, locale: locale.identifier, timeZone: timeZone.identifier)
+        return lock.withLock {
+            if setting != current {
+                setting = current
+                cache = [:]
+            }
+            if let formatter = cache[template] { return formatter.string(from: date) }
+            let formatter = DateFormatter()
+            formatter.calendar = calendar
+            formatter.locale = locale
+            formatter.timeZone = timeZone
+            formatter.setLocalizedDateFormatFromTemplate(template)
+            cache[template] = formatter
+            return formatter.string(from: date)
+        }
     }
 }
 
