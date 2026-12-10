@@ -115,27 +115,17 @@ struct WireCursor {
     }
 
     func clayRevisionRef() throws(UrgitError) -> ClayRevision {
-        guard let revision = clayRevisionRef(try string()) else { throw error("expected clay revision rN") }
-        return revision
-    }
-
-    func optionalClayRevisionRef() throws(UrgitError) -> ClayRevision? {
         let text = try string()
-        if text.isEmpty { return nil }
-        guard let revision = clayRevisionRef(text) else { throw error("expected clay revision rN") }
+        let digits = text.dropFirst()
+        guard text.hasPrefix("r"), digits.allSatisfy(HoonDecimal.isDigit),
+              let number = Int(digits), let revision = ClayRevision(number)
+        else { throw error("expected clay revision rN") }
         return revision
     }
 
     func clayRevisionCount() throws(UrgitError) -> ClayRevision? {
         let number = try count()
         return number == 0 ? nil : ClayRevision(number)
-    }
-
-    private func clayRevisionRef(_ text: String) -> ClayRevision? {
-        guard text.hasPrefix("r") else { return nil }
-        let digits = text.dropFirst()
-        guard !digits.isEmpty, digits.allSatisfy(HoonDecimal.isDigit), let number = Int(digits) else { return nil }
-        return ClayRevision(number)
     }
 
     private func childPath(_ key: String) -> String {

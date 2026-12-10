@@ -1001,7 +1001,7 @@ enum DiffDisplay: Equatable, Sendable {
         case let .endingsOnly(lineCount): self = .endingsOnly(lineCount: lineCount)
         case let .changed(patch): self = .patch(patch)
         case let .exceeded(exceeded):
-            self = .exceeded(exceeded, oldLineCount: TextLines(old).lines.count, newLineCount: TextLines(new).lines.count)
+            self = .exceeded(exceeded, oldLineCount: TextLines.count(old), newLineCount: TextLines.count(new))
         }
     }
 
