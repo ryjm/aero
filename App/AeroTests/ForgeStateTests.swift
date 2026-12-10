@@ -586,37 +586,62 @@ func forgeRefListPutsTheDefaultFirstMarksTheCurrentRefAndSearchesPastEight() asy
     let repository = try await client.repository(try #require(RepositoryName("aero")))
     let feature = try #require(RefName.branch("feat/x"))
     let list = RefList(repository, revision: .ref(feature))
-    #expect(list.branches.map { $0.name.short } == ["main", "docs", "feat/x"])
-    #expect(list.branches.map(\.isDefault) == [true, false, false])
-    #expect(list.branches.map(\.isCurrent) == [false, false, true])
-    #expect(list.tags.map { $0.name.short } == ["v1.0.0", "v0.9.0"])
-    #expect(list.tags.allSatisfy { !$0.isDefault && !$0.isCurrent })
-    #expect(list.count == 5)
-    #expect(!list.needsSearch)
-    #expect(!list.isEmpty)
+    checkBranchChoices(list)
     let byTag = RefList(repository, revision: .ref(try #require(RefName("refs/tags/v0.9.0"))))
     #expect(byTag.tags.map(\.isCurrent) == [false, true])
     #expect(byTag.branches.allSatisfy { !$0.isCurrent })
     let byCommit = RefList(repository, revision: .commit(try #require(GitOID(ForgeFixtures.routesOID))))
     #expect(byCommit.branches.allSatisfy { !$0.isCurrent })
-    #expect(list.filtered("V0").tags.map { $0.name.short } == ["v0.9.0"])
-    #expect(list.filtered("V0").branches.isEmpty)
-    #expect(list.filtered("  ") == list)
-    #expect(list.filtered("x").branches.map { $0.name.short } == ["feat/x"])
-    #expect(list.filtered("zzz").isEmpty)
+    checkRefSearch(list)
 
     let scratch = try await client.repository(try #require(RepositoryName("scratch")))
     let none = RefList(scratch, revision: .ref(scratch.head))
     #expect(none.isEmpty)
     #expect(none.branches.isEmpty)
 
+    try await checkCrowdedRefList(repository.name)
+}
+
+private func checkBranchChoices(_ list: RefList) {
+    let names: [([String], [String])] = [
+        (list.branches.map(\.name.short), ["main", "docs", "feat/x"]),
+        (list.tags.map(\.name.short), ["v1.0.0", "v0.9.0"]),
+    ]
+    for (actual, expected) in names {
+        #expect(actual == expected)
+    }
+    let flags: [([Bool], [Bool])] = [
+        (list.branches.map(\.isDefault), [true, false, false]),
+        (list.branches.map(\.isCurrent), [false, false, true]),
+    ]
+    for (actual, expected) in flags {
+        #expect(actual == expected)
+    }
+    #expect(list.tags.allSatisfy { !$0.isDefault && !$0.isCurrent })
+    #expect(list.count == 5)
+    #expect(!list.needsSearch)
+    #expect(!list.isEmpty)
+}
+
+private func checkRefSearch(_ list: RefList) {
+    let versions = list.filtered("V0")
+    let tags = versions.tags.map(\.name.short)
+    #expect(tags == ["v0.9.0"])
+    #expect(versions.branches.isEmpty)
+    #expect(list.filtered("  ") == list)
+    let matches = list.filtered("x").branches.map(\.name.short)
+    #expect(matches == ["feat/x"])
+    #expect(list.filtered("zzz").isEmpty)
+}
+
+@MainActor private func checkCrowdedRefList(_ name: RepositoryName) async throws {
     let extra = (1...6).map { index in
         "{\"name\": \"refs/heads/topic-\(index)\", \"oid\": \"\(ForgeFixtures.featureOID)\", \"targetOid\": \"\(ForgeFixtures.featureOID)\", \"clayRevision\": 0},"
     }.joined()
     let wide = ForgeFixtures.aero
         .replacingOccurrences(of: "\"refs\": [", with: "\"refs\": [\(extra)")
         .replacingOccurrences(of: "\"branchCount\": 3", with: "\"branchCount\": 9")
-    let many = try await UrgitClient(ForgeTestAccess(responses: [ForgeTestAccess.json(wide)])).repository(repository.name)
+    let many = try await UrgitClient(ForgeTestAccess(responses: [ForgeTestAccess.json(wide)])).repository(name)
     let crowded = RefList(many, revision: .ref(many.head))
     #expect(crowded.count == 11)
     #expect(crowded.needsSearch)

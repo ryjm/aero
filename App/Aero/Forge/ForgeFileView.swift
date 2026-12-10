@@ -513,30 +513,39 @@ private struct ForgeFileCommitRow: View {
 
     var body: some View {
         Button { openCommit(commit.id) } label: {
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(commit.subject)
-                        .font(.subheadline)
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !facts.isEmpty {
-                        CommitFactStrip(facts: facts, scope: "file")
-                    }
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color.primary.opacity(0.4))
-                    .accessibilityHidden(true)
-            }
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
+            rowLabel
         }
         .buttonStyle(.plain)
-        .accessibilityLabel((["Last change", commit.subject] + facts.map(\.spoken)).joined(separator: ", "))
+        .accessibilityLabel(spoken)
         .accessibilityHint("Opens the commit")
         .accessibilityIdentifier("forge-file-commit")
+    }
+
+    private var spoken: String {
+        let parts: [String] = ["Last change", commit.subject] + facts.map(\.spoken)
+        return parts.joined(separator: ", ")
+    }
+
+    private var rowLabel: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(commit.subject)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !facts.isEmpty {
+                    CommitFactStrip(facts: facts, scope: "file")
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.primary.opacity(0.4))
+                .accessibilityHidden(true)
+        }
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }
 

@@ -68,6 +68,36 @@ struct SeerReviewScreen: View {
     var body: some View {
         let presented = session.page
         let chosen = session.assistantRow
+        keyboardReview(presented, chosen: chosen)
+            .onAppear { session.enter(store, visit: visit) }
+            .onDisappear(perform: leaveReview)
+            .onChange(of: readingFocus, initial: true) { _, destination in focus = destination }
+            .onChange(of: busy, initial: true) { _, busy in
+                if let busy { AccessibilityNotification.Announcement(busy).post() }
+            }
+            .task(id: session.page == .empty) { await session.pollWhileEmpty() }
+    }
+
+    private func keyboardReview(_ presented: SeerReviewSession.Page, chosen: SeerChoice?) -> some View {
+        reviewPage(presented, chosen: chosen)
+            .focusable(keyboardCard != nil, interactions: .edit)
+            .focused($keyboardFocus)
+            .onKeyPress(phases: [.down, .repeat, .up]) { reviewKey($0, from: presented, chosen: chosen) }
+            .onChange(of: keyboardCard, initial: true) { _, key in keyboardFocus = key != nil }
+            .onChange(of: keyboardCard) { _, card in
+                guard case let .card(key, _) = card else { return }
+                cardPlaces.keep(only: [SeerCardSide(card: key, back: false), SeerCardSide(card: key, back: true)])
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active, keyboardCard != nil { keyboardFocus = true }
+            }
+    }
+
+    private func leaveReview() {
+        if assisting == nil || !isPresented() { session.leave(visit: visit) }
+    }
+
+    private func reviewPage(_ presented: SeerReviewSession.Page, chosen: SeerChoice?) -> some View {
         VStack(spacing: 14) {
             switch presented {
             case .loading, .reconciling:
@@ -93,50 +123,7 @@ struct SeerReviewScreen: View {
             case .empty:
                 empty
             case let .card(face, revealed, _):
-                let cardHeader = HStack(spacing: 12) {
-                    header
-                    Button {
-                        assist(chosen, from: presented)
-                    } label: {
-                        Label("Card assistant", systemImage: "text.bubble")
-                            .labelStyle(.iconOnly)
-                            .frame(minWidth: 44, minHeight: 44)
-                    }
-                    .accessibilityShowsLargeContentViewer { Text("Card assistant") }
-                    .accessibilityIdentifier("seer-review-assistant")
-                }
-                if typeSize.isAccessibilitySize {
-                    // Nothing is pinned over the card: its problem and controls scroll after it.
-                    VStack(spacing: 14) {
-                        cardHeader
-                            .padding(.horizontal, 20)
-                        let reading = ReadingFocus.card(face.key, revealed: revealed)
-                        SeerCardScroll(places: cardPlaces, side: SeerCardSide(card: face.key, back: revealed), problem: session.message) {
-                            SeerCardSheet(card: face, revealed: revealed, flip: { flip(from: presented) }) {
-                                noteText($0, of: face, revealed: revealed, from: presented)
-                            }
-                            if let message = session.message { problemBar(message).id(message) }
-                            controls(for: face, revealed: revealed, from: presented)
-                                .seerReadingSection("controls", order: 3)
-                        }
-                        .id(reading)
-                    }
-                    .padding(.top, 8)
-                    .padding(.bottom, 12)
-                } else {
-                    VStack(spacing: 14) {
-                        cardHeader
-                        SeerReviewCard(card: face, revealed: revealed, places: cardPlaces, flip: { flip(from: presented) }) {
-                            noteText($0, of: face, revealed: revealed, from: presented)
-                        }
-                        .id(face.key)
-                        if let message = session.message { problemBar(message) }
-                        controls(for: face, revealed: revealed, from: presented)
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-                    .padding(.bottom, 12)
-                }
+                card(face, revealed: revealed, from: presented, chosen: chosen)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -156,26 +143,53 @@ struct SeerReviewScreen: View {
         .sensoryFeedback(.success, trigger: session.done) { old, new in new > old }
         .sensoryFeedback(.error, trigger: session.message) { _, new in new != nil }
         .sensoryFeedback(.impact(weight: .light), trigger: flips)
-        .focusable(keyboardCard != nil, interactions: .edit)
-        .focused($keyboardFocus)
-        .onKeyPress(phases: [.down, .repeat, .up]) { reviewKey($0, from: presented, chosen: chosen) }
-        .onChange(of: keyboardCard, initial: true) { _, key in keyboardFocus = key != nil }
-        .onChange(of: keyboardCard) { _, card in
-            guard case let .card(key, _) = card else { return }
-            cardPlaces.keep(only: [SeerCardSide(card: key, back: false), SeerCardSide(card: key, back: true)])
+    }
+
+    @ViewBuilder private func card(_ face: SeerReviewFace, revealed: Bool, from presented: SeerReviewSession.Page, chosen: SeerChoice?) -> some View {
+        let cardHeader = HStack(spacing: 12) {
+            header
+            Button {
+                assist(chosen, from: presented)
+            } label: {
+                Label("Card assistant", systemImage: "text.bubble")
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityShowsLargeContentViewer { Text("Card assistant") }
+            .accessibilityIdentifier("seer-review-assistant")
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active, keyboardCard != nil { keyboardFocus = true }
+        if typeSize.isAccessibilitySize {
+            // Nothing is pinned over the card: its problem and controls scroll after it.
+            VStack(spacing: 14) {
+                cardHeader
+                    .padding(.horizontal, 20)
+                let reading = ReadingFocus.card(face.key, revealed: revealed)
+                SeerCardScroll(places: cardPlaces, side: SeerCardSide(card: face.key, back: revealed), problem: session.message) {
+                    SeerCardSheet(card: face, revealed: revealed, flip: { flip(from: presented) }) {
+                        noteText($0, of: face, revealed: revealed, from: presented)
+                    }
+                    if let message = session.message { problemBar(message).id(message) }
+                    controls(for: face, revealed: revealed, from: presented)
+                        .seerReadingSection("controls", order: 3)
+                }
+                .id(reading)
+            }
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+        } else {
+            VStack(spacing: 14) {
+                cardHeader
+                SeerReviewCard(card: face, revealed: revealed, places: cardPlaces, flip: { flip(from: presented) }) {
+                    noteText($0, of: face, revealed: revealed, from: presented)
+                }
+                .id(face.key)
+                if let message = session.message { problemBar(message) }
+                controls(for: face, revealed: revealed, from: presented)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
         }
-        .onAppear { session.enter(store, visit: visit) }
-        .onDisappear {
-            if assisting == nil || !isPresented() { session.leave(visit: visit) }
-        }
-        .onChange(of: readingFocus, initial: true) { _, destination in focus = destination }
-        .onChange(of: busy, initial: true) { _, busy in
-            if let busy { AccessibilityNotification.Announcement(busy).post() }
-        }
-        .task(id: session.page == .empty) { await session.pollWhileEmpty() }
     }
 
     private func noteText(_ note: SeerNote, of face: SeerReviewFace, revealed: Bool, from presented: SeerReviewSession.Page) -> some View {

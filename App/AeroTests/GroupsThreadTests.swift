@@ -165,17 +165,28 @@ private struct RecordingAccess: ShipAccess {
 @Test func repliesParseFromTheMapAndTheTupleForms() throws {
     let page = try GroupsPostsWire.page(try threadFixture("posts-rich.json"))
     let mapped = page.posts[0]
-    #expect(mapped.thread.map { String($0.id.digits.suffix(3)) } == ["201", "202"])
-    #expect(mapped.thread.first?.message.author.ship.name == "~zod")
-    #expect(mapped.thread.first?.message.content == [.inline([.text("first")])])
-    #expect(mapped.thread.first?.parent == mapped.id)
-    #expect(mapped.thread.first?.message.reactions.map(\.emoji) == ["❤️"])
+    func idSuffix(_ reply: Reply) -> String {
+        let suffix: Substring = reply.id.digits.suffix(3)
+        return String(suffix)
+    }
+    let replyIDs = mapped.thread.map(idSuffix)
+    let first = mapped.thread.first
+    let content: [Verse] = [.inline([.text("first")])]
+    let reactions = first?.message.reactions.map(\.emoji)
+    #expect(replyIDs == ["201", "202"])
+    #expect(first?.message.author.ship.name == "~zod")
+    #expect(first?.message.content == content)
+    #expect(first?.parent == mapped.id)
+    #expect(reactions == ["❤️"])
     #expect(mapped.replies.count == 2)
-    #expect(mapped.replies.lastRepliers.map(\.name) == ["~nec", "Zod"])
+    let lastRepliers = mapped.replies.lastRepliers.map(\.name)
+    #expect(lastRepliers == ["~nec", "Zod"])
     #expect(mapped.replies.lastReply == Date(timeIntervalSince1970: 1_795_545_000))
     let tupled = page.posts[1]
-    #expect(tupled.thread.map { String($0.id.digits.suffix(3)) } == ["301", "302"])
-    #expect(tupled.thread.map { Story.plain($0.message.content) } == ["tuple one", "tuple two"])
+    let tupleIDs = tupled.thread.map(idSuffix)
+    let messages: [String] = tupled.thread.map { Story.plain($0.message.content) }
+    #expect(tupleIDs == ["301", "302"])
+    #expect(messages == ["tuple one", "tuple two"])
     #expect(page.posts[2].thread.isEmpty)
 }
 

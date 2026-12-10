@@ -174,6 +174,42 @@ struct SeerScreen: View {
     var body: some View {
         let instance = presentation
         let back: @MainActor @Sendable () -> Void = { if presentation == instance { pop() } }
+        page(for: instance)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(path.last == .review || (!path.isEmpty && typeSize.isAccessibilitySize) ? .inline : .large)
+            .navigationBarBackButtonHidden(chrome != nil || !path.isEmpty)
+            .toolbar {
+                if chrome == nil, !path.isEmpty {
+                    ToolbarItem(placement: .navigation) {
+                        Button(backTitle, systemImage: "chevron.backward", action: back)
+                            .labelStyle(.titleAndIcon)
+                            .accessibilityLabel("Back to \(backTitle)")
+                            .accessibilityIdentifier("seer-toolbar-back")
+                    }
+                }
+                if chrome == nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        OpenOnWebButton(openWeb: context.openWeb)
+                            .accessibilityIdentifier("seer-toolbar-web")
+                    }
+                }
+            }
+            .onChange(of: path, initial: true) {
+                chrome?.inner = path.isEmpty ? nil : InnerBack(title: backTitle, action: back)
+            }
+            .onDisappear {
+                settings.withdraw()
+                webPageRequest?.cancel()
+                // Another sheet can cover the whole native surface without ending its module.
+                guard !context.webPage.isCurrent() else { return }
+                presentation = UUID()
+                chrome?.inner = nil
+                store.endScope()
+            }
+            .task(id: store.retryID) { await store.run() }
+    }
+
+    private func page(for instance: UUID) -> some View {
         ZStack {
             level
         }
@@ -202,38 +238,6 @@ struct SeerScreen: View {
         .environment(\.seerOpenWeb) { requestWeb($0, from: instance) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-screen")
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(path.last == .review || (!path.isEmpty && typeSize.isAccessibilitySize) ? .inline : .large)
-        .navigationBarBackButtonHidden(chrome != nil || !path.isEmpty)
-        .toolbar {
-            if chrome == nil, !path.isEmpty {
-                ToolbarItem(placement: .navigation) {
-                    Button(backTitle, systemImage: "chevron.backward", action: back)
-                        .labelStyle(.titleAndIcon)
-                        .accessibilityLabel("Back to \(backTitle)")
-                        .accessibilityIdentifier("seer-toolbar-back")
-                }
-            }
-            if chrome == nil {
-                ToolbarItem(placement: .primaryAction) {
-                    OpenOnWebButton(openWeb: context.openWeb)
-                        .accessibilityIdentifier("seer-toolbar-web")
-                }
-            }
-        }
-        .onChange(of: path, initial: true) {
-            chrome?.inner = path.isEmpty ? nil : InnerBack(title: backTitle, action: back)
-        }
-        .onDisappear {
-            settings.withdraw()
-            webPageRequest?.cancel()
-            // Another sheet can cover the whole native surface without ending its module.
-            guard !context.webPage.isCurrent() else { return }
-            presentation = UUID()
-            chrome?.inner = nil
-            store.endScope()
-        }
-        .task(id: store.retryID) { await store.run() }
     }
 
     @ViewBuilder private var level: some View {

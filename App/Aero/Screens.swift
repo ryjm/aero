@@ -92,30 +92,34 @@ private struct ConnectForm: View {
     @FocusState private var focused: Input?
 
     var body: some View {
+        page
+            .sensoryFeedback(trigger: failure.map(failureMessage)) { (_: String?, next: String?) -> SensoryFeedback? in
+                next == nil ? nil : .error
+            }
+            .onChange(of: failure) { _, next in
+                guard let next else { return }
+                switch next {
+                case .rejected: focused = .code
+                case .unreachable: focused = .address
+                case .storage: break
+                }
+                AccessibilityNotification.Announcement(failureMessage(next)).post()
+            }
+            .onChange(of: urlText) {
+                if invalid == .address { invalid = nil }
+            }
+            .onChange(of: codeText) {
+                if invalid == .code { invalid = nil }
+            }
+    }
+
+    private var page: some View {
         OceanPage {
             Headline(text: "Aero")
         } content: {
             fields
                 .padding(20)
                 .glassPanel()
-        }
-        .sensoryFeedback(trigger: failure.map(failureMessage)) { _, next in
-            next == nil ? nil : .error
-        }
-        .onChange(of: failure) { _, next in
-            guard let next else { return }
-            switch next {
-            case .rejected: focused = .code
-            case .unreachable: focused = .address
-            case .storage: break
-            }
-            AccessibilityNotification.Announcement(failureMessage(next)).post()
-        }
-        .onChange(of: urlText) {
-            if invalid == .address { invalid = nil }
-        }
-        .onChange(of: codeText) {
-            if invalid == .code { invalid = nil }
         }
     }
 
