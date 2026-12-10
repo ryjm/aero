@@ -298,6 +298,7 @@ private struct RecordingAccess: ShipAccess {
     #expect(!long.hasPrefix("https"))
 }
 
+@MainActor
 @Test func spokenPostsReadAuthorTimeTextReactionsAndReplies() throws {
     let page = try GroupsPostsWire.page(try threadFixture("posts-rich.json"))
     let post = page.posts[3]
