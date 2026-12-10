@@ -46,7 +46,7 @@ public actor AeroSession {
     private static let retryLimit = 5
     private let transport: EyreTransport
     private let ackTimeout: Duration
-    private let firstAckCap: Duration
+    private let watchAckCap: Duration
     private let reconnectBaseMS: Int
     private let ackEvery: Int
     private let idleLimit: Duration
@@ -94,8 +94,8 @@ public actor AeroSession {
         precondition(closeTimeout > .zero)
         transport = EyreTransport(shipURL: shipURL)
         self.ackTimeout = ackTimeout
-        self.firstAckCap = firstAckCap ?? ackTimeout * 3
-        precondition(self.firstAckCap > .zero)
+        watchAckCap = firstAckCap ?? ackTimeout * 3
+        precondition(watchAckCap > .zero)
         self.reconnectBaseMS = reconnectBaseMS
         self.ackEvery = ackEvery
         self.idleLimit = idleLimit
@@ -295,10 +295,10 @@ public actor AeroSession {
             path: path.wire,
             ship: try targetShip(ship),
             events: continuation,
-            firstAckDeadline: acceptedAt + firstAckCap
+            ackCapDeadline: acceptedAt + watchAckCap
         )
         watches[token] = watch
-        armTimer(token, deadline: acceptedAt + min(ackTimeout, firstAckCap), poke: false)
+        armTimer(token, deadline: acceptedAt + min(ackTimeout, watchAckCap), poke: false)
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 if Task.isCancelled {
@@ -608,11 +608,15 @@ public actor AeroSession {
     /// before it, but a replay can still hold that subscription's quit after the ack. So the ack proves the
     /// watch live only if the subscription was made since the stream last ended, and, once the stream has
     /// ended at all, while it was open: an ack read from a later stream's replay may be stale.
+    /// Rebinds share the pending ack deadline. The first rebind after an ack starts a fresh window.
     private func bind(_ watch: Watch, on channel: Incarnation, id: Int) {
         if watch.bound != nil {
+            let now = ContinuousClock.now
+            if !watch.awaiting {
+                watch.ackCapDeadline = now + watchAckCap
+            }
             watch.awaiting = true
-            let deadline = ContinuousClock.now + ackTimeout
-            armTimer(watch.token, deadline: watch.acknowledged ? deadline : min(deadline, watch.firstAckDeadline), poke: false)
+            armTimer(watch.token, deadline: min(now + ackTimeout, watch.ackCapDeadline), poke: false)
         }
         channel.wires[id] = watch.token
         watch.bound = (channel, id)
@@ -1827,7 +1831,7 @@ private final class Watch: @unchecked Sendable {
     let path: String
     let ship: String
     let events: AsyncThrowingStream<ChannelEvent, Error>.Continuation
-    let firstAckDeadline: ContinuousClock.Instant
+    var ackCapDeadline: ContinuousClock.Instant
     var wait: CheckedContinuation<Void, Error>?
     var awaiting = true
     var dropping = false
@@ -1855,14 +1859,14 @@ private final class Watch: @unchecked Sendable {
         path: String,
         ship: String,
         events: AsyncThrowingStream<ChannelEvent, Error>.Continuation,
-        firstAckDeadline: ContinuousClock.Instant
+        ackCapDeadline: ContinuousClock.Instant
     ) {
         self.token = token
         self.app = app
         self.path = path
         self.ship = ship
         self.events = events
-        self.firstAckDeadline = firstAckDeadline
+        self.ackCapDeadline = ackCapDeadline
     }
 }
 
