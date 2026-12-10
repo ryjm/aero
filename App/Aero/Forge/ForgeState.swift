@@ -759,7 +759,9 @@ struct DeskReport: Equatable, Sendable {
 
 struct RepoState: Equatable, Sendable {
     let repository: Repository
-    var revision: GitRevision
+    var revision: GitRevision {
+        didSet { refs = RefList(repository, revision: revision) }
+    }
     var tab: ForgeTab = .code
     var directory: DirectoryPath = .root
     var tree: Loadable<FileTree> = .loading
@@ -768,8 +770,13 @@ struct RepoState: Equatable, Sendable {
     var choosingRef = false
     var sync: Loadable<DeskReading> = .loading
     var showingDesk = false
+    private(set) var refs: RefList
 
-    var refs: RefList { RefList(repository, revision: revision) }
+    init(repository: Repository, revision: GitRevision) {
+        self.repository = repository
+        self.revision = revision
+        refs = RefList(repository, revision: revision)
+    }
 
     var compared: (base: RefName, head: RefName)? {
         let list = refs
