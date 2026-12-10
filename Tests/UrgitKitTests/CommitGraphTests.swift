@@ -306,7 +306,7 @@ private func branchyPages() -> [[Graph.Entry]] {
     #expect(paged.rows == graph.rows)
 }
 
-@Test func thousandsOfUnresolvedParentsLayOutWithinBudget() {
+@Test func thousandsOfUnresolvedParentsLayOutLinearly() {
     func measureLayout(_ count: Int) -> (elapsed: Duration, result: Graph) {
         let entries = (0..<count).map { number in
             Graph.Entry(id: "c\(number)", parents: ["c\(number + 1)", "gone\(number)"])
