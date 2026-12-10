@@ -577,6 +577,40 @@ func forgeCompareListsTheBranchCommitsAndOnlyTheFilesTheyChanged() async throws 
     #expect(access.compares.last == "/apps/urgit/api/repository/aero/compare?base=\(ForgeFixtures.wakeBaseOID)&head=\(ForgeFixtures.addRouteOID)")
 }
 
+private func compareDisplay(paths: [FilePath]) throws -> CompareDisplay {
+    let base = try #require(GitOID(ForgeFixtures.wakeBaseOID))
+    let head = try #require(GitOID(ForgeFixtures.wakeTipOID))
+    let report = DivergenceReport(divergence: Divergence(ahead: count(3), behind: count(2), mergeBase: .git(base), aheadCommits: []), commits: [])
+    let files = paths.map { FileChange(path: $0, kind: .added(new: .inline(.text("")))) }
+    let comparison = Comparison(base: base, head: head, changes: ChangeSet(items: files, total: files.count))
+    return try CompareDisplay(base: branch("main"), head: wake(), report: report, comparison: comparison)
+}
+
+@Test func forgeCompareDisplayUpdatesOnlyTheFirstRowWithADuplicatePath() throws {
+    let path = try #require(FilePath("README.md"))
+    var display = try compareDisplay(paths: [path, path])
+    display.set(.identical(lineCount: 0), at: path)
+    #expect(display.files.map(\.diff) == [.identical(lineCount: 0), .pending])
+}
+
+@Test func forgeCompareDisplayIgnoresAnUnknownPath() throws {
+    var display = try compareDisplay(paths: [#require(FilePath("README.md"))])
+    let before = display
+    display.set(.identical(lineCount: 0), at: try #require(FilePath("missing.md")))
+    #expect(display == before)
+}
+
+@Test func forgeCompareDisplayEqualityIncludesFileDiffs() throws {
+    let path = try #require(FilePath("README.md"))
+    var left = try compareDisplay(paths: [path])
+    var right = try compareDisplay(paths: [path])
+    #expect(left == right)
+    left.set(.identical(lineCount: 0), at: path)
+    #expect(left != right)
+    right.set(.identical(lineCount: 0), at: path)
+    #expect(left == right)
+}
+
 @Test(.timeLimit(.minutes(1))) @MainActor
 func forgeCompareListsNoFilesWithoutAMergeBaseToDiffFrom() async throws {
     let repository = try await branched()
