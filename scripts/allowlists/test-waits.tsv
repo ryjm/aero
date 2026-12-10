@@ -1,0 +1,21 @@
+# Fixed-time waits in Tests/ and App/AeroTests that predate scripts/check-test-waits.py.
+# Fields, separated by tabs: path, enclosing declaration, rule, count, reason. See scripts/swift_ratchet.py.
+# Do not add an entry to silence a new wait: wait on a signal. Lower a count or delete an entry when a wait goes.
+Tests/AeroKitTests/ChannelTests.swift	reapedWatchDoesNotTimeOutTheReplacement	fixed Task.sleep	1	the test proves the reaped watch's ack timeout passing does not end its replacement, so that timeout must elapse
+Tests/AeroKitTests/ChannelTests.swift	heartbeatsHoldTheChannelUntilTheyStop	fixed Task.sleep	1	spaces heartbeats across twice the idle window; the time passing is what the test measures
+Tests/AeroKitTests/ChannelTests.swift	firstEvent	fixed Task.sleep	1	timeout raced against the first event in a task group
+Tests/AeroKitTests/ChannelTests.swift	waitFor	fixed Task.sleep	2	polling helpers: read a predicate every 20 ms until a deadline
+Tests/AeroKitTests/FakeEyre.swift	FakeEyre.handle	fixed Thread.sleep	1	the fake ship releases a held channel PUT after 0.2 s to model a slow ship; no test waits on it
+Tests/AeroKitTests/FakeEyreQualityTests.swift	fakeEventually	fixed Task.sleep	1	polling helper: reads a predicate every 5 ms until a deadline
+Tests/AeroKitTests/SDKPerformanceTests.swift	SDKPerformanceTests.receive	fixed Task.sleep	1	timeout raced against receiving the workload's events
+Tests/UrgitKitTests/Support.swift	waitUntil	fixed Task.sleep	1	polling helper: reads a condition every 5 ms, 1000 times at most
+App/AeroTests/DuoLayoutTests.swift	WorkbenchPagerResizeTests.resizingKeepsTheSelectedPage	fixed Task.sleep	1	not yet replaced (c0ad3fc): sleeps 400 ms for the pager to settle after a resize; nothing reports that it settled
+App/AeroTests/ForgeCompareTests.swift	HeldAccess.request	fixed Task.sleep	1	the fake access holds a request while the test keeps it held, polling every 5 ms
+App/AeroTests/ForgeCompareTests.swift	settle	fixed Task.sleep	1	polling helper: reads a condition every 5 ms, 2000 times at most
+App/AeroTests/ForgeCompareTests.swift	forgeCommitPagesKeepTheFetchForWaitersThatStay	fixed Task.sleep	1	not yet replaced (9ceb487): sleeps 50 ms so the leaving waiter joins the held fetch before it is cancelled
+App/AeroTests/GroupsLiveTests.swift	retry	fixed Task.sleep	1	live tests against a real ship: retries a read once a second, ten times at most
+App/AeroTests/ProbeScreenTests.swift	hostProbe	run-loop spin	1	not yet replaced: spins the main run loop 50 ms before reading the hosted view's identifiers
+App/AeroTests/SeerStoreTests.swift	seerUntil	fixed Task.sleep	1	polling helper: reads a condition every 10 ms until a deadline
+App/AeroTests/SeerTestShip.swift	SeerTestShip.waitUntilHeld	fixed Task.sleep	1	polling helper: waits every 5 ms for the test ship to hold a request at an endpoint
+App/AeroTests/ShellTests.swift	homeSeerScopeEndsWhenLeavingHome.waitUntil	fixed Task.sleep	1	polling helper: reads a condition every 10 ms until a deadline
+App/AeroTests/WorkbenchRenderTests.swift	WorkbenchRenderTests.paneRendersMoreThanOneColour	fixed Task.sleep	1	polls the rendered pane every 20 ms until it shows a second colour or a deadline passes (dc70eaa)
