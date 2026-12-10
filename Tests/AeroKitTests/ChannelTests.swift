@@ -54,11 +54,19 @@ import Testing
 }
 
 @Test func pokeForbiddenOnceIsRetriedAfterLogin() async throws {
-    let (fake, session) = try await loggedIn()
+    let (fake, session) = try await loggedIn(ackTimeout: .seconds(10))
     defer { fake.stop() }
     fake.failNextChannelPuts([403])
-    fake.setDelayNextAcceptedChannelPut(true)
-    try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("again"))
+    fake.setHoldLogin(true)
+    let poke = Task {
+        try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string("again"))
+    }
+    try await waitFor { fake.requests().filter { $0.path == "/~/login" }.count == 2 }
+    fake.holdNextPuts(1)
+    fake.releaseLogin()
+    try await waitFor { fake.heldPutCount() == 1 }
+    fake.releaseHeldPuts()
+    try await poke.value
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
     let pokes = fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }
     #expect(pokes.count == 2)
@@ -2303,14 +2311,20 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     try await session.close()
 }
 
+@Test func reconnectBackoffDoublesFromTheBaseUpToTheCap() {
+    let delays = (1...8).map { AeroSession.backoff(attempt: $0, baseMS: 750, capMS: 5000) }
+    #expect(delays == [750, 1500, 3000, 5000, 5000, 5000, 5000, 5000].map { Duration.milliseconds($0) })
+    #expect(AeroSession.backoff(attempt: 0, baseMS: 30, capMS: 5000) == .milliseconds(30))
+}
+
 @Test func malformedFloodExhaustsSessionBudgetWithoutRefillingOnReacks() async throws {
     let limit = 5
     let timeout = Duration.seconds(25)
-    let schedule: [Duration] = [.milliseconds(750), .milliseconds(1500), .seconds(3), .seconds(5), .seconds(5)]
-    let tolerance = Duration.milliseconds(50)
+    let schedule: [Duration] = [.milliseconds(100), .milliseconds(200), .milliseconds(400), .milliseconds(500), .milliseconds(500)]
+    let tolerance = Duration.milliseconds(10)
     let recorder = MalformedRecoveryStartRecorder()
     let (fake, session) = try await loggedIn(
-        ackEvery: 100, reconnectBaseMS: 750, ackTimeout: timeout,
+        ackEvery: 100, reconnectBaseMS: 100, reconnectCapMS: 500, ackTimeout: timeout,
         recoveryStarting: { await recorder.record() }
     )
     defer { fake.stop() }
@@ -2326,7 +2340,7 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     fake.pushRaw("{}")
     for recovery in 1...limit {
         try await waitFor(timeout: timeout) { await session.recoveries >= recovery }
-        #expect(subscribeCount(fake) == 2 * (recovery + 1))
+        #expect(subscribeCount(fake) >= 2 * (recovery + 1))
     }
     await #expect(throws: AeroError.malformedEvent("id")) { try await firstEnd.value }
     await #expect(throws: AeroError.malformedEvent("id")) { try await secondEnd.value }
@@ -2339,6 +2353,7 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     let paths = Set(subscribes.map(\.path))
     try #require(paths.count == limit + 1)
     #expect(subscribes.count == 2 * (limit + 1))
+    #expect(Dictionary(grouping: subscribes, by: \.path).values.allSatisfy { $0.count == 2 })
     let recoveries = await session.recoveries
     #expect(recoveries == limit)
     let starts = await recorder.instants
@@ -2348,7 +2363,7 @@ private func assertInFlightPokeReset(status: Int?) async throws {
         #expect(started - previous >= schedule[index] - tolerance)
         previous = started
     }
-    #expect(previous - firstMalformedAt >= Duration.milliseconds(15_250) - tolerance)
+    #expect(previous - firstMalformedAt >= Duration.milliseconds(1_700) - tolerance)
     let lastPath = try #require(subscribes.last).path
     #expect(fake.requests().contains { $0.path == lastPath && $0.body.contains("\"delete\"") })
     #expect(fake.liveChannelCount() == 0)
@@ -2448,6 +2463,7 @@ private final class CloseFlag: @unchecked Sendable {
 private func loggedIn(
     ackEvery: Int = 20,
     reconnectBaseMS: Int = 30,
+    reconnectCapMS: Int = 5000,
     recoveryCompletion: (@Sendable () async -> Void)? = nil,
     closeTimeout: Duration = .seconds(30),
     ackTimeout: Duration = .seconds(2),
@@ -2460,6 +2476,7 @@ private func loggedIn(
         shipURL: fake.url,
         ackTimeout: ackTimeout,
         reconnectBaseMS: reconnectBaseMS,
+        reconnectCapMS: reconnectCapMS,
         ackEvery: ackEvery,
         idleLimit: idleLimit,
         recoveryCompletion: recoveryCompletion,
@@ -2642,7 +2659,7 @@ func waitFor(
         if clock.now - start > timeout {
             throw WaitTimeout()
         }
-        try await Task.sleep(for: .milliseconds(20))
+        try await Task.sleep(for: .milliseconds(5))
     }
 }
 
@@ -2656,6 +2673,6 @@ func waitFor(
         if clock.now - start > timeout {
             throw WaitTimeout()
         }
-        try await Task.sleep(for: .milliseconds(20))
+        try await Task.sleep(for: .milliseconds(5))
     }
 }

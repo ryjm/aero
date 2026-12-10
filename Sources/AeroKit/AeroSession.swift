@@ -47,6 +47,7 @@ public actor AeroSession {
     private let transport: EyreTransport
     private let ackTimeout: Duration
     private let reconnectBaseMS: Int
+    private let reconnectCapMS: Int
     private let ackEvery: Int
     private let idleLimit: Duration
     private let watchdogs = WatchdogTasks()
@@ -81,6 +82,7 @@ public actor AeroSession {
         shipURL: URL,
         ackTimeout: Duration,
         reconnectBaseMS: Int,
+        reconnectCapMS: Int = 5000,
         ackEvery: Int,
         idleLimit: Duration = .seconds(45),
         recoveryCompletion: (@Sendable () async -> Void)? = nil,
@@ -93,6 +95,7 @@ public actor AeroSession {
         transport = EyreTransport(shipURL: shipURL)
         self.ackTimeout = ackTimeout
         self.reconnectBaseMS = reconnectBaseMS
+        self.reconnectCapMS = reconnectCapMS
         self.ackEvery = ackEvery
         self.idleLimit = idleLimit
         self.closeTimeout = closeTimeout
@@ -1221,7 +1224,7 @@ public actor AeroSession {
             }
             if channel.retired { return }
             do {
-                try await Task.sleep(for: backoff(attempt))
+                try await Task.sleep(for: Self.backoff(attempt: attempt, baseMS: reconnectBaseMS, capMS: reconnectCapMS))
             } catch {
                 return
             }
@@ -1725,10 +1728,9 @@ public actor AeroSession {
         return try admit().ship.bare
     }
 
-    private func backoff(_ attempt: Int) -> Duration {
+    static func backoff(attempt: Int, baseMS: Int, capMS: Int) -> Duration {
         let shift = min(max(attempt - 1, 0), 6)
-        let delay = min(5000, reconnectBaseMS * (1 << shift))
-        return .milliseconds(delay)
+        return .milliseconds(min(capMS, baseMS * (1 << shift)))
     }
 
     private func makeUID() -> String {

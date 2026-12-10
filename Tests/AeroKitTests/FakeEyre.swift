@@ -55,7 +55,6 @@ final class FakeEyre: @unchecked Sendable {
     private var channelGetResponses: [FakeResponse] = []
     private var channelPutFailures: [Int] = []
     private var channelDeleteFailures: [Int] = []
-    private var delayNextAcceptedChannelPut = false
     private var acceptedChannelPutFailure: Int?
     private var subscribeResponsesToHold = 0
     private var heldSubscribeResponses: Set<Int32> = []
@@ -360,12 +359,6 @@ final class FakeEyre: @unchecked Sendable {
     func setResendPrevious(_ value: Bool) {
         lock.lock()
         resendPrevious = value
-        lock.unlock()
-    }
-
-    func setDelayNextAcceptedChannelPut(_ value: Bool) {
-        lock.lock()
-        delayNextAcceptedChannelPut = value
         lock.unlock()
     }
 
@@ -767,18 +760,6 @@ final class FakeEyre: @unchecked Sendable {
             putsToHold -= 1
             heldPuts.append(HeldExchange(fd: fd, request: request, identity: sessionIdentity(request.headers["cookie"])))
             lock.unlock()
-            return
-        }
-        if delayNextAcceptedChannelPut, request.method == "PUT", channelUID(request.path) != nil,
-           channelPutFailures.isEmpty, request.body.contains("\"poke\"")
-        {
-            delayNextAcceptedChannelPut = false
-            heldPuts.append(HeldExchange(fd: fd, request: request, identity: sessionIdentity(request.headers["cookie"])))
-            lock.unlock()
-            Thread.detachNewThread { [self] in
-                Thread.sleep(forTimeInterval: 0.2)
-                self.releaseHeldPuts()
-            }
             return
         }
         let routed = route(request)
