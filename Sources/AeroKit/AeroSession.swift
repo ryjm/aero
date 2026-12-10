@@ -1338,44 +1338,28 @@ public actor AeroSession {
             pendingAck = (eventID, channel.lastAcked)
             channel.lastAcked = eventID
         }
-        let json: JSONValue
-        do {
-            json = try JSONValue.parse(frame.data)
-        } catch {
-            return .resetChannel(error)
-        }
-        do {
-            let event = try ChannelEvent(json)
+        switch ChannelEventDecoding(frame.data) {
+        case let .event(event):
             channel.auth.allowance = .available
             deliver(event, on: channel)
-        } catch {
-            if let id = operationID(in: json) {
-                let token = channel.wires[id]
-                if let token, let watch = watches[token], watch.bound?.0 === channel {
-                    let settled = watch.subscribeSettled
-                    failWatch(watch, error)
-                    if settled {
-                        Task { try? await self.sendUnsubscribe(channel, subscription: id) }
-                    }
-                } else if let token, let poke = pokes[token], poke.bound?.0 === channel {
-                    failPoke(poke, error)
+        case let .operationFailure(id, error):
+            let token = channel.wires[id]
+            if let token, let watch = watches[token], watch.bound?.0 === channel {
+                let settled = watch.subscribeSettled
+                failWatch(watch, error)
+                if settled {
+                    Task { try? await self.sendUnsubscribe(channel, subscription: id) }
                 }
-            } else {
-                return .resetChannel(error)
+            } else if let token, let poke = pokes[token], poke.bound?.0 === channel {
+                failPoke(poke, error)
             }
+        case let .invalid(error):
+            return .resetChannel(error)
         }
         if let pendingAck {
             Task { await self.putAck(channel, eventID: pendingAck.eventID, previous: pendingAck.previous) }
         }
         return .consumed
-    }
-
-    private func operationID(in json: JSONValue) -> Int? {
-        guard case let .object(fields) = json,
-              case let .int(number) = fields["id"],
-              let id = Int(exactly: number), id >= 0
-        else { return nil }
-        return id
     }
 
     private func deliver(_ event: ChannelEvent, on channel: Incarnation) {
@@ -1899,6 +1883,39 @@ private final class PokeOp: @unchecked Sendable {
         self.ship = ship
         self.json = json
         self.deadline = deadline
+    }
+}
+
+enum ChannelEventDecoding {
+    case event(ChannelEvent)
+    case operationFailure(id: Int, error: Error)
+    case invalid(Error)
+
+    init(_ data: Data) {
+        let json: JSONValue
+        do {
+            json = try JSONValue.parse(data)
+        } catch {
+            self = .invalid(error)
+            return
+        }
+        do {
+            self = .event(try ChannelEvent(json))
+        } catch {
+            if let id = Self.operationID(in: json) {
+                self = .operationFailure(id: id, error: error)
+            } else {
+                self = .invalid(error)
+            }
+        }
+    }
+
+    private static func operationID(in json: JSONValue) -> Int? {
+        guard case let .object(fields) = json,
+              case let .int(number) = fields["id"],
+              let id = Int(exactly: number), id >= 0
+        else { return nil }
+        return id
     }
 }
 
