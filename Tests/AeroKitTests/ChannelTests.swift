@@ -240,33 +240,74 @@ import Testing
 @Test func reapedWatchDoesNotTimeOutTheReplacement() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }
-    let ackTimeout = Duration.milliseconds(800)
-    let session = AeroSession(
-        shipURL: fake.url,
-        ackTimeout: ackTimeout,
-        reconnectBaseMS: 10,
-        ackEvery: 100
-    )
-    try await session.login(code: "lidlut-tabwed-pillex-ridrup")
+    let session = AeroSession(shipURL: fake.url)
+    try await fake.login(session)
     fake.setHoldWatchAck(true)
-    let task = Task {
+    fake.holdNextSubscribeResponse()
+    let watch = Task {
         try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     }
-    try await waitFor { subscribeCount(fake) >= 1 }
+    defer { watch.cancel() }
+    try await waitFor { fake.heldSubscribeResponseCount() == 1 }
     let oldUID = try #require(channelUID(fake.requests()))
-    try await waitFor { fake.hasStream(oldUID) && fake.subscriptionIDs() == [1] }
-    fake.failNextChannelGets([404])
-    fake.dropStreams()
-    try await waitFor { subscribeCount(fake) >= 2 }
+    let (token, oldTimer) = try #require(await session.timers.first)
+    fake.reap()
+    fake.releaseSubscribeResponses()
+
+    try await waitFor { subscribeCount(fake) == 2 }
     let replacement = try #require(fake.requests().last { $0.body.contains("\"subscribe\"") })
     let uid = String(replacement.path.dropFirst("/~/channel/".count))
-    #expect(uid != oldUID)
-    try await waitFor { fake.hasStream(uid) && fake.subscriptionIDs() == [1] }
+    try #require(uid != oldUID)
+    try #require(oldTimer.isCancelled)
+    await oldTimer.value
+    let replacementTimer = try #require(await session.timers[token])
+    try #require(!replacementTimer.isCancelled)
+
     fake.releaseWatchAcks()
-    let subscription = try await task.value
-    try await Task.sleep(for: ackTimeout + .milliseconds(50))
-    fake.pushFact(.string("replacement"))
+    let subscription = try await watch.value
+    try #require(replacementTimer.isCancelled)
+    await replacementTimer.value
+    fake.pushFact(.string("replacement"), uid: uid, subscription: 1)
     #expect(try await firstEvent(subscription) == .fact(id: 1, json: .string("replacement"), mark: nil))
+    try await session.close()
+}
+
+@Test func repeatedRebindsCannotExtendTheFirstAckPastItsCap() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let cap = Duration.milliseconds(1250)
+    let slack = Duration.milliseconds(600)
+    let session = AeroSession(
+        shipURL: fake.url, ackTimeout: .seconds(1), firstAckCap: cap,
+        reconnectBaseMS: 10, ackEvery: 20
+    )
+    try await fake.login(session)
+    try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .null)
+    fake.setHoldWatchAck(true)
+    let start = ContinuousClock.now
+    let watch = Task {
+        await #expect(throws: AeroError.subscribeTimedOut) {
+            try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+        }
+        return ContinuousClock.now
+    }
+    defer { watch.cancel() }
+    try await waitFor { subscribeCount(fake) == 1 }
+    let acceptedBy = ContinuousClock.now
+    var droppedAfter = 0
+    try await waitFor(timeout: cap + slack) {
+        if await session.timers.isEmpty { return true }
+        let count = subscribeCount(fake)
+        if count > droppedAfter {
+            droppedAfter = count
+            fake.dropStreams()
+        }
+        return false
+    }
+    let end = await watch.value
+    #expect(subscribeCount(fake) >= 3)
+    #expect(end >= start + cap)
+    #expect(end <= acceptedBy + cap + slack)
     try await session.close()
 }
 
@@ -1654,10 +1695,9 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     }
     #expect(await session.recoveries == recoveries)
     #expect(channelUID(fake.requests()) == uid)
-    try await waitFor { subscribeCount(fake) >= 2 }
+    try await waitFor { await session.recoveries > recoveries }
     let revived = try #require(fake.requests().last { $0.body.contains("\"action\":\"subscribe\"") })
     #expect(revived.path != "/~/channel/\(uid)")
-    try await waitFor { await session.recoveries > recoveries }
     fake.pushFact(.string("held"))
     #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("held"), mark: nil))
 }
@@ -2135,13 +2175,15 @@ func persistentTransientStreamStatusExhaustsRetries(_ status: Int) async throws 
     let failures = Array(repeating: (status: 503, body: "no"), count: 5)
     fake.respondToNextChannelGets(failures + [(status: 200, body: ": heartbeat\n\n")] + failures)
     fake.dropStreams()
-    try await waitFor { channelGets(fake) == 13 && fake.hasStream(uid) && fake.subscriptionIDs() == [4] }
-    fake.pushFact(.string("reset"))
     // The heartbeat response reopened the stream and renewed the watch as 2, but that stream ended before
     // the renewal's ack. The live stream's replay of that ack proves nothing (2's quit could follow it), so
     // the live stream renews the watch again, as 4, and the watch resumes on 4's ack.
     #expect(try await firstEvent(subscription) == .interrupted(id: 1))
     #expect(try await firstEvent(subscription) == .watchAck(id: 4, result: .ok))
+    #expect(channelGets(fake) == 13)
+    #expect(fake.hasStream(uid))
+    #expect(fake.subscriptionIDs() == [4])
+    fake.pushFact(.string("reset"), uid: uid, subscription: 4)
     #expect(try await firstEvent(subscription) == .fact(id: 4, json: .string("reset"), mark: nil))
     #expect(subscribeCount(fake) == 3)
     try await session.close()
@@ -2331,7 +2373,7 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     let first = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     let second = try await session.subscribe(app: try Term("groups"), path: try ShipPath("/groups"))
     let unknown = #"{"id":999,"response":"diff","json":"noise"}"#
-    fake.setSubscribeTrailingEvents([unknown, "{}"])
+    fake.setSubscribeTrailingEvents([unknown])
     let firstEnd = Task { try await eventAfterRebind(first, timeout: timeout) }
     let secondEnd = Task { try await eventAfterRebind(second, timeout: timeout) }
     fake.writeHeartbeat()
@@ -2341,6 +2383,7 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     for recovery in 1...limit {
         try await waitFor(timeout: timeout) { await session.recoveries >= recovery }
         #expect(subscribeCount(fake) >= 2 * (recovery + 1))
+        fake.pushRaw("{}")
     }
     await #expect(throws: AeroError.malformedEvent("id")) { try await firstEnd.value }
     await #expect(throws: AeroError.malformedEvent("id")) { try await secondEnd.value }
@@ -2371,6 +2414,7 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     #expect(await session.ship != nil)
     _ = try await session.scry(app: try Term("docket"), path: try ShipPath("/charges"))
     #expect(subscribeCount(fake) == subscribes.count)
+    fake.setSubscribeTrailingEvents([unknown, "{}"])
     fake.setHoldWatchAck(true)
     await #expect(throws: AeroError.malformedEvent("id")) {
         try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
@@ -2401,24 +2445,23 @@ private actor MalformedRecoveryStartRecorder {
     let (fake, session) = try await loggedIn(ackEvery: 100, reconnectBaseMS: 1)
     defer { fake.stop() }
     let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
-    let log = EventLog(subscription)
     fake.setHoldWatchAck(true)
     var previous = try #require(fake.requests().last { $0.body.contains("\"subscribe\"") }).path
     for recovery in 1...6 {
         fake.pushRaw("{}")
-        try await waitFor(timeout: .milliseconds(500)) { await session.recoveries == recovery }
+        try await waitFor { await session.recoveries == recovery }
         #expect(subscribeCount(fake) == recovery + 1)
         let replacement = try #require(fake.requests().last { $0.body.contains("\"subscribe\"") }).path
         #expect(replacement != previous)
         previous = replacement
         #expect(await session.malformedAllowance == 4)
         fake.pushFact(.int(Int64(recovery)))
-        // The fact names the replacement's live wire, so it refills the allowance. The watch's ack is held,
-        // so it is still interrupted and the fact does not reach it.
-        try await waitFor(timeout: .milliseconds(500)) { await session.malformedAllowance == 5 }
     }
-    // Acks are held, so later losses fall inside the outage this watch already heard about.
-    #expect(log.events == [.interrupted(id: 1)])
+    fake.pushKick()
+    #expect(try await firstEvent(subscription) == .interrupted(id: 1))
+    #expect(try await firstEvent(subscription) == .kick(id: 1))
+    #expect(try await firstEvent(subscription) == nil)
+    #expect(await session.malformedAllowance == 5)
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 1)
     try await session.close()
 }

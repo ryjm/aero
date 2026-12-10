@@ -46,6 +46,7 @@ public actor AeroSession {
     private static let retryLimit = 5
     private let transport: EyreTransport
     private let ackTimeout: Duration
+    private let firstAckCap: Duration
     private let reconnectBaseMS: Int
     private let reconnectCapMS: Int
     private let ackEvery: Int
@@ -60,7 +61,7 @@ public actor AeroSession {
     private var live: Incarnation?
     private var watches: [UUID: Watch] = [:]
     private var pokes: [UUID: PokeOp] = [:]
-    private var timers: [UUID: Task<Void, Never>] = [:]
+    private(set) var timers: [UUID: Task<Void, Never>] = [:]
     private var recoveryTask: Task<Void, Never>?
     private var closeTask: Task<Void, Never>?
     private var closeAttempt: CloseAttempt?
@@ -81,6 +82,7 @@ public actor AeroSession {
     init(
         shipURL: URL,
         ackTimeout: Duration,
+        firstAckCap: Duration? = nil,
         reconnectBaseMS: Int,
         reconnectCapMS: Int = 5000,
         ackEvery: Int,
@@ -94,6 +96,8 @@ public actor AeroSession {
         precondition(closeTimeout > .zero)
         transport = EyreTransport(shipURL: shipURL)
         self.ackTimeout = ackTimeout
+        self.firstAckCap = firstAckCap ?? ackTimeout * 3
+        precondition(self.firstAckCap > .zero)
         self.reconnectBaseMS = reconnectBaseMS
         self.reconnectCapMS = reconnectCapMS
         self.ackEvery = ackEvery
@@ -287,16 +291,17 @@ public actor AeroSession {
         continuation.onTermination = { [token] _ in
             Task { await self.subscriberEnded(token) }
         }
+        let acceptedAt = ContinuousClock.now
         let watch = Watch(
             token: token,
             app: app.value,
             path: path.wire,
             ship: try targetShip(ship),
             events: continuation,
-            deadline: ContinuousClock.now + ackTimeout
+            firstAckDeadline: acceptedAt + firstAckCap
         )
         watches[token] = watch
-        armTimer(token, deadline: watch.deadline, poke: false)
+        armTimer(token, deadline: acceptedAt + min(ackTimeout, firstAckCap), poke: false)
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 if Task.isCancelled {
@@ -607,6 +612,11 @@ public actor AeroSession {
     /// watch live only if the subscription was made since the stream last ended, and, once the stream has
     /// ended at all, while it was open: an ack read from a later stream's replay may be stale.
     private func bind(_ watch: Watch, on channel: Incarnation, id: Int) {
+        if watch.bound != nil {
+            watch.awaiting = true
+            let deadline = ContinuousClock.now + ackTimeout
+            armTimer(watch.token, deadline: watch.acknowledged ? deadline : min(deadline, watch.firstAckDeadline), poke: false)
+        }
         channel.wires[id] = watch.token
         watch.bound = (channel, id)
         watch.subscribeSettled = false
@@ -1038,9 +1048,6 @@ public actor AeroSession {
         if channel.wires[old] == watch.token { channel.wires[old] = nil }
         let id = allocate(channel)
         bind(watch, on: channel, id: id)
-        watch.awaiting = true
-        watch.deadline = ContinuousClock.now + ackTimeout
-        armTimer(watch.token, deadline: watch.deadline, poke: false)
         let leave: JSONValue = .object([
             "id": .int(Int64(allocate(channel))),
             "action": .string("unsubscribe"),
@@ -1477,20 +1484,18 @@ public actor AeroSession {
 
     private func armTimer(_ token: UUID, deadline: ContinuousClock.Instant, poke: Bool) {
         timers[token]?.cancel()
-        let remaining = deadline - ContinuousClock.now
         timers[token] = Task {
-            if remaining > .zero {
-                do {
-                    try await Task.sleep(for: remaining)
-                } catch {
-                    return
-                }
+            do {
+                try await Task.sleep(until: deadline, clock: .continuous)
+            } catch {
+                return
             }
             await self.fireTimer(token, poke: poke)
         }
     }
 
     private func fireTimer(_ token: UUID, poke: Bool) async {
+        guard !Task.isCancelled else { return }
         if poke {
             guard let poke = pokes[token], !poke.finished else { return }
             failPoke(poke, AeroError.pokeTimedOut)
@@ -1605,15 +1610,10 @@ public actor AeroSession {
             if watch.finished || watch.dropping { continue }
             let id = allocate(channel)
             bind(watch, on: channel, id: id)
-            watch.awaiting = true
             pendingSubscribeAttempts += 1
             defer {
                 settleSubscribePUT(watch, channel: channel, id: id)
                 pendingSubscribeAttempts -= 1
-            }
-            if timers[watch.token] == nil {
-                watch.deadline = ContinuousClock.now + ackTimeout
-                armTimer(watch.token, deadline: watch.deadline, poke: false)
             }
             do {
                 try await put(channel, [subscribeAction(watch, id: id)])
@@ -1829,8 +1829,8 @@ private final class Watch: @unchecked Sendable {
     let path: String
     let ship: String
     let events: AsyncThrowingStream<ChannelEvent, Error>.Continuation
+    let firstAckDeadline: ContinuousClock.Instant
     var wait: CheckedContinuation<Void, Error>?
-    var deadline: ContinuousClock.Instant
     var awaiting = true
     var dropping = false
     var finished = false
@@ -1857,14 +1857,14 @@ private final class Watch: @unchecked Sendable {
         path: String,
         ship: String,
         events: AsyncThrowingStream<ChannelEvent, Error>.Continuation,
-        deadline: ContinuousClock.Instant
+        firstAckDeadline: ContinuousClock.Instant
     ) {
         self.token = token
         self.app = app
         self.path = path
         self.ship = ship
         self.events = events
-        self.deadline = deadline
+        self.firstAckDeadline = firstAckDeadline
     }
 }
 
