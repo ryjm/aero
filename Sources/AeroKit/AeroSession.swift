@@ -629,18 +629,24 @@ public actor AeroSession {
     /// ended at all, while it was open: an ack read from a later stream's replay may be stale.
     /// Rebinds share the pending ack deadline. The first rebind after an ack starts a fresh window.
     private func bind(_ watch: Watch, on channel: Incarnation, id: Int) {
-        if watch.bound != nil {
-            let now = ackClock.now
-            if !watch.awaiting {
-                watch.ackCapDeadline = now + watchAckCap
-            }
-            watch.awaiting = true
-            armTimer(watch.token, deadline: min(now + ackTimeout, watch.ackCapDeadline), poke: false)
-        }
+        beginAwaiting(watch)
         channel.wires[id] = watch.token
         watch.bound = (channel, id)
         watch.subscribeSettled = false
         watch.madeAt = channel.breaks > 0 && !channel.streaming ? nil : channel.breaks
+    }
+
+    /// Starts, or extends within its cap window, the wait for the ack of a subscription the watch is about
+    /// to make again. Recovery calls it when it takes the watch, so a watch queued behind slow subscribes
+    /// still times out.
+    private func beginAwaiting(_ watch: Watch) {
+        guard watch.bound != nil else { return }
+        let now = ackClock.now
+        if !watch.awaiting {
+            watch.ackCapDeadline = now + watchAckCap
+        }
+        watch.awaiting = true
+        armTimer(watch.token, deadline: min(now + ackTimeout, watch.ackCapDeadline), poke: false)
     }
 
     /// Marks a refusal raised before any URL request exists, so a once-only form is known to be unsent.
@@ -1571,6 +1577,7 @@ public actor AeroSession {
             // Facts sent from now until the replacement ack are lost: established watches hear it now.
             for watch in watches.values where watch.bound?.0 === old {
                 interrupt(watch)
+                beginAwaiting(watch)
             }
             if auth != nil {
                 for poke in Array(pokes.values) where !poke.finished && poke.attempt == .accepted && poke.bound?.0 === old {
