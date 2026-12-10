@@ -10,13 +10,15 @@ public enum JSONValue: Hashable, Sendable {
     case object([String: JSONValue])
 
     public static func parse(_ data: Data) throws -> JSONValue {
-        var parser = JSONParser(text: String(decoding: data, as: UTF8.self))
-        let value = try parser.parseValue()
-        parser.skipWhitespace()
-        guard parser.reachedEnd else {
-            throw AeroError.invalidJSON("trailing data")
+        try data.withUnsafeBytes { raw in
+            var parser = JSONParser(bytes: raw.bindMemory(to: UInt8.self))
+            let value = try parser.parseValue()
+            parser.skipWhitespace()
+            guard parser.reachedEnd else {
+                throw AeroError.invalidJSON("trailing data")
+            }
+            return value
         }
-        return value
     }
 
     public func utf8() -> Data {
@@ -87,14 +89,10 @@ public enum JSONValue: Hashable, Sendable {
 }
 
 private struct JSONParser {
-    let scalars: [Unicode.Scalar]
+    let bytes: UnsafeBufferPointer<UInt8>
     var index = 0
 
-    init(text: String) {
-        scalars = Array(text.unicodeScalars)
-    }
-
-    var reachedEnd: Bool { index >= scalars.count }
+    var reachedEnd: Bool { index >= bytes.count }
 
     mutating func parseValue() throws -> JSONValue {
         skipWhitespace()
@@ -172,12 +170,13 @@ private struct JSONParser {
     mutating func parseString() throws -> String {
         try pop("\"")
         var out = ""
-        while let scalar = peek() {
-            index += 1
+        var start = index
+        while let scalar = popRaw() {
             if scalar == "\"" {
-                return out
+                return out + text(start..<index - 1)
             }
             if scalar == "\\" {
+                out += text(start..<index - 1)
                 guard let escaped = popRaw() else {
                     throw AeroError.invalidJSON("bad escape")
                 }
@@ -196,10 +195,9 @@ private struct JSONParser {
                 default:
                     throw AeroError.invalidJSON("bad escape")
                 }
+                start = index
             } else if scalar.value < 0x20 {
                 throw AeroError.invalidJSON("raw control")
-            } else {
-                out.unicodeScalars.append(scalar)
             }
         }
         throw AeroError.invalidJSON("unterminated string")
@@ -279,7 +277,7 @@ private struct JSONParser {
             }
             guard digits > 0 else { throw AeroError.invalidJSON("bad number") }
         }
-        let token = String(String.UnicodeScalarView(scalars[start..<index]))
+        let token = text(start..<index)
         if !isFloat {
             guard let int = Int64(token) else {
                 throw AeroError.invalidJSON("bad number")
@@ -298,13 +296,17 @@ private struct JSONParser {
         }
     }
 
+    func text(_ range: Range<Int>) -> String {
+        String(decoding: UnsafeBufferPointer(rebasing: bytes[range]), as: UTF8.self)
+    }
+
     func peek() -> Unicode.Scalar? {
-        index < scalars.count ? scalars[index] : nil
+        index < bytes.count ? Unicode.Scalar(bytes[index]) : nil
     }
 
     mutating func popRaw() -> Unicode.Scalar? {
-        guard index < scalars.count else { return nil }
-        let scalar = scalars[index]
+        guard index < bytes.count else { return nil }
+        let scalar = Unicode.Scalar(bytes[index])
         index += 1
         return scalar
     }
