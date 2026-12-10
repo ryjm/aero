@@ -309,17 +309,19 @@ private func checkCoverage(_ line: String, _ tokens: [Syntax.Token], sourceLocat
 }
 
 @Test func adversarialMarkdownLinesStayLinear() {
-    let lines = [
-        String(repeating: "[", count: 40_000) + "]",
-        String(repeating: "[a](", count: 20_000),
-        String(repeating: "<http", count: 20_000),
-        String(repeating: "[a]x", count: 20_000) + "(",
-    ]
-    for line in lines {
-        var tokens: [Syntax.Token] = []
-        let elapsed = ContinuousClock().measure { tokens = Syntax.tokenize(line, language: .markdown).tokens }
-        checkCoverage(line, tokens)
-        #expect(elapsed < .milliseconds(500), "a \(line.utf8.count)-byte Markdown line took \(elapsed)")
+    for (fragment, repetitions, suffix) in [
+        ("[", 40_000, "]"),
+        ("[a](", 20_000, ""),
+        ("<http", 20_000, ""),
+        ("[a]x", 20_000, "("),
+    ] {
+        let small = String(repeating: fragment, count: repetitions / 4) + suffix
+        let large = String(repeating: fragment, count: repetitions) + suffix
+        let baseline = fastestOfThree { Syntax.tokenize(small, language: .markdown).tokens }
+        let full = fastestOfThree { Syntax.tokenize(large, language: .markdown).tokens }
+        checkCoverage(large, full.result)
+        let growth = full.elapsed / baseline.elapsed
+        #expect(growth < 9, "4× as many '\(fragment)' fragments took \(growth)× as long")
     }
     #expect(spans("[a] [b](c) [d]", .markdown) == [Span("[a] [b]", .plain), Span("(c)", .comment), Span(" [d]", .plain)])
     #expect(spans("<http://a> <httpx", .markdown) == [Span("<http://a>", .comment), Span(" <httpx", .plain)])
