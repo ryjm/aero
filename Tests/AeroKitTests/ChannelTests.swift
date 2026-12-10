@@ -1591,6 +1591,36 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     try await session.close()
 }
 
+@Test func idleGateDrainsBufferedSignalsInOrderAcrossLateDeliveriesBeforeEnding() async {
+    let count = 10_000
+    let now = ContinuousClock.now
+    let gate = IdleGate(limit: .zero, now: now, watchdogs: WatchdogTasks())
+    for number in 0..<count {
+        gate.deliver(.status(number), now: now)
+    }
+    for expected in 0..<count / 2 {
+        guard case .signal(.status(expected)) = await gate.next() else {
+            Issue.record("Expected buffered status \(expected)")
+            return
+        }
+    }
+    for number in count..<count + count / 2 {
+        gate.deliver(.status(number), now: now)
+    }
+    gate.finish()
+
+    for expected in count / 2..<count + count / 2 {
+        guard case .signal(.status(expected)) = await gate.next() else {
+            Issue.record("Expected buffered status \(expected)")
+            return
+        }
+    }
+    guard case .ended = await gate.next() else {
+        Issue.record("Expected the gate to end after the last signal")
+        return
+    }
+}
+
 @Test func heartbeatsHoldTheChannelUntilTheyStop() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }

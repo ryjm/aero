@@ -1923,13 +1923,13 @@ private struct IdleWindow: Sendable {
     }
 }
 
-private enum GateEvent: Sendable {
+enum GateEvent: Sendable {
     case signal(SSESignal)
     case quiet
     case ended
 }
 
-private final class WatchdogTasks: @unchecked Sendable {
+final class WatchdogTasks: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
 
@@ -1952,11 +1952,12 @@ private final class WatchdogTasks: @unchecked Sendable {
     }
 }
 
-private final class IdleGate: @unchecked Sendable {
+final class IdleGate: @unchecked Sendable {
     private let lock = NSLock()
     private let watchdogs: WatchdogTasks
     private var window: IdleWindow
     private var buffer: [SSESignal] = []
+    private var head = 0
     private var finished = false
     private var wake: CheckedContinuation<Void, Never>?
     private var held: GateEvent?
@@ -2071,8 +2072,14 @@ private final class IdleGate: @unchecked Sendable {
     }
 
     private func decide(now: ContinuousClock.Instant) -> GateEvent? {
-        if !buffer.isEmpty {
-            return .signal(buffer.removeFirst())
+        if head < buffer.count {
+            let signal = buffer[head]
+            head += 1
+            if head >= buffer.count - head {
+                buffer.removeFirst(head)
+                head = 0
+            }
+            return .signal(signal)
         }
         if finished {
             return .ended
