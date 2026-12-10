@@ -1328,13 +1328,18 @@ public actor AeroSession {
             pendingAck = (eventID, channel.lastAcked)
             channel.lastAcked = eventID
         }
+        let json: JSONValue
         do {
-            let json = try JSONValue.parse(frame.data)
+            json = try JSONValue.parse(frame.data)
+        } catch {
+            return .resetChannel(error)
+        }
+        do {
             let event = try ChannelEvent(json)
             channel.auth.allowance = .available
             deliver(event, on: channel)
         } catch {
-            if let id = operationID(in: frame.data) {
+            if let id = operationID(in: json) {
                 let token = channel.wires[id]
                 if let token, let watch = watches[token], watch.bound?.0 === channel {
                     let settled = watch.subscribeSettled
@@ -1355,9 +1360,8 @@ public actor AeroSession {
         return .consumed
     }
 
-    private func operationID(in data: Data) -> Int? {
-        guard let json = try? JSONValue.parse(data),
-              case let .object(fields) = json,
+    private func operationID(in json: JSONValue) -> Int? {
+        guard case let .object(fields) = json,
               case let .int(number) = fields["id"],
               let id = Int(exactly: number), id >= 0
         else { return nil }
