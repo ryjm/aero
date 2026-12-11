@@ -5,7 +5,7 @@ import Testing
 @Test func eventSessionsInvalidateAfterReconnects() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }
-    let session = AeroSession(shipURL: fake.url, ackTimeout: .seconds(2), reconnectBaseMS: 10, ackEvery: 100)
+    let session = AeroSession(shipURL: fake.url, ackTimeout: .seconds(2), ackClock: ManualClock(), reconnectBaseMS: 10, ackEvery: 100)
     try await fake.login(session)
     let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
     let path = try #require(fake.requests().last { $0.body.contains("\"subscribe\"") }?.path)
@@ -33,7 +33,7 @@ import Testing
     let fake = FakeEyre()
     defer { fake.stop() }
     let session = AeroSession(
-        shipURL: fake.url, ackTimeout: .seconds(2), reconnectBaseMS: 10,
+        shipURL: fake.url, ackTimeout: .seconds(2), ackClock: ManualClock(), reconnectBaseMS: 10,
         ackEvery: 100, idleLimit: .seconds(30)
     )
     try await fake.login(session)

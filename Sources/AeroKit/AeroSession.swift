@@ -42,11 +42,27 @@ public struct Urbauth: Equatable, Sendable, CustomStringConvertible, CustomRefle
     }
 }
 
+protocol AckTimerClock: Sendable {
+    var now: ContinuousClock.Instant { get }
+    func sleep(until deadline: ContinuousClock.Instant) async throws
+}
+
+private struct ContinuousAckTimerClock: AckTimerClock {
+    var now: ContinuousClock.Instant { ContinuousClock.now }
+
+    func sleep(until deadline: ContinuousClock.Instant) async throws {
+        try await Task.sleep(until: deadline, clock: .continuous)
+    }
+}
+
 public actor AeroSession {
     private static let retryLimit = 5
     private let transport: EyreTransport
+    private let ackClock: any AckTimerClock
     private let ackTimeout: Duration
+    private let watchAckCap: Duration
     private let reconnectBaseMS: Int
+    private let reconnectCapMS: Int
     private let ackEvery: Int
     private let idleLimit: Duration
     private let watchdogs = WatchdogTasks()
@@ -59,7 +75,7 @@ public actor AeroSession {
     private var live: Incarnation?
     private var watches: [UUID: Watch] = [:]
     private var pokes: [UUID: PokeOp] = [:]
-    private var timers: [UUID: Task<Void, Never>] = [:]
+    private(set) var timers: [UUID: Task<Void, Never>] = [:]
     private var recoveryTask: Task<Void, Never>?
     private var closeTask: Task<Void, Never>?
     private var closeAttempt: CloseAttempt?
@@ -80,7 +96,10 @@ public actor AeroSession {
     init(
         shipURL: URL,
         ackTimeout: Duration,
+        firstAckCap: Duration? = nil,
+        ackClock: any AckTimerClock = ContinuousAckTimerClock(),
         reconnectBaseMS: Int,
+        reconnectCapMS: Int = 5000,
         ackEvery: Int,
         idleLimit: Duration = .seconds(45),
         recoveryCompletion: (@Sendable () async -> Void)? = nil,
@@ -91,8 +110,12 @@ public actor AeroSession {
         precondition(idleLimit > .zero)
         precondition(closeTimeout > .zero)
         transport = EyreTransport(shipURL: shipURL)
+        self.ackClock = ackClock
         self.ackTimeout = ackTimeout
+        watchAckCap = firstAckCap ?? ackTimeout * 3
+        precondition(watchAckCap > .zero)
         self.reconnectBaseMS = reconnectBaseMS
+        self.reconnectCapMS = reconnectCapMS
         self.ackEvery = ackEvery
         self.idleLimit = idleLimit
         self.closeTimeout = closeTimeout
@@ -258,7 +281,7 @@ public actor AeroSession {
             mark: mark.value,
             ship: try targetShip(ship),
             json: json,
-            deadline: ContinuousClock.now + ackTimeout
+            deadline: ackClock.now + ackTimeout
         )
         pokes[token] = poke
         armTimer(token, deadline: poke.deadline, poke: true)
@@ -284,16 +307,17 @@ public actor AeroSession {
         continuation.onTermination = { [token] _ in
             Task { await self.subscriberEnded(token) }
         }
+        let acceptedAt = ackClock.now
         let watch = Watch(
             token: token,
             app: app.value,
             path: path.wire,
             ship: try targetShip(ship),
             events: continuation,
-            deadline: ContinuousClock.now + ackTimeout
+            ackCapDeadline: acceptedAt + watchAckCap
         )
         watches[token] = watch
-        armTimer(token, deadline: watch.deadline, poke: false)
+        armTimer(token, deadline: acceptedAt + min(ackTimeout, watchAckCap), poke: false)
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 if Task.isCancelled {
@@ -603,11 +627,26 @@ public actor AeroSession {
     /// before it, but a replay can still hold that subscription's quit after the ack. So the ack proves the
     /// watch live only if the subscription was made since the stream last ended, and, once the stream has
     /// ended at all, while it was open: an ack read from a later stream's replay may be stale.
+    /// Rebinds share the pending ack deadline. The first rebind after an ack starts a fresh window.
     private func bind(_ watch: Watch, on channel: Incarnation, id: Int) {
+        beginAwaiting(watch)
         channel.wires[id] = watch.token
         watch.bound = (channel, id)
         watch.subscribeSettled = false
         watch.madeAt = channel.breaks > 0 && !channel.streaming ? nil : channel.breaks
+    }
+
+    /// Starts, or extends within its cap window, the wait for the ack of a subscription the watch is about
+    /// to make again. Recovery calls it when it takes the watch, so a watch queued behind slow subscribes
+    /// still times out.
+    private func beginAwaiting(_ watch: Watch) {
+        guard watch.bound != nil else { return }
+        let now = ackClock.now
+        if !watch.awaiting {
+            watch.ackCapDeadline = now + watchAckCap
+        }
+        watch.awaiting = true
+        armTimer(watch.token, deadline: min(now + ackTimeout, watch.ackCapDeadline), poke: false)
     }
 
     /// Marks a refusal raised before any URL request exists, so a once-only form is known to be unsent.
@@ -1035,9 +1074,6 @@ public actor AeroSession {
         if channel.wires[old] == watch.token { channel.wires[old] = nil }
         let id = allocate(channel)
         bind(watch, on: channel, id: id)
-        watch.awaiting = true
-        watch.deadline = ContinuousClock.now + ackTimeout
-        armTimer(watch.token, deadline: watch.deadline, poke: false)
         let leave: JSONValue = .object([
             "id": .int(Int64(allocate(channel))),
             "action": .string("unsubscribe"),
@@ -1221,7 +1257,7 @@ public actor AeroSession {
             }
             if channel.retired { return }
             do {
-                try await Task.sleep(for: backoff(attempt))
+                try await Task.sleep(for: Self.backoff(attempt: attempt, baseMS: reconnectBaseMS, capMS: reconnectCapMS))
             } catch {
                 return
             }
@@ -1328,40 +1364,28 @@ public actor AeroSession {
             pendingAck = (eventID, channel.lastAcked)
             channel.lastAcked = eventID
         }
-        do {
-            let json = try JSONValue.parse(frame.data)
-            let event = try ChannelEvent(json)
+        switch ChannelEventDecoding(frame.data) {
+        case let .event(event):
             channel.auth.allowance = .available
             deliver(event, on: channel)
-        } catch {
-            if let id = operationID(in: frame.data) {
-                let token = channel.wires[id]
-                if let token, let watch = watches[token], watch.bound?.0 === channel {
-                    let settled = watch.subscribeSettled
-                    failWatch(watch, error)
-                    if settled {
-                        Task { try? await self.sendUnsubscribe(channel, subscription: id) }
-                    }
-                } else if let token, let poke = pokes[token], poke.bound?.0 === channel {
-                    failPoke(poke, error)
+        case let .operationFailure(id, error):
+            let token = channel.wires[id]
+            if let token, let watch = watches[token], watch.bound?.0 === channel {
+                let settled = watch.subscribeSettled
+                failWatch(watch, error)
+                if settled {
+                    Task { try? await self.sendUnsubscribe(channel, subscription: id) }
                 }
-            } else {
-                return .resetChannel(error)
+            } else if let token, let poke = pokes[token], poke.bound?.0 === channel {
+                failPoke(poke, error)
             }
+        case let .invalid(error):
+            return .resetChannel(error)
         }
         if let pendingAck {
             Task { await self.putAck(channel, eventID: pendingAck.eventID, previous: pendingAck.previous) }
         }
         return .consumed
-    }
-
-    private func operationID(in data: Data) -> Int? {
-        guard let json = try? JSONValue.parse(data),
-              case let .object(fields) = json,
-              case let .int(number) = fields["id"],
-              let id = Int(exactly: number), id >= 0
-        else { return nil }
-        return id
     }
 
     private func deliver(_ event: ChannelEvent, on channel: Incarnation) {
@@ -1474,20 +1498,18 @@ public actor AeroSession {
 
     private func armTimer(_ token: UUID, deadline: ContinuousClock.Instant, poke: Bool) {
         timers[token]?.cancel()
-        let remaining = deadline - ContinuousClock.now
         timers[token] = Task {
-            if remaining > .zero {
-                do {
-                    try await Task.sleep(for: remaining)
-                } catch {
-                    return
-                }
+            do {
+                try await ackClock.sleep(until: deadline)
+            } catch {
+                return
             }
             await self.fireTimer(token, poke: poke)
         }
     }
 
     private func fireTimer(_ token: UUID, poke: Bool) async {
+        guard !Task.isCancelled else { return }
         if poke {
             guard let poke = pokes[token], !poke.finished else { return }
             failPoke(poke, AeroError.pokeTimedOut)
@@ -1555,6 +1577,7 @@ public actor AeroSession {
             // Facts sent from now until the replacement ack are lost: established watches hear it now.
             for watch in watches.values where watch.bound?.0 === old {
                 interrupt(watch)
+                beginAwaiting(watch)
             }
             if auth != nil {
                 for poke in Array(pokes.values) where !poke.finished && poke.attempt == .accepted && poke.bound?.0 === old {
@@ -1602,15 +1625,10 @@ public actor AeroSession {
             if watch.finished || watch.dropping { continue }
             let id = allocate(channel)
             bind(watch, on: channel, id: id)
-            watch.awaiting = true
             pendingSubscribeAttempts += 1
             defer {
                 settleSubscribePUT(watch, channel: channel, id: id)
                 pendingSubscribeAttempts -= 1
-            }
-            if timers[watch.token] == nil {
-                watch.deadline = ContinuousClock.now + ackTimeout
-                armTimer(watch.token, deadline: watch.deadline, poke: false)
             }
             do {
                 try await put(channel, [subscribeAction(watch, id: id)])
@@ -1725,10 +1743,9 @@ public actor AeroSession {
         return try admit().ship.bare
     }
 
-    private func backoff(_ attempt: Int) -> Duration {
+    static func backoff(attempt: Int, baseMS: Int, capMS: Int) -> Duration {
         let shift = min(max(attempt - 1, 0), 6)
-        let delay = min(5000, reconnectBaseMS * (1 << shift))
-        return .milliseconds(delay)
+        return .milliseconds(min(capMS, baseMS * (1 << shift)))
     }
 
     private func makeUID() -> String {
@@ -1827,8 +1844,8 @@ private final class Watch: @unchecked Sendable {
     let path: String
     let ship: String
     let events: AsyncThrowingStream<ChannelEvent, Error>.Continuation
+    var ackCapDeadline: ContinuousClock.Instant
     var wait: CheckedContinuation<Void, Error>?
-    var deadline: ContinuousClock.Instant
     var awaiting = true
     var dropping = false
     var finished = false
@@ -1855,14 +1872,14 @@ private final class Watch: @unchecked Sendable {
         path: String,
         ship: String,
         events: AsyncThrowingStream<ChannelEvent, Error>.Continuation,
-        deadline: ContinuousClock.Instant
+        ackCapDeadline: ContinuousClock.Instant
     ) {
         self.token = token
         self.app = app
         self.path = path
         self.ship = ship
         self.events = events
-        self.deadline = deadline
+        self.ackCapDeadline = ackCapDeadline
     }
 }
 
@@ -1896,6 +1913,39 @@ private final class PokeOp: @unchecked Sendable {
     }
 }
 
+enum ChannelEventDecoding {
+    case event(ChannelEvent)
+    case operationFailure(id: Int, error: Error)
+    case invalid(Error)
+
+    init(_ data: Data) {
+        let json: JSONValue
+        do {
+            json = try JSONValue.parse(data)
+        } catch {
+            self = .invalid(error)
+            return
+        }
+        do {
+            self = .event(try ChannelEvent(json))
+        } catch {
+            if let id = Self.operationID(in: json) {
+                self = .operationFailure(id: id, error: error)
+            } else {
+                self = .invalid(error)
+            }
+        }
+    }
+
+    private static func operationID(in json: JSONValue) -> Int? {
+        guard case let .object(fields) = json,
+              case let .int(number) = fields["id"],
+              let id = Int(exactly: number), id >= 0
+        else { return nil }
+        return id
+    }
+}
+
 private enum FrameDisposition {
     case consumed
     case resetChannel(Error)
@@ -1923,13 +1973,13 @@ private struct IdleWindow: Sendable {
     }
 }
 
-private enum GateEvent: Sendable {
+enum GateEvent: Sendable {
     case signal(SSESignal)
     case quiet
     case ended
 }
 
-private final class WatchdogTasks: @unchecked Sendable {
+final class WatchdogTasks: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
 
@@ -1952,11 +2002,12 @@ private final class WatchdogTasks: @unchecked Sendable {
     }
 }
 
-private final class IdleGate: @unchecked Sendable {
+final class IdleGate: @unchecked Sendable {
     private let lock = NSLock()
     private let watchdogs: WatchdogTasks
     private var window: IdleWindow
     private var buffer: [SSESignal] = []
+    private var head = 0
     private var finished = false
     private var wake: CheckedContinuation<Void, Never>?
     private var held: GateEvent?
@@ -2071,8 +2122,14 @@ private final class IdleGate: @unchecked Sendable {
     }
 
     private func decide(now: ContinuousClock.Instant) -> GateEvent? {
-        if !buffer.isEmpty {
-            return .signal(buffer.removeFirst())
+        if head < buffer.count {
+            let signal = buffer[head]
+            head += 1
+            if head >= buffer.count - head {
+                buffer.removeFirst(head)
+                head = 0
+            }
+            return .signal(signal)
         }
         if finished {
             return .ended
@@ -2085,47 +2142,46 @@ private final class IdleGate: @unchecked Sendable {
 }
 
 struct SSEParser {
-    private var partialLine = Data()
+    private typealias Bytes = UnsafeRawBufferPointer.SubSequence
+    private var partialLine: [UInt8] = []
     private var eventID: String?
     private var payload = Data()
 
     mutating func append(_ chunk: Data) -> [(id: String, data: Data)] {
-        var remaining = chunk[...]
         var frames: [(id: String, data: Data)] = []
-        while let newline = remaining.firstIndex(of: 0x0A) {
-            let line = remaining[..<newline]
-            if partialLine.isEmpty {
-                consumeLine(line, frames: &frames)
-            } else {
-                partialLine.append(line)
-                consumeLine(partialLine, frames: &frames)
-                partialLine.removeAll(keepingCapacity: true)
+        chunk.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            var remaining = bytes[...]
+            while let newline = remaining.firstIndex(of: 0x0A) {
+                let line = remaining[..<newline]
+                if partialLine.isEmpty {
+                    consumeLine(line, frames: &frames)
+                } else {
+                    partialLine.append(contentsOf: line)
+                    partialLine.withUnsafeBytes { consumeLine($0[...], frames: &frames) }
+                    partialLine.removeAll(keepingCapacity: true)
+                }
+                remaining = remaining[(newline + 1)...]
             }
-            remaining = remaining[remaining.index(after: newline)...]
+            partialLine.append(contentsOf: remaining)
         }
-        partialLine.append(remaining)
         return frames
     }
 
-    private mutating func consumeLine(_ bytes: Data, frames: inout [(id: String, data: Data)]) {
+    private mutating func consumeLine(_ bytes: Bytes, frames: inout [(id: String, data: Data)]) {
         let line = bytes.last == 0x0D ? bytes.dropLast() : bytes
         if line.isEmpty {
             if let eventID, !payload.isEmpty {
                 frames.append((eventID, payload))
             }
             eventID = nil
-            payload.removeAll(keepingCapacity: true)
+            payload = Data()
         } else if line.starts(with: "id:".utf8) {
-            eventID = text(line.dropFirst(3))
+            eventID = String(decoding: line.dropFirst(3), as: UTF8.self).trimmingCharacters(in: .whitespaces)
         } else if line.starts(with: "data:".utf8) {
             var body = line.dropFirst(5)
             if body.first == UInt8(ascii: " ") { body = body.dropFirst() }
             if !payload.isEmpty { payload.append(0x0A) }
             payload.append(contentsOf: body)
         }
-    }
-
-    private func text(_ bytes: Data.SubSequence) -> String {
-        String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespaces)
     }
 }

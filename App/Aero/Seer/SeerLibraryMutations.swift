@@ -401,8 +401,7 @@ final class SeerLibraryMutations {
                   (try? await assistantChoice.matches(request, in: store)) == true,
                   (try? await store.client.assistantSubject(for: assistantChoice.chosen)) == assistantChoice.subject,
                   await store.refreshLibrary(), assistantChoice.isCurrent(for: request, in: store), stillShown(),
-                  !store.review.hasPendingIntent, store.history.forms.isEmpty,
-                  !store.history.plainAnswers.contains(where: { $0.action.isPlainAnswer(to: editCard) }) else {
+                  canSendAssistantRequest(editing: editCard, in: store) else {
                 contentRevision += 1
                 return await finish(.notSent("Not sent. Check the card, sources and current request before trying again."), in: store)
             }
@@ -467,6 +466,11 @@ final class SeerLibraryMutations {
             // A lost response leaves the form outstanding, including after this open ends.
         }
         return await lookup(submission, in: store)
+    }
+
+    private func canSendAssistantRequest(editing card: CardKey?, in store: SeerStore) -> Bool {
+        guard !store.review.hasPendingIntent, store.history.forms.isEmpty else { return false }
+        return !store.history.plainAnswers.contains { $0.action.isPlainAnswer(to: card) }
     }
 
     private func lookup(_ submission: Submission, in store: SeerStore) async -> SeerMutationOutcome {

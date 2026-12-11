@@ -97,9 +97,15 @@ enum GroupsTime {
         return date.formatted(.dateTime.month(.abbreviated).day())
     }
 
-    static func spoken(_ date: Date?, now: Date) -> String? {
+    @MainActor private static let relativeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = .autoupdatingCurrent
+        return formatter
+    }()
+
+    @MainActor static func spoken(_ date: Date?, now: Date) -> String? {
         guard let date else { return nil }
-        return RelativeDateTimeFormatter().localizedString(for: date, relativeTo: now)
+        return relativeFormatter.localizedString(for: date, relativeTo: now)
     }
 }
 

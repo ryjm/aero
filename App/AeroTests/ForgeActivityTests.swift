@@ -442,7 +442,13 @@ func activityRowsOpenOnlyRepositoriesTheListKnows() async throws {
     }
     let known = ActivityEvent(try event("a", repository: "seer", when: try instant(2026, 10, 26)))
     let unknown = ActivityEvent(try event("b", repository: "dotfiles", when: try instant(2026, 10, 26)))
-    #expect(known.card(in: .loaded(cards))?.name.value == "seer")
-    #expect(unknown.card(in: .loaded(cards)) == nil)
-    #expect(known.card(in: .loading) == nil)
+    let cardsByName = ReposState.loaded(cards).cardsByName
+    let seer = try #require(known.card(in: cardsByName))
+    #expect(seer.name.value == "seer")
+    #expect(unknown.card(in: cardsByName) == nil)
+    #expect(known.card(in: ReposState.loading.cardsByName) == nil)
+
+    let unavailable = RepoCard(seer.repository, answer: .failure(UrgitError.rejected(status: 404, message: "Gone")))
+    let refreshing = ReposState.refreshing([unavailable] + cards)
+    #expect(known.card(in: refreshing.cardsByName) == unavailable)
 }

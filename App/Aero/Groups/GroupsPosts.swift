@@ -784,7 +784,7 @@ enum LinkText {
 }
 
 enum PostSpeech {
-    static func label(_ message: Message, replies: ReplySummary?, now: Date) -> String {
+    @MainActor static func label(_ message: Message, replies: ReplySummary?, now: Date) -> String {
         var parts = [message.author.name]
         if let time = GroupsTime.spoken(message.sent, now: now) { parts.append(time) }
         let text = Story.plain(message.content)

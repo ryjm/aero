@@ -26,17 +26,7 @@ private func slashed(_ path: FilePath) -> String {
 func forgeCommitPublishesPendingRowsThenTheirCounts() async throws {
     let updates = try await loadCommit(.commit, id: try routesID())
     let first = try #require(updates.first?.value)
-    #expect(first.files.map { slashed($0.id) } == ["Sources/Kit/Routes.swift", "NOTES.md", ".gitignore", "data/big.csv", "assets/café.png"])
-    #expect(first.files.map(\.kind) == [.modified, .added, .deleted, .modified, .added])
-    #expect(first.files.map(\.diff) == [.pending, .pending, .pending, .tooLarge(byteCount: 300_000), .binary(oldBytes: nil, newBytes: 8)])
-    #expect(first.files.allSatisfy { $0.counts == nil })
-    #expect(first.missing == 2)
-    #expect(first.row.label == "0707070")
-    #expect(first.row.subject == "Move the routes into one file")
-    #expect(first.row.author == "Jake")
-    #expect(!first.row.isMerge)
-    #expect(first.parents == [.git(try #require(GitOID(ForgeFixtures.addRouteOID)))])
-    #expect(first.body == "Routes.swift now builds every ship route; the notes move into NOTES.md.")
+    try checkPendingCommit(first)
     #expect(updates.count == 1)
 
     var last = first
@@ -54,22 +44,11 @@ func forgeCommitPublishesPendingRowsThenTheirCounts() async throws {
         Issue.record("Expected a patch for Routes.swift, got \(last.files[0].diff)")
         return
     }
-    #expect(routes.hunks.count == 4)
-    #expect(routes.oldLineCount == 40)
-    #expect(routes.newLineCount == 40)
-    #expect(!routes.endingsChanged)
-    let addedFlags = routes.hunks.flatMap(\.lines).compactMap { line -> Bool? in
-        if case let .added(_, _, _, missingNewline) = line { return missingNewline }
-        return nil
-    }
-    #expect(addedFlags == [false, false, false, false, false, true])
-    let deletedFlags = routes.hunks.flatMap(\.lines).compactMap { line -> Bool? in
-        if case let .deleted(_, _, _, missingNewline) = line { return missingNewline }
-        return nil
-    }
-    #expect(deletedFlags == [false, false, false, false, false, false])
-    #expect(routes.hunks.last?.lines.last == .added(new: 40, text: "}", highlight: nil, missingNewline: true))
+    checkRoutesPatch(routes)
+    checkRemainingDiffs(last)
+}
 
+private func checkRemainingDiffs(_ last: CommitDisplay) {
     guard case let .patch(notes) = last.files[1].diff else {
         Issue.record("Expected a patch for NOTES.md, got \(last.files[1].diff)")
         return
@@ -90,6 +69,42 @@ func forgeCommitPublishesPendingRowsThenTheirCounts() async throws {
     #expect(ignore.deleted == 2)
     #expect(last.files[3].diff == .tooLarge(byteCount: 300_000))
     #expect(last.files[4].diff == .binary(oldBytes: nil, newBytes: 8))
+}
+
+private func checkPendingCommit(_ first: CommitDisplay) throws {
+    let paths = first.files.map { slashed($0.id) }
+    let kinds: [FileChangeRow.Kind] = [.modified, .added, .deleted, .modified, .added]
+    let diffs: [DiffDisplay] = [.pending, .pending, .pending, .tooLarge(byteCount: 300_000), .binary(oldBytes: nil, newBytes: 8)]
+    #expect(paths == ["Sources/Kit/Routes.swift", "NOTES.md", ".gitignore", "data/big.csv", "assets/café.png"])
+    #expect(first.files.map(\.kind) == kinds)
+    #expect(first.files.map(\.diff) == diffs)
+    #expect(first.files.allSatisfy { $0.counts == nil })
+    #expect(first.missing == 2)
+    #expect(first.row.label == "0707070")
+    #expect(first.row.subject == "Move the routes into one file")
+    #expect(first.row.author == "Jake")
+    #expect(!first.row.isMerge)
+    let parent = CommitID.git(try #require(GitOID(ForgeFixtures.addRouteOID)))
+    #expect(first.parents == [parent])
+    #expect(first.body == "Routes.swift now builds every ship route; the notes move into NOTES.md.")
+}
+
+private func checkRoutesPatch(_ routes: LineDiff.Patch) {
+    #expect(routes.hunks.count == 4)
+    #expect(routes.oldLineCount == 40)
+    #expect(routes.newLineCount == 40)
+    #expect(!routes.endingsChanged)
+    let addedFlags = routes.hunks.flatMap(\.lines).compactMap { line -> Bool? in
+        if case let .added(_, _, _, missingNewline) = line { return missingNewline }
+        return nil
+    }
+    #expect(addedFlags == [false, false, false, false, false, true])
+    let deletedFlags = routes.hunks.flatMap(\.lines).compactMap { line -> Bool? in
+        if case let .deleted(_, _, _, missingNewline) = line { return missingNewline }
+        return nil
+    }
+    #expect(deletedFlags == [false, false, false, false, false, false])
+    #expect(routes.hunks.last?.lines.last == .added(new: 40, text: "}", highlight: nil, missingNewline: true))
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor

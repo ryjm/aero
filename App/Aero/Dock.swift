@@ -118,14 +118,15 @@ struct DockAppList: View {
     }
 
     private var content: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || !stage.isBoarding || scenePhase != .active)) { context in
+        let order = ordered
+        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || !stage.isBoarding || scenePhase != .active)) { context in
             ZStack {
                 VStack(alignment: .leading, spacing: 0) {
                     if isExpanded {
-                        panel(at: context.date)
+                        panel(at: context.date, order: order)
                             .transition(.opacity.animation(LogbookMotion.fade))
                     } else {
-                        dock(at: context.date)
+                        dock(at: context.date, order: order)
                             .transition(.opacity.animation(LogbookMotion.fade))
                     }
                 }
@@ -212,7 +213,11 @@ struct DockAppList: View {
     }
 
     private func charge(at index: Int) -> Charge? {
-        ordered.indices.contains(index) ? ordered[index] : nil
+        charge(at: index, in: ordered)
+    }
+
+    private func charge(at index: Int, in order: [Charge]) -> Charge? {
+        order.indices.contains(index) ? order[index] : nil
     }
 
     private func tilt(at date: Date, index: Int) -> Double {
@@ -223,24 +228,25 @@ struct DockAppList: View {
         return sin(local * 2 * .pi) * 6
     }
 
-    private func turningTile(index: Int, size: CGFloat, date: Date) -> some View {
+    private func turningTile(index: Int, charge: Charge?, size: CGFloat, date: Date) -> some View {
         DockTurningTile(
-            charge: charge(at: index), ship: ship ?? stage.entry.address.url,
+            charge: charge, ship: ship ?? stage.entry.address.url,
             name: stage.entry.displayName, size: size, facesUp: facesUp,
             tilt: tilt(at: date, index: index)
         )
         .animation(reduceMotion ? LogbookMotion.fade : (facesUp ? LogbookMotion.flip : LogbookMotion.flipOut).delay(0.04 * Double(min(index, DockPlan.capacity - 1))), value: facesUp)
     }
 
-    private func dock(at date: Date) -> some View {
+    private func dock(at date: Date, order: [Charge]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             GeometryReader { proxy in
                 let size = DockOrder.dockSize(width: proxy.size.width, count: count, preferred: tile)
                 let side = size.side
                 HStack(spacing: size.spacing) {
                     ForEach(0..<count, id: \.self) { index in
-                        tileControl(index: index, horizontal: true) {
-                            turningTile(index: index, size: side, date: date)
+                        let charge = charge(at: index, in: order)
+                        tileControl(index: index, charge: charge, total: order.count, horizontal: true) {
+                            turningTile(index: index, charge: charge, size: side, date: date)
                                 .frame(minWidth: 44, minHeight: 44)
                         }
                         .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
@@ -266,11 +272,11 @@ struct DockAppList: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
             .frame(height: max(44, min(tile, 54)) + 24)
-            moveControls
+            moveControls(order)
         }
     }
 
-    private func panel(at date: Date) -> some View {
+    private func panel(at date: Date, order: [Charge]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -303,20 +309,21 @@ struct DockAppList: View {
             .padding(.top, 12)
             .padding(.bottom, 4)
             ForEach(0..<count, id: \.self) { index in
+                let charge = charge(at: index, in: order)
                 VStack(alignment: .leading, spacing: 0) {
                     if index == 0 {
                         section("Dock", id: "dock-section-dock")
                     } else if index == DockPlan.capacity {
                         section("More", id: "dock-section-more")
                     }
-                    tileControl(index: index, horizontal: false) {
-                        panelRow(index: index, date: date)
+                    tileControl(index: index, charge: charge, total: order.count, horizontal: false) {
+                        panelRow(index: index, charge: charge, date: date)
                     }
                 }
                 .transition(.opacity)
                 .zIndex(lift?.index == index ? 2 : 0)
             }
-            moveControls
+            moveControls(order)
         }
         .padding(.bottom, 8)
     }
@@ -333,8 +340,7 @@ struct DockAppList: View {
             .accessibilityIdentifier(id)
     }
 
-    private func tileControl<Label: View>(index: Int, horizontal: Bool, @ViewBuilder label: () -> Label) -> some View {
-        let charge = charge(at: index)
+    private func tileControl<Label: View>(index: Int, charge: Charge?, total: Int, horizontal: Bool, @ViewBuilder label: () -> Label) -> some View {
         let lifted = lift?.index == index
         let raised = lifted && lift?.settling != true && !reduceMotion
         return Button {
@@ -384,7 +390,7 @@ struct DockAppList: View {
         .modifier(DockAppID(identifier: charge.map { "dock-app-\($0.desk.value)" }))
         .accessibilityActions {
             if charge != nil {
-                ForEach(moves(index, horizontal: horizontal), id: \.id) { move in
+                ForEach(moves(index, total: total, horizontal: horizontal), id: \.id) { move in
                     Button(move.label) { shift(index, by: move.delta) }
                 }
             }
@@ -394,16 +400,16 @@ struct DockAppList: View {
         }
     }
 
-    private func panelRow(index: Int, date: Date) -> some View {
+    private func panelRow(index: Int, charge: Charge?, date: Date) -> some View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 14))
         return layout {
-            turningTile(index: index, size: min(tile * 0.82, 52), date: date)
+            turningTile(index: index, charge: charge, size: min(tile * 0.82, 52), date: date)
             VStack(alignment: .leading, spacing: 1) {
-                Text(charge(at: index)?.title ?? " ")
+                Text(charge?.title ?? " ")
                     .font(.body.weight(.medium))
-                Text(charge(at: index).map { "%" + $0.desk.value } ?? " ")
+                Text(charge.map { "%" + $0.desk.value } ?? " ")
                     .font(.footnote.monospaced())
             }
             .foregroundStyle(.primary)
@@ -417,20 +423,20 @@ struct DockAppList: View {
         .frame(minHeight: 60)
     }
 
-    private func moves(_ index: Int, horizontal: Bool) -> [DockMove] {
-        DockOrder.moves(from: index, count: ordered.count, capacity: DockPlan.capacity,
+    private func moves(_ index: Int, total: Int, horizontal: Bool) -> [DockMove] {
+        DockOrder.moves(from: index, count: total, capacity: DockPlan.capacity,
                         horizontal: horizontal, rightToLeft: layoutDirection == .rightToLeft)
     }
 
     @ViewBuilder
-    private var moveControls: some View {
+    private func moveControls(_ order: [Charge]) -> some View {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-ryjm.aero.dock-moves") {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(0..<reach, id: \.self) { index in
-                    let desk = ordered[index].desk.value
+                ForEach(0..<min(count, order.count), id: \.self) { index in
+                    let desk = order[index].desk.value
                     HStack(spacing: 8) {
-                        ForEach(moves(index, horizontal: !isExpanded), id: \.id) { move in
+                        ForEach(moves(index, total: order.count, horizontal: !isExpanded), id: \.id) { move in
                             Button(move.label) { shift(index, by: move.delta) }
                                 .accessibilityIdentifier("dock-move-\(move.id)-\(desk)")
                         }
@@ -548,8 +554,10 @@ struct DockAppList: View {
     }
 
     private func shift(_ index: Int, by delta: Int) {
-        guard lift == nil, moves(index, horizontal: !isExpanded).contains(where: { $0.delta == delta }), charge(at: index) != nil else { return }
-        let next = DockOrder.moved(ordered, from: index, to: index + delta).map(\.desk.value)
+        let order = ordered
+        guard lift == nil, moves(index, total: order.count, horizontal: !isExpanded).contains(where: { $0.delta == delta }),
+              charge(at: index, in: order) != nil else { return }
+        let next = DockOrder.moved(order, from: index, to: index + delta).map(\.desk.value)
         withAnimation(motion) { preview = next }
         reorder(next)
         if isExpanded, DockOrder.crossesDock(from: index, to: index + delta, capacity: DockPlan.capacity) {

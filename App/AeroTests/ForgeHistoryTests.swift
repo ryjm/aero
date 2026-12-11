@@ -348,19 +348,16 @@ func forgeHistoryRowsWearTheRefsThatPointAtThem() async throws {
 func forgeHistoryGroupsRowsByDayFromTheInjectedClock() async throws {
     let calendar = ForgeStage.calendar
     let now = ForgeStage.now
-    func title(_ seconds: TimeInterval) -> String {
-        HistoryDay.title(for: now.addingTimeInterval(-seconds), now: now, calendar: calendar)
+    let titles: [(TimeInterval, String)] = [
+        (60, "Today"), (3 * 3600, "Today"), (18 * 3600, "Yesterday"),
+        (2 * 86_400, "Saturday"), (5 * 86_400, "Wednesday"), (6 * 86_400, "Tuesday"),
+        (7 * 86_400, "Oct 19"), (40 * 86_400, "Sep 16"), (400 * 86_400, "Sep 21, 2025"),
+        (-86_400, "Oct 27"),
+    ]
+    for (seconds, expected) in titles {
+        let title = HistoryDay.title(for: now.addingTimeInterval(-seconds), now: now, calendar: calendar)
+        #expect(title == expected)
     }
-    #expect(title(60) == "Today")
-    #expect(title(3 * 3600) == "Today")
-    #expect(title(18 * 3600) == "Yesterday")
-    #expect(title(2 * 86_400) == "Saturday")
-    #expect(title(5 * 86_400) == "Wednesday")
-    #expect(title(6 * 86_400) == "Tuesday")
-    #expect(title(7 * 86_400) == "Oct 19")
-    #expect(title(40 * 86_400) == "Sep 16")
-    #expect(title(400 * 86_400) == "Sep 21, 2025")
-    #expect(title(-86_400) == "Oct 27")
     var state = try await loadHistory(.history)
     _ = try await loadMore(.history, into: &state)
     _ = try await loadMore(.history, into: &state)
@@ -368,14 +365,13 @@ func forgeHistoryGroupsRowsByDayFromTheInjectedClock() async throws {
     func header(_ index: Int) -> String? {
         HistoryDay.header(for: rows[index], after: index > 0 ? rows[index - 1] : nil, now: now, calendar: calendar)
     }
-    #expect(header(0) == "Today")
-    #expect(header(1) == nil)
-    #expect(header(2) == "Yesterday")
-    #expect(header(3) == nil)
-    #expect(header(5) == nil)
-    #expect(header(6) == "Saturday")
-    #expect(header(10) == "Friday")
-    #expect(header(119) == nil)
+    let expectedHeaders: [(Int, String?)] = [
+        (0, "Today"), (1, nil), (2, "Yesterday"), (3, nil),
+        (5, nil), (6, "Saturday"), (10, "Friday"), (119, nil),
+    ]
+    for (index, expected) in expectedHeaders {
+        #expect(header(index) == expected)
+    }
     #expect(rows[119].when == nil)
     let headers = rows.indices.compactMap(header)
     #expect(headers.prefix(7) == ["Today", "Yesterday", "Saturday", "Friday", "Thursday", "Wednesday", "Tuesday"])

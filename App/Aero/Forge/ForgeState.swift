@@ -140,6 +140,10 @@ enum ReposState: Equatable, Sendable {
         case .loading, .empty, .failed: nil
         }
     }
+
+    var cardsByName: [String: RepoCard] {
+        Dictionary((cards ?? []).lazy.map { ($0.name.value, $0) }, uniquingKeysWith: { first, _ in first })
+    }
 }
 
 enum ForgeTab: String, CaseIterable, Sendable {
@@ -759,7 +763,9 @@ struct DeskReport: Equatable, Sendable {
 
 struct RepoState: Equatable, Sendable {
     let repository: Repository
-    var revision: GitRevision
+    var revision: GitRevision {
+        didSet { refs = RefList(repository, revision: revision) }
+    }
     var tab: ForgeTab = .code
     var directory: DirectoryPath = .root
     var tree: Loadable<FileTree> = .loading
@@ -768,8 +774,13 @@ struct RepoState: Equatable, Sendable {
     var choosingRef = false
     var sync: Loadable<DeskReading> = .loading
     var showingDesk = false
+    private(set) var refs: RefList
 
-    var refs: RefList { RefList(repository, revision: revision) }
+    init(repository: Repository, revision: GitRevision) {
+        self.repository = repository
+        self.revision = revision
+        refs = RefList(repository, revision: revision)
+    }
 
     var compared: (base: RefName, head: RefName)? {
         let list = refs
@@ -1001,7 +1012,7 @@ enum DiffDisplay: Equatable, Sendable {
         case let .endingsOnly(lineCount): self = .endingsOnly(lineCount: lineCount)
         case let .changed(patch): self = .patch(patch)
         case let .exceeded(exceeded):
-            self = .exceeded(exceeded, oldLineCount: TextLines(old).lines.count, newLineCount: TextLines(new).lines.count)
+            self = .exceeded(exceeded, oldLineCount: TextLines.count(old), newLineCount: TextLines.count(new))
         }
     }
 
@@ -1101,8 +1112,9 @@ struct CommitDisplay: Equatable, Sendable {
     let row: CommitRow
     let body: String
     let parents: [CommitID]
-    var files: [FileChangeRow]
+    private(set) var files: [FileChangeRow]
     let missing: Int
+    private let indexByPath: [FilePath: Int]
 
     init(_ detail: CommitDetail) {
         row = CommitRow(detail.commit)
@@ -1110,10 +1122,11 @@ struct CommitDisplay: Equatable, Sendable {
         parents = detail.commit.parents
         files = detail.changes.items.map(FileChangeRow.init)
         missing = detail.changes.total - detail.changes.items.count
+        indexByPath = Dictionary(zip(files.lazy.map(\.id), files.indices), uniquingKeysWith: { first, _ in first })
     }
 
     mutating func set(_ diff: DiffDisplay, at path: FilePath) {
-        guard let index = files.firstIndex(where: { $0.id == path }) else { return }
+        guard let index = indexByPath[path] else { return }
         files[index].diff = diff
     }
 
@@ -1450,8 +1463,8 @@ struct ActivityEvent: Equatable, Sendable, Identifiable {
         return pieces.joined(separator: ", ")
     }
 
-    func card(in repos: ReposState) -> RepoCard? {
-        repos.cards?.first { $0.name.value == repository }
+    func card(in cardsByName: [String: RepoCard]) -> RepoCard? {
+        cardsByName[repository]
     }
 
     func isNewer(than other: ActivityEvent) -> Bool {
@@ -1471,18 +1484,49 @@ struct ActivityDay: Equatable, Sendable, Identifiable {
         let back = calendar.dateComponents([.day], from: day, to: today).day ?? 0
         if back <= 0 { return "Today" }
         if back == 1 { return "Yesterday" }
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = calendar.locale ?? .current
-        formatter.timeZone = calendar.timeZone
+        let template: String
         if back < 7 {
-            formatter.setLocalizedDateFormatFromTemplate("EEEE")
+            template = "EEEE"
         } else if calendar.component(.year, from: day) == calendar.component(.year, from: today) {
-            formatter.setLocalizedDateFormatFromTemplate("MMMd")
+            template = "MMMd"
         } else {
-            formatter.setLocalizedDateFormatFromTemplate("yMMMd")
+            template = "yMMMd"
         }
-        return formatter.string(from: day)
+        return formatters.string(from: day, template: template, calendar: calendar)
+    }
+
+    private static let formatters = DayFormatters()
+}
+
+private final class DayFormatters: @unchecked Sendable {
+    private struct Setting: Equatable {
+        let calendar: Calendar.Identifier
+        let locale: String
+        let timeZone: String
+    }
+
+    private let lock = NSLock()
+    private var setting: Setting?
+    private var cache: [String: DateFormatter] = [:]
+
+    func string(from date: Date, template: String, calendar: Calendar) -> String {
+        let locale = calendar.locale ?? .current
+        let timeZone = calendar.timeZone
+        let current = Setting(calendar: calendar.identifier, locale: locale.identifier, timeZone: timeZone.identifier)
+        return lock.withLock {
+            if setting != current {
+                setting = current
+                cache = [:]
+            }
+            if let formatter = cache[template] { return formatter.string(from: date) }
+            let formatter = DateFormatter()
+            formatter.calendar = calendar
+            formatter.locale = locale
+            formatter.timeZone = timeZone
+            formatter.setLocalizedDateFormatFromTemplate(template)
+            cache[template] = formatter
+            return formatter.string(from: date)
+        }
     }
 }
 

@@ -276,7 +276,7 @@ private func createAndDropScopedWatch(_ scope: ModuleScope) async throws {
 }
 
 private func scopeSession(_ fake: FakeEyre) async throws -> AeroSession {
-    let session = AeroSession(shipURL: fake.url, ackTimeout: .seconds(10), reconnectBaseMS: 30, ackEvery: 100)
+    let session = AeroSession(shipURL: fake.url, ackTimeout: .seconds(10), ackClock: ManualClock(), reconnectBaseMS: 30, ackEvery: 100)
     try await fake.login(session)
     return session
 }

@@ -97,8 +97,9 @@ struct CompareDisplay: Equatable, Sendable {
     let isEven: Bool
     let comparesFiles: Bool
     let commits: [CommitRow]
-    var files: [FileChangeRow]
+    private(set) var files: [FileChangeRow]
     let total: Int
+    private let indexByPath: [FilePath: Int]
 
     var missing: Int { total - files.count }
 
@@ -112,10 +113,17 @@ struct CompareDisplay: Equatable, Sendable {
         commits = HistoryState.layOut(report.commits)
         files = compared?.changes.items.map(FileChangeRow.init) ?? []
         total = compared?.changes.total ?? 0
+        indexByPath = Dictionary(zip(files.lazy.map(\.id), files.indices), uniquingKeysWith: { first, _ in first })
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.base == rhs.base && lhs.head == rhs.head && lhs.ahead == rhs.ahead &&
+            lhs.isEven == rhs.isEven && lhs.comparesFiles == rhs.comparesFiles &&
+            lhs.commits == rhs.commits && lhs.files == rhs.files && lhs.total == rhs.total
     }
 
     mutating func set(_ diff: DiffDisplay, at path: FilePath) {
-        guard let index = files.firstIndex(where: { $0.id == path }) else { return }
+        guard let index = indexByPath[path] else { return }
         files[index].diff = diff
     }
 

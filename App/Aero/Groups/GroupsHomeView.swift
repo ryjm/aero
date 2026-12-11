@@ -337,51 +337,11 @@ struct GroupRail: View {
     var body: some View {
         ScrollView(.vertical) {
             VStack(spacing: 12) {
-                Button { select(nil) } label: {
-                    RailTile(selected: selected == nil) {
-                        Image(systemName: "house")
-                            .font(.title3)
-                            .foregroundStyle(selected == nil ? Lantern.color : .secondary)
-                            .frame(width: 44, height: 44)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Home")
-                .accessibilityAddTraits(selected == nil ? .isSelected : [])
-                .accessibilityIdentifier("groups-rail-home")
+                homeButton
                 Divider()
                     .frame(width: 32)
                 ForEach(home.groups) { group in
-                    Button { select(group.flag) } label: {
-                        RailTile(selected: selected == group.flag) {
-                            GroupGlyph(seed: group.flag.wire, size: 44)
-                                .background {
-                                    if group.unread.tone != .unlit {
-                                        Circle()
-                                            .fill(RadialGradient(
-                                                colors: [Lantern.wash.opacity(0.55 * Lantern.warmth(of: group.lastActivity, now: now)), .clear],
-                                                center: .center,
-                                                startRadius: 0,
-                                                endRadius: 32
-                                            ))
-                                            .frame(width: 64, height: 64)
-                                    }
-                                }
-                                .overlay(alignment: .topTrailing) {
-                                    if group.unread.tone != .unlit {
-                                        Circle()
-                                            .fill(group.unread.tone == .notify ? Color.red : Lantern.color)
-                                            .frame(width: 10, height: 10)
-                                            .overlay(Circle().stroke(Color(.systemGroupedBackground), lineWidth: 2))
-                                            .offset(x: 3, y: -3)
-                                    }
-                                }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(GroupRow.spoken(group, now: now))
-                    .accessibilityAddTraits(selected == group.flag ? .isSelected : [])
-                    .accessibilityIdentifier("groups-rail-\(group.flag.wire)")
+                    groupButton(group)
                 }
             }
             .padding(.vertical, 12)
@@ -392,6 +352,58 @@ struct GroupRail: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Groups")
         .accessibilityIdentifier("groups-rail")
+    }
+
+    private var homeButton: some View {
+        Button { select(nil) } label: {
+            RailTile(selected: selected == nil) {
+                Image(systemName: "house")
+                    .font(.title3)
+                    .foregroundStyle(selected == nil ? Lantern.color : .secondary)
+                    .frame(width: 44, height: 44)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Home")
+        .accessibilityAddTraits(selected == nil ? .isSelected : [])
+        .accessibilityIdentifier("groups-rail-home")
+    }
+
+    private func groupButton(_ group: GroupSummary) -> some View {
+        Button { select(group.flag) } label: {
+            RailTile(selected: selected == group.flag) {
+                GroupGlyph(seed: group.flag.wire, size: 44)
+                    .background { unreadGlow(group) }
+                    .overlay(alignment: .topTrailing) { unreadBadge(group) }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(GroupRow.spoken(group, now: now))
+        .accessibilityAddTraits(selected == group.flag ? .isSelected : [])
+        .accessibilityIdentifier("groups-rail-\(group.flag.wire)")
+    }
+
+    @ViewBuilder private func unreadGlow(_ group: GroupSummary) -> some View {
+        if group.unread.tone != .unlit {
+            Circle()
+                .fill(RadialGradient(
+                    colors: [Lantern.wash.opacity(0.55 * Lantern.warmth(of: group.lastActivity, now: now)), .clear],
+                    center: .center,
+                    startRadius: 0,
+                    endRadius: 32
+                ))
+                .frame(width: 64, height: 64)
+        }
+    }
+
+    @ViewBuilder private func unreadBadge(_ group: GroupSummary) -> some View {
+        if group.unread.tone != .unlit {
+            Circle()
+                .fill(group.unread.tone == .notify ? Color.red : Lantern.color)
+                .frame(width: 10, height: 10)
+                .overlay(Circle().stroke(Color(.systemGroupedBackground), lineWidth: 2))
+                .offset(x: 3, y: -3)
+        }
     }
 }
 

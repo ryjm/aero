@@ -180,7 +180,7 @@ def unfulfilled_locals(clean: str) -> Iterator[tuple[int, int]]:
 RULES: list[tuple[Finder, str, str]] = [
     (token(r"\bThread\s*\.\s*sleep\b"), "fixed Thread.sleep", FIX),
     (token(r"\busleep\s*\("), "fixed usleep", FIX),
-    (token(r"(?<![\w.])sleep\s*\("), "fixed sleep(...)", FIX),
+    (token(r"(?<![\w.])(?<!\bfunc\s)sleep\s*\("), "fixed sleep(...)", FIX),
     (token(r"\bTask\s*\.\s*sleep\b"), "fixed Task.sleep", FIX),
     (token(r"\bRunLoop\s*\.\s*(?:current|main)\s*\.\s*run\b"), "run-loop spin", FIX),
     (token(r"\bTimer\s*(?:\.\s*(?:scheduledTimer|publish)\b|\()"), "Timer wait", FIX),

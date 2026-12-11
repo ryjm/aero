@@ -306,21 +306,26 @@ private func branchyPages() -> [[Graph.Entry]] {
     #expect(paged.rows == graph.rows)
 }
 
-@Test func thousandsOfUnresolvedParentsLayOutWithinBudget() {
+@Test func thousandsOfUnresolvedParentsLayOutLinearly() {
+    func measureLayout(_ count: Int) -> (elapsed: Duration, result: Graph) {
+        let entries = (0..<count).map { number in
+            Graph.Entry(id: "c\(number)", parents: ["c\(number + 1)", "gone\(number)"])
+        }
+        return fastestOfThree {
+            var graph = Graph()
+            for offset in stride(from: 0, to: count, by: 50) {
+                graph.append(Array(entries[offset..<min(offset + 50, count)]))
+            }
+            return graph
+        }
+    }
+
     let count = 10_000
-    let entries = (0..<count).map { number in
-        Graph.Entry(id: "c\(number)", parents: ["c\(number + 1)", "gone\(number)"])
-    }
-    let started = ContinuousClock().now
-    var graph = Graph()
-    var offset = 0
-    while offset < entries.count {
-        let end = min(offset + 50, entries.count)
-        graph.append(Array(entries[offset..<end]))
-        offset = end
-    }
-    let elapsed = ContinuousClock().now - started
-    #expect(elapsed < .seconds(2))
+    let baseline = measureLayout(count / 4)
+    let full = measureLayout(count)
+    let growth = full.elapsed / baseline.elapsed
+    #expect(growth < 9, "4× as many unresolved parents took \(growth)× as long")
+    let graph = full.result
     #expect(graph.rows.count == count)
     #expect(graph.awaiting.count == count + 1)
     #expect(graph.rows.allSatisfy { $0.lane == 0 })

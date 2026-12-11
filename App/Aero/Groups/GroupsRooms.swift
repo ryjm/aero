@@ -121,7 +121,7 @@ enum ChannelRooms {
         return room.channel.nest.kind == .diary && hasOtherKinds ? .entrance : .commons
     }
 
-    static func spoken(_ room: RoomChannel, now: Date) -> String {
+    @MainActor static func spoken(_ room: RoomChannel, now: Date) -> String {
         var parts = [room.channel.meta.title, room.channel.nest.kind.name]
         let unread = room.unread.spoken
         if !unread.isEmpty { parts.append(unread) }
