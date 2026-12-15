@@ -359,7 +359,8 @@ private struct RecordingAccess: ShipAccess {
         ThreadPage(posts: [try post(40)], older: try #require(PostID("39")), newer: nil, total: 40, deleted: 0, skipped: 0),
         previous: thread
     )
-    #expect(gap.posts.map(\.id.digits) == ["40"])
+    #expect(gap.posts.map(\.id.digits) == ["18", "19", "20", "21", "40"])
+    #expect(gap.seams.contains(try #require(PostID("40"))))
     #expect(gap.older?.digits == "39")
 }
 

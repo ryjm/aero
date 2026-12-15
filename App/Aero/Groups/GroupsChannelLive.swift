@@ -102,15 +102,24 @@ extension Post {
             let message = Message(id: id, author: essay.author, sent: essay.sent, content: essay.content, reactions: reactions)
             return Post(message: message, kind: essay.kind ?? kind, title: essay.title, cover: essay.cover, replies: replies, thread: thread)
         case let .upsertReply(_, reply, summary):
-            let others = thread.filter { $0.id != reply.id }
-            return replacing(thread: (others + [reply]).sorted { $0.id < $1.id }, summary: summary)
-        case let .deleteReply(_, reply, summary):
-            return replacing(thread: thread.filter { $0.id != reply }, summary: summary)
-        case let .setReplyReacts(_, reply, reactions):
-            let updated: [Reply] = thread.map { (item: Reply) -> Reply in
-                item.id == reply ? Reply(message: item.message.with(reactions: reactions), parent: item.parent) : item
+            var next = thread
+            let index = next.lowerBound(reply.id)
+            if index < next.count, next[index].id == reply.id {
+                next[index] = reply
+            } else {
+                next.insert(reply, at: index)
             }
-            return replacing(thread: updated, summary: nil)
+            return replacing(thread: next, summary: summary)
+        case let .deleteReply(_, reply, summary):
+            var next = thread
+            if let index = next.index(ofID: reply) { next.remove(at: index) }
+            return replacing(thread: next, summary: summary)
+        case let .setReplyReacts(_, reply, reactions):
+            guard let index = thread.index(ofID: reply) else { return self }
+            var next = thread
+            let item = thread[index]
+            next[index] = Reply(message: item.message.with(reactions: reactions), parent: item.parent)
+            return replacing(thread: next, summary: nil)
         }
     }
 
@@ -119,23 +128,46 @@ extension Post {
     }
 }
 
-extension ChannelThread {
-    func applying(_ update: ChannelUpdate) -> ChannelThread {
-        var next = self
-        let index = posts.firstIndex { $0.id == update.post }
-        switch update {
-        case let .upsertPost(post) where index == nil:
-            next.posts = (posts + [post]).sorted { $0.id < $1.id }
-            next.total = total + 1
-        case let .deletePost(id):
-            guard let index else { return self }
-            next.posts.remove(at: index)
-            next.total = max(0, total - 1)
-            next.seams.remove(id)
-        default:
-            guard let index else { return self }
-            next.posts[index] = posts[index].applying(update)
+extension Array where Element: Identifiable, Element.ID == PostID {
+    func lowerBound(_ id: PostID) -> Int {
+        guard let last, last.id >= id else { return endIndex }
+        var lo = startIndex
+        var hi = endIndex - 1
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if self[mid].id < id {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
         }
-        return next
+        return lo
+    }
+
+    func index(ofID id: PostID) -> Int? {
+        let index = lowerBound(id)
+        return index < endIndex && self[index].id == id ? index : nil
+    }
+}
+
+extension ChannelThread {
+    mutating func apply(_ update: ChannelUpdate) {
+        let id = update.post
+        let index = posts.lowerBound(id)
+        if index == posts.endIndex || posts[index].id != id {
+            guard case let .upsertPost(post) = update else { return }
+            if index == posts.endIndex {
+                posts.append(post)
+            } else {
+                posts.insert(post, at: index)
+            }
+            total += 1
+        } else if case .deletePost = update {
+            posts.remove(at: index)
+            total = max(0, total - 1)
+            seams.remove(id)
+        } else {
+            posts[index] = posts[index].applying(update)
+        }
     }
 }

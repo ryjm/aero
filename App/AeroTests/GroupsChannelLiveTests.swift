@@ -127,22 +127,23 @@ private struct WatchAccess: ShipAccess {
 }
 
 @Test func applyingALivePostAppendsItOnceAndADeleteRemovesIt() throws {
-    let thread = try loadedThread()
+    var thread = try loadedThread()
     let before = thread.posts.map(\.id)
     #expect(!before.isEmpty)
-    let added = thread.applying(try fact("channel-response-post-add.json").update)
-    #expect(added.posts.map(\.id.digits) == before.map(\.digits) + [liveID])
-    let twice = added.applying(try fact("channel-response-post-add.json").update)
-    #expect(twice.posts.map(\.id) == added.posts.map(\.id))
-    #expect(twice.total == added.total)
-    let removed = twice.applying(try fact("channel-response-post-delete.json").update)
-    #expect(removed.posts.map(\.id) == before)
+    let add = try fact("channel-response-post-add.json").update
+    thread.apply(add)
+    #expect(thread.posts.map(\.id.digits) == before.map(\.digits) + [liveID])
+    let added = thread
+    thread.apply(add)
+    #expect(thread == added)
+    thread.apply(try fact("channel-response-post-delete.json").update)
+    #expect(thread.posts.map(\.id) == before)
 }
 
 @Test func applyingLiveReactsAndRepliesUpdatesTheParent() throws {
-    let thread = try loadedThread()
-        .applying(try fact("channel-response-react.json").update)
-        .applying(try fact("channel-response-reply-add.json").update)
+    var thread = try loadedThread()
+    thread.apply(try fact("channel-response-react.json").update)
+    thread.apply(try fact("channel-response-reply-add.json").update)
     let parent = try #require(thread.posts.first { $0.id.digits == olderID })
     #expect(parent.reactions.map(\.emoji) == ["👍"])
     #expect(parent.replies.count == 1)
@@ -238,7 +239,8 @@ private struct WatchAccess: ShipAccess {
     #expect(post.id.digits == "170141184508276036032649515782987841536")
     #expect(post.author.ship == Ship("~master-littel-wolfur"))
     #expect(Story.plain(post.content) == "aero live sub 2026-11-25T15:14:45-0800")
-    let added = try loadedThread().applying(parsed.update)
+    var added = try loadedThread()
+    added.apply(parsed.update)
     #expect(added.posts.map(\.id.digits).last == post.id.digits)
 }
 
@@ -285,4 +287,60 @@ private struct WatchAccess: ShipAccess {
 
     feed.finish()
     await listening.value
+}
+
+private func livePost(_ id: Int, text: String = "hello") throws -> Post {
+    let message = Message(
+        id: try #require(PostID(String(id))),
+        author: Author(ship: try #require(Ship("~nec"))),
+        sent: Date(timeIntervalSince1970: Double(id)),
+        content: [.inline([.text(text)])],
+        reactions: []
+    )
+    return Post(message: message, kind: .chat, title: nil, cover: nil, replies: .empty, thread: [])
+}
+
+@Test func channelUpdatesStayOrderedAndIdempotent() throws {
+    var thread = ChannelThread(posts: [], older: nil, total: 0)
+    for id in [10, 4, 6, 99, 2, 2, 10] { thread.apply(.upsertPost(try livePost(id))) }
+    let post = try livePost(6, text: "replaced")
+    thread.apply(.upsertPost(post))
+    #expect(thread.posts.map(\.id.digits) == ["2", "4", "6", "10", "99"])
+    #expect(thread.posts[2] == post)
+    #expect(thread.total == 5)
+    let reactions = Reaction.grouped([post.author.ship: "🔥"])
+    let reply = Reply(message: try livePost(12).message, parent: post.id)
+    let summary = ReplySummary(count: 1, lastRepliers: [post.author], lastReply: reply.message.sent)
+    let updates: [ChannelUpdate] = [
+        .upsertReply(parent: post.id, reply, summary),
+        .setReplyReacts(parent: post.id, reply.id, reactions),
+        .setReacts(post.id, reactions),
+        .setEssay(post.id, try livePost(6, text: "edited")),
+    ]
+    for _ in 0..<2 {
+        for update in updates { thread.apply(update) }
+    }
+    let edited = thread.posts[2]
+    #expect(edited.replies == summary)
+    #expect(edited.thread.map(\.message.reactions) == [reactions])
+    #expect(edited.reactions == reactions)
+    #expect(Story.plain(edited.content) == "edited")
+    for _ in 0..<2 { thread.apply(.deleteReply(parent: post.id, reply.id, .empty)) }
+    #expect(thread.posts[2].replies == .empty)
+    #expect(thread.posts[2].thread.isEmpty)
+    for _ in 0..<2 { thread.apply(.deletePost(post.id)) }
+    #expect(thread.total == 4)
+    #expect(thread.posts.map(\.id.digits) == ["2", "4", "10", "99"])
+}
+
+@Test func aThousandAppendsKeepTheOriginalSortedBuffer() throws {
+    var thread = ChannelThread(posts: try (1...5000).map { try livePost($0) }, older: nil, total: 5000)
+    thread.posts.reserveCapacity(6000)
+    let start = thread.posts.withUnsafeBufferPointer { UInt(bitPattern: $0.baseAddress) }
+    for id in 5001...6000 {
+        thread.apply(.upsertPost(try livePost(id)))
+        #expect(thread.posts.withUnsafeBufferPointer { UInt(bitPattern: $0.baseAddress) } == start)
+    }
+    #expect(thread.posts.map(\.id.digits) == (1...6000).map(String.init))
+    #expect(thread.total == 6000)
 }
