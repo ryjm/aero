@@ -174,11 +174,13 @@ enum GroupsWire {
     private static func head(_ entry: [String: JSONValue]) -> ChannelHead {
         var preview = ""
         var author: Ship?
+        var id: PostID?
         if case let .object(latest) = entry["latest"], case let .object(essay) = latest["essay"] {
+            if case let .object(seal) = latest["seal"] { id = GroupsPostsWire.postID(seal["id"]) }
             preview = storyPreview(essay["content"] ?? .null)
             if case let .string(raw) = essay["author"] { author = Ship(raw) }
         }
-        return ChannelHead(preview: preview, author: author, recency: date(entry["recency"]))
+        return ChannelHead(preview: preview, author: author, recency: date(entry["recency"]), id: id)
     }
 
     static func dms(_ json: JSONValue) throws -> [Ship] {

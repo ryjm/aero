@@ -276,12 +276,13 @@ struct GroupsScreen: View {
         case .failed:
             GroupsStateView.failed(.groups) { await state.retry() }
                 .accessibilityIdentifier("groups-failed")
-        case let .loaded(home):
+        case let .loaded(store):
+            let home = store.snapshot
             let pages = GroupsPages.visible(selection: Self.resolved(selection, in: home), layout: layout)
             switch layout {
             case .stack:
                 ForEach(pages, id: \.self) { item in
-                    page(item, home: home)
+                    page(item, store: store)
                         .task(id: GroupsShow(page: item, latest: Self.latest(item, home: home))) { await threads.show(item, latest: Self.latest(item, home: home)) }
                         .task(id: Self.live(item)) { if let nest = Self.live(item) { await threads.listen(nest) } }
                 }
@@ -290,7 +291,7 @@ struct GroupsScreen: View {
                     ForEach(Array(pages.enumerated()), id: \.offset) { index, item in
                         if index > 0 { Divider() }
                         let column = Self.column(item, total: width)
-                        page(item, home: home)
+                        page(item, store: store)
                             .frame(minWidth: column.min, maxWidth: column.max, maxHeight: .infinity)
                             .task(id: GroupsShow(page: item, latest: Self.latest(item, home: home))) { await threads.show(item, latest: Self.latest(item, home: home)) }
                             .task(id: Self.live(item)) { if let nest = Self.live(item) { await threads.listen(nest) } }
@@ -312,37 +313,38 @@ struct GroupsScreen: View {
         }
     }
 
-    @ViewBuilder private func page(_ item: GroupsPage, home: GroupsHome) -> some View {
+    @ViewBuilder private func page(_ item: GroupsPage, store: GroupsHomeStore) -> some View {
         switch item {
         case .rail:
-            railPage(home: home)
+            railPage(home: store)
         case .home:
-            homePage(home: home)
+            homePage(home: store)
         case let .group(flag):
-            groupPage(flag: flag, home: home)
+            groupPage(flag: flag, store: store)
         case let .channel(flag, nest):
-            threadPage(flag: flag, nest: nest, home: home)
+            threadPage(flag: flag, nest: nest, home: store.snapshot)
         case let .replies(flag, nest, id):
-            repliesPage(flag: flag, nest: nest, id: id, home: home)
+            repliesPage(flag: flag, nest: nest, id: id, home: store.snapshot)
         case .pickChannel:
             pickChannelPage()
         }
     }
 
-    @ViewBuilder private func railPage(home: GroupsHome) -> some View {
+    @ViewBuilder private func railPage(home: GroupsHomeStore) -> some View {
         let date: Date = now()
         let open: (GroupFlag?) -> Void = { flag in selection.open(flag) }
         GroupRail(home: home, selected: current.group, now: date, select: open)
     }
 
-    @ViewBuilder private func homePage(home: GroupsHome) -> some View {
+    @ViewBuilder private func homePage(home: GroupsHomeStore) -> some View {
         let date: Date = now()
         let refresh: @MainActor () async -> Void = { await state.load() }
         let open: (GroupFlag) -> Void = { flag in selection.open(flag) }
         GroupsHomeView(home: home, now: date, refresh: refresh, open: open)
     }
 
-    @ViewBuilder private func groupPage(flag: GroupFlag, home: GroupsHome) -> some View {
+    @ViewBuilder private func groupPage(flag: GroupFlag, store: GroupsHomeStore) -> some View {
+        let home = store.snapshot
         if let group = home.group(flag) {
             let date: Date = now()
             let bands: [RoomBand] = ChannelRooms.arrange(group: group, activity: home.activity, heads: home.heads, now: date)
@@ -352,6 +354,7 @@ struct GroupsScreen: View {
             GroupPage(
                 group: group,
                 bands: bands,
+                home: store,
                 selected: selected,
                 now: date,
                 refresh: refresh,

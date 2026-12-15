@@ -1,0 +1,84 @@
+import AeroKit
+import Foundation
+import Observation
+import Testing
+@testable import Aero
+
+@MainActor
+final class GroupsChanges {
+    private(set) var count = 0
+    private let observe: @MainActor () -> Void
+
+    init(_ observe: @escaping @MainActor () -> Void) {
+        self.observe = observe
+        track()
+    }
+
+    private func track() {
+        withObservationTracking {
+            observe()
+        } onChange: { [weak self] in
+            MainActor.assumeIsolated {
+                self?.count += 1
+                self?.track()
+            }
+        }
+    }
+}
+
+#if DEBUG
+@MainActor @Test func liveActivityTouchesOnlyItsChannelAndParent() throws {
+    let home = GroupsHome(
+        list: try GroupsWire.groups(GroupsFixture.groups),
+        activity: try GroupsWire.activity(GroupsFixture.activity(.home)),
+        heads: try GroupsWire.heads(GroupsFixture.heads), dms: []
+    )
+    let store = GroupsHomeStore(home)
+    let flag = try #require(GroupFlag(GroupsFixture.tidepool))
+    let nest = try #require(ChannelNest(GroupsFixture.workshop))
+    let other = try #require(ChannelNest(GroupsThreadFixture.notices))
+    let row = GroupsChanges { _ = store.channels[nest]?.value }
+    let untouched = GroupsChanges { _ = store.channels[other]?.value }
+    let group = GroupsChanges { _ = store.groups[flag]?.value }
+    let order = GroupsChanges { _ = store.order }
+    let point = try #require(PostID("123"))
+    let entry = ActivityEntry(unread: Unread(count: 10, notify: true), recency: GroupsFixture.now, oldestUnread: point)
+    let summary = ActivityChange.summary(.channel(nest), entry)
+    store.apply([.added(.channel(nest), GroupsFixture.now), summary, summary], posts: [:])
+    store.apply([summary], posts: [:])
+    #expect(store.snapshot.activity.channels[nest] == entry)
+    #expect(store.channels[nest]?.value.entry?.oldestUnread == point)
+    #expect(store.snapshot.group(flag)?.unread.count == 13)
+    #expect(store.snapshot.group(flag)?.lastActivity == GroupsFixture.now)
+    #expect(row.count == 1)
+    #expect(group.count == 1)
+    #expect(order.count == 0)
+    #expect(untouched.count == 0)
+
+    let read = ActivityEntry(unread: .zero, recency: GroupsFixture.now)
+    store.apply([.summary(.group(flag), read), .summary(.channel(nest), read)], posts: [:])
+    #expect(store.snapshot.group(flag)?.unread == .zero)
+    #expect(store.snapshot.activity.channels[nest]?.oldestUnread == nil)
+    store.apply([.removed(.channel(nest))], posts: [:])
+    #expect(store.channels[nest]?.value.entry == nil)
+    #expect(untouched.count == 0)
+}
+
+@MainActor @Test func newActivityReordersHomeWithoutFetchingTheChannel() throws {
+    let home = GroupsHome(
+        list: try GroupsWire.groups(GroupsFixture.groups),
+        activity: try GroupsWire.activity(GroupsFixture.activity(.home)),
+        heads: try GroupsWire.heads(GroupsFixture.heads), dms: []
+    )
+    let store = GroupsHomeStore(home)
+    let group = try #require(home.groups.last { !$0.channels.isEmpty })
+    let nest = try #require(group.channels.keys.first)
+    let order = GroupsChanges { _ = store.order }
+    let count = store.snapshot.activity.channels[nest]?.unread.count ?? 0
+    store.apply([.added(.channel(nest), GroupsFixture.now)], posts: [:])
+    #expect(store.snapshot.activity.channels[nest]?.unread.count == count)
+    #expect(store.order.first == group.flag)
+    #expect(store.lit.first == group.flag)
+    #expect(order.count == 1)
+}
+#endif

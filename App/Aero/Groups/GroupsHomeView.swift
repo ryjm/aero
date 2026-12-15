@@ -2,20 +2,19 @@ import AeroKit
 import SwiftUI
 
 struct GroupsHomeView: View {
-    let home: GroupsHome
+    let home: GroupsHomeStore
     let now: Date
     let refresh: @MainActor () async -> Void
     let open: (GroupFlag) -> Void
 
     var body: some View {
         List {
-            let lit = home.litNow
-            if !lit.isEmpty {
-                LitNow(groups: lit, now: now, open: open)
+            if !home.lit.isEmpty {
+                LitNow(home: home, now: now, open: open)
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden, edges: .top)
             }
-            ForEach(home.groups) { group in
+            GroupRows(home: home, flags: home.order) { group in
                 Button { open(group.flag) } label: {
                     GroupsRow(
                         title: group.meta.title, preview: group.meta.description,
@@ -73,8 +72,29 @@ private extension DMSummary {
     }
 }
 
+private struct GroupRows<Row: View>: View {
+    let home: GroupsHomeStore
+    let flags: [GroupFlag]
+    @ViewBuilder let row: (GroupSummary) -> Row
+
+    var body: some View {
+        ForEach(flags, id: \.self) { flag in
+            if let store = home.groups[flag] {
+                GroupRow(store: store, row: row)
+            }
+        }
+    }
+}
+
+private struct GroupRow<Row: View>: View {
+    let store: GroupsStore<GroupSummary>
+    let row: (GroupSummary) -> Row
+
+    var body: some View { row(store.value) }
+}
+
 private struct LitNow: View {
-    let groups: [GroupSummary]
+    let home: GroupsHomeStore
     let now: Date
     let open: (GroupFlag) -> Void
     @ScaledMetric(relativeTo: .footnote) private var minimumWidth: CGFloat = 110
@@ -83,7 +103,7 @@ private struct LitNow: View {
         let gap = GroupsStyle.Space.compact
         ScrollView(.horizontal) {
             HStack(alignment: .top, spacing: gap) {
-                ForEach(groups) { group in
+                GroupRows(home: home, flags: home.lit) { group in
                     Button { open(group.flag) } label: {
                         VStack(spacing: GroupsStyle.Space.compact) {
                             GroupsAvatar(seed: group.flag.wire, size: 56)
@@ -227,7 +247,7 @@ private struct UnreadDot: ViewModifier {
 }
 
 struct GroupRail: View {
-    let home: GroupsHome
+    let home: GroupsHomeStore
     let selected: GroupFlag?
     let now: Date
     let select: (GroupFlag?) -> Void
@@ -238,7 +258,7 @@ struct GroupRail: View {
                 homeButton
                 Divider()
                     .frame(width: GroupsStyle.Space.screen)
-                ForEach(home.groups) { group in
+                GroupRows(home: home, flags: home.order) { group in
                     groupButton(group)
                 }
             }

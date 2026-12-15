@@ -98,3 +98,22 @@ enum ActivitySource: Hashable, Sendable {
         }
     }
 }
+
+struct GroupsBatch {
+    private(set) var posts: [ChannelNest: [ChannelUpdate]] = [:]
+    private(set) var activity: [ActivityChange] = []
+    private(set) var groupsChanged = false
+
+    var isEmpty: Bool { posts.isEmpty && activity.isEmpty && !groupsChanged }
+
+    mutating func append(_ event: GroupsEvent) {
+        switch event {
+        case let .channel(fact):
+            posts[fact.nest, default: []].append(fact.update)
+        case let .activity(changes):
+            activity.append(contentsOf: changes)
+        case .groupsChanged:
+            groupsChanged = true
+        }
+    }
+}

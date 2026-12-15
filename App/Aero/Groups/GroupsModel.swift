@@ -134,6 +134,7 @@ struct ChannelHead: Hashable, Sendable {
     let preview: String
     let author: Ship?
     let recency: Date?
+    var id: PostID? = nil
 }
 
 struct ActivityEntry: Hashable, Sendable {
@@ -159,10 +160,10 @@ struct GroupList: Sendable {
 }
 
 struct GroupsHome: Sendable {
-    private(set) var groups: [GroupSummary]
-    let dms: [DMSummary]
-    let heads: GroupsHeads
-    private(set) var activity: GroupsActivity
+    var groups: [GroupSummary]
+    var dms: [DMSummary]
+    var heads: GroupsHeads
+    var activity: GroupsActivity
     let skippedGroups: Int
 
     init(list: GroupList, activity: GroupsActivity?, heads: GroupsHeads?, dms: [Ship]) {
@@ -172,7 +173,9 @@ struct GroupsHome: Sendable {
             var group = group
             let entry = activity.groups[group.flag]
             group.unread = entry?.unread ?? .zero
-            let channelTimes: [Date] = group.channels.keys.compactMap { heads.channels[$0]?.recency }
+            let channelTimes = group.channels.keys.compactMap {
+                Self.latest([heads.channels[$0]?.recency, activity.channels[$0]?.recency])
+            }
             var times: [Date?] = channelTimes
             times.append(entry?.recency)
             group.lastActivity = Self.latest(times)
@@ -194,41 +197,9 @@ struct GroupsHome: Sendable {
         skippedGroups = list.skipped
     }
 
-    func markingRead(_ nest: ChannelNest) -> GroupsHome {
-        clearing(activity.channels[nest]?.unread.count ?? 0, from: nest)
-    }
-
-    func clearing(_ count: Int, from nest: ChannelNest) -> GroupsHome {
-        guard count > 0, let entry = activity.channels[nest], entry.unread.count > 0 else { return self }
-        var home = self
-        let cleared = min(count, entry.unread.count)
-        let left = entry.unread.count - cleared
-        home.activity.channels[nest] = ActivityEntry(
-            unread: Unread(count: left, notify: left > 0 && entry.unread.notify),
-            recency: entry.recency,
-            oldestUnread: left > 0 ? entry.oldestUnread : nil
-        )
-        var groups: [GroupSummary] = []
-        for group in home.groups {
-            guard group.channels[nest] != nil else {
-                groups.append(group)
-                continue
-            }
-            var lowered = group
-            let rest = max(0, group.unread.count - cleared)
-            lowered.unread = Unread(count: rest, notify: rest > 0 && group.unread.notify)
-            if let groupEntry = home.activity.groups[group.flag] {
-                home.activity.groups[group.flag] = ActivityEntry(unread: lowered.unread, recency: groupEntry.recency)
-            }
-            groups.append(lowered)
-        }
-        home.groups = groups
-        return home
-    }
-
     var isEmpty: Bool { groups.isEmpty && dms.isEmpty }
 
-    var litNow: [GroupSummary] { Self.litNow(groups) }
+    var litNow: [GroupSummary] { groups.count < 4 ? [] : Array(groups.lazy.filter { $0.lastActivity != nil }.prefix(3)) }
 
     func group(_ flag: GroupFlag) -> GroupSummary? {
         groups.first { $0.flag == flag }
