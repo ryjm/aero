@@ -23,7 +23,7 @@ struct GroupsHomeView: View {
                         GroupsAvatar(seed: group.flag.wire)
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GroupPress(home: home, flag: group.flag))
                 .listRowInsets(EdgeInsets())
                 .accessibilityLabel(group.spoken(now: now))
                 .accessibilityIdentifier("groups-row-\(group.flag.wire)")
@@ -49,8 +49,32 @@ struct GroupsHomeView: View {
             }
         }
         .listStyle(.plain)
+        .modifier(GroupOrderMotion(home: home))
         .refreshable { await refresh() }
         .accessibilityIdentifier("groups-home")
+    }
+}
+
+private struct GroupPress: ButtonStyle {
+    let home: GroupsHomeStore
+    let flag: GroupFlag
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.5 : 1)
+            .onChange(of: configuration.isPressed) { _, down in home.setPressed(flag, down) }
+            .onDisappear {
+                if configuration.isPressed { home.setPressed(flag, false) }
+            }
+    }
+}
+
+private struct GroupOrderMotion: ViewModifier {
+    let home: GroupsHomeStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? nil : GroupsStyle.Motion.smooth.animation(reduceMotion: reduceMotion), value: home.order)
     }
 }
 
@@ -119,7 +143,7 @@ private struct LitNow: View {
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(GroupPress(home: home, flag: group.flag))
                     .accessibilityLabel(group.spoken(now: now))
                     .accessibilityIdentifier("groups-lit-\(group.flag.wire)")
                 }
@@ -265,6 +289,7 @@ struct GroupRail: View {
             .padding(.vertical, GroupsStyle.Space.regular)
             .frame(maxWidth: .infinity)
         }
+        .modifier(GroupOrderMotion(home: home))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .scrollIndicators(.hidden)
         .background(Color(.secondarySystemGroupedBackground))
@@ -294,7 +319,7 @@ struct GroupRail: View {
                     .modifier(UnreadDot(unread: group.unread))
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GroupPress(home: home, flag: group.flag))
         .accessibilityLabel(group.spoken(now: now))
         .accessibilityAddTraits(selected == group.flag ? .isSelected : [])
         .accessibilityIdentifier("groups-rail-\(group.flag.wire)")

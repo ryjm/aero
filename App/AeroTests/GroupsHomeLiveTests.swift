@@ -83,4 +83,37 @@ final class GroupsChanges {
     #expect(store.lit.first == group.flag)
     #expect(order.count == 1)
 }
+
+@MainActor @Test func aPressHoldsHomeOrderWhileTheOtherChannelUpdates() throws {
+    let home = GroupsHome(
+        list: try GroupsWire.groups(GroupsFixture.groups),
+        activity: try GroupsWire.activity(GroupsFixture.activity(.home)),
+        heads: try GroupsWire.heads(GroupsFixture.heads), dms: []
+    )
+    let store = GroupsHomeStore(home)
+    let pressed = try #require(store.order.first)
+    let group = try #require(home.groups.last)
+    let nest = try #require(group.channels.keys.first)
+    let workshop = try #require(ChannelNest(GroupsFixture.workshop))
+    let untouched = GroupsChanges { _ = store.channels[workshop]?.value }
+    let changes = GroupsChanges { _ = store.channels[nest]?.value }
+    let moved = GroupsChanges { _ = store.order }
+    let line = GroupsThreadFixture.Line(minutes: 0, author: GroupsThreadFixture.nocsyx, content: [GroupsThreadFixture.text("new preview")])
+    let page = try GroupsPostsWire.page(GroupsThreadFixture.page([line], kind: "/chat", older: nil))
+    let post = try #require(page.posts.first)
+    let entry = ActivityEntry(unread: Unread(count: 7, notify: true), recency: GroupsFixture.now)
+    store.setPressed(pressed, true)
+    store.apply([.summary(.channel(nest), entry)], posts: [nest: [.upsertPost(post)]])
+    #expect(store.channels[nest]?.value.head?.preview == "new preview")
+    #expect(store.channels[nest]?.value.entry == entry)
+    #expect(changes.count == 1)
+    #expect(store.order.first == pressed)
+    #expect(store.lit.first == pressed)
+    #expect(moved.count == 0)
+    store.setPressed(pressed, false)
+    #expect(store.order.first == group.flag)
+    #expect(store.lit.first == group.flag)
+    #expect(moved.count == 1)
+    #expect(untouched.count == 0)
+}
 #endif

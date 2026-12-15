@@ -13,6 +13,8 @@ final class GroupsHomeStore {
     let channels: [ChannelNest: GroupsStore<RoomActivity>]
     let groups: [GroupFlag: GroupsStore<GroupSummary>]
     private let parents: [ChannelNest: GroupFlag]
+    @ObservationIgnored private var pressed: Set<GroupFlag> = []
+    @ObservationIgnored private var orderPending = false
     private(set) var order: [GroupFlag]
     private(set) var lit: [GroupFlag]
     private(set) var dms: [DMSummary]
@@ -131,11 +133,25 @@ final class GroupsHomeStore {
             if flags.count > 1 || flags.first != snapshot.groups.first?.flag {
                 snapshot.groups = GroupsHome.ordered(snapshot.groups)
             }
-            let next = snapshot.groups.map(\.flag)
-            if next != order { order = next }
-            let recent = snapshot.litNow.map(\.flag)
-            if recent != lit { lit = recent }
+            publishOrder()
         }
+    }
+
+    func setPressed(_ flag: GroupFlag, _ down: Bool) {
+        if down {
+            pressed.insert(flag)
+        } else if pressed.remove(flag) != nil, pressed.isEmpty, orderPending {
+            publishOrder()
+        }
+    }
+
+    private func publishOrder() {
+        orderPending = !pressed.isEmpty
+        guard !orderPending else { return }
+        let next = snapshot.groups.map(\.flag)
+        if next != order { order = next }
+        let recent = snapshot.litNow.map(\.flag)
+        if recent != lit { lit = recent }
     }
 }
 
