@@ -21,6 +21,7 @@ enum GroupsScene: String, CaseIterable, Sendable {
     case composeLong = "compose-long"
     case quotes
     case history
+    case live
     case notebook
     case note
     case noteCompose = "note-compose"
@@ -30,13 +31,15 @@ enum GroupsScene: String, CaseIterable, Sendable {
 
 struct GroupsStageAccess: ShipAccess {
     let scene: GroupsScene
+    var feeds: GroupsStageFeeds? = nil
 
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse { throw AeroError.closed }
     func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
     func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription {
-        Subscription(events: AsyncThrowingStream { _ in })
+        if let feeds { return try await feeds.subscribe(app, path) }
+        return Subscription(events: AsyncThrowingStream { _ in })
     }
-    func unsubscribe(_ subscription: Subscription) async throws {}
+    func unsubscribe(_ subscription: Subscription) async throws { await feeds?.unsubscribe(subscription) }
 
     func poke(app: Term, mark: Term, json: JSONValue) async throws {
         try await Task.sleep(for: .milliseconds(300))
@@ -45,6 +48,8 @@ struct GroupsStageAccess: ShipAccess {
 
     func scry(app: Term, path: ShipPath) async throws -> JSONValue {
         switch scene {
+        case .live:
+            break
         case .slow:
             try await Task.sleep(for: .seconds(4))
         case .history where path.wire.contains("/posts/older/"):
@@ -64,7 +69,7 @@ struct GroupsStageAccess: ShipAccess {
         case (.empty, _, _):
             throw AeroError.closed
         case (_, "groups", "/v3/groups"):
-            return GroupsFixture.groups
+            return await feeds?.groups ?? GroupsFixture.groups
         case (_, "activity", let wire) where wire.hasPrefix("/v6/activity/threads/"):
             return GroupsThreadFixture.threadActivity(path)
         case (_, "activity", "/v6/activity"):
@@ -300,7 +305,7 @@ enum GroupsFixture {
                 var oldest = door.nest == GroupsThreadFixture.notices ? GroupsThreadFixture.newNote : nil
                 if door.nest == workshop {
                     switch scene {
-                    case .thread:
+                    case .thread, .live:
                         count = 0
                     case .unread, .channel, .group, .home:
                         if scene == .unread { count = 16 }
@@ -351,11 +356,12 @@ enum GroupsFixture {
 struct GroupsStage: View {
     let scene: GroupsScene
     @State private var chrome = AppChrome()
+    @State private var feeds = GroupsStageFeeds()
 
     var body: some View {
         NavigationStack {
             GroupsScreen(
-                access: GroupsStageAccess(scene: scene),
+                access: GroupsStageAccess(scene: scene, feeds: scene == .live ? feeds : nil),
                 ship: Self.ship,
                 openWeb: {},
                 selection: Self.selection(scene),
@@ -367,6 +373,22 @@ struct GroupsStage: View {
                 charge: nil, charges: [], kind: .native,
                 apps: {}, openWeb: {}, reload: nil, switchTo: { _ in }
             )))
+        }
+        .overlay(alignment: .trailing) {
+            if scene == .live {
+                VStack(spacing: 0) {
+                    ForEach(GroupsStageFeeds.Step.allCases, id: \.self) { step in
+                        Button {
+                            Task { await feeds.send(step) }
+                        } label: {
+                            Color.clear.frame(width: 24, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(step.rawValue)
+                        .accessibilityIdentifier("groups-live-\(step.rawValue)")
+                    }
+                }
+            }
         }
     }
 
@@ -429,7 +451,7 @@ struct GroupsStage: View {
         switch scene {
         case .group:
             selection.open(GroupFlag(GroupsFixture.tidepool))
-        case .channel, .unread, .thread, .compose, .composeFailed, .composeQuote, .composeLong, .quotes, .history:
+        case .channel, .unread, .thread, .compose, .composeFailed, .composeQuote, .composeLong, .quotes, .history, .live:
             selection.open(GroupFlag(GroupsFixture.tidepool))
             selection.select(ChannelNest(GroupsFixture.workshop))
         case .quiet:
