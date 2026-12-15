@@ -640,6 +640,7 @@ struct ThreadDay: Hashable, Sendable {
 }
 
 struct ChatUnread: Hashable, Sendable {
+    let lastRead: PostID?
     let first: PostID
     let count: Int
 
@@ -659,7 +660,7 @@ extension ChannelThread {
         let start = posts.firstIndex(where: { $0.id >= point }) ?? posts.endIndex
         if start == posts.startIndex, older != nil { return .earlier }
         guard start < posts.endIndex else { return .latest }
-        return .unread(ChatUnread(first: posts[start].id, count: posts.count - start))
+        return .unread(ChatUnread(lastRead: posts[..<start].last?.id, first: posts[start].id, count: posts.count - start))
     }
 }
 

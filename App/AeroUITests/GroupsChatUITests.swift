@@ -29,13 +29,42 @@ final class GroupsChatUITests: XCTestCase {
         XCTAssertTrue(latest.label.contains(divider.label))
         latest.tap()
         assertLatest(app)
+        XCTAssertTrue(app.element("groups-jump-unread").waitForAbsence(timeout: 5))
+    }
+
+    func testScrollingAwayAndBackPreservesUnread() {
+        let app = launch("unread")
+        defer { app.terminate() }
+        let divider = app.element("groups-new")
+        assertSettled(divider)
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        let jump = app.element("groups-jump-unread")
+        assertSettled(jump)
+        jump.tap()
+        assertSettled(divider)
+        XCTAssertEqual(divider.label, "16 new")
+        XCTAssertTrue(jump.waitForAbsence(timeout: 5))
     }
 
     func testReadChannelOpensAtLatest() {
-        let app = launch("channel")
+        let app = launch("thread")
         defer { app.terminate() }
         assertLatest(app)
         XCTAssertFalse(app.element("groups-new").exists)
+    }
+
+    func testScrollingToTheEndClearsUnread() {
+        let app = launch("channel")
+        defer { app.terminate() }
+        let divider = app.element("groups-new")
+        assertSettled(divider)
+        XCTAssertEqual(divider.label, "9 new")
+        app.element("groups-chat").swipeUp(velocity: .fast)
+        assertLatest(app)
+        XCTAssertTrue(divider.waitForAbsence(timeout: 5))
+        XCTAssertTrue(app.element("groups-jump-unread").waitForAbsence(timeout: 5))
     }
 
     private func assertLatest(_ app: XCUIApplication) {

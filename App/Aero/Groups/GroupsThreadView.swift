@@ -7,9 +7,13 @@ struct ThreadView: View {
     let layout: GroupsLayout
     let now: Date
     let visit: ChannelVisit?
+    let markRead: @MainActor () async -> Void
     let openWeb: @MainActor () async -> Void
     let newNote: (@MainActor () -> Void)?
     let openReplies: (PostID) -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var reaction = false
+    @State private var liveSince: PostID?
 
     private var nest: ChannelNest { room.channel.nest }
 
@@ -25,8 +29,14 @@ struct ThreadView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemGroupedBackground))
-        .safeAreaInset(edge: .bottom) { bottomBar }
+        .background(Color(nest.kind == .chat ? .systemBackground : .systemGroupedBackground))
+        .safeAreaInset(edge: .bottom, spacing: nest.kind == .chat ? 0 : nil) {
+            if nest.kind == .chat {
+                bottomBar.background(.bar)
+            } else {
+                bottomBar
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityValue(threads.channel(nest)?.value.map { "\($0.posts.count) posts\($0.loadingOlder ? ", loading earlier" : "")" } ?? "")
         .accessibilityIdentifier("groups-thread")
@@ -51,6 +61,7 @@ struct ThreadView: View {
             store.stageQuote(StagedQuote(nest: channel, message: message), for: .channel(channel))
         }
         return PostReacting(me: me, quote: quote) { (message: Message, emoji: String) in
+            reaction.toggle()
             let target = ReactTarget(post: message.id, reply: nil)
             Task { await store.toggleReaction(emoji, on: target, in: channel) }
         }
@@ -72,20 +83,20 @@ struct ThreadView: View {
         } else {
             switch nest.kind {
             case .chat:
-                let store = threads
-                let target = place
-                let items = ThreadLayout.items(thread: thread, now: now, calendar: .current)
-                let summaries = Dictionary(thread.posts.map { ($0.id, $0.replies) }, uniquingKeysWith: { first, _ in first })
-                ChatScroll(
-                    room: room,
-                    thread: thread,
-                    rows: ThreadItems(items: items, summaries: summaries, now: now, openReplies: openReplies, reacting: reacting),
-                    pending: threads.pending(place),
-                    loadOlder: { await threads.loadOlder(nest) },
-                    retry: { (id: UUID) in Task { await store.retry(id, in: target) } },
-                    discard: { (id: UUID) in store.discard(id, in: target) }
-                )
-                .refreshable { await threads.refresh(nest) }
+                if let visit {
+                    let opening = thread.opening(newSince: liveSince ?? (visit.channelRead ? nil : visit.newSince))
+                    switch opening {
+                    case .earlier where thread.olderFailed:
+                        GroupsStateView.failed(.posts) { await threads.loadOlder(nest) }
+                    case .earlier:
+                        GroupsStateView.loading(.posts)
+                            .task(id: thread.older) { await threads.loadOlder(nest) }
+                    case .latest, .unread:
+                        chat(thread, opening: opening)
+                    }
+                } else {
+                    GroupsStateView.loading(.posts)
+                }
             case .diary:
                 NotesList(
                     room: room,
@@ -109,6 +120,32 @@ struct ThreadView: View {
                 .refreshable { await threads.refresh(nest) }
             }
         }
+    }
+
+    private func chat(_ thread: ChannelThread, opening: ChatOpening) -> some View {
+        let store = threads
+        let target = place
+        let unread: ChatUnread? = if case let .unread(point) = opening { point } else { nil }
+        let items = ThreadLayout.items(thread: thread, now: now, calendar: .current, unread: unread)
+        let summaries = Dictionary(thread.posts.map { ($0.id, $0.replies) }, uniquingKeysWith: { first, _ in first })
+        return ChatScroll(
+            room: room,
+            thread: thread,
+            rows: ThreadItems(
+                items: items, summaries: summaries, now: now, openReplies: openReplies, reacting: reacting, unread: unread
+            ),
+            pending: threads.pending(place),
+            loadOlder: { await threads.loadOlder(nest) },
+            markRead: markRead,
+            liveSince: $liveSince,
+            retry: { (id: UUID) in Task { await store.retry(id, in: target) } },
+            discard: { (id: UUID) in store.discard(id, in: target) }
+        )
+        .sensoryFeedback(GroupsStyle.Haptic.reaction, trigger: reaction)
+        .toolbarColorScheme(colorScheme, for: .navigationBar)
+        .toolbarBackground(.thickMaterial, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .refreshable { await threads.refresh(nest) }
     }
 }
 
@@ -468,35 +505,54 @@ struct ReadOnlyBar: View {
 }
 
 private struct ChatScroll: View {
+    private static let floor = "chat-floor"
+
     let room: RoomChannel
     let thread: ChannelThread
     let rows: ThreadItems
     let pending: [PendingPost]
     let loadOlder: @MainActor () async -> Void
+    let markRead: @MainActor () async -> Void
+    @Binding var liveSince: PostID?
     let retry: @MainActor (UUID) -> Void
     let discard: @MainActor (UUID) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var anchor: String?
-    @State private var atBottom = true
+    @State private var positioned = false
+    @State private var atBottom = false
+    @State private var divider: DividerPosition?
+    @State private var scrolledForward = false
 
     var body: some View {
         let tail = ChatTail.target(items: rows.items, pending: pending)
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: GroupsStyle.Space.inset) {
                     ChatTop(thread: thread, loadOlder: loadOlder) {
                         ChannelThreshold(room: room)
                     }
-                    rows
+                    rows.content(divider: $divider)
                     PendingRows(items: pending, retry: retry, discard: discard)
-                    ChatFloor(atBottom: $atBottom)
+                    Color.clear
+                        .frame(height: GroupsStyle.Space.hairline)
+                        .accessibilityHidden(true)
+                        .id(Self.floor)
                 }
                 .scrollTargetLayout()
-                .padding(.horizontal, 12)
-                .padding(.vertical, 12)
+                .onGeometryChange(for: Bool.self) { geometry in
+                    guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+                    return geometry.frame(in: .scrollView).maxY <= viewport.height + GroupsStyle.Space.inset
+                } action: { atBottom = $0 }
             }
+            .contentMargins(.horizontal, GroupsStyle.Space.inset, for: .scrollContent)
+            .contentMargins(.top, GroupsStyle.Space.compact, for: .scrollContent)
             .scrollPosition(id: $anchor, anchor: .top)
             .accessibilityIdentifier("groups-chat")
-            .modifier(InitialBottom())
+            .onChange(of: divider) { old, _ in
+                guard old == nil, liveSince == nil, let unread = rows.unread else { return }
+                proxy.scrollTo(unread.id, anchor: readingPosition)
+            }
             .modifier(ComposerScrollEdge())
             .background {
                 OlderProbe(
@@ -509,27 +565,110 @@ private struct ChatScroll: View {
             .overlay(alignment: .top) {
                 if thread.loadingOlder {
                     OlderLoading()
+                } else if let unread = rows.unread, let divider, divider != .visible {
+                    jump("Jump to first unread", icon: divider == .above ? "arrow.up" : "arrow.down", id: "groups-jump-unread") {
+                        scrolledForward = false
+                        move { proxy.scrollTo(unread.id, anchor: readingPosition) }
+                    }
                 }
             }
-            .onAppear {
-                Self.scroll(proxy, to: tail)
+            .overlay(alignment: .bottom) {
+                if !atBottom {
+                    jump("Jump to latest", icon: "arrow.down", id: "groups-jump-latest", count: rows.unread?.label) {
+                        scrolledForward = true
+                        move { anchor = Self.floor }
+                    }
+                }
             }
             .onGeometryChange(for: Viewport.self) { geometry in
                 Viewport(size: geometry.size, bottom: geometry.safeAreaInsets.bottom)
             } action: { _ in
-                guard atBottom else { return }
-                Self.scroll(proxy, to: tail)
+                if !positioned {
+                    positioned = true
+                    if let unread = rows.unread {
+                        proxy.scrollTo(unread.id, anchor: readingPosition)
+                    } else {
+                        anchor = Self.floor
+                    }
+                } else if atBottom {
+                    anchor = Self.floor
+                }
+            }
+            .simultaneousGesture(DragGesture().onEnded { drag in
+                guard rows.unread != nil else { return }
+                scrolledForward = drag.translation.height < 0
+                if atBottom && scrolledForward { caughtUp() }
+            })
+            .onChange(of: atBottom) { _, reached in
+                if reached && scrolledForward { caughtUp() }
+            }
+            .onChange(of: rows.unread?.first) { _, first in
+                if first == nil && atBottom { anchor = Self.floor }
+            }
+            .onChange(of: thread.posts.last?.id) { previous, newest in
+                guard let previous, let newest, newest > previous, rows.unread == nil else { return }
+                if atBottom {
+                    anchor = Self.floor
+                } else if let post = thread.posts.first(where: { $0.id > previous && $0.author.ship != rows.reacting?.me }) {
+                    divider = .below
+                    liveSince = post.id
+                }
             }
             .onChange(of: pending.count) { old, new in
                 guard new > old else { return }
-                withAnimation { Self.scroll(proxy, to: tail) }
+                move { Self.scroll(proxy, to: tail) }
             }
         }
+    }
+
+    private func caughtUp() {
+        scrolledForward = false
+        guard rows.unread != nil else { return }
+        liveSince = nil
+        Task { await markRead() }
+    }
+
+    private func move(_ action: () -> Void) {
+        withAnimation(reduceMotion ? nil : GroupsStyle.Motion.smooth.animation(reduceMotion: reduceMotion), action)
+    }
+
+    private func jump(
+        _ label: String, icon: String, id: String, count: String? = nil, action: @escaping @MainActor () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: GroupsStyle.Space.compact) {
+                Image(systemName: icon)
+                Text(label)
+                if let count {
+                    NewCount(label: count)
+                }
+            }
+            .font(GroupsStyle.meta.weight(.semibold))
+            .padding(.horizontal, GroupsStyle.Space.inset)
+            .padding(.vertical, GroupsStyle.Space.compact)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color(.separator)))
+            .frame(minHeight: GroupsStyle.avatarSize)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .accessibilityLabel([label, count].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityIdentifier(id)
+        .padding(GroupsStyle.Space.compact)
+        .transition(.opacity)
     }
 
     private struct Viewport: Equatable {
         let size: CGSize
         let bottom: CGFloat
+    }
+
+    private var readingPosition: UnitPoint {
+        guard let previous = rows.unread?.lastRead else { return .top }
+        let hasReplies = (rows.summaries[previous]?.count ?? 0) > 0
+        let context: CGFloat = typeSize.isAccessibilitySize ? 1 / 5 : 1 / 6
+        return UnitPoint(x: UnitPoint.top.x, y: hasReplies ? context + 1 / 16 : context)
     }
 
     private static func scroll(_ proxy: ScrollViewProxy, to tail: ChatTail?) {
@@ -541,35 +680,6 @@ private struct ChatScroll: View {
         case nil:
             break
         }
-    }
-}
-
-private struct InitialBottom: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.defaultScrollAnchor(.bottom, for: .initialOffset)
-        } else {
-            content
-        }
-    }
-}
-
-private struct ChatFloor: View {
-    @Binding var atBottom: Bool
-
-    var body: some View {
-        Color.clear
-            .frame(height: 1)
-            .accessibilityHidden(true)
-            .onGeometryChange(for: Bool.self) { geometry in
-                let visible = geometry.bounds(of: .scrollView)?.height ?? 0
-                return geometry.frame(in: .scrollView).minY <= visible + 48
-            } action: { near in
-                if atBottom != near { atBottom = near }
-            }
-            .onDisappear {
-                if atBottom { atBottom = false }
-            }
     }
 }
 
@@ -594,9 +704,9 @@ private struct OlderLoading: View {
     var body: some View {
         ProgressView()
             .controlSize(.small)
-            .padding(10)
+            .padding(GroupsStyle.Space.compact)
             .background(.regularMaterial, in: Capsule())
-            .padding(.top, 8)
+            .padding(.top, GroupsStyle.Space.compact)
             .accessibilityLabel("Loading earlier posts")
             .accessibilityIdentifier("groups-loading-older")
     }
@@ -654,33 +764,170 @@ private struct ThreadItems: View {
     let now: Date
     let openReplies: ((PostID) -> Void)?
     var reacting: PostReacting?
+    var unread: ChatUnread?
 
     var body: some View {
+        content(divider: .constant(nil))
+    }
+
+    func content(divider: Binding<DividerPosition?>) -> some View {
         ForEach(items) { item in
-            switch item {
-            case let .day(day):
-                DayDivider(day: day)
-            case let .run(run):
-                RunCard(run: run, heading: nil, summaries: summaries, now: now, openReplies: openReplies, reacting: reacting)
+            VStack {
+                switch item {
+                case let .day(day):
+                    DayDivider(day: day)
+                case let .unread(unread):
+                    NewDivider(unread: unread, position: divider)
+                case let .run(run):
+                    if let openReplies {
+                        ChatRun(
+                            run: run, unread: isUnread(run), summaries: summaries,
+                            now: now, openReplies: openReplies, reacting: reacting
+                        )
+                    } else {
+                        RunCard(run: run, heading: nil, summaries: summaries, now: now, openReplies: nil, reacting: reacting)
+                    }
+                }
             }
         }
     }
+
+    private func isUnread(_ run: AuthorRun) -> Bool {
+        guard let unread, let first = run.messages.first else { return false }
+        return first.id >= unread.first
+    }
+}
+
+private enum DividerPosition {
+    case above, visible, below
+}
+
+private struct NewCount: View {
+    let label: String
+
+    var body: some View {
+        Text(label)
+            .font(GroupsStyle.stamp.bold())
+            .foregroundStyle(Color(.darkText))
+            .padding(.horizontal, GroupsStyle.Space.compact)
+            .padding(.vertical, GroupsStyle.Space.hairline)
+            .background(Lantern.color, in: Capsule())
+            .fixedSize()
+    }
+}
+
+private struct NewDivider: View {
+    let unread: ChatUnread
+    @Binding var position: DividerPosition?
+
+    var body: some View {
+        HStack(spacing: GroupsStyle.Space.compact) {
+            rule
+            NewCount(label: unread.label)
+            rule
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(unread.label)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("groups-new")
+        .onGeometryChange(for: DividerPosition.self) { geometry in
+            let rect = geometry.frame(in: .scrollView)
+            if rect.maxY <= 0 { return .above }
+            if rect.minY >= (geometry.bounds(of: .scrollView)?.height ?? 0) { return .below }
+            return .visible
+        } action: { position = $0 }
+    }
+
+    private var rule: some View {
+        Capsule()
+            .fill(Lantern.color)
+            .frame(height: GroupsStyle.Space.hairline)
+    }
+}
+
+private struct ChatRun: View {
+    let run: AuthorRun
+    let unread: Bool
+    let summaries: [PostID: ReplySummary]
+    let now: Date
+    let openReplies: (PostID) -> Void
+    let reacting: PostReacting?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: GroupsStyle.Space.compact) {
+                    HStack(spacing: GroupsStyle.Space.regular) {
+                        avatar
+                        author
+                    }
+                    messages
+                }
+            } else {
+                HStack(alignment: .top, spacing: GroupsStyle.Space.regular) {
+                    avatar
+                    VStack(alignment: .leading, spacing: GroupsStyle.Space.tight) {
+                        author
+                        messages
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .leading) {
+            Capsule()
+                .fill(Lantern.color.secondary)
+                .frame(width: GroupsStyle.Space.hairline)
+                .offset(x: -GroupsStyle.Space.compact)
+                .opacity(unread ? 1 : 0)
+                .animation(GroupsStyle.Motion.snappy.animation(reduceMotion: reduceMotion), value: unread)
+        }
+        .environment(\.chatReader, reacting?.me)
+    }
+
+    private var avatar: some View {
+        GroupsAvatar(seed: run.author.ship.name, size: GroupsStyle.chatAvatarSize)
+            .accessibilityHidden(true)
+    }
+
+    private var author: some View {
+        AuthorLine(author: run.author, sent: run.messages.first?.sent, glyph: false)
+    }
+
+    private var messages: some View {
+        VStack(alignment: .leading, spacing: GroupsStyle.Space.compact) {
+            ForEach(run.messages) { message in
+                MessageBody(
+                    message: message, replies: summaries[message.id], now: now,
+                    openReplies: openReplies, reacting: reacting
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private extension EnvironmentValues {
+    @Entry var chatReader: Ship?
 }
 
 private struct DayDivider: View {
     let day: ThreadDay
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: GroupsStyle.Space.regular) {
             rule
             Text(day.label)
-                .font(.footnote.weight(.semibold))
+                .font(GroupsStyle.meta.weight(.semibold))
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .fixedSize()
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
             rule
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, GroupsStyle.Space.tight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(day.label)
         .accessibilityAddTraits(.isHeader)
@@ -688,9 +935,7 @@ private struct DayDivider: View {
     }
 
     private var rule: some View {
-        Capsule()
-            .fill(Lantern.color.opacity(0.22))
-            .frame(height: 1)
+        VStack { Divider() }
     }
 }
 
@@ -740,11 +985,11 @@ private struct AuthorLine: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: GroupsStyle.Space.compact) {
                 name
                 time
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: GroupsStyle.Space.hairline) {
                 name
                 time
             }
@@ -753,20 +998,19 @@ private struct AuthorLine: View {
     }
 
     private var name: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: GroupsStyle.Space.tight) {
             if glyph {
                 GroupGlyph(seed: author.ship.name, size: 24)
             }
             Text(author.name)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .font(GroupsStyle.meta.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
             if author.bot {
                 Text("Bot")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
+                    .padding(.horizontal, GroupsStyle.Space.tight)
+                    .padding(.vertical, GroupsStyle.Space.hairline)
                     .background(Capsule().fill(Color(.tertiarySystemFill)))
             }
         }
@@ -775,8 +1019,7 @@ private struct AuthorLine: View {
     @ViewBuilder private var time: some View {
         if let sent {
             Text(sent.formatted(date: .omitted, time: .shortened))
-                .font(.caption)
-                .monospacedDigit()
+                .font(GroupsStyle.stamp)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .fixedSize()
@@ -812,11 +1055,13 @@ struct MessageBody: View {
 
     var body: some View {
         let lead = CiteView.leading(message.content)
-        VStack(alignment: .leading, spacing: 6) {
+        let horizontal = openReplies == nil ? 0 : GroupsStyle.Space.regular
+        let vertical = openReplies == nil ? 0 : GroupsStyle.Space.tight
+        VStack(alignment: .leading, spacing: GroupsStyle.Space.compact) {
             ForEach(Array(lead.enumerated()), id: \.offset) { _, cite in
                 CiteView(cite: cite)
             }
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: GroupsStyle.Space.compact) {
                 ForEach(Array(message.content.dropFirst(lead.count).enumerated()), id: \.offset) { _, verse in
                     VerseView(verse: verse)
                 }
@@ -825,8 +1070,23 @@ struct MessageBody: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, horizontal)
+            .padding(.vertical, vertical)
+            .background(openReplies == nil ? Color.clear : Color(.systemBackground))
             .contentShape(Rectangle())
-            .contextMenu { ReactMenu(toggle: toggle, quote: quote, reply: reply) }
+            .contextMenu {
+                let menu = ReactMenu(toggle: toggle, quote: quote, reply: reply)
+                if openReplies != nil {
+                    Section {
+                        menu
+                    } header: {
+                        Text(message.sent.formatted(date: .omitted, time: .shortened))
+                            .font(GroupsStyle.stamp)
+                    }
+                } else {
+                    menu
+                }
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(PostSpeech.label(message, replies: replies, now: now))
             .accessibilityActions {
@@ -843,6 +1103,8 @@ struct MessageBody: View {
                 }
             }
             .accessibilityIdentifier("groups-post-\(message.id.digits)")
+            .padding(.horizontal, -horizontal)
+            .padding(.vertical, -vertical)
             if let replies, replies.count > 0, let openReplies {
                 ReplySummaryRow(summary: replies, now: now) {
                     openReplies(message.id)
@@ -860,7 +1122,7 @@ private struct ReplySummaryRow: View {
 
     var body: some View {
         Button(action: open) {
-            HStack(spacing: 8) {
+            HStack(spacing: GroupsStyle.Space.compact) {
                 HStack(spacing: -6) {
                     ForEach(Array(summary.lastRepliers.prefix(3).enumerated()), id: \.offset) { _, author in
                         GroupGlyph(seed: author.ship.name, size: 22)
@@ -921,7 +1183,7 @@ private struct ReactionPills: View {
     let toggle: (@MainActor (String) -> Void)?
 
     var body: some View {
-        PillFlow(spacing: 6) {
+        PillFlow(spacing: GroupsStyle.Space.compact) {
             ForEach(reactions) { reaction in
                 ReactionPill(reaction: reaction, lit: lit(reaction), toggle: toggle)
             }
@@ -949,17 +1211,16 @@ private struct ReactionPill: View {
     }
 
     private var face: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: GroupsStyle.Space.tight) {
             Text(reaction.emoji)
                 .font(reaction.isShortcode ? .caption : .callout)
                 .lineLimit(1)
             Text(reaction.count, format: .number)
-                .font(.footnote.weight(.medium))
-                .monospacedDigit()
+                .font(GroupsStyle.stamp.weight(.medium))
                 .foregroundStyle(lit ? Lantern.color : Color.secondary)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
+        .padding(.horizontal, GroupsStyle.Space.compact)
+        .padding(.vertical, GroupsStyle.Space.tight)
         .background(Capsule().fill(lit ? Lantern.color.opacity(0.2) : Color(.tertiarySystemFill)))
         .overlay(Capsule().strokeBorder(lit ? Lantern.color : Color.clear, lineWidth: 1))
         .contentShape(Capsule())
@@ -1051,10 +1312,11 @@ private struct InlineFlow: View {
 
 private struct RichText: View {
     let content: [Inline]
-    var font: Font = .body
+    var font: Font = GroupsStyle.postBody
+    @Environment(\.chatReader) private var reader
 
     var body: some View {
-        Text(RichInline.attributed(content))
+        Text(RichInline.attributed(content, reader: reader))
             .font(font)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1078,9 +1340,9 @@ private struct QuoteView: View {
 }
 
 enum RichInline {
-    static func attributed(_ inlines: [Inline]) -> AttributedString {
+    static func attributed(_ inlines: [Inline], reader: Ship? = nil) -> AttributedString {
         var out = AttributedString()
-        append(inlines, intent: [], into: &out)
+        append(inlines, reader: reader, intent: [], into: &out)
         return out
     }
 
@@ -1120,21 +1382,26 @@ enum RichInline {
         }
     }
 
-    private static func append(_ inlines: [Inline], intent: InlinePresentationIntent, into out: inout AttributedString) {
+    private static func append(_ inlines: [Inline], reader: Ship?, intent: InlinePresentationIntent, into out: inout AttributedString) {
         for inline in inlines {
             switch inline {
             case let .text(text):
                 out += piece(text, intent)
             case let .bold(content):
-                append(content, intent: intent.union(.stronglyEmphasized), into: &out)
+                append(content, reader: reader, intent: intent.union(.stronglyEmphasized), into: &out)
             case let .italic(content):
-                append(content, intent: intent.union(.emphasized), into: &out)
+                append(content, reader: reader, intent: intent.union(.emphasized), into: &out)
             case let .strike(content):
-                append(content, intent: intent.union(.strikethrough), into: &out)
+                append(content, reader: reader, intent: intent.union(.strikethrough), into: &out)
             case let .blockquote(content):
-                append(content, intent: intent, into: &out)
+                append(content, reader: reader, intent: intent, into: &out)
             case let .mention(ship):
-                out += tinted(ship.name, intent)
+                var mention = tinted(ship.name, intent)
+                if ship == reader {
+                    mention.backgroundColor = GroupsStyle.highlight
+                    mention.foregroundColor = .primary
+                }
+                out += mention
             case let .role(role):
                 out += tinted("@" + (role ?? "all"), intent)
             case .lineBreak:
@@ -1155,7 +1422,7 @@ enum RichInline {
                 out += part
             case let .task(checked, content):
                 out += piece(checked ? "☑ " : "☐ ", intent)
-                append(content, intent: intent, into: &out)
+                append(content, reader: reader, intent: intent, into: &out)
             case .unsupported:
                 continue
             }
@@ -1226,10 +1493,10 @@ struct ImageBlock: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: GroupsStyle.Radius.avatar, style: .continuous)
         Color(.tertiarySystemFill)
             .aspectRatio(ratio, contentMode: .fit)
-            .frame(maxWidth: 420, maxHeight: 360)
+            .frame(maxWidth: min(420, 360 * ratio))
             .overlay {
                 if let src {
                     AsyncImage(url: src) { phase in
@@ -1241,7 +1508,8 @@ struct ImageBlock: View {
                         case .failure:
                             placeholder
                         default:
-                            Color.clear
+                            Color(.tertiarySystemFill)
+                                .modifier(LanternShimmer(repeating: true))
                         }
                     }
                 } else {

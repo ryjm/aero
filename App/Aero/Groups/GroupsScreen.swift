@@ -373,6 +373,10 @@ struct GroupsScreen: View {
                 layout: layout,
                 now: date,
                 visit: visit,
+                markRead: {
+                    guard state.visit?.nest == nest else { return }
+                    await state.markRead(nest, group: flag)
+                },
                 openWeb: openWeb,
                 newNote: newNote,
                 openReplies: openReplies

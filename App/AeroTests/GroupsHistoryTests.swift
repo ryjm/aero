@@ -151,8 +151,20 @@ private func height(_ view: some View, width: CGFloat = 320) -> CGFloat {
     #expect(thread.opening(newSince: first.id) == .earlier)
     #expect(thread.opening(newSince: PostID("7")) == .earlier)
     thread.older = nil
-    #expect(thread.opening(newSince: first.id) == .unread(ChatUnread(first: first.id, count: 2)))
-    #expect(thread.opening(newSince: last.id) == .unread(ChatUnread(first: last.id, count: 1)))
+    #expect(thread.opening(newSince: first.id) == .unread(ChatUnread(lastRead: nil, first: first.id, count: 2)))
+    #expect(thread.opening(newSince: last.id) == .unread(ChatUnread(lastRead: first.id, first: last.id, count: 1)))
+}
+
+@Test func aPageOfTombstonesOnlyStopsTheSearchIfTheCursorStopsMoving() throws {
+    let cursor = try #require(PostID("19"))
+    let next = try #require(PostID("9"))
+    var thread = ChannelThread(posts: [], older: cursor, total: 20)
+    thread.prepend(page([], older: next), cursor: cursor)
+    #expect(thread.older == next)
+    #expect(thread.opening(newSince: next) == .earlier)
+    thread.prepend(page([], older: cursor), cursor: next)
+    #expect(thread.older == nil)
+    #expect(thread.opening(newSince: next) == .latest)
 }
 
 @Test func aDeletedUnreadPointSplitsARunAtTheNextSurvivingPost() throws {
@@ -162,7 +174,7 @@ private func height(_ view: some View, width: CGFloat = 320) -> CGFloat {
         try post("~zod", minute: 0, id: 11),
     ]
     let thread = ChannelThread(posts: posts, older: nil, total: posts.count)
-    let unread = ChatUnread(first: posts[1].id, count: 2)
+    let unread = ChatUnread(lastRead: posts[0].id, first: posts[1].id, count: 2)
     #expect(thread.opening(newSince: PostID("9")) == .unread(unread))
     let items = ThreadLayout.items(thread: thread, now: historyNow, calendar: utc(), unread: unread)
     #expect(items.map(\.id) == ["day-2026-11-24", "run-8", "new-10", "run-10"])
@@ -174,7 +186,7 @@ private func height(_ view: some View, width: CGFloat = 320) -> CGFloat {
     let previous = try post("~zod", minute: -1_440, id: 1)
     let first = try post("~zod", minute: -1, id: 2)
     let thread = ChannelThread(posts: [previous, first], older: nil, total: 2)
-    let unread = ChatUnread(first: first.id, count: 1)
+    let unread = ChatUnread(lastRead: previous.id, first: first.id, count: 1)
     let items = ThreadLayout.items(thread: thread, now: historyNow, calendar: utc(), unread: unread)
     #expect(items.map(\.id) == ["day-2026-11-23", "run-1", "day-2026-11-24", "new-2", "run-2"])
 }
@@ -196,7 +208,9 @@ private func height(_ view: some View, width: CGFloat = 320) -> CGFloat {
     await threads.load(nest)
     #expect(threads.channel(nest)?.value?.opening(newSince: point) == .earlier)
     await threads.loadOlder(nest)
-    #expect(threads.channel(nest)?.value?.opening(newSince: point) == .unread(ChatUnread(first: point, count: 16)))
+    let lastRead = PostID("1795527600000")
+    let boundary = ChatUnread(lastRead: lastRead, first: point, count: 16)
+    #expect(threads.channel(nest)?.value?.opening(newSince: point) == .unread(boundary))
     state.leave(nest)
     await state.enter(nest, group: group)
     #expect(state.visit?.newSince == point)
@@ -206,3 +220,27 @@ private func height(_ view: some View, width: CGFloat = 320) -> CGFloat {
     #expect(state.phase.home?.activity.channels[nest]?.unread.count == 0)
 }
 #endif
+
+@MainActor
+@Test func onlyTheReadersMentionGetsAHighlightEvenInsideFormatting() throws {
+    let me = try #require(Ship("~zod"))
+    let other = try #require(Ship("~nec"))
+    let content: [Inline] = [.italic([.mention(me)]), .text(" and "), .mention(other)]
+    let text = RichInline.attributed(content, reader: me)
+    let lit = text.runs.filter { $0.backgroundColor != nil }
+    #expect(lit.count == 1)
+    let run = try #require(lit.first)
+    #expect(String(text[run.range].characters) == me.name)
+    #expect(run.inlinePresentationIntent?.contains(.emphasized) == true)
+    #expect(RichInline.attributed(content).runs.allSatisfy { $0.backgroundColor == nil })
+}
+
+@MainActor
+@Test func mediaKeepsItsDeclaredAspectRatioBeforeDownload() {
+    for ratio: CGFloat in [0.8, 1, 1.5, 2] {
+        let placeholder = ImageBlock(src: nil, ratio: ratio, alt: "")
+        let loading = ImageBlock(src: URL(string: "https://example.invalid/image"), ratio: ratio, alt: "")
+        #expect(abs(height(placeholder, width: 240) - 240 / ratio) < 0.5)
+        #expect(height(loading, width: 240) == height(placeholder, width: 240))
+    }
+}
