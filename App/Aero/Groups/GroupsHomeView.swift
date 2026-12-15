@@ -46,7 +46,6 @@ struct GroupsHomeView: View {
             }
         }
         .listStyle(.plain)
-        .background(Color(.systemBackground))
         .refreshable { await refresh() }
         .accessibilityIdentifier("groups-home")
     }

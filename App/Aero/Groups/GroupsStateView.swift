@@ -129,21 +129,15 @@ private struct GroupsSkeleton: View {
         }
         .redacted(reason: .placeholder)
         .modifier(LanternShimmer(repeating: true))
-        .padding(.horizontal, home ? GroupsStyle.Space.inset : 0)
-        .background {
-            if home {
-                RoundedRectangle(cornerRadius: GroupsStyle.Radius.surface, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            }
-        }
-        .padding(inline ? 0 : GroupsStyle.Space.inset)
+        .padding(.horizontal, inline ? 0 : GroupsStyle.Space.inset)
+        .padding(.vertical, home || inline ? 0 : GroupsStyle.Space.inset)
         .frame(maxHeight: inline ? nil : .infinity, alignment: .top)
         .allowsHitTesting(false)
     }
 
     private func row(_ index: Int, last: Bool) -> some View {
         HStack(alignment: home ? .center : .top, spacing: GroupsStyle.Space.regular) {
-            GroupsAvatar(seed: "", size: home ? 44 : 32)
+            GroupsAvatar(seed: "", size: home ? GroupsStyle.avatarSize : 32)
             VStack(alignment: .leading, spacing: GroupsStyle.Space.tight) {
                 HStack(spacing: GroupsStyle.Space.compact) {
                     line(10 + index * 3 % 7, font: home ? GroupsStyle.rowTitle : GroupsStyle.meta)
