@@ -81,35 +81,55 @@ enum GroupsWire {
         guard case let .object(entries) = json else { throw GroupsWireError.unexpectedShape("activity") }
         var activity = GroupsActivity()
         for (key, value) in entries {
-            guard let entry = activityEntry(value) else { continue }
-            if let rest = key.dropping(prefix: "group/"), let flag = GroupFlag(rest) {
-                activity.groups[flag] = entry
-            } else if let rest = key.dropping(prefix: "channel/"), let nest = ChannelNest(rest) {
-                activity.channels[nest] = entry
-            } else if let rest = key.dropping(prefix: "ship/"), let ship = Ship(rest) {
-                activity.dms[ship] = entry
+            guard let source = ActivitySource(key: key), let entry = activityEntry(value) else { continue }
+            switch source {
+            case let .group(flag): activity.groups[flag] = entry
+            case let .channel(nest): activity.channels[nest] = entry
+            case let .dm(ship): activity.dms[ship] = entry
+            case .thread: break
             }
         }
         return activity
+    }
+
+    static func activityChanges(_ json: JSONValue) -> [ActivityChange]? {
+        guard case let .object(fields) = json, fields.count == 1, let (kind, payload) = fields.first else { return nil }
+        switch (kind, payload) {
+        case let ("activity", .object(entries)):
+            let changes = entries.compactMap { key, value -> ActivityChange? in
+                guard let source = ActivitySource(key: key), let entry = activityEntry(value) else { return nil }
+                return .summary(source, entry)
+            }
+            return changes.isEmpty ? nil : changes
+        case let ("read", .object(read)):
+            guard let source = ActivitySource(read["source"]), let summary = read["activity"],
+                  let entry = activityEntry(summary) else { return nil }
+            return [.summary(source, entry)]
+        case let ("add", .object(add)):
+            guard case let .string(key) = add["source-key"], let source = ActivitySource(key: key),
+                  let time = date(add["time"]) else { return nil }
+            return [.added(source, time)]
+        case ("del", _):
+            return ActivitySource(payload).map { [.removed($0)] }
+        default:
+            return nil
+        }
     }
 
     static func threads(_ json: JSONValue, in nest: ChannelNest) throws -> [PostID: Unread] {
         guard case let .object(entries) = json else { throw GroupsWireError.unexpectedShape("threads") }
         var threads: [PostID: Unread] = [:]
         for (key, value) in entries {
-            guard let rest = key.dropping(prefix: "thread/\(nest.wire)/"),
-                  let last = rest.split(separator: "/").last,
-                  let post = PostID(String(last)),
-                  let entry = activityEntry(value)
-            else { continue }
-            threads[post] = entry.unread
+            guard case let .thread(thread) = ActivitySource(key: key), thread.nest == nest,
+                  let entry = activityEntry(value) else { continue }
+            threads[thread.post] = entry.unread
         }
         return threads
     }
 
     private static func activityEntry(_ json: JSONValue) -> ActivityEntry? {
-        guard case let .object(fields) = json else { return nil }
-        let count = max(0, integer(fields["count"]) ?? 0)
+        guard case let .object(fields) = json, let rawCount = integer(fields["count"]) else { return nil }
+        let count = max(0, rawCount)
         let notifyCount = integer(fields["notify-count"]) ?? 0
         let notify: Bool
         if case let .bool(flag) = fields["notify"] {
@@ -265,12 +285,5 @@ enum GroupsWire {
         }
         guard millis > 0 else { return nil }
         return Date(timeIntervalSince1970: millis / 1000)
-    }
-}
-
-private extension String {
-    func dropping(prefix: String) -> String? {
-        guard hasPrefix(prefix) else { return nil }
-        return String(dropFirst(prefix.count))
     }
 }
