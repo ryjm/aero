@@ -108,8 +108,8 @@ struct GroupsScreen: View {
     let openWeb: @MainActor () async -> Void
     private let now: @MainActor () -> Date
     @State private var live: GroupsLive
-    @State private var state: GroupsState
-    @State private var threads: GroupsThreads
+    private var state: GroupsState { live.state }
+    private var threads: GroupsThreads { live.threads }
     @State private var quotes: GroupsQuotes
     @State private var notes: GroupsNoteDesk
     @State private var selection: GroupsSelection
@@ -130,7 +130,8 @@ struct GroupsScreen: View {
         self.openWeb = openWeb
         self.now = now
         let client = GroupsClient(access)
-        let threads = GroupsThreads(client: client, me: ship)
+        let live = GroupsLive(client: client, me: ship)
+        let threads = live.threads
         seed(threads)
         let notes = GroupsNoteDesk(
             client: client,
@@ -139,12 +140,9 @@ struct GroupsScreen: View {
             announce: { text in UIAccessibility.post(notification: .announcement, argument: text) }
         )
         seedNotes(notes)
-        let groups = GroupsState(client: client)
-        _live = State(initialValue: GroupsLive(access: access, state: groups, threads: threads))
-        _state = State(initialValue: groups)
-        _threads = State(initialValue: threads)
+        _live = State(initialValue: live)
         _notes = State(initialValue: notes)
-        _quotes = State(initialValue: GroupsQuotes(client: client, title: { nest in groups.phase.home?.channelTitle(nest) }))
+        _quotes = State(initialValue: GroupsQuotes(client: client, title: { nest in live.state.phase.home?.channelTitle(nest) }))
         _selection = State(initialValue: selection)
     }
 

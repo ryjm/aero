@@ -6,9 +6,10 @@ final class GroupsLive {
     typealias Pause = @Sendable (Duration) async throws -> Void
 
     private let access: any ShipAccess
-    private let state: GroupsState
-    private let threads: GroupsThreads
+    let state: GroupsState
+    let threads: GroupsThreads
     private let pause: Pause
+    private var session: Task<Void, Never>?
     private var starting: Set<GroupsFeed> = []
     private var interrupted: Set<GroupsFeed> = []
     private var backgrounded = false
@@ -20,16 +21,29 @@ final class GroupsLive {
     private var structureChanged = false
 
     init(
-        access: any ShipAccess, state: GroupsState, threads: GroupsThreads,
+        client: GroupsClient, me: Ship?,
+        clock: @escaping @MainActor () -> Date = { Date() },
         pause: @escaping Pause = { try await Task.sleep(for: $0) }
     ) {
-        self.access = access
-        self.state = state
-        self.threads = threads
+        access = client.access
+        state = GroupsState(client: client)
+        threads = GroupsThreads(client: client, me: me, clock: clock)
         self.pause = pause
     }
 
     func run() async {
+        if let session { await session.value }
+        guard !Task.isCancelled else { return }
+        let task = Task { await runSession() }
+        session = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func runSession() async {
         starting = Set(GroupsFeed.allCases)
         await withTaskGroup(of: Void.self) { group in
             for feed in GroupsFeed.allCases {
@@ -48,6 +62,7 @@ final class GroupsLive {
         backgrounded = false
         structureChanged = false
         threads.channelsLive = false
+        session = nil
     }
 
     private nonisolated func watch(_ feed: GroupsFeed) async {

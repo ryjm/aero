@@ -31,10 +31,12 @@ private actor WatchAccess: ShipAccess {
     private(set) var scries: [String] = []
     private var feeds: [String: Firehose.Continuation] = [:]
     private var gate: AsyncStream<Void>?
+    private var groupGate: AsyncStream<Void>?
     private var groups: JSONValue = .object([:])
 
     func setGroups(_ json: JSONValue) { groups = json }
     func blockNewest(_ stream: AsyncStream<Void>) { gate = stream }
+    func blockGroups(_ stream: AsyncStream<Void>) { groupGate = stream }
     func send(_ event: ChannelEvent, on feed: GroupsFeed) { feeds[feed.rawValue]?.yield(event) }
 
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse { throw AeroError.closed }
@@ -54,7 +56,13 @@ private actor WatchAccess: ShipAccess {
         scries.append(key)
         reads.continuation.yield(key)
         switch app.value {
-        case "groups": return groups
+        case "groups":
+            let result = groups
+            if let groupGate {
+                self.groupGate = nil
+                for await _ in groupGate { break }
+            }
+            return result
         case "chat": return .array([])
         case "activity", "groups-ui": return .object([:])
         case "channels" where path.wire.contains("/posts/post/"):
@@ -88,15 +96,16 @@ private actor FrameClock {
 private struct LiveSession {
     let access = WatchAccess()
     let clock = FrameClock()
-    let state: GroupsState
-    let threads: GroupsThreads
+    var state: GroupsState { live.state }
+    var threads: GroupsThreads { live.threads }
     let live: GroupsLive
 
     init(me: Ship? = nil) {
-        let client = GroupsClient(access)
-        state = GroupsState(client: client)
-        threads = GroupsThreads(client: client, me: me, clock: { Date(timeIntervalSince1970: 1_795_545_600) })
-        live = GroupsLive(access: access, state: state, threads: threads, pause: clock.pause)
+        live = GroupsLive(
+            client: GroupsClient(access), me: me,
+            clock: { Date(timeIntervalSince1970: 1_795_545_600) },
+            pause: clock.pause
+        )
     }
 
     func advance() async {
@@ -408,6 +417,7 @@ private func livePost(_ id: Int, text: String = "hello") throws -> Post {
     await session.advance()
     await session.live.structure?.value
     #expect(session.state.phase.home?.groups.first?.channels[nest] != nil)
+    #expect(session.state.phase.home?.groups.first?.unread == entry.unread)
     #expect(session.state.phase.store?.channels[nest]?.value.entry == entry)
     #expect(await session.access.scries.count == 5)
     #expect(await session.access.scries.last == "groups/v3/groups")
@@ -434,4 +444,53 @@ private func livePost(_ id: Int, text: String = "hello") throws -> Post {
     gate.continuation.finish()
     await refresh.value
     #expect(session.threads.channel(nest)?.value?.posts.map(\.id.digits) == [olderID, liveID])
+}
+
+@Test func aRecoveryPageDropsTombstonesEvenBeforeItsFirstVisiblePost() throws {
+    let raw = #"""
+    {"posts":{
+        "2":{"id":"2","type":"tombstone","deleted-at":3000,"author":"~nec","seq":2},
+        "3":{"seal":{"id":"3","replies":{},"reacts":{}},
+             "essay":{"author":"~nec","sent":4000,"kind":"/chat","content":[{"inline":["new"]}]}}
+    },"older":"1","total":3}
+    """#
+    let page = try GroupsPostsWire.page(JSONValue.parse(Data(raw.utf8)))
+    var previous = ChannelThread(posts: [try livePost(1), try livePost(2)], older: nil, total: 2)
+    let deleted = try #require(PostID("2"))
+    previous.seams.insert(deleted)
+    let recovered = ChannelThread.merged(page, previous: previous)
+    #expect(page.deleted == [deleted])
+    #expect(recovered.posts.map(\.id.digits) == ["1", "3"])
+    #expect(recovered.seams.isEmpty)
+}
+
+@MainActor @Test func duplicateAndOutOfPageFactsLeaveLoadedRowsAlone() async throws {
+    let session = LiveSession()
+    let nest = try #require(ChannelNest(testNest))
+    await session.threads.load(nest)
+    let post = try #require(session.threads.channel(nest)?.value?.posts.first)
+    let count = GroupsChanges { _ = session.threads.channel(nest) }
+    let missing = try #require(PostID("12"))
+    session.threads.apply([.upsertPost(post), .deletePost(missing), .setReacts(missing, [])], to: nest)
+    #expect(count.count == 0)
+}
+
+@MainActor @Test func olderHomeReadCannotUndoALiveJoin() async throws {
+    let session = LiveSession()
+    let gate = AsyncStream<Void>.makeStream()
+    await session.access.blockGroups(gate.stream)
+    let load = Task { await session.state.load() }
+    for await key in session.access.reads.stream where key == "groups/v3/groups" { break }
+    await session.access.setGroups(try liveFixture("groups-master.json"))
+    let nest = try #require(ChannelNest("chat/~master-littel-wolfur/v2im5thv"))
+    let entry = ActivityEntry(unread: Unread(count: 3, notify: false), recency: nil, oldestUnread: PostID("12"))
+    session.live.enqueue(.groupsChanged)
+    session.live.enqueue(.activity([.summary(.channel(nest), entry)]))
+    await session.advance()
+    await session.live.structure?.value
+    gate.continuation.finish()
+    await load.value
+    #expect(session.state.phase.home?.groups.first?.channels[nest] != nil)
+    #expect(session.state.phase.home?.groups.first?.unread == entry.unread)
+    #expect(session.state.phase.store?.channels[nest]?.value.entry == entry)
 }
