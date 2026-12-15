@@ -771,22 +771,33 @@ private struct ThreadItems: View {
     }
 
     func content(divider: Binding<DividerPosition?>) -> some View {
-        ForEach(items) { item in
-            VStack {
-                switch item {
-                case let .day(day):
-                    DayDivider(day: day)
-                case let .unread(unread):
-                    NewDivider(unread: unread, position: divider)
-                case let .run(run):
-                    if let openReplies {
-                        ChatRun(
-                            run: run, unread: isUnread(run), summaries: summaries,
-                            now: now, openReplies: openReplies, reacting: reacting
-                        )
-                    } else {
-                        RunCard(run: run, heading: nil, summaries: summaries, now: now, openReplies: nil, reacting: reacting)
-                    }
+        ForEach(items) { @Sendable item in
+            Row(item: item, rows: self, divider: divider)
+        }
+    }
+
+    private nonisolated struct Row: View {
+        let item: ThreadItem
+        let rows: ThreadItems
+        let divider: Binding<DividerPosition?>
+
+        @MainActor var body: some View {
+            switch item {
+            case let .day(day):
+                DayDivider(day: day)
+            case let .unread(unread):
+                NewDivider(unread: unread, position: divider)
+            case let .run(run):
+                if let openReplies = rows.openReplies {
+                    ChatRun(
+                        run: run, unread: rows.isUnread(run), summaries: rows.summaries,
+                        now: rows.now, openReplies: openReplies, reacting: rows.reacting
+                    )
+                } else {
+                    RunCard(
+                        run: run, heading: nil, summaries: rows.summaries,
+                        now: rows.now, openReplies: nil, reacting: rows.reacting
+                    )
                 }
             }
         }
