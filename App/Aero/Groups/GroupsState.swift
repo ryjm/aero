@@ -48,6 +48,11 @@ final class GroupsState {
     }
 
     func enter(_ nest: ChannelNest, group: GroupFlag) async {
+        if nest.kind == .chat, let entry = phase.home?.activity.channels[nest],
+           entry.unread.count > 0, let point = entry.oldestUnread {
+            begin(nest, newSince: point)
+            return
+        }
         await markRead(nest, group: group)
         if nest.kind == .diary {
             await loadThreads(nest, group: group)
@@ -56,7 +61,7 @@ final class GroupsState {
 
     func markRead(_ nest: ChannelNest, group: GroupFlag) async {
         let entry = phase.home?.activity.channels[nest]
-        begin(nest, newSince: entry?.oldestUnread)
+        begin(nest, newSince: entry?.unread.count == 0 ? nil : entry?.oldestUnread)
         guard let unread = entry?.unread.count, unread > 0,
               visit?.channelRead != true,
               !reading.contains(nest)

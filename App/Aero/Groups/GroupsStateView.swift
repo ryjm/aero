@@ -102,7 +102,7 @@ private struct StateMessage: View {
                         .padding(.horizontal, GroupsStyle.Space.section)
                         .padding(.vertical, GroupsStyle.Space.compact)
                         .frame(minHeight: 44)
-                        .background(Lantern.color.opacity(0.16), in: Capsule())
+                        .background(GroupsStyle.highlight, in: Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -137,7 +137,7 @@ private struct GroupsSkeleton: View {
 
     private func row(_ index: Int, last: Bool) -> some View {
         HStack(alignment: home ? .center : .top, spacing: GroupsStyle.Space.regular) {
-            GroupsAvatar(seed: "", size: home ? GroupsStyle.avatarSize : 32)
+            GroupsAvatar(seed: "", size: home ? GroupsStyle.avatarSize : GroupsStyle.chatAvatarSize)
             VStack(alignment: .leading, spacing: GroupsStyle.Space.tight) {
                 HStack(spacing: GroupsStyle.Space.compact) {
                     line(10 + index * 3 % 7, font: home ? GroupsStyle.rowTitle : GroupsStyle.meta)
@@ -166,7 +166,7 @@ private struct GroupsSkeleton: View {
     }
 }
 
-private struct LanternShimmer: ViewModifier {
+struct LanternShimmer: ViewModifier {
     let repeating: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var swept = false

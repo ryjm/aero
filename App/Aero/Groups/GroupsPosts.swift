@@ -639,12 +639,39 @@ struct ThreadDay: Hashable, Sendable {
     let label: String
 }
 
+struct ChatUnread: Hashable, Sendable {
+    let lastRead: PostID?
+    let first: PostID
+    let count: Int
+
+    var label: String { "\(count.formatted()) new" }
+    var id: String { "new-" + first.digits }
+}
+
+enum ChatOpening: Equatable, Sendable {
+    case earlier
+    case latest
+    case unread(ChatUnread)
+}
+
+extension ChannelThread {
+    func opening(newSince point: PostID?) -> ChatOpening {
+        guard let point else { return .latest }
+        let start = posts.firstIndex(where: { $0.id >= point }) ?? posts.endIndex
+        if start == posts.startIndex, older != nil { return .earlier }
+        guard start < posts.endIndex else { return .latest }
+        return .unread(ChatUnread(lastRead: posts[..<start].last?.id, first: posts[start].id, count: posts.count - start))
+    }
+}
+
 enum ThreadItem: Hashable, Sendable, Identifiable {
     case day(ThreadDay)
+    case unread(ChatUnread)
     case run(AuthorRun)
 
     var id: String {
         switch self {
+        case let .unread(unread): unread.id
         case let .day(day): "day-" + day.key
         case let .run(run): "run-" + run.id
         }
@@ -665,11 +692,11 @@ enum ChatTail: Hashable, Sendable {
 enum ThreadLayout {
     static let runWindow: TimeInterval = 5 * 60
 
-    static func items(thread: ChannelThread, now: Date, calendar: Calendar) -> [ThreadItem] {
-        items(thread.posts.map(\.message), seams: thread.seams, openTop: thread.older != nil, now: now, calendar: calendar)
+    static func items(thread: ChannelThread, now: Date, calendar: Calendar, unread: ChatUnread? = nil) -> [ThreadItem] {
+        items(thread.posts.map(\.message), seams: thread.seams, openTop: thread.older != nil, now: now, calendar: calendar, unread: unread)
     }
 
-    static func items(_ messages: [Message], seams: Set<PostID> = [], openTop: Bool = false, now: Date, calendar: Calendar) -> [ThreadItem] {
+    static func items(_ messages: [Message], seams: Set<PostID> = [], openTop: Bool = false, now: Date, calendar: Calendar, unread: ChatUnread? = nil) -> [ThreadItem] {
         var items: [ThreadItem] = []
         var run: [Message] = []
         var day: String?
@@ -687,6 +714,10 @@ enum ThreadLayout {
                     items.append(.day(ThreadDay(key: key, label: dayLabel(message.sent, now: now, calendar: calendar))))
                 }
                 day = key
+            }
+            if let unread, unread.first == message.id {
+                flush()
+                items.append(.unread(unread))
             }
             if let last = run.last,
                seams.contains(message.id)

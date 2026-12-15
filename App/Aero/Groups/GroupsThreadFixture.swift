@@ -181,7 +181,9 @@ enum GroupsThreadFixture {
         Line(minutes: 300, author: palfun, content: [text("good afternoon")]),
         Line(minutes: 298, author: palfun, content: [text("the open Duo now shows rail, group, and thread together")]),
         Line(minutes: 297, author: palfun, content: [text("fold it and the thread stays put")], reacts: ["~nocsyx-lassul": .string(":eyes:")]),
-        Line(minutes: 240, author: nocsyx, content: [text("checked at accessibility sizes, nothing breaks mid-word")]),
+        Line(minutes: 240, author: nocsyx, content: [inline([
+            tagged("ship", sampel), .string(" checked at accessibility sizes, nothing breaks mid-word"),
+        ])]),
         Line(minutes: 200, author: hastuc, content: [inline([
             .string("a very long identifier, to be sure: "),
             tagged("inline-code", .string("GroupsPages.visible(selection:layout:)")),
@@ -397,7 +399,7 @@ enum GroupsThreadFixture {
         ])
     }
 
-    static func respond(_ path: ShipPath, quoting: Bool = false) throws -> JSONValue {
+    static func respond(_ path: ShipPath, quoting: Bool = false, pageSize: Int = newestPage) throws -> JSONValue {
         let knots = path.knots
         guard knots.count >= 6, knots[0] == "v5", knots[4] == "posts" else { throw AeroError.closed }
         let nest = knots[1...3].joined(separator: "/")
@@ -405,10 +407,10 @@ enum GroupsThreadFixture {
         let mark = kind(nest)
         switch knots[5] {
         case "newest":
-            guard nest == GroupsFixture.workshop, all.count > newestPage else {
+            guard nest == GroupsFixture.workshop, all.count > pageSize else {
                 return page(all, kind: mark, older: nil)
             }
-            let split = all.count - newestPage
+            let split = all.count - pageSize
             return page(Array(all[split...]), kind: mark, older: all[split - 1])
         case "older":
             guard knots.count >= 7, let cursor = PostID(knots[6]) else { throw AeroError.closed }

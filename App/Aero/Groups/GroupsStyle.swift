@@ -9,8 +9,10 @@ enum GroupsStyle {
     static let meta = Font.footnote
     static let stamp = Font.caption.monospacedDigit()
     static let avatarSize: CGFloat = 44
+    static let chatAvatarSize: CGFloat = 32
     static let maximumAvatarSize: CGFloat = 72
     static let selection = Lantern.wash.opacity(0.16)
+    static let highlight = Lantern.color.opacity(0.16)
 
     enum Space {
         static let hairline: CGFloat = 2
