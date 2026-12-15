@@ -11,54 +11,61 @@ struct GroupsHomeView: View {
         List {
             let lit = home.litNow
             if !lit.isEmpty {
-                Section {
-                    LitNow(groups: lit, now: now, open: open)
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                }
+                LitNow(groups: lit, now: now, open: open)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden, edges: .top)
             }
-            if !home.groups.isEmpty {
-                Section("Groups") {
-                    ForEach(home.groups) { group in
-                        Button { open(group.flag) } label: {
-                            GroupRow(group: group, now: now)
-                        }
-                        .buttonStyle(.plain)
-                        .listRowBackground(LanternPool(strength: group.unread.tone == .unlit ? 0 : Lantern.warmth(of: group.lastActivity, now: now)))
-                        .accessibilityIdentifier("groups-row-\(group.flag.wire)")
-                    }
+            ForEach(home.groups) { group in
+                Button { open(group.flag) } label: {
+                    HomeRow(
+                        seed: group.flag.wire, title: group.meta.title, preview: group.meta.description,
+                        unread: group.unread, lastActivity: group.lastActivity, now: now
+                    )
                 }
+                .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets())
+                .accessibilityLabel(group.spoken(now: now))
+                .accessibilityIdentifier("groups-row-\(group.flag.wire)")
             }
             if !home.dms.isEmpty {
-                Section("Messages") {
+                Section {
                     ForEach(home.dms) { dm in
-                        DMRow(dm: dm, now: now)
-                            .listRowBackground(LanternPool(strength: dm.unread.tone == .unlit ? 0 : Lantern.warmth(of: dm.lastActivity, now: now)))
-                            .accessibilityIdentifier("groups-dm-\(dm.ship.name)")
+                        HomeRow(
+                            seed: dm.ship.name, title: dm.nickname ?? dm.ship.name, preview: dm.preview,
+                            unread: dm.unread, lastActivity: dm.lastActivity, now: now
+                        )
+                        .listRowInsets(EdgeInsets())
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(dm.spoken)
+                        .accessibilityIdentifier("groups-dm-\(dm.ship.name)")
                     }
+                } header: {
+                    GroupsSectionHeader(title: "Messages")
+                        .foregroundStyle(Color(.label))
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
         .refreshable { await refresh() }
         .accessibilityIdentifier("groups-home")
     }
 }
 
-enum LitNowLayout: Equatable {
-    case row
-    case column
-
-    static let squares: CGFloat = 3
-    static let gap: CGFloat = 12
-    static let minimumSide: CGFloat = 110
-
-    static func side(width: CGFloat) -> CGFloat {
-        (width - gap * (squares - 1)) / squares
+private extension GroupSummary {
+    @MainActor func spoken(now: Date) -> String {
+        var parts = [meta.title]
+        if !unread.spoken.isEmpty { parts.append(unread.spoken) }
+        if let when = GroupsTime.spoken(lastActivity, now: now) { parts.append("active \(when)") }
+        return parts.joined(separator: ", ")
     }
+}
 
-    static func choose(width: CGFloat, accessibility: Bool) -> LitNowLayout {
-        !accessibility && side(width: width) >= minimumSide ? .row : .column
+private extension DMSummary {
+    var spoken: String {
+        var parts = [nickname ?? ship.name]
+        if let preview, !preview.isEmpty { parts.append(preview) }
+        if !unread.spoken.isEmpty { parts.append(unread.spoken) }
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -66,265 +73,142 @@ private struct LitNow: View {
     let groups: [GroupSummary]
     let now: Date
     let open: (GroupFlag) -> Void
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var width: CGFloat = 0
+    @ScaledMetric(relativeTo: .footnote) private var minimumWidth: CGFloat = 110
 
     var body: some View {
-        let layout = LitNowLayout.choose(width: width, accessibility: typeSize.isAccessibilitySize)
-        Group {
-            switch layout {
-            case .row:
-                let side = LitNowLayout.side(width: width)
-                HStack(spacing: LitNowLayout.gap) {
-                    ForEach(groups.prefix(Int(LitNowLayout.squares))) { group in
-                        tile(group) { LitSquare(group: group, now: now).frame(width: side, height: side) }
+        let gap = GroupsStyle.Space.compact
+        ScrollView(.horizontal) {
+            HStack(alignment: .top, spacing: gap) {
+                ForEach(groups) { group in
+                    Button { open(group.flag) } label: {
+                        VStack(spacing: GroupsStyle.Space.compact) {
+                            GroupsAvatar(seed: group.flag.wire, size: 56)
+                            Text(group.meta.title)
+                                .font(GroupsStyle.meta.weight(.medium))
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                                .allowsTightening(true)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .containerRelativeFrame(.horizontal) { width, _ in
+                            max(minimumWidth, (width - 2 * gap) / 3)
+                        }
+                        .contentShape(Rectangle())
                     }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            case .column:
-                VStack(spacing: 8) {
-                    ForEach(groups) { group in
-                        tile(group) { LitCard(group: group, now: now) }
-                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(group.spoken(now: now))
+                    .accessibilityIdentifier("groups-lit-\(group.flag.wire)")
                 }
             }
+            .scrollTargetLayout()
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-    }
-
-    private func tile<Label: View>(_ group: GroupSummary, @ViewBuilder label: () -> Label) -> some View {
-        Button { open(group.flag) } label: { label() }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("groups-lit-\(group.flag.wire)")
+        .contentMargins(.horizontal, GroupsStyle.Space.compact, for: .scrollContent)
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .scrollTargetBehavior(.viewAligned)
+        .padding(.vertical, GroupsStyle.Space.regular)
     }
 }
 
-private struct LitTile<Content: View>: View {
-    let group: GroupSummary
-    let now: Date
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        content
-            .padding(12)
-            .background {
-                shape
-                    .fill(Color(.secondarySystemGroupedBackground))
-                    .overlay {
-                        shape.fill(RadialGradient(
-                            colors: [Lantern.wash.opacity(0.34 * Lantern.warmth(of: group.lastActivity, now: now)), .clear],
-                            center: .topLeading,
-                            startRadius: 0,
-                            endRadius: 150
-                        ))
-                    }
-            }
-            .contentShape(shape)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(GroupRow.spoken(group, now: now))
-            .accessibilityAddTraits(.isButton)
-    }
-}
-
-private struct LitSquare: View {
-    let group: GroupSummary
-    let now: Date
-
-    var body: some View {
-        LitTile(group: group, now: now) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .top) {
-                    GroupGlyph(seed: group.flag.wire, size: 32)
-                    Spacer(minLength: 4)
-                    UnreadMark(unread: group.unread)
-                }
-                Spacer(minLength: 4)
-                Text(group.meta.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .minimumScaleFactor(0.85)
-                    .allowsTightening(true)
-                    .multilineTextAlignment(.leading)
-                if let time = GroupsTime.short(group.lastActivity, now: now) {
-                    Text(time)
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }
-    }
-}
-
-private struct LitCard: View {
-    let group: GroupSummary
-    let now: Date
-
-    var body: some View {
-        LitTile(group: group, now: now) {
-            HStack(spacing: 10) {
-                GroupGlyph(seed: group.flag.wire, size: 32)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(group.meta.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                        .multilineTextAlignment(.leading)
-                    if let time = GroupsTime.short(group.lastActivity, now: now) {
-                        Text(time)
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer(minLength: 4)
-                UnreadMark(unread: group.unread)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
-
-struct GroupRow: View {
-    let group: GroupSummary
+private struct HomeRow: View {
+    let seed: String
+    let title: String
+    let preview: String?
+    let unread: Unread
+    let lastActivity: Date?
     let now: Date
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
-        layout {
-            GroupGlyph(seed: group.flag.wire, size: 44)
-            VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: GroupsStyle.Space.compact) {
+            if typeSize.isAccessibilitySize {
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline) {
-                        title
-                        Spacer(minLength: 8)
-                        time
+                    HStack(spacing: GroupsStyle.Space.regular) {
+                        avatar
+                        name
+                        Spacer(minLength: 0)
+                        activity
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        title
-                        time
+                    VStack(alignment: .leading, spacing: GroupsStyle.Space.compact) {
+                        HStack {
+                            avatar
+                            Spacer()
+                            activity
+                        }
+                        name
                     }
                 }
-                HStack(alignment: .firstTextBaseline) {
-                    if !group.meta.description.isEmpty {
-                        Text(group.meta.description)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .truncationMode(.tail)
+                detail
+            } else {
+                HStack(alignment: .top, spacing: GroupsStyle.Space.regular) {
+                    avatar
+                    HStack(alignment: .firstTextBaseline, spacing: GroupsStyle.Space.compact) {
+                        VStack(alignment: .leading, spacing: GroupsStyle.Space.tight) {
+                            name
+                            detail
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        activity
                     }
-                    Spacer(minLength: 8)
-                    UnreadMark(unread: group.unread)
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.horizontal, GroupsStyle.Space.inset)
+        .padding(.vertical, GroupsStyle.Space.regular)
         .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Self.spoken(group, now: now))
-        .accessibilityAddTraits(.isButton)
     }
 
-    private var title: some View {
-        Text(group.meta.title)
-            .font(.body.weight(group.unread.tone == .unlit ? .regular : .semibold))
-            .foregroundStyle(.primary)
-            .lineLimit(2)
-            .truncationMode(.tail)
-    }
-
-    @ViewBuilder private var time: some View {
-        if let short = GroupsTime.short(group.lastActivity, now: now) {
-            Text(short)
-                .font(.footnote)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .fixedSize()
-        }
-    }
-
-    static func spoken(_ group: GroupSummary, now: Date) -> String {
-        var parts = [group.meta.title]
-        let unread = UnreadMark.label(group.unread)
-        if !unread.isEmpty { parts.append(unread) }
-        if let when = GroupsTime.spoken(group.lastActivity, now: now) { parts.append("active \(when)") }
-        return parts.joined(separator: ", ")
-    }
-}
-
-private struct DMRow: View {
-    let dm: DMSummary
-    let now: Date
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
-        layout {
-            GroupGlyph(seed: dm.ship.name, size: 36)
-            VStack(alignment: .leading, spacing: 2) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline) {
-                        name
-                        Spacer(minLength: 8)
-                        time
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        name
-                        time
-                    }
-                }
-                HStack(alignment: .firstTextBaseline) {
-                    if let preview = dm.preview, !preview.isEmpty {
-                        Text(preview)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .truncationMode(.tail)
-                    }
-                    Spacer(minLength: 8)
-                    UnreadMark(unread: dm.unread)
-                }
-            }
-        }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spoken)
+    private var avatar: some View {
+        HomeAvatar(seed: seed, unread: unread)
     }
 
     private var name: some View {
-        Text(dm.nickname ?? dm.ship.name)
-            .font(.body.weight(dm.unread.tone == .unlit ? .regular : .semibold))
-            .lineLimit(1)
-            .truncationMode(.middle)
+        Text(title)
+            .font(unread.tone == .unlit ? GroupsStyle.rowTitle : GroupsStyle.rowTitleUnread)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
-    @ViewBuilder private var time: some View {
-        if let short = GroupsTime.short(dm.lastActivity, now: now) {
-            Text(short)
-                .font(.footnote)
-                .monospacedDigit()
+    @ViewBuilder private var detail: some View {
+        if let preview, !preview.isEmpty {
+            Text(preview)
+                .font(GroupsStyle.preview)
                 .foregroundStyle(.secondary)
-                .fixedSize()
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private var spoken: String {
-        var parts = [dm.nickname ?? dm.ship.name]
-        if let preview = dm.preview, !preview.isEmpty { parts.append(preview) }
-        let unread = UnreadMark.label(dm.unread)
-        if !unread.isEmpty { parts.append(unread) }
-        return parts.joined(separator: ", ")
+    private var activity: some View {
+        VStack(alignment: .trailing, spacing: GroupsStyle.Space.tight) {
+            if let stamp = GroupsTime.short(lastActivity, now: now) {
+                Text(stamp)
+                    .font(GroupsStyle.stamp)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+            GroupsCountBadge(unread)
+        }
+    }
+}
+
+private struct HomeAvatar: View {
+    let seed: String
+    let unread: Unread
+    @ScaledMetric(relativeTo: .body) private var dotSize = GroupsStyle.Space.compact
+
+    var body: some View {
+        let side = min(dotSize, GroupsStyle.Space.regular)
+        GroupsAvatar(seed: seed)
+            .overlay(alignment: .topTrailing) {
+                if unread.tone != .unlit {
+                    Circle()
+                        .fill(Lantern.color)
+                        .frame(width: side, height: side)
+                        .background(Circle().stroke(Color(.systemBackground), lineWidth: GroupsStyle.Space.tight))
+                        .accessibilityHidden(true)
+                }
+            }
     }
 }
 
@@ -336,17 +220,18 @@ struct GroupRail: View {
 
     var body: some View {
         ScrollView(.vertical) {
-            VStack(spacing: 12) {
+            VStack(spacing: GroupsStyle.Space.regular) {
                 homeButton
                 Divider()
-                    .frame(width: 32)
+                    .frame(width: GroupsStyle.Space.screen)
                 ForEach(home.groups) { group in
                     groupButton(group)
                 }
             }
-            .padding(.vertical, 12)
+            .padding(.vertical, GroupsStyle.Space.regular)
             .frame(maxWidth: .infinity)
         }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .scrollIndicators(.hidden)
         .background(Color(.secondarySystemGroupedBackground))
         .accessibilityElement(children: .contain)
@@ -360,7 +245,6 @@ struct GroupRail: View {
                 Image(systemName: "house")
                     .font(.title3)
                     .foregroundStyle(selected == nil ? Lantern.color : .secondary)
-                    .frame(width: 44, height: 44)
             }
         }
         .buttonStyle(.plain)
@@ -372,61 +256,29 @@ struct GroupRail: View {
     private func groupButton(_ group: GroupSummary) -> some View {
         Button { select(group.flag) } label: {
             RailTile(selected: selected == group.flag) {
-                GroupGlyph(seed: group.flag.wire, size: 44)
-                    .background { unreadGlow(group) }
-                    .overlay(alignment: .topTrailing) { unreadBadge(group) }
+                HomeAvatar(seed: group.flag.wire, unread: group.unread)
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(GroupRow.spoken(group, now: now))
+        .accessibilityLabel(group.spoken(now: now))
         .accessibilityAddTraits(selected == group.flag ? .isSelected : [])
         .accessibilityIdentifier("groups-rail-\(group.flag.wire)")
-    }
-
-    @ViewBuilder private func unreadGlow(_ group: GroupSummary) -> some View {
-        if group.unread.tone != .unlit {
-            Circle()
-                .fill(RadialGradient(
-                    colors: [Lantern.wash.opacity(0.55 * Lantern.warmth(of: group.lastActivity, now: now)), .clear],
-                    center: .center,
-                    startRadius: 0,
-                    endRadius: 32
-                ))
-                .frame(width: 64, height: 64)
-        }
-    }
-
-    @ViewBuilder private func unreadBadge(_ group: GroupSummary) -> some View {
-        if group.unread.tone != .unlit {
-            Circle()
-                .fill(group.unread.tone == .notify ? Color.red : Lantern.color)
-                .frame(width: 10, height: 10)
-                .overlay(Circle().stroke(Color(.systemGroupedBackground), lineWidth: 2))
-                .offset(x: 3, y: -3)
-        }
     }
 }
 
 private struct RailTile<Content: View>: View {
     let selected: Bool
     @ViewBuilder let content: Content
+    @ScaledMetric(relativeTo: .body) private var side = GroupsStyle.avatarSize
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: GroupsStyle.Radius.surface, style: .continuous)
         content
-            .padding(4)
-            .background {
-                if selected {
-                    shape.fill(RadialGradient(
-                        colors: [Lantern.wash.opacity(0.45), Lantern.wash.opacity(0.08)],
-                        center: .center,
-                        startRadius: 0,
-                        endRadius: 40
-                    ))
-                }
-            }
+            .frame(width: side, height: side)
+            .padding(GroupsStyle.Space.tight)
+            .background { if selected { shape.fill(Lantern.wash.opacity(0.16)) } }
             .overlay {
-                shape.strokeBorder(selected ? Lantern.color : .clear, lineWidth: 2)
+                shape.strokeBorder(selected ? Lantern.color : .clear, lineWidth: GroupsStyle.Space.hairline)
             }
             .contentShape(Rectangle())
     }

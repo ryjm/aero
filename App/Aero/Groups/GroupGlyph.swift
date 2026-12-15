@@ -104,36 +104,13 @@ struct UnreadMark: View {
                 .padding(.horizontal, 7)
                 .frame(minWidth: 22, minHeight: 22)
                 .background(Capsule().fill(Color.red))
-                .accessibilityLabel(Self.label(unread))
+                .accessibilityLabel(unread.spoken)
         case .quiet:
             Text(unread.count, format: .number)
                 .font(.footnote)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
-                .accessibilityLabel(Self.label(unread))
+                .accessibilityLabel(unread.spoken)
         }
-    }
-
-    static func label(_ unread: Unread) -> String {
-        switch unread.tone {
-        case .unlit: ""
-        case .quiet: "\(unread.count) unread"
-        case .notify: "\(unread.count) unread, notifying"
-        }
-    }
-}
-
-struct LanternPool: View {
-    let strength: Double
-
-    var body: some View {
-        Color(.secondarySystemGroupedBackground)
-            .overlay {
-                LinearGradient(
-                    colors: [Lantern.wash.opacity(0.28 * strength), .clear],
-                    startPoint: .leading,
-                    endPoint: UnitPoint(x: 0.55, y: 0.5)
-                )
-            }
     }
 }

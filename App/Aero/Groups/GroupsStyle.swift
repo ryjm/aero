@@ -8,6 +8,7 @@ enum GroupsStyle {
     static let postBody = Font.body
     static let meta = Font.footnote
     static let stamp = Font.caption.monospacedDigit()
+    static let avatarSize: CGFloat = 44
 
     enum Space {
         static let hairline: CGFloat = 2
@@ -48,7 +49,7 @@ enum GroupsStyle {
 
 struct GroupsAvatar: View {
     let seed: String
-    @ScaledMetric(relativeTo: .body) var size: CGFloat = 44
+    @ScaledMetric(relativeTo: .body) var size = GroupsStyle.avatarSize
     @Environment(\.redactionReasons) private var redaction
 
     var body: some View {
@@ -84,10 +85,10 @@ struct GroupsCountBadge: View {
 
     var body: some View {
         Text(text)
-            .font(GroupsStyle.stamp)
-            .foregroundStyle(kind == .mention ? Color.white : Color.secondary)
-            .padding(.horizontal, GroupsStyle.Space.tight)
-            .frame(minWidth: 20, minHeight: 20)
+            .font(GroupsStyle.stamp.weight(kind == .mention ? .semibold : .regular))
+            .foregroundStyle(kind == .mention ? Color(.darkText) : Color.secondary)
+            .padding(.horizontal, kind == .mention ? GroupsStyle.Space.compact : 0)
+            .frame(minHeight: 20)
             .background {
                 if kind == .mention { Capsule().fill(Lantern.color) }
             }

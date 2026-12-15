@@ -211,7 +211,7 @@ struct GroupsScreen: View {
             } action: { value in
                 width = value
             }
-            .background(Color(.systemGroupedBackground))
+            .background(Color(place == .home ? .systemBackground : .systemGroupedBackground))
             .tint(Lantern.color)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(place == .home ? .large : .inline)
