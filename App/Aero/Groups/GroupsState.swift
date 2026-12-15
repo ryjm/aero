@@ -26,6 +26,7 @@ final class GroupsState {
     @ObservationIgnored private let client: GroupsClient
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var held: [GroupsBatch]?
+    @ObservationIgnored private var heldList: GroupList?
     @ObservationIgnored private var threadChanges: [PostID: Unread]?
     @ObservationIgnored private var reading: Set<ChannelNest> = []
     @ObservationIgnored private var readingThreads: Set<ThreadKey> = []
@@ -38,13 +39,18 @@ final class GroupsState {
         generation += 1
         let mine = generation
         held = []
+        heldList = nil
         defer {
-            if mine == generation { held = nil }
+            if mine == generation {
+                held = nil
+                heldList = nil
+            }
         }
         if phase.home == nil { phase = .loading }
         do {
-            let home = try await client.home()
+            let result = try await client.home()
             guard mine == generation, !Task.isCancelled else { return }
+            let home = heldList.map { replacingGroups($0, in: result) } ?? result
             let store = GroupsHomeStore(home)
             for batch in held ?? [] { store.apply(batch.activity, posts: batch.posts) }
             phase = home.isEmpty ? .empty(store) : .loaded(store)
@@ -54,11 +60,17 @@ final class GroupsState {
         }
     }
 
+    private func replacingGroups(_ list: GroupList, in current: GroupsHome?) -> GroupsHome {
+        GroupsHome(list: list, activity: current?.activity, heads: current?.heads, dms: current?.dms.map(\.ship) ?? [])
+    }
+
     func reloadGroups() async throws {
+        let mine = generation
         let list = try await client.groups()
         try Task.checkCancellation()
-        let current = phase.home
-        let home = GroupsHome(list: list, activity: current?.activity, heads: current?.heads, dms: current?.dms.map(\.ship) ?? [])
+        guard mine == generation else { return }
+        if held != nil { heldList = list }
+        let home = replacingGroups(list, in: phase.home)
         let store = GroupsHomeStore(home)
         phase = home.isEmpty ? .empty(store) : .loaded(store)
     }

@@ -41,14 +41,15 @@ final class GroupsHomeStore {
         var touched = Set<ChannelNest>()
         var flags = Set<GroupFlag>()
         var direct = Set<Ship>()
-        var totals: [GroupFlag: ActivityChange] = [:]
+        var totals = Set<GroupFlag>()
         for change in changes {
             switch change.source {
             case let .channel(nest):
                 snapshot.activity.channels[nest] = change.applying(to: snapshot.activity.channels[nest])
                 touched.insert(nest)
             case let .group(flag):
-                totals[flag] = change
+                snapshot.activity.groups[flag] = change.applying(to: snapshot.activity.groups[flag])
+                totals.insert(flag)
             case let .dm(ship):
                 snapshot.activity.dms[ship] = change.applying(to: snapshot.activity.dms[ship])
                 direct.insert(ship)
@@ -88,7 +89,7 @@ final class GroupsHomeStore {
             guard row.value != next else { continue }
             let previous = row.value.entry
             row.value = next
-            guard totals[flag] == nil, previous != entry else { continue }
+            guard !totals.contains(flag), previous != entry else { continue }
             flags.insert(flag)
             let delta = (entry?.unread.count ?? 0) - (previous?.unread.count ?? 0)
             let old = snapshot.activity.groups[flag]
@@ -100,10 +101,7 @@ final class GroupsHomeStore {
                 recency: [old?.recency, entry?.recency].compactMap { $0 }.max()
             )
         }
-        for (flag, change) in totals {
-            snapshot.activity.groups[flag] = change.applying(to: snapshot.activity.groups[flag])
-            flags.insert(flag)
-        }
+        flags.formUnion(totals)
         if !flags.isEmpty { updateGroups(flags) }
         if !direct.isEmpty {
             for index in snapshot.dms.indices where direct.contains(snapshot.dms[index].ship) {

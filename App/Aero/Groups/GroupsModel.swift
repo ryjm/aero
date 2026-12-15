@@ -167,18 +167,28 @@ struct GroupsHome: Sendable {
     let skippedGroups: Int
 
     init(list: GroupList, activity: GroupsActivity?, heads: GroupsHeads?, dms: [Ship]) {
-        let activity = activity ?? GroupsActivity()
+        var activity = activity ?? GroupsActivity()
         let heads = heads ?? GroupsHeads()
         let groups = list.groups.map { group in
             var group = group
             let entry = activity.groups[group.flag]
-            group.unread = entry?.unread ?? .zero
-            let channelTimes = group.channels.keys.compactMap {
-                Self.latest([heads.channels[$0]?.recency, activity.channels[$0]?.recency])
+            var latest = entry?.recency
+            var count = 0
+            var notify = false
+            for nest in group.channels.keys {
+                let channel = activity.channels[nest]
+                latest = Self.latest([latest, heads.channels[nest]?.recency, channel?.recency])
+                if entry == nil, let unread = channel?.unread {
+                    let (sum, overflow) = count.addingReportingOverflow(unread.count)
+                    count = overflow ? Int.max : sum
+                    notify = notify || unread.notify
+                }
             }
-            var times: [Date?] = channelTimes
-            times.append(entry?.recency)
-            group.lastActivity = Self.latest(times)
+            group.unread = entry?.unread ?? Unread(count: count, notify: notify)
+            group.lastActivity = latest
+            if entry == nil, count > 0 {
+                activity.groups[group.flag] = ActivityEntry(unread: group.unread, recency: latest)
+            }
             return group
         }
         self.groups = Self.ordered(groups)

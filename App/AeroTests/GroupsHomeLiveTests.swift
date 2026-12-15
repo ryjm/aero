@@ -56,7 +56,9 @@ final class GroupsChanges {
     #expect(untouched.count == 0)
 
     let read = ActivityEntry(unread: .zero, recency: GroupsFixture.now)
-    store.apply([.summary(.group(flag), read), .summary(.channel(nest), read)], posts: [:])
+    let later = GroupsFixture.now.addingTimeInterval(1)
+    store.apply([.summary(.group(flag), read), .summary(.channel(nest), read), .added(.group(flag), later)], posts: [:])
+    #expect(store.snapshot.group(flag)?.lastActivity == later)
     #expect(store.snapshot.group(flag)?.unread == .zero)
     #expect(store.snapshot.activity.channels[nest]?.oldestUnread == nil)
     store.apply([.removed(.channel(nest))], posts: [:])
