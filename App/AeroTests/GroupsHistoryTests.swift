@@ -141,3 +141,68 @@ private func height(_ view: some View, width: CGFloat = 320) -> CGFloat {
     #expect(GroupsHistoryFixture.lines.map(\.minutes) == GroupsHistoryFixture.lines.map(\.minutes).sorted(by: >))
 }
 #endif
+
+@Test func unreadOpeningNeedsThePostBeforeTheBoundary() throws {
+    let first = try post("~zod", minute: -3, id: 10)
+    let last = try post("~nec", minute: -1, id: 11)
+    var thread = ChannelThread(posts: [first, last], older: PostID("9"), total: 3)
+    #expect(thread.opening(newSince: nil) == .latest)
+    #expect(thread.opening(newSince: PostID("12")) == .latest)
+    #expect(thread.opening(newSince: first.id) == .earlier)
+    #expect(thread.opening(newSince: PostID("7")) == .earlier)
+    thread.older = nil
+    #expect(thread.opening(newSince: first.id) == .unread(ChatUnread(first: first.id, count: 2)))
+    #expect(thread.opening(newSince: last.id) == .unread(ChatUnread(first: last.id, count: 1)))
+}
+
+@Test func aDeletedUnreadPointSplitsARunAtTheNextSurvivingPost() throws {
+    let posts = [
+        try post("~zod", minute: -10, id: 8),
+        try post("~zod", minute: -5, id: 10),
+        try post("~zod", minute: 0, id: 11),
+    ]
+    let thread = ChannelThread(posts: posts, older: nil, total: posts.count)
+    let unread = ChatUnread(first: posts[1].id, count: 2)
+    #expect(thread.opening(newSince: PostID("9")) == .unread(unread))
+    let items = ThreadLayout.items(thread: thread, now: historyNow, calendar: utc(), unread: unread)
+    #expect(items.map(\.id) == ["day-2026-11-24", "run-8", "new-10", "run-10"])
+    #expect(items[2] == .unread(unread))
+    #expect(ThreadLayout.items(thread: thread, now: historyNow, calendar: utc()).count == 2)
+}
+
+@Test func aNewDayPrecedesItsUnreadDivider() throws {
+    let previous = try post("~zod", minute: -1_440, id: 1)
+    let first = try post("~zod", minute: -1, id: 2)
+    let thread = ChannelThread(posts: [previous, first], older: nil, total: 2)
+    let unread = ChatUnread(first: first.id, count: 1)
+    let items = ThreadLayout.items(thread: thread, now: historyNow, calendar: utc(), unread: unread)
+    #expect(items.map(\.id) == ["day-2026-11-23", "run-1", "day-2026-11-24", "new-2", "run-2"])
+}
+
+#if DEBUG
+@MainActor
+@Test func openingUnreadHistoryKeepsTheChannelUnreadUntilCaughtUp() async throws {
+    let client = GroupsClient(GroupsStageAccess(scene: .unread))
+    let state = GroupsState(client: client)
+    let threads = GroupsThreads(client: client)
+    let selection = GroupsStage.selection(.unread)
+    let nest = try #require(selection.channel)
+    let group = try #require(selection.group)
+    await state.load()
+    await state.enter(nest, group: group)
+    let point = try #require(state.visit?.newSince)
+    #expect(state.visit?.channelRead == false)
+    #expect(state.phase.home?.activity.channels[nest]?.unread.count == 16)
+    await threads.load(nest)
+    #expect(threads.channel(nest)?.value?.opening(newSince: point) == .earlier)
+    await threads.loadOlder(nest)
+    #expect(threads.channel(nest)?.value?.opening(newSince: point) == .unread(ChatUnread(first: point, count: 16)))
+    state.leave(nest)
+    await state.enter(nest, group: group)
+    #expect(state.visit?.newSince == point)
+    #expect(state.visit?.channelRead == false)
+    await state.markRead(nest, group: group)
+    #expect(state.visit?.channelRead == true)
+    #expect(state.phase.home?.activity.channels[nest]?.unread.count == 0)
+}
+#endif
