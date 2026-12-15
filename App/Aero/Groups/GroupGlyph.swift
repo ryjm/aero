@@ -88,29 +88,3 @@ struct GroupGlyph: View {
         }
     }
 }
-
-struct UnreadMark: View {
-    let unread: Unread
-
-    var body: some View {
-        switch unread.tone {
-        case .unlit:
-            EmptyView()
-        case .notify:
-            Text(unread.count, format: .number)
-                .font(.footnote.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-                .padding(.horizontal, 7)
-                .frame(minWidth: 22, minHeight: 22)
-                .background(Capsule().fill(Color.red))
-                .accessibilityLabel(unread.spoken)
-        case .quiet:
-            Text(unread.count, format: .number)
-                .font(.footnote)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .accessibilityLabel(unread.spoken)
-        }
-    }
-}

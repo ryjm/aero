@@ -138,11 +138,11 @@ struct GroupHeaderLayout: Hashable, Sendable {
     }
 
     let axis: Axis
-    let descriptionLines: Int
+    let descriptionLines: Int?
 
     static func choose(accessibility: Bool) -> GroupHeaderLayout {
         accessibility
-            ? GroupHeaderLayout(axis: .vertical, descriptionLines: 3)
+            ? GroupHeaderLayout(axis: .vertical, descriptionLines: nil)
             : GroupHeaderLayout(axis: .horizontal, descriptionLines: 2)
     }
 }

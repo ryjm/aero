@@ -17,10 +17,12 @@ struct GroupsHomeView: View {
             }
             ForEach(home.groups) { group in
                 Button { open(group.flag) } label: {
-                    HomeRow(
-                        seed: group.flag.wire, title: group.meta.title, preview: group.meta.description,
+                    GroupsRow(
+                        title: group.meta.title, preview: group.meta.description,
                         unread: group.unread, lastActivity: group.lastActivity, now: now
-                    )
+                    ) {
+                        GroupsAvatar(seed: group.flag.wire)
+                    }
                 }
                 .buttonStyle(.plain)
                 .listRowInsets(EdgeInsets())
@@ -30,10 +32,12 @@ struct GroupsHomeView: View {
             if !home.dms.isEmpty {
                 Section {
                     ForEach(home.dms) { dm in
-                        HomeRow(
-                            seed: dm.ship.name, title: dm.nickname ?? dm.ship.name, preview: dm.preview,
+                        GroupsRow(
+                            title: dm.nickname ?? dm.ship.name, preview: dm.preview,
                             unread: dm.unread, lastActivity: dm.lastActivity, now: now
-                        )
+                        ) {
+                            GroupsAvatar(seed: dm.ship.name)
+                        }
                         .listRowInsets(EdgeInsets())
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(dm.spoken)
@@ -110,13 +114,15 @@ private struct LitNow: View {
     }
 }
 
-private struct HomeRow: View {
-    let seed: String
+struct GroupsRow<Icon: View>: View {
     let title: String
     let preview: String?
     let unread: Unread
     let lastActivity: Date?
     let now: Date
+    var previewLines = 2
+    var restricted = false
+    @ViewBuilder let icon: Icon
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -140,9 +146,10 @@ private struct HomeRow: View {
                 }
                 detail
             } else {
-                HStack(alignment: .top, spacing: GroupsStyle.Space.regular) {
+                let hasPreview = preview?.isEmpty == false
+                HStack(alignment: hasPreview ? .top : .center, spacing: GroupsStyle.Space.regular) {
                     avatar
-                    HStack(alignment: .firstTextBaseline, spacing: GroupsStyle.Space.compact) {
+                    HStack(alignment: hasPreview ? .firstTextBaseline : .center, spacing: GroupsStyle.Space.compact) {
                         VStack(alignment: .leading, spacing: GroupsStyle.Space.tight) {
                             name
                             detail
@@ -159,14 +166,22 @@ private struct HomeRow: View {
     }
 
     private var avatar: some View {
-        HomeAvatar(seed: seed, unread: unread)
+        icon.modifier(UnreadDot(unread: unread))
     }
 
     private var name: some View {
-        Text(title)
-            .font(unread.tone == .unlit ? GroupsStyle.rowTitle : GroupsStyle.rowTitleUnread)
-            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-            .fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .firstTextBaseline, spacing: GroupsStyle.Space.tight) {
+            Text(title)
+                .font(unread.tone == .unlit ? GroupsStyle.rowTitle : GroupsStyle.rowTitleUnread)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
+            if restricted {
+                Image(systemName: "lock.fill")
+                    .font(GroupsStyle.stamp)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 
     @ViewBuilder private var detail: some View {
@@ -174,7 +189,7 @@ private struct HomeRow: View {
             Text(preview)
                 .font(GroupsStyle.preview)
                 .foregroundStyle(.secondary)
-                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : previewLines)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -192,14 +207,13 @@ private struct HomeRow: View {
     }
 }
 
-private struct HomeAvatar: View {
-    let seed: String
+private struct UnreadDot: ViewModifier {
     let unread: Unread
     @ScaledMetric(relativeTo: .body) private var dotSize = GroupsStyle.Space.compact
 
-    var body: some View {
+    func body(content: Content) -> some View {
         let side = min(dotSize, GroupsStyle.Space.regular)
-        GroupsAvatar(seed: seed)
+        content
             .overlay(alignment: .topTrailing) {
                 if unread.tone != .unlit {
                     Circle()
@@ -256,7 +270,8 @@ struct GroupRail: View {
     private func groupButton(_ group: GroupSummary) -> some View {
         Button { select(group.flag) } label: {
             RailTile(selected: selected == group.flag) {
-                HomeAvatar(seed: group.flag.wire, unread: group.unread)
+                GroupsAvatar(seed: group.flag.wire)
+                    .modifier(UnreadDot(unread: group.unread))
             }
         }
         .buttonStyle(.plain)
@@ -276,7 +291,7 @@ private struct RailTile<Content: View>: View {
         content
             .frame(width: side, height: side)
             .padding(GroupsStyle.Space.tight)
-            .background { if selected { shape.fill(Lantern.wash.opacity(0.16)) } }
+            .background { if selected { shape.fill(GroupsStyle.selection) } }
             .overlay {
                 shape.strokeBorder(selected ? Lantern.color : .clear, lineWidth: GroupsStyle.Space.hairline)
             }
