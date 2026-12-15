@@ -399,11 +399,19 @@ enum GroupsThreadFixture {
         ])
     }
 
-    static func respond(_ path: ShipPath, quoting: Bool = false, pageSize: Int = newestPage) throws -> JSONValue {
+    static func respond(_ path: ShipPath, quoting: Bool = false, live: Bool = false, pageSize: Int = newestPage) throws -> JSONValue {
         let knots = path.knots
         guard knots.count >= 6, knots[0] == "v5", knots[4] == "posts" else { throw AeroError.closed }
         let nest = knots[1...3].joined(separator: "/")
-        guard let all = lines(nest, quoting: quoting) else { throw AeroError.closed }
+        guard var all = lines(nest, quoting: quoting) else { throw AeroError.closed }
+        if live {
+            all.removeAll { line in
+                line.content.contains { verse in
+                    guard case let .object(fields) = verse, case let .object(block) = fields["block"] else { return false }
+                    return block["image"] != nil
+                }
+            }
+        }
         let mark = kind(nest)
         switch knots[5] {
         case "newest":

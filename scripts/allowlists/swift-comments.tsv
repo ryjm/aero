@@ -159,8 +159,6 @@ App/AeroUITests/FakeSeerAgent.swift	FakeSeerAgent.handle	// comment	2	predates t
 App/AeroUITests/FakeSeerAgent.swift	FakeSeerAgent.newItem	// comment	3	predates the rule
 App/AeroUITests/FakeSeerAgent.swift	FakeSeerAgent.render	// comment	2	predates the rule
 App/AeroUITests/FakeSeerLibrary.swift	FakeSeerDeck	// comment	1	predates the rule
-App/AeroUITests/GroupsScrollTests.swift	GroupsScrollTests.stableFrame	// comment	1	predates the rule
-App/AeroUITests/GroupsScrollTests.swift	GroupsScrollTests.testScrollUpThroughHistoryStaysAnchored	// comment	2	predates the rule
 App/AeroUITests/ScreenPixels.swift	ScreenPixels.measureWord	// comment	9	predates the rule
 App/AeroUITests/ScreenPixels.swift	ScreenPixels.read	// comment	4	predates the rule
 App/AeroUITests/SeerAssistantUITests.swift	SeerAssistantControls.show	// comment	1	predates the rule

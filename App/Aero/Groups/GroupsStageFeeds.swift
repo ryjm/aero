@@ -3,7 +3,7 @@ import AeroKit
 
 actor GroupsStageFeeds {
     enum Step: String, CaseIterable, Sendable {
-        case post, more, react, edit, delete, unread, burst, rename
+        case post, more, react, edit, delete, unread, burst, rename, history
     }
 
     private typealias Stream = AsyncThrowingStream<ChannelEvent, Error>
@@ -36,15 +36,17 @@ actor GroupsStageFeeds {
         case .react:
             update(first, "reacts", .object(["~palfun-foslup": .string("👍")]))
         case .edit:
-            let edited = line(0, "Build 215 is up. Can someone check the folded view?")
-            if case let .object(post) = Fixture.post(edited, kind: "/chat", withReplies: false), let essay = post["essay"] {
-                update(first, "essay", essay)
-            }
+            edit(line(0, "Build 215 is up. Can someone check the folded view?"))
         case .delete:
-            update(first, "set", .object([
-                "type": .string("tombstone"), "id": .string(Fixture.id(first)), "author": first.author,
-                "seq": .int(1), "deleted-at": GroupsFixture.millis(0)
+            delete(first)
+        case .history:
+            guard let early = Fixture.workshop.first(where: { $0.minutes == 240 }),
+                  let removed = Fixture.workshop.first(where: { $0.minutes == 297 }) else { return }
+            update(early, "reacts", .object(["~palfun-foslup": .string("👍")]))
+            edit(Fixture.Line(minutes: early.minutes, author: early.author, content: [
+                Fixture.text("Checked with the largest type size. The post wraps and the controls still fit on the screen.")
             ]))
+            delete(removed)
         case .unread:
             let summary = GroupsFixture.summary(unread: 7, notify: true, minutes: 0)
             yield(.activity, .object(["activity": .object([
@@ -72,6 +74,19 @@ actor GroupsStageFeeds {
 
     private func add(_ line: Fixture.Line) {
         update(line, "set", Fixture.post(line, kind: "/chat", withReplies: true))
+    }
+
+    private func edit(_ line: Fixture.Line) {
+        if case let .object(post) = Fixture.post(line, kind: "/chat", withReplies: false), let essay = post["essay"] {
+            update(line, "essay", essay)
+        }
+    }
+
+    private func delete(_ line: Fixture.Line) {
+        update(line, "set", .object([
+            "type": .string("tombstone"), "id": .string(Fixture.id(line)), "author": line.author,
+            "seq": .int(1), "deleted-at": GroupsFixture.millis(0)
+        ]))
     }
 
     private func update(_ line: Fixture.Line, _ key: String, _ value: JSONValue) {
