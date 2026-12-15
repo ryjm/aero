@@ -6,6 +6,7 @@ enum GroupsScene: String, CaseIterable, Sendable {
     case home
     case group
     case channel
+    case unread
     case quiet
     case empty
     case failed
@@ -65,7 +66,7 @@ struct GroupsStageAccess: ShipAccess {
         case (_, "activity", let wire) where wire.hasPrefix("/v6/activity/threads/"):
             return GroupsThreadFixture.threadActivity(path)
         case (_, "activity", "/v6/activity"):
-            return GroupsFixture.activity
+            return GroupsFixture.activity(scene)
         case (_, "groups-ui", "/v4/heads"):
             return GroupsFixture.heads
         case (_, "chat", "/dm"):
@@ -76,7 +77,9 @@ struct GroupsStageAccess: ShipAccess {
         case (.history, "channels", let wire) where wire.hasPrefix("/v5/\(GroupsFixture.workshop)/"):
             return try GroupsHistoryFixture.respond(path)
         case (_, "channels", _):
-            return try GroupsThreadFixture.respond(path, quoting: scene == .quotes)
+            return try GroupsThreadFixture.respond(
+                path, quoting: scene == .quotes, pageSize: scene == .unread ? 10 : GroupsThreadFixture.newestPage
+            )
         default:
             throw AeroError.closed
         }
@@ -285,14 +288,28 @@ enum GroupsFixture {
         return .object(entries)
     }
 
-    static var activity: JSONValue {
+    static func activity(_ scene: GroupsScene) -> JSONValue {
         var entries: [String: JSONValue] = ["base": summary(unread: 0, notify: false, minutes: 3)]
         for room in rooms {
             entries["group/\(room.flag)"] = summary(unread: room.unread, notify: room.notify, minutes: room.minutes)
             for door in doors(room) {
                 guard let minutes = door.minutes else { continue }
-                let oldest: String? = door.nest == GroupsThreadFixture.notices ? GroupsThreadFixture.newNote : nil
-                entries["channel/\(door.nest)"] = summary(unread: door.unread, notify: door.notify, minutes: minutes, oldest: oldest)
+                var count = door.unread
+                var oldest = door.nest == GroupsThreadFixture.notices ? GroupsThreadFixture.newNote : nil
+                if door.nest == workshop {
+                    switch scene {
+                    case .thread:
+                        count = 0
+                    case .unread, .channel, .group, .home:
+                        if scene == .unread { count = 16 }
+                        oldest = GroupsThreadFixture.workshop.suffix(count).first.map(GroupsThreadFixture.dotted)
+                    default:
+                        break
+                    }
+                }
+                entries["channel/\(door.nest)"] = summary(
+                    unread: count, notify: count > 0 && door.notify, minutes: minutes, oldest: oldest
+                )
             }
         }
         for chat in dms {
@@ -410,14 +427,11 @@ struct GroupsStage: View {
         switch scene {
         case .group:
             selection.open(GroupFlag(GroupsFixture.tidepool))
-        case .channel, .compose, .composeFailed, .composeQuote, .composeLong, .quotes, .history:
+        case .channel, .unread, .thread, .compose, .composeFailed, .composeQuote, .composeLong, .quotes, .history:
             selection.open(GroupFlag(GroupsFixture.tidepool))
             selection.select(ChannelNest(GroupsFixture.workshop))
         case .quiet:
             selection.open(GroupFlag(GroupsFixture.lighthouse))
-        case .thread:
-            selection.open(GroupFlag(GroupsFixture.tidepool))
-            selection.select(ChannelNest(GroupsFixture.workshop))
         case .replies:
             selection.open(GroupFlag(GroupsFixture.tidepool))
             selection.select(ChannelNest(GroupsFixture.workshop))

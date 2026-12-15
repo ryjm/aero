@@ -43,7 +43,7 @@ struct ChannelThread: Hashable, Sendable {
         let fresh = page.posts.filter { !known.contains($0.id) }
         if !fresh.isEmpty, let top = posts.first?.id { seams.insert(top) }
         posts = (fresh + posts).sorted { $0.id < $1.id }
-        older = fresh.isEmpty || page.older == cursor ? nil : page.older
+        older = page.older.flatMap { $0 < cursor ? $0 : nil }
         total = max(total, page.total)
         loadingOlder = false
         olderFailed = false
