@@ -41,11 +41,21 @@ final class GroupsHomeUITests: XCTestCase {
         assertSettled(row)
         XCTAssertLessThanOrEqual(first.frame.maxY, row.frame.minY)
         let top = first.frame.minY
-        if !last.isHittable { first.swipeLeft() }
+        if !last.exists || !app.frame.contains(last.frame) { first.swipeLeft() }
         assertSettled(last)
         XCTAssertEqual(last.frame.minY, top, accuracy: 1)
         XCTAssertTrue(last.label.contains("Pattern Language Circle"))
         last.tap()
         assertSettled(app.element("groups-channel-chat/~master-littel-wolfur/general"))
+    }
+
+    func testMessagesRetainTheirPreviewAndUnreadLabel() {
+        let app = launch()
+        defer { app.terminate() }
+        app.element("groups-home").swipeUp()
+        let message = app.element("groups-dm-~sampel-palnet")
+        assertSettled(message)
+        XCTAssertTrue(message.label.contains("the fold animation is so good now"))
+        XCTAssertTrue(message.label.contains("2 unread, notifying"))
     }
 }
