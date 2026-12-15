@@ -264,27 +264,18 @@ struct GroupsScreen: View {
     @ViewBuilder private var content: some View {
         switch state.phase {
         case .idle, .loading:
-            ProgressView("Loading groups")
+            GroupsStateView.loading(.groups)
                 .accessibilityIdentifier("groups-loading")
         case .empty:
-            ContentUnavailableView {
-                Label("No groups yet", systemImage: "person.3")
-            } description: {
-                Text("Groups and messages you join will show up here.")
-            } actions: {
-                Button("Open Groups on web") { Task { await openWeb() } }
-            }
+            GroupsStateView.empty(
+                title: "No groups yet",
+                message: "Groups and messages you join will show up here.",
+                action: .init(title: "Open Groups on web", perform: openWeb)
+            )
             .accessibilityIdentifier("groups-empty")
         case .failed:
-            ContentUnavailableView {
-                Label("Couldn't load groups", systemImage: "wifi.exclamationmark")
-            } description: {
-                Text("Your ship didn't answer. Check the connection and try again.")
-            } actions: {
-                Button("Try Again") { Task { await state.retry() } }
-                    .buttonStyle(.borderedProminent)
-            }
-            .accessibilityIdentifier("groups-failed")
+            GroupsStateView.failed(.groups) { await state.retry() }
+                .accessibilityIdentifier("groups-failed")
         case let .loaded(home):
             let pages = GroupsPages.visible(selection: Self.resolved(selection, in: home), layout: layout)
             switch layout {
@@ -425,12 +416,8 @@ struct GroupsScreen: View {
 
     @ViewBuilder private func pickChannelPage() -> some View {
         let message: String = current.group == nil ? "Choose a group, then a channel to read." : "Choose a channel to read."
-        ContentUnavailableView {
-            Label("Pick a channel", systemImage: "bubble.left.and.bubble.right")
-        } description: {
-            Text(message)
-        }
-        .accessibilityIdentifier("groups-detail")
+        GroupsStateView.empty(title: "Pick a channel", message: message)
+            .accessibilityIdentifier("groups-detail")
     }
 
     private func openQuote(_ cite: Cite) {
