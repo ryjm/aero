@@ -95,6 +95,19 @@ private func event(_ feed: GroupsFeed, _ raw: String) throws -> GroupsEvent? {
     #expect(id == PostID("10"))
     #expect(Story.plain(post.content) == "edited")
     let reply = try #require(PostID("11"))
+    let addition = #"""
+    {"reply":{"id":"11","meta":{"replyCount":1,"lastReply":2000,"lastRepliers":["~nec"]},
+        "r-reply":{"set":{"revision":"0","seal":{"id":"11","parent-id":"10","reacts":{}},
+            "reply-essay":{"author":"~nec","sent":2000,"blob":null,"content":[{"inline":["new reply"]}]}}}}}
+    """#
+    guard case let .upsertReply(parent, added, summary) = try update(addition) else {
+        Issue.record("Missing reply")
+        return
+    }
+    #expect(parent == id)
+    #expect(added.id == reply)
+    #expect(Story.plain(added.message.content) == "new reply")
+    #expect(summary?.count == 1)
     let deletion = #"""
     {"reply":{"id":"11","meta":{"replyCount":0,"lastReply":null,"lastRepliers":[]},
         "r-reply":{"set":{"id":"11","author":"~nec","seq":1,"deleted-at":3000,"type":"tombstone"}}}}
@@ -106,4 +119,28 @@ private func event(_ feed: GroupsFeed, _ raw: String) throws -> GroupsEvent? {
     #expect(try update(deletion) == .deleteReply(parent: id, reply, .empty))
     let ship = try #require(Ship("~nec"))
     #expect(try update(reaction) == .setReplyReacts(parent: id, reply, Reaction.grouped([ship: "🔥"])))
+}
+
+@Test func aChannelCheckpointAppliesOnlyTheChangedPosts() throws {
+    let raw = #"""
+    {"nest":"chat/~zod/hall","response":{"posts":{
+        "1.001":{"id":"1001","author":"~nec","seq":1,"deleted-at":3000,"type":"tombstone"},
+        "1.002":{"type":"post","revision":"1","seal":{"id":"1002","seq":2,"replies":{},"reacts":{},
+            "meta":{"replyCount":0,"lastReply":null,"lastRepliers":[]}},
+            "essay":{"author":"~nec","kind":"/chat","sent":2000,"content":[{"inline":["updated"]}]}}
+    }}}
+    """#
+    let nest = try #require(ChannelNest("chat/~zod/hall"))
+    var batch = GroupsBatch()
+    batch.append(try #require(try event(.channels, raw)))
+    let changes = try #require(batch.posts[nest])
+    #expect(changes.count == 2)
+    #expect(changes.first == .deletePost(try #require(PostID("1001"))))
+    guard case let .upsertPost(post) = changes.last else {
+        Issue.record("Missing checkpoint post")
+        return
+    }
+    #expect(post.id == PostID("1002"))
+    #expect(Story.plain(post.content) == "updated")
+    #expect(try event(.channels, #"{"nest":"chat/~zod/hall","response":{"posts":{}}}"#) == nil)
 }

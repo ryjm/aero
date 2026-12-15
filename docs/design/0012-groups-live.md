@@ -5,7 +5,7 @@ Groups opens. Cancel them when Groups closes. Navigation does not change them.
 
 | Watch | Data |
 | --- | --- |
-| channels `/v4` | Post and reply changes by channel |
+| channels `/v4` | Post, reply and checkpoint changes by channel |
 | activity `/v6` | Unread counts, first unread IDs and activity times by source |
 | groups `/v1/groups` | Membership, channel, section and metadata changes |
 

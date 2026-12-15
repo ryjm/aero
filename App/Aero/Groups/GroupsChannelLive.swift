@@ -37,12 +37,23 @@ enum GroupsChannelWire {
         return ChannelFact(nest: nest, update: update)
     }
 
+    static func checkpoint(_ json: JSONValue) -> GroupsEvent? {
+        guard case let .object(fields) = json,
+              case let .string(raw) = fields["nest"], let nest = ChannelNest(raw),
+              let response = fields["response"], let page = try? GroupsPostsWire.page(response),
+              !page.posts.isEmpty || !page.deleted.isEmpty
+        else { return nil }
+        let updates = page.deleted.map(ChannelUpdate.deletePost) + page.posts.map(ChannelUpdate.upsertPost)
+        return .checkpoint(nest, updates)
+    }
+
     private static func update(_ frond: [String: JSONValue], id: PostID) -> ChannelUpdate? {
         if let set = frond["set"] {
-            if isTombstone(set) { return .deletePost(id) }
-            return GroupsPostsWire.post(set, key: id).map(ChannelUpdate.upsertPost)
+            if GroupsPostsWire.isTombstone(set) { return .deletePost(id) }
+            guard let post = GroupsPostsWire.post(set, key: id), post.id == id else { return nil }
+            return .upsertPost(post)
         }
-        if let reacts = frond["reacts"] {
+        if let reacts = frond["reacts"], case .object = reacts {
             return .setReacts(id, GroupsPostsWire.reactions(reacts))
         }
         if let essay = frond["essay"] {
@@ -62,21 +73,15 @@ enum GroupsChannelWire {
             return GroupsPostsWire.summary(meta, thread: [])
         }
         if let set = frond["set"] {
-            if isTombstone(set) { return .deleteReply(parent: parent, id, summary) }
-            return GroupsPostsWire.reply(set, key: id).map { .upsertReply(parent: parent, $0, summary) }
+            if GroupsPostsWire.isTombstone(set) { return .deleteReply(parent: parent, id, summary) }
+            guard let reply = GroupsPostsWire.reply(set, key: id), reply.id == id,
+                  reply.parent == nil || reply.parent == parent else { return nil }
+            return .upsertReply(parent: parent, reply, summary)
         }
-        if let reacts = frond["reacts"] {
+        if let reacts = frond["reacts"], case .object = reacts {
             return .setReplyReacts(parent: parent, id, GroupsPostsWire.reactions(reacts))
         }
         return nil
-    }
-
-    private static func isTombstone(_ json: JSONValue) -> Bool {
-        switch json {
-        case .null: return true
-        case let .object(fields): return fields["type"] == JSONValue.string("tombstone")
-        default: return false
-        }
     }
 }
 
@@ -91,7 +96,7 @@ extension Post {
         guard update.post == id else { return self }
         switch update {
         case let .upsertPost(post):
-            return post.thread.isEmpty && !thread.isEmpty
+            return post.replies.count > 0 && post.thread.isEmpty && !thread.isEmpty
                 ? Post(message: post.message, kind: post.kind, title: post.title, cover: post.cover, replies: post.replies, thread: thread)
                 : post
         case .deletePost:
@@ -151,11 +156,12 @@ extension Array where Element: Identifiable, Element.ID == PostID {
 }
 
 extension ChannelThread {
-    mutating func apply(_ update: ChannelUpdate) {
+    @discardableResult
+    mutating func apply(_ update: ChannelUpdate) -> Bool {
         let id = update.post
         let index = posts.lowerBound(id)
         if index == posts.endIndex || posts[index].id != id {
-            guard case let .upsertPost(post) = update else { return }
+            guard case let .upsertPost(post) = update else { return false }
             if index == posts.endIndex {
                 posts.append(post)
             } else {
@@ -167,7 +173,10 @@ extension ChannelThread {
             total = max(0, total - 1)
             seams.remove(id)
         } else {
-            posts[index] = posts[index].applying(update)
+            let next = posts[index].applying(update)
+            guard next != posts[index] else { return false }
+            posts[index] = next
         }
+        return true
     }
 }

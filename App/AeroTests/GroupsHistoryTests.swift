@@ -26,7 +26,7 @@ private func post(_ ship: String, minute: Int, id: Int) throws -> Post {
 }
 
 private func page(_ posts: [Post], older: PostID?) -> ThreadPage {
-    ThreadPage(posts: posts, older: older, newer: nil, total: posts.count, deleted: 0, skipped: 0)
+    ThreadPage(posts: posts, older: older, newer: nil, total: posts.count, deleted: [], skipped: 0)
 }
 
 @Test func anOlderPageOnlyAddsRowsAboveTheOnesAlreadyShown() throws {

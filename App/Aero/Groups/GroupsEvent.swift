@@ -17,7 +17,8 @@ enum GroupsFeed: String, CaseIterable, Sendable {
     func event(_ json: JSONValue) -> GroupsEvent? {
         switch self {
         case .channels:
-            return GroupsChannelWire.fact(json).map(GroupsEvent.channel)
+            if let fact = GroupsChannelWire.fact(json) { return .channel(fact) }
+            return GroupsChannelWire.checkpoint(json)
         case .activity:
             return GroupsWire.activityChanges(json).map(GroupsEvent.activity)
         case .groups:
@@ -39,6 +40,7 @@ enum GroupsFeed: String, CaseIterable, Sendable {
 
 enum GroupsEvent: Equatable, Sendable {
     case channel(ChannelFact)
+    case checkpoint(ChannelNest, [ChannelUpdate])
     case activity([ActivityChange])
     case groupsChanged
 }
@@ -110,6 +112,8 @@ struct GroupsBatch {
         switch event {
         case let .channel(fact):
             posts[fact.nest, default: []].append(fact.update)
+        case let .checkpoint(nest, updates):
+            posts[nest, default: []].append(contentsOf: updates)
         case let .activity(changes):
             activity.append(contentsOf: changes)
         case .groupsChanged:

@@ -38,10 +38,17 @@ struct ChannelThread: Hashable, Sendable {
 
     static func merged(_ page: ThreadPage, previous: ChannelThread?) -> ChannelThread {
         let fresh = ChannelThread(posts: page.posts, older: page.older, total: page.total)
-        guard let previous, let oldestNew = page.posts.first?.id else { return fresh }
-        let kept = previous.posts.filter { $0.id < oldestNew }
+        guard let previous else { return fresh }
+        guard let oldestNew = page.posts.first?.id else {
+            guard page.older != nil else { return fresh }
+            var kept = previous
+            for id in page.deleted { kept.apply(.deletePost(id)) }
+            kept.total = max(page.total, kept.posts.count)
+            return kept
+        }
+        let kept = previous.posts.prefix(previous.posts.lowerBound(oldestNew)).filter { !page.deleted.contains($0.id) }
         var merged = ChannelThread(posts: kept + page.posts, older: previous.older, total: max(page.total, kept.count + page.posts.count))
-        merged.seams = previous.seams
+        merged.seams = previous.seams.subtracting(page.deleted)
         merged.loadingOlder = previous.loadingOlder
         if let cursor = page.older, kept.last.map({ $0.id < cursor }) ?? true {
             merged.older = cursor
@@ -51,6 +58,7 @@ struct ChannelThread: Hashable, Sendable {
     }
 
     mutating func prepend(_ page: ThreadPage, cursor: PostID) {
+        for id in page.deleted { apply(.deletePost(id)) }
         let fresh = page.posts.filter { posts.index(ofID: $0.id) == nil }
         if let first = fresh.first, let top = posts.first, first.id < top.id { seams.insert(top.id) }
         if let last = fresh.last {
@@ -321,14 +329,20 @@ final class GroupsThreads {
     }
 
     func resync() async {
-        let loaded = channels.keys.filter { channel($0)?.value != nil }
+        let loaded = channels.keys.filter { channel($0)?.value != nil || newest[$0] != nil }
         await withTaskGroup(of: Void.self) { group in
             for (index, nest) in loaded.enumerated() {
                 if index >= 4 { await group.next() }
                 guard !Task.isCancelled else { break }
-                group.addTask { await self.refresh(nest) }
+                group.addTask { await self.refreshAfterGap(nest) }
             }
         }
+    }
+
+    private func refreshAfterGap(_ nest: ChannelNest) async {
+        await newest[nest]?.value
+        guard !Task.isCancelled else { return }
+        await refresh(nest)
     }
 
     func apply(_ updates: [ChannelUpdate], to nest: ChannelNest) {
@@ -336,27 +350,32 @@ final class GroupsThreads {
             heldFacts[nest, default: []].append(contentsOf: updates)
         }
         var channel = self.channel(nest)?.value
+        var channelChanged = false
         var changed: [ThreadKey: GroupsLoad<Post>] = [:]
         for update in updates {
-            channel?.apply(update)
+            if channel?.apply(update) == true { channelChanged = true }
             let key = ThreadKey(nest: nest, post: update.post)
             if let full = (changed[key] ?? threads[key]?.value)?.value {
                 if case .deletePost = update {
                     changed[key] = .failed
                 } else {
-                    changed[key] = .loaded(full.applying(update))
+                    let next = full.applying(update)
+                    if next != full { changed[key] = .loaded(next) }
                 }
             }
             switch update {
             case let .upsertPost(post):
                 reconcile(.channel(nest), with: [post.message])
+                if !post.thread.isEmpty, outbox[.replies(key)] != nil {
+                    reconcile(.replies(key), with: post.thread.map(\.message))
+                }
             case let .upsertReply(_, reply, _):
                 reconcile(.replies(key), with: [reply.message])
             default:
                 break
             }
         }
-        if let channel { channels[nest]?.value = .loaded(channel) }
+        if channelChanged, let channel { channels[nest]?.value = .loaded(channel) }
         for (key, load) in changed { threads[key]?.value = load }
     }
 
@@ -411,10 +430,10 @@ final class GroupsThreads {
         let task = Task { [weak self] in
             guard let self else { return }
             await self.applyNewest(nest)
+            self.newest[nest] = nil
         }
         newest[nest] = task
         await task.value
-        newest[nest] = nil
     }
 
     private func applyNewest(_ nest: ChannelNest) async {
@@ -427,10 +446,11 @@ final class GroupsThreads {
             let page = try await client.posts(nest: nest)
             let current = channel(nest)?.value ?? previous
             channels[nest]?.value = .loaded(ChannelThread.merged(page, previous: current))
+            for id in page.deleted { threads[ThreadKey(nest: nest, post: id)]?.value = .failed }
             for post in page.posts {
                 let key = ThreadKey(nest: nest, post: post.id)
-                guard let store = threads[key], let previous = store.value.value else { continue }
-                store.value = .loaded(previous.applying(.upsertPost(post)))
+                guard let previous = thread(nest: nest, id: post.id)?.value else { continue }
+                threads[key]?.value = .loaded(previous.applying(.upsertPost(post)))
                 reconcile(.replies(key), with: post.thread.map(\.message))
             }
             reconcile(.channel(nest), with: page.posts.map(\.message))
@@ -447,10 +467,10 @@ final class GroupsThreads {
         let task = Task { [weak self] in
             guard let self else { return }
             await self.applyReplies(key)
+            self.replies[key] = nil
         }
         replies[key] = task
         await task.value
-        replies[key] = nil
     }
 
     private func applyReplies(_ key: ThreadKey) async {
