@@ -57,14 +57,6 @@ struct GroupsClient: Sendable {
         try GroupsPostsWire.single(try await scry("channels", "/v5/\(nest.wire)/posts/post/\(id.dotted)"))
     }
 
-    func subscribe(nest: ChannelNest) async throws -> Subscription {
-        try await access.subscribe(app: try Term("channels"), path: try ShipPath("/v4/\(nest.wire)"), ship: nil)
-    }
-
-    func unsubscribe(_ subscription: Subscription) async throws {
-        try await access.unsubscribe(subscription)
-    }
-
     func send(nest: ChannelNest, text: String, author: Ship, sent: Date) async throws {
         guard let write = GroupsWrites.post(nest: nest, text: text, author: author, sent: sent) else { throw GroupsWriteError.empty }
         try await poke(write)

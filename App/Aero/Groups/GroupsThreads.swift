@@ -130,6 +130,7 @@ final class GroupsThreads {
     @ObservationIgnored private var outbox: [ComposePlace: GroupsStore<[PendingPost]>] = [:]
     private(set) var quotes: [ComposePlace: StagedQuote] = [:]
     @ObservationIgnored private(set) var drafts: [ComposePlace: String] = [:]
+    @ObservationIgnored var channelsLive = false
     @ObservationIgnored let me: Ship?
     @ObservationIgnored private let client: GroupsClient
     @ObservationIgnored private let clock: @MainActor () -> Date
@@ -240,6 +241,7 @@ final class GroupsThreads {
             update(id, in: place) { (item: inout PendingPost) in item.state = .failed }
             return
         }
+        guard !channelsLive else { return }
         switch place {
         case let .channel(nest):
             await refresh(nest)
@@ -283,7 +285,7 @@ final class GroupsThreads {
     func show(_ page: GroupsPage, latest: Date? = nil) async {
         switch page {
         case let .channel(_, nest):
-            if let latest, let tail = channel(nest)?.value?.posts.last?.message.sent, latest > tail {
+            if !channelsLive, let latest, let tail = channel(nest)?.value?.posts.last?.message.sent, latest > tail {
                 await refresh(nest)
             } else {
                 await load(nest)
@@ -318,28 +320,15 @@ final class GroupsThreads {
         await fetchNewest(nest)
     }
 
-    func listen(_ nest: ChannelNest) async {
-        guard let subscription = try? await client.subscribe(nest: nest) else { return }
-        var established = false
-        var interrupted = false
-        do {
-            for try await event in subscription.events {
-                switch event {
-                case .watchAck(_, .ok):
-                    if interrupted { await refresh(nest) }
-                    established = true
-                    interrupted = false
-                case .interrupted:
-                    interrupted = established
-                case let .fact(_, json, _):
-                    if let fact = GroupsChannelWire.fact(json), fact.nest == nest { apply([fact.update], to: nest) }
-                case .pokeAck, .watchAck, .kick:
-                    break
-                }
+    func resync() async {
+        let loaded = channels.keys.filter { channel($0)?.value != nil }
+        await withTaskGroup(of: Void.self) { group in
+            for (index, nest) in loaded.enumerated() {
+                if index >= 4 { await group.next() }
+                guard !Task.isCancelled else { break }
+                group.addTask { await self.refresh(nest) }
             }
-        } catch {}
-        let client = client
-        await Task { try? await client.unsubscribe(subscription) }.value
+        }
     }
 
     func apply(_ updates: [ChannelUpdate], to nest: ChannelNest) {
@@ -438,6 +427,12 @@ final class GroupsThreads {
             let page = try await client.posts(nest: nest)
             let current = channel(nest)?.value ?? previous
             channels[nest]?.value = .loaded(ChannelThread.merged(page, previous: current))
+            for post in page.posts {
+                let key = ThreadKey(nest: nest, post: post.id)
+                guard let store = threads[key], let previous = store.value.value else { continue }
+                store.value = .loaded(previous.applying(.upsertPost(post)))
+                reconcile(.replies(key), with: post.thread.map(\.message))
+            }
             reconcile(.channel(nest), with: page.posts.map(\.message))
         } catch {
             if previous == nil { channels[nest]?.value = .failed }

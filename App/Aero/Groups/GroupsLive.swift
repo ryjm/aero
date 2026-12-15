@@ -1,0 +1,185 @@
+import AeroKit
+import Foundation
+
+@MainActor
+final class GroupsLive {
+    typealias Pause = @Sendable (Duration) async throws -> Void
+
+    private let access: any ShipAccess
+    private let state: GroupsState
+    private let threads: GroupsThreads
+    private let pause: Pause
+    private var starting: Set<GroupsFeed> = []
+    private var interrupted: Set<GroupsFeed> = []
+    private var backgrounded = false
+    private var needsRecovery = false
+    private var pending = GroupsBatch()
+    private(set) var frame: Task<Void, Never>?
+    private(set) var recovery: Task<Void, Never>?
+    private(set) var structure: Task<Void, Never>?
+    private var structureChanged = false
+
+    init(
+        access: any ShipAccess, state: GroupsState, threads: GroupsThreads,
+        pause: @escaping Pause = { try await Task.sleep(for: $0) }
+    ) {
+        self.access = access
+        self.state = state
+        self.threads = threads
+        self.pause = pause
+    }
+
+    func run() async {
+        starting = Set(GroupsFeed.allCases)
+        await withTaskGroup(of: Void.self) { group in
+            for feed in GroupsFeed.allCases {
+                group.addTask { await self.watch(feed) }
+            }
+        }
+        frame?.cancel()
+        recovery?.cancel()
+        structure?.cancel()
+        frame = nil
+        recovery = nil
+        structure = nil
+        pending = GroupsBatch()
+        interrupted.removeAll()
+        needsRecovery = false
+        backgrounded = false
+        structureChanged = false
+        threads.channelsLive = false
+    }
+
+    private nonisolated func watch(_ feed: GroupsFeed) async {
+        var backoff = Duration.seconds(1)
+        while !Task.isCancelled {
+            do {
+                let subscription = try await access.subscribe(app: Term(feed.rawValue), path: ShipPath(feed.path), ship: nil)
+                await connected(feed)
+                do {
+                    events: for try await event in subscription.events {
+                        if Task.isCancelled { break }
+                        switch event {
+                        case let .fact(_, json, _):
+                            backoff = .seconds(1)
+                            if let change = feed.event(json) { await enqueue(change) }
+                        case .interrupted:
+                            await disconnected(feed)
+                        case .watchAck(_, .ok):
+                            await connected(feed)
+                        case .kick, .watchAck(_, .err):
+                            break events
+                        case .pokeAck:
+                            break
+                        }
+                    }
+                } catch {}
+                await Task { try? await access.unsubscribe(subscription) }.value
+            } catch {}
+            guard !Task.isCancelled else { return }
+            await disconnected(feed)
+            do {
+                try await pause(backoff)
+            } catch {
+                return
+            }
+            backoff = min(backoff * 2, .seconds(30))
+        }
+    }
+
+    func disconnected(_ feed: GroupsFeed) {
+        if feed == .channels { threads.channelsLive = false }
+        interrupted.insert(feed)
+        attempted(feed)
+    }
+
+    func connected(_ feed: GroupsFeed) {
+        if feed == .channels { threads.channelsLive = true }
+        if interrupted.remove(feed) != nil {
+            needsRecovery = true
+            schedule()
+        }
+        attempted(feed)
+    }
+
+    private func attempted(_ feed: GroupsFeed) {
+        if starting.remove(feed) != nil, starting.isEmpty { recover() }
+    }
+
+    func background() {
+        backgrounded = true
+    }
+
+    func activate() {
+        guard backgrounded else { return }
+        backgrounded = false
+        needsRecovery = true
+        schedule()
+    }
+
+    func enqueue(_ event: GroupsEvent) {
+        pending.append(event)
+        schedule()
+    }
+
+    private func schedule() {
+        guard starting.isEmpty, frame == nil, recovery == nil else { return }
+        frame = Task {
+            try? await pause(.milliseconds(16))
+            guard !Task.isCancelled else { return }
+            frame = nil
+            flush()
+        }
+    }
+
+    private func flush() {
+        if needsRecovery, interrupted.isEmpty {
+            recover()
+            return
+        }
+        guard !pending.isEmpty else { return }
+        let batch = pending
+        pending = GroupsBatch()
+        for (nest, updates) in batch.posts { threads.apply(updates, to: nest) }
+        state.apply(batch)
+        if batch.groupsChanged { refreshStructure() }
+    }
+
+    private func recover() {
+        needsRecovery = false
+        structure?.cancel()
+        structure = nil
+        structureChanged = false
+        recovery = Task {
+            guard !Task.isCancelled else { return }
+            async let home: Void = state.load()
+            async let pages: Void = threads.resync()
+            _ = await (home, pages)
+            guard !Task.isCancelled else { return }
+            recovery = nil
+            flush()
+        }
+    }
+
+    private func refreshStructure() {
+        structureChanged = true
+        guard structure == nil else { return }
+        structure = Task {
+            var backoff = Duration.seconds(1)
+            while structureChanged {
+                guard !Task.isCancelled else { return }
+                structureChanged = false
+                do {
+                    try await state.reloadGroups()
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    structureChanged = true
+                    try? await pause(backoff)
+                    backoff = min(backoff * 2, .seconds(30))
+                }
+                guard !Task.isCancelled else { return }
+            }
+            structure = nil
+        }
+    }
+}

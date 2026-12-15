@@ -37,11 +37,6 @@ enum GroupsPage: Hashable {
     case pickChannel
 }
 
-struct GroupsShow: Hashable {
-    let page: GroupsPage
-    let latest: Date?
-}
-
 enum GroupsPages {
     static func visible(selection: GroupsSelection, layout: GroupsLayout) -> [GroupsPage] {
         let middle: GroupsPage = selection.group.map { .group($0) } ?? .home
@@ -112,12 +107,14 @@ enum GroupsTime {
 struct GroupsScreen: View {
     let openWeb: @MainActor () async -> Void
     private let now: @MainActor () -> Date
+    @State private var live: GroupsLive
     @State private var state: GroupsState
     @State private var threads: GroupsThreads
     @State private var quotes: GroupsQuotes
     @State private var notes: GroupsNoteDesk
     @State private var selection: GroupsSelection
     @State private var width: CGFloat = 0
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(AppChrome.self) private var chrome: AppChrome?
 
@@ -138,11 +135,12 @@ struct GroupsScreen: View {
         let notes = GroupsNoteDesk(
             client: client,
             me: ship,
-            landed: { nest in await threads.refresh(nest) },
+            landed: { nest in if !threads.channelsLive { await threads.refresh(nest) } },
             announce: { text in UIAccessibility.post(notification: .announcement, argument: text) }
         )
         seedNotes(notes)
         let groups = GroupsState(client: client)
+        _live = State(initialValue: GroupsLive(access: access, state: groups, threads: threads))
         _state = State(initialValue: groups)
         _threads = State(initialValue: threads)
         _notes = State(initialValue: notes)
@@ -228,7 +226,11 @@ struct GroupsScreen: View {
             .modifier(NoteSheetHost(desk: notes))
             .environment(quotes)
             .environment(\.openQuote, { cite in openQuote(cite) })
-            .task { await state.load() }
+            .task { await live.run() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background { live.background() }
+                if phase == .active { live.activate() }
+            }
     }
 
     @ToolbarContentBuilder private var toolbarItems: some ToolbarContent {
@@ -283,8 +285,7 @@ struct GroupsScreen: View {
             case .stack:
                 ForEach(pages, id: \.self) { item in
                     page(item, store: store)
-                        .task(id: GroupsShow(page: item, latest: Self.latest(item, home: home))) { await threads.show(item, latest: Self.latest(item, home: home)) }
-                        .task(id: Self.live(item)) { if let nest = Self.live(item) { await threads.listen(nest) } }
+                        .task(id: item) { await threads.show(item, latest: Self.latest(item, home: home)) }
                 }
             case .split:
                 HStack(spacing: 0) {
@@ -293,8 +294,7 @@ struct GroupsScreen: View {
                         let column = Self.column(item, total: width)
                         page(item, store: store)
                             .frame(minWidth: column.min, maxWidth: column.max, maxHeight: .infinity)
-                            .task(id: GroupsShow(page: item, latest: Self.latest(item, home: home))) { await threads.show(item, latest: Self.latest(item, home: home)) }
-                            .task(id: Self.live(item)) { if let nest = Self.live(item) { await threads.listen(nest) } }
+                            .task(id: item) { await threads.show(item, latest: Self.latest(item, home: home)) }
                     }
                 }
             }
@@ -304,13 +304,6 @@ struct GroupsScreen: View {
     private static func latest(_ item: GroupsPage, home: GroupsHome) -> Date? {
         guard case let .channel(_, nest) = item else { return nil }
         return home.heads.channels[nest]?.recency
-    }
-
-    private static func live(_ item: GroupsPage) -> ChannelNest? {
-        switch item {
-        case let .channel(_, nest), let .replies(_, nest, _): nest
-        case .rail, .home, .group, .pickChannel: nil
-        }
     }
 
     @ViewBuilder private func page(_ item: GroupsPage, store: GroupsHomeStore) -> some View {

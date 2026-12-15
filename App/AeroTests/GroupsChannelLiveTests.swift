@@ -22,55 +22,87 @@ private func loadedThread() throws -> ChannelThread {
     ChannelThread.merged(try GroupsPostsWire.page(try liveFixture("posts-master-newest.json")), previous: nil)
 }
 
-private actor WatchLog {
-    private(set) var subscribed: [String] = []
+private typealias Firehose = AsyncThrowingStream<ChannelEvent, Error>
+
+private actor WatchAccess: ShipAccess {
+    nonisolated let watches = AsyncStream<String>.makeStream()
+    nonisolated let reads = AsyncStream<String>.makeStream()
     private(set) var unsubscribed = 0
     private(set) var scries: [String] = []
+    private var feeds: [String: Firehose.Continuation] = [:]
+    private var gate: AsyncStream<Void>?
+    private var groups: JSONValue = .object([:])
 
-    func subscribe(_ path: String) { subscribed.append(path) }
-    func unsubscribe() { unsubscribed += 1 }
-    func scry(_ path: String) { scries.append(path) }
-}
-
-private actor ScryGate {
-    private(set) var count = 0
-    private var waiting: [CheckedContinuation<Void, Never>] = []
-
-    func began() async {
-        count += 1
-        if count >= 2 {
-            await withCheckedContinuation { waiting.append($0) }
-        }
-    }
-
-    func release() {
-        for item in waiting { item.resume() }
-        waiting.removeAll()
-    }
-}
-
-private struct WatchAccess: ShipAccess {
-    let log: WatchLog
-    let events: AsyncThrowingStream<ChannelEvent, Error>
-    let page: JSONValue
-    var gate: ScryGate? = nil
+    func setGroups(_ json: JSONValue) { groups = json }
+    func blockNewest(_ stream: AsyncStream<Void>) { gate = stream }
+    func send(_ event: ChannelEvent, on feed: GroupsFeed) { feeds[feed.rawValue]?.yield(event) }
 
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse { throw AeroError.closed }
     func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
 
     func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription {
-        await log.subscribe("\(app.value)\(path.wire)")
+        let (events, feed) = Firehose.makeStream()
+        feeds[app.value] = feed
+        watches.continuation.yield("\(app.value)\(path.wire)")
         return Subscription(events: events)
     }
 
-    func unsubscribe(_ subscription: Subscription) async throws {
-        await log.unsubscribe()
-    }
+    func unsubscribe(_ subscription: Subscription) async throws { unsubscribed += 1 }
 
     func scry(app: Term, path: ShipPath) async throws -> JSONValue {
-        await log.scry("\(app.value)\(path.wire)")
-        await gate?.began()
-        return page
+        let key = app.value + path.wire
+        scries.append(key)
+        reads.continuation.yield(key)
+        switch app.value {
+        case "groups": return groups
+        case "chat": return .array([])
+        case "activity", "groups-ui": return .object([:])
+        case "channels" where path.wire.contains("/posts/post/"):
+            return try liveFixture("post-master-single.json")
+        case "channels":
+            if let gate {
+                self.gate = nil
+                for await _ in gate { break }
+            }
+            return try liveFixture("posts-master-newest.json")
+        default: throw AeroError.closed
+        }
+    }
+}
+
+private actor FrameClock {
+    nonisolated let scheduled = AsyncStream<Duration>.makeStream()
+    nonisolated let ticks = AsyncStream<Void>.makeStream()
+    private(set) var delays: [Duration] = []
+
+    func pause(_ duration: Duration) async {
+        delays.append(duration)
+        scheduled.continuation.yield(duration)
+        for await _ in ticks.stream { break }
+    }
+
+    nonisolated func advance() { ticks.continuation.yield(()) }
+}
+
+@MainActor
+private struct LiveSession {
+    let access = WatchAccess()
+    let clock = FrameClock()
+    let state: GroupsState
+    let threads: GroupsThreads
+    let live: GroupsLive
+
+    init(me: Ship? = nil) {
+        let client = GroupsClient(access)
+        state = GroupsState(client: client)
+        threads = GroupsThreads(client: client, me: me, clock: { Date(timeIntervalSince1970: 1_795_545_600) })
+        live = GroupsLive(access: access, state: state, threads: threads, pause: clock.pause)
+    }
+
+    func advance() async {
+        let frame = live.frame
+        clock.advance()
+        await frame?.value
     }
 }
 
@@ -149,86 +181,6 @@ private struct WatchAccess: ShipAccess {
     #expect(parent.replies.count == 1)
 }
 
-@MainActor @Test func listenAppliesFactsForItsNestOnlyAndDropsTheEchoedPending() async throws {
-    let nest = try #require(ChannelNest(testNest))
-    let me = try #require(Ship("~master-littel-wolfur"))
-    let log = WatchLog()
-    let (events, feed) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
-    let access = WatchAccess(log: log, events: events, page: try liveFixture("posts-master-newest.json"))
-    let sent = Date(timeIntervalSince1970: 1_795_545_600)
-    let threads = GroupsThreads(client: GroupsClient(access), me: me, clock: { sent })
-    await threads.load(nest)
-    threads.hold("live hello", state: .sending, in: .channel(nest))
-    #expect(threads.pending(.channel(nest)).count == 1)
-
-    var other = try liveFixture("channel-response-reply-add.json")
-    if case var .object(fields) = other {
-        fields["nest"] = .string("chat/~zod/elsewhere")
-        other = .object(fields)
-    }
-    feed.yield(.watchAck(id: 1, result: .ok))
-    feed.yield(.fact(id: 1, json: other, mark: "channel-response-5"))
-    feed.yield(.fact(id: 1, json: try liveFixture("channel-response-post-add.json"), mark: "channel-response-5"))
-    feed.yield(.fact(id: 1, json: try liveFixture("channel-response-post-add.json"), mark: "channel-response-5"))
-    feed.finish()
-    await threads.listen(nest)
-
-    #expect(await log.subscribed == ["channels/v4/\(testNest)"])
-    let posts = try #require(threads.channel(nest)?.value?.posts)
-    #expect(posts.filter { $0.id.digits == liveID }.count == 1)
-    #expect(posts.first { $0.id.digits == olderID }?.replies.count == 0)
-    #expect(threads.pending(.channel(nest)).isEmpty)
-    #expect(await log.scries.count == 1)
-}
-
-@MainActor @Test func cancellingListenUnsubscribes() async throws {
-    let nest = try #require(ChannelNest(testNest))
-    let log = WatchLog()
-    let (events, feed) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
-    let access = WatchAccess(log: log, events: events, page: try liveFixture("posts-master-newest.json"))
-    let threads = GroupsThreads(client: GroupsClient(access))
-    feed.yield(.watchAck(id: 1, result: .ok))
-    let task = Task { await threads.listen(nest) }
-    var spins = 0
-    while await log.subscribed.isEmpty, spins < 1000 {
-        spins += 1
-        await Task.yield()
-    }
-    #expect(await log.subscribed.count == 1)
-    task.cancel()
-    await task.value
-    #expect(await log.unsubscribed == 1)
-}
-
-@MainActor @Test func aReconnectAckRefetchesTheNewestPageOnce() async throws {
-    let nest = try #require(ChannelNest(testNest))
-    let log = WatchLog()
-    let (events, feed) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
-    let access = WatchAccess(log: log, events: events, page: try liveFixture("posts-master-newest.json"))
-    let threads = GroupsThreads(client: GroupsClient(access))
-    feed.yield(.watchAck(id: 1, result: .ok))
-    feed.yield(.interrupted(id: 1))
-    feed.yield(.watchAck(id: 2, result: .ok))
-    feed.finish()
-    await threads.listen(nest)
-    let scries = await log.scries
-    #expect(scries.count == 1)
-    #expect(scries.first?.contains("/posts/newest/") == true)
-}
-
-@MainActor @Test func aFirstWatchAckDoesNotScry() async throws {
-    let nest = try #require(ChannelNest(testNest))
-    let log = WatchLog()
-    let (events, feed) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
-    let access = WatchAccess(log: log, events: events, page: try liveFixture("posts-master-newest.json"))
-    let threads = GroupsThreads(client: GroupsClient(access))
-    feed.yield(.watchAck(id: 1, result: .ok))
-    feed.finish()
-    await threads.listen(nest)
-    #expect(await log.scries.isEmpty)
-    #expect(await log.unsubscribed == 1)
-}
-
 @Test func aCapturedLivePostAddParsesAndApplies() throws {
     let parsed = try fact("channel-response-post-add-captured.json")
     #expect(parsed.nest == ChannelNest(testNest))
@@ -242,51 +194,6 @@ private struct WatchAccess: ShipAccess {
     var added = try loadedThread()
     added.apply(parsed.update)
     #expect(added.posts.map(\.id.digits).last == post.id.digits)
-}
-
-@MainActor @Test func aLivePostThatArrivesDuringRefreshIsKept() async throws {
-    let nest = try #require(ChannelNest(testNest))
-    let log = WatchLog()
-    let gate = ScryGate()
-    let (events, feed) = AsyncThrowingStream<ChannelEvent, Error>.makeStream()
-    let access = WatchAccess(log: log, events: events, page: try liveFixture("posts-master-newest.json"), gate: gate)
-    let threads = GroupsThreads(client: GroupsClient(access))
-    await threads.load(nest)
-    #expect(await log.scries.count == 1)
-    #expect(threads.channel(nest)?.value?.posts.contains { $0.id.digits == liveID } != true)
-
-    feed.yield(.watchAck(id: 1, result: .ok))
-    let listening = Task { await threads.listen(nest) }
-    var spins = 0
-    while await log.subscribed.isEmpty, spins < 1000 {
-        spins += 1
-        await Task.yield()
-    }
-    #expect(await log.subscribed.count == 1)
-
-    let refresh = Task { await threads.refresh(nest) }
-    spins = 0
-    while await gate.count < 2, spins < 1000 {
-        spins += 1
-        await Task.yield()
-    }
-    #expect(await gate.count == 2)
-
-    feed.yield(.fact(id: 1, json: try liveFixture("channel-response-post-add.json"), mark: "channel-response-5"))
-    spins = 0
-    while threads.channel(nest)?.value?.posts.contains(where: { $0.id.digits == liveID }) != true, spins < 1000 {
-        spins += 1
-        await Task.yield()
-    }
-    #expect(threads.channel(nest)?.value?.posts.contains { $0.id.digits == liveID } == true)
-
-    await gate.release()
-    await refresh.value
-    let posts = try #require(threads.channel(nest)?.value?.posts)
-    #expect(posts.filter { $0.id.digits == liveID }.count == 1)
-
-    feed.finish()
-    await listening.value
 }
 
 private func livePost(_ id: Int, text: String = "hello") throws -> Post {
@@ -343,4 +250,188 @@ private func livePost(_ id: Int, text: String = "hello") throws -> Post {
     }
     #expect(thread.posts.map(\.id.digits) == (1...6000).map(String.init))
     #expect(thread.total == 6000)
+}
+
+@MainActor @Test func oneFramePublishesOneChangePerLoadedChannel() async throws {
+    let session = LiveSession()
+    let nests = try ["one", "two", "three"].map { name in try #require(ChannelNest("chat/~zod/\(name)")) }
+    for nest in nests { await session.threads.load(nest) }
+    let counts = nests.map { nest in GroupsChanges { _ = session.threads.channel(nest) } }
+    for index in 0..<1000 {
+        let post = try livePost(index + 1)
+        session.live.enqueue(.channel(ChannelFact(nest: nests[index % 3], update: .upsertPost(post))))
+    }
+    #expect(counts.map(\.count) == [0, 0, 0])
+    await session.advance()
+    #expect(await session.clock.delays == [.milliseconds(16)])
+    #expect(counts.map(\.count) == [1, 1, 1])
+    #expect(nests.map { session.threads.channel($0)?.value?.posts.count } == [335, 334, 334])
+    let other = try #require(ChannelNest("chat/~zod/other"))
+    session.live.enqueue(.channel(ChannelFact(nest: other, update: .upsertPost(try livePost(22)))))
+    session.live.enqueue(.channel(ChannelFact(nest: nests[0], update: .upsertPost(try livePost(1001)))))
+    await session.advance()
+    #expect(session.threads.channel(other) == nil)
+    #expect(counts.map(\.count) == [2, 1, 1])
+    #expect(await session.access.scries.count == 3)
+}
+
+@MainActor @Test func replyStoresObserveOnlyTheirOwnParentAndClearOnDeletion() async throws {
+    let session = LiveSession()
+    let nest = try #require(ChannelNest(testNest))
+    let parent = try #require(PostID(olderID))
+    let other = try #require(ChannelNest("chat/~zod/other"))
+    let reply = try #require(PostID(replyID))
+    for channel in [nest, other] {
+        await session.threads.load(channel)
+        await session.threads.loadReplies(nest: channel, id: parent)
+    }
+    let target = GroupsChanges { _ = session.threads.thread(nest: nest, id: parent) }
+    let untouched = GroupsChanges { _ = session.threads.thread(nest: other, id: parent) }
+    let reacts = Reaction.grouped([try #require(Ship("~nec")): "🔥"])
+    let add = try fact("channel-response-reply-add.json").update
+    session.threads.apply([add, add, .setReplyReacts(parent: parent, reply, reacts)], to: nest)
+    #expect(target.count == 1)
+    let full = try #require(session.threads.thread(nest: nest, id: parent)?.value)
+    #expect(full.thread.map(\.message.reactions) == [reacts])
+    #expect(full.replies.count == 1)
+    #expect(session.threads.channel(nest)?.value?.posts.first == full)
+    session.threads.apply([.deleteReply(parent: parent, reply, .empty)], to: nest)
+    #expect(session.threads.thread(nest: nest, id: parent)?.value?.replies == .empty)
+    session.threads.apply([.deletePost(parent)], to: nest)
+    #expect(session.threads.thread(nest: nest, id: parent)?.value == nil)
+    #expect(session.threads.post(nest: nest, id: parent) == nil)
+    #expect(untouched.count == 0)
+}
+
+@MainActor @Test func aGroupsSessionOwnsThreeWatchesAndRetriesAKick() async throws {
+    let me = try #require(Ship("~master-littel-wolfur"))
+    let session = LiveSession(me: me)
+    let nest = try #require(ChannelNest(testNest))
+    let task = Task { await session.live.run() }
+    defer { task.cancel() }
+    var watches = session.access.watches.stream.makeAsyncIterator()
+    var reads = session.access.reads.stream.makeAsyncIterator()
+    var delays = session.clock.scheduled.stream.makeAsyncIterator()
+    var paths: [String] = []
+    for _ in 0..<3 {
+        let path = await watches.next()
+        paths.append(try #require(path))
+    }
+    #expect(paths.sorted() == ["activity/v6", "channels/v4", "groups/v1/groups"])
+    _ = await reads.next()
+    await session.live.recovery?.value
+    #expect(await session.access.scries.count == 4)
+    await session.threads.load(nest)
+    session.threads.hold("live hello", state: .sending, in: .channel(nest))
+    await session.access.send(.watchAck(id: 1, result: .ok), on: .channels)
+    await session.access.send(.fact(id: 1, json: try liveFixture("channel-response-post-add.json"), mark: "channel-response-5"), on: .channels)
+    let window = await delays.next()
+    #expect(window == .milliseconds(16))
+    await session.advance()
+    #expect(session.threads.pending(.channel(nest)).isEmpty)
+    #expect(session.threads.channel(nest)?.value?.posts.last?.id.digits == liveID)
+    #expect(await session.access.scries.count == 5)
+    await session.access.send(.kick(id: 1), on: .channels)
+    let delay = await delays.next()
+    #expect(delay == .seconds(1))
+    session.clock.advance()
+    let rebound = await watches.next()
+    #expect(rebound == "channels/v4")
+    let recoveryWindow = await delays.next()
+    #expect(recoveryWindow == .milliseconds(16))
+    await session.advance()
+    await session.live.recovery?.value
+    #expect(await session.access.scries.count == 10)
+    task.cancel()
+    await task.value
+    #expect(await session.access.unsubscribed == 4)
+    #expect(!session.threads.channelsLive)
+}
+
+@MainActor @Test func reconnectReplaysTheBurstAfterOneSnapshot() async throws {
+    let session = LiveSession()
+    let nest = try #require(ChannelNest(testNest))
+    let other = try #require(ChannelNest("chat/~zod/other"))
+    var reads = session.access.reads.stream.makeAsyncIterator()
+    await session.threads.load(nest)
+    await session.threads.load(other)
+    session.threads.hold("pending", state: .sending, in: .channel(nest))
+    _ = await reads.next()
+    _ = await reads.next()
+    let gate = AsyncStream<Void>.makeStream()
+    await session.access.blockNewest(gate.stream)
+    for feed in GroupsFeed.allCases {
+        session.live.connected(feed)
+        session.live.disconnected(feed)
+    }
+    #expect(session.live.frame == nil)
+    for feed in GroupsFeed.allCases {
+        session.live.connected(feed)
+        session.live.connected(feed)
+    }
+    await session.advance()
+    for _ in 0..<6 { _ = await reads.next() }
+    let add = try fact("channel-response-post-add.json")
+    session.live.enqueue(.channel(add))
+    session.live.enqueue(.channel(add))
+    session.live.enqueue(.channel(try fact("channel-response-react.json")))
+    let entry = ActivityEntry(unread: Unread(count: 2, notify: true), recency: nil, oldestUnread: PostID(liveID))
+    session.live.enqueue(.activity([.summary(.channel(nest), entry)]))
+    #expect(session.live.frame == nil)
+    gate.continuation.finish()
+    await session.live.recovery?.value
+    let posts = try #require(session.threads.channel(nest)?.value?.posts)
+    #expect(posts.map(\.id.digits) == [olderID, liveID])
+    #expect(posts.first?.reactions.map(\.emoji) == ["👍"])
+    #expect(session.state.phase.home?.activity.channels[nest] == entry)
+    #expect(session.threads.pending(.channel(nest)).count == 1)
+    #expect(await session.access.scries.count == 8)
+    #expect(await session.access.scries.filter { $0 == "groups/v3/groups" }.count == 1)
+    session.live.activate()
+    #expect(session.live.frame == nil)
+    session.live.background()
+    session.live.activate()
+    session.live.activate()
+    await session.advance()
+    await session.live.recovery?.value
+    #expect(await session.access.scries.count == 14)
+}
+
+@MainActor @Test func structuralChangesCoalesceAndKeepActivity() async throws {
+    let session = LiveSession()
+    await session.state.load()
+    await session.access.setGroups(try liveFixture("groups-master.json"))
+    let nest = try #require(ChannelNest("chat/~master-littel-wolfur/v2im5thv"))
+    let entry = ActivityEntry(unread: Unread(count: 7, notify: true), recency: nil, oldestUnread: PostID("123"))
+    session.live.enqueue(.activity([.summary(.channel(nest), entry)]))
+    for _ in 0..<100 { session.live.enqueue(.groupsChanged) }
+    await session.advance()
+    await session.live.structure?.value
+    #expect(session.state.phase.home?.groups.first?.channels[nest] != nil)
+    #expect(session.state.phase.store?.channels[nest]?.value.entry == entry)
+    #expect(await session.access.scries.count == 5)
+    #expect(await session.access.scries.last == "groups/v3/groups")
+    await session.access.setGroups(.object([:]))
+    session.live.enqueue(.groupsChanged)
+    await session.advance()
+    await session.live.structure?.value
+    #expect(session.state.phase.home?.isEmpty == true)
+}
+
+@MainActor @Test func aLivePostThatArrivesDuringRefreshIsKept() async throws {
+    let session = LiveSession()
+    let nest = try #require(ChannelNest(testNest))
+    var reads = session.access.reads.stream.makeAsyncIterator()
+    await session.threads.load(nest)
+    _ = await reads.next()
+    let gate = AsyncStream<Void>.makeStream()
+    await session.access.blockNewest(gate.stream)
+    let refresh = Task { await session.threads.refresh(nest) }
+    _ = await reads.next()
+    session.live.enqueue(.channel(try fact("channel-response-post-add.json")))
+    await session.advance()
+    #expect(session.threads.channel(nest)?.value?.posts.last?.id.digits == liveID)
+    gate.continuation.finish()
+    await refresh.value
+    #expect(session.threads.channel(nest)?.value?.posts.map(\.id.digits) == [olderID, liveID])
 }
