@@ -102,6 +102,7 @@ enum ActivitySource: Hashable, Sendable {
 }
 
 struct GroupsBatch {
+    private(set) var eventCount = 0
     private(set) var posts: [ChannelNest: [ChannelUpdate]] = [:]
     private(set) var activity: [ActivityChange] = []
     private(set) var groupsChanged = false
@@ -109,6 +110,7 @@ struct GroupsBatch {
     var isEmpty: Bool { posts.isEmpty && activity.isEmpty && !groupsChanged }
 
     mutating func append(_ event: GroupsEvent) {
+        eventCount += 1
         switch event {
         case let .channel(fact):
             posts[fact.nest, default: []].append(fact.update)

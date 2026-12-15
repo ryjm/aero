@@ -39,7 +39,9 @@ final class GroupsHomeStore {
         lit = home.litNow.map(\.flag)
     }
 
-    func apply(_ changes: [ActivityChange], posts: [ChannelNest: [ChannelUpdate]]) {
+    @discardableResult
+    func apply(_ changes: [ActivityChange], posts: [ChannelNest: [ChannelUpdate]]) -> Int {
+        var stores = 0
         var touched = Set<ChannelNest>()
         var flags = Set<GroupFlag>()
         var direct = Set<Ship>()
@@ -91,6 +93,7 @@ final class GroupsHomeStore {
             guard row.value != next else { continue }
             let previous = row.value.entry
             row.value = next
+            stores += 1
             guard !totals.contains(flag), previous != entry else { continue }
             flags.insert(flag)
             let delta = (entry?.unread.count ?? 0) - (previous?.unread.count ?? 0)
@@ -104,7 +107,7 @@ final class GroupsHomeStore {
             )
         }
         flags.formUnion(totals)
-        if !flags.isEmpty { updateGroups(flags) }
+        if !flags.isEmpty { stores += updateGroups(flags) }
         if !direct.isEmpty {
             for index in snapshot.dms.indices where direct.contains(snapshot.dms[index].ship) {
                 let ship = snapshot.dms[index].ship
@@ -113,11 +116,16 @@ final class GroupsHomeStore {
                 snapshot.dms[index].lastActivity = [entry?.recency, snapshot.heads.dms[ship]?.recency].compactMap { $0 }.max()
             }
             snapshot.dms = GroupsHome.ordered(snapshot.dms)
-            if dms != snapshot.dms { dms = snapshot.dms }
+            if dms != snapshot.dms {
+                dms = snapshot.dms
+                stores += 1
+            }
         }
+        return stores
     }
 
-    private func updateGroups(_ flags: Set<GroupFlag>) {
+    private func updateGroups(_ flags: Set<GroupFlag>) -> Int {
+        var stores = 0
         var reorder = false
         for index in snapshot.groups.indices where flags.contains(snapshot.groups[index].flag) {
             var group = snapshot.groups[index]
@@ -128,6 +136,7 @@ final class GroupsHomeStore {
             if group.lastActivity != snapshot.groups[index].lastActivity { reorder = true }
             snapshot.groups[index] = group
             groups[group.flag]?.value = group
+            stores += 1
         }
         if reorder {
             if flags.count > 1 || flags.first != snapshot.groups.first?.flag {
@@ -135,6 +144,7 @@ final class GroupsHomeStore {
             }
             publishOrder()
         }
+        return stores
     }
 
     func setPressed(_ flag: GroupFlag, _ down: Bool) {

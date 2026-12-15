@@ -205,9 +205,9 @@ private struct LiveSession {
     #expect(added.posts.map(\.id.digits).last == post.id.digits)
 }
 
-private func livePost(_ id: Int, text: String = "hello") throws -> Post {
+private func livePost(_ id: Int, text: String = "hello", prefix: String = "") throws -> Post {
     let message = Message(
-        id: try #require(PostID(String(id))),
+        id: try #require(PostID(prefix + String(id))),
         author: Author(ship: try #require(Ship("~nec"))),
         sent: Date(timeIntervalSince1970: Double(id)),
         content: [.inline([.text(text)])],
@@ -494,3 +494,54 @@ private func livePost(_ id: Int, text: String = "hello") throws -> Post {
     #expect(session.state.phase.home?.groups.first?.unread == entry.unread)
     #expect(session.state.phase.store?.channels[nest]?.value.entry == entry)
 }
+
+#if DEBUG
+@MainActor @Test func aThousandMixedEventsPublishOncePerStoreAndVisibleModel() async throws {
+    let session = LiveSession()
+    let nest = try #require(ChannelNest(GroupsFixture.workshop))
+    let parent = try #require(PostID(olderID))
+    await session.access.setGroups(GroupsFixture.groups)
+    await session.state.load()
+    await session.threads.load(nest)
+    await session.threads.loadReplies(nest: nest, id: parent)
+    let home = try #require(session.state.phase.store)
+    let flag = try #require(GroupFlag(GroupsFixture.tidepool))
+    let initial = try (1...4999).map { ChannelUpdate.upsertPost(try livePost($0)) }
+    session.threads.apply(initial, to: nest)
+    #expect(session.threads.visiblePosts(nest)?.thread.posts.count == 5000)
+    let computations = GroupsChanges { _ = session.threads.visiblePosts(nest) }
+    let channel = GroupsChanges { _ = session.threads.channel(nest) }
+    let replies = GroupsChanges { _ = session.threads.thread(nest: nest, id: parent) }
+    let preview = GroupsChanges { _ = home.channels[nest]?.value }
+    let group = GroupsChanges { _ = home.groups[flag]?.value }
+    let other = try #require(home.channels.keys.first { $0 != nest })
+    let untouched = GroupsChanges { _ = home.channels[other]?.value }
+    let reacts = Reaction.grouped([try #require(Ship("~zod")): "👍"])
+    for index in 1...200 {
+        let post = try livePost(1000 + index, prefix: liveID)
+        let updates: [ChannelUpdate] = [
+            .upsertPost(post), .setReacts(parent, index.isMultiple(of: 2) ? reacts : []),
+            .setEssay(parent, try livePost(index, text: "edit \(index)")),
+            .deletePost(try #require(PostID(String(5000 - index))))
+        ]
+        for update in updates { session.live.enqueue(.channel(ChannelFact(nest: nest, update: update))) }
+        let entry = ActivityEntry(unread: Unread(count: index, notify: false), recency: post.sent)
+        session.live.enqueue(.activity([.summary(.channel(nest), entry)]))
+    }
+    #expect(channel.count == 0)
+    await session.advance()
+    #expect(await session.clock.delays == [.milliseconds(16)])
+    #expect(channel.count == 1)
+    #expect(replies.count == 1)
+    #expect(preview.count == 1)
+    #expect(group.count == 1)
+    #expect(untouched.count == 0)
+    let visible = try #require(session.threads.visiblePosts(nest))
+    #expect(visible.thread.posts.count == 5000)
+    #expect(visible.thread.posts.last?.id.digits == liveID + "1200")
+    #expect(home.channels[nest]?.value.head?.id == visible.thread.posts.last?.id)
+    #expect(home.groups[flag]?.value.unread.count == 200)
+    #expect(session.threads.thread(nest: nest, id: parent)?.value?.reactions == reacts)
+    #expect(computations.count == 1)
+}
+#endif
