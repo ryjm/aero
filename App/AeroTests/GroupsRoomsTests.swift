@@ -257,12 +257,12 @@ private func capturedGroups() throws -> JSONValue {
     #expect(layout.descriptionLines == 2)
 }
 
-@Test func groupHeaderStacksAtEveryAccessibilitySize() {
+@Test func groupHeaderStacksAndShowsTheFullDescriptionAtEveryAccessibilitySize() {
     let sizes = DynamicTypeSize.allCases.filter(\.isAccessibilitySize)
     #expect(sizes.count == 5)
     for size in sizes {
         let layout = GroupHeaderLayout.choose(accessibility: size.isAccessibilitySize)
         #expect(layout.axis == .vertical)
-        #expect(layout.descriptionLines == 3)
+        #expect(layout.descriptionLines == nil)
     }
 }
