@@ -24,12 +24,13 @@ enum Lantern {
 struct GroupGlyph: View {
     let seed: String
     var size: CGFloat = 36
+    var cornerRadius: CGFloat?
 
     var body: some View {
         let bits = Self.hash(seed)
         let lit = Int(bits >> 60) % 4
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+            RoundedRectangle(cornerRadius: cornerRadius ?? size * 0.26, style: .continuous)
                 .fill(Color(.tertiarySystemFill))
             Canvas { context, canvas in
                 let inset = canvas.width * 0.18

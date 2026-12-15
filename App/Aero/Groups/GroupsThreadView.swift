@@ -17,17 +17,9 @@ struct ThreadView: View {
         Group {
             switch threads.channel(nest) {
             case nil, .loading?:
-                ProgressView("Loading posts")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                GroupsStateView.loading(.posts)
             case .failed?:
-                ContentUnavailableView {
-                    Label("Couldn't load posts", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text("Your ship didn't answer. Check the connection and try again.")
-                } actions: {
-                    Button("Try Again") { Task { await threads.refresh(nest) } }
-                        .buttonStyle(.borderedProminent)
-                }
+                GroupsStateView.failed(.posts) { await threads.refresh(nest) }
             case let .loaded(thread)?:
                 loaded(thread)
             }
@@ -69,14 +61,12 @@ struct ThreadView: View {
     @ViewBuilder private func loaded(_ thread: ChannelThread) -> some View {
         if thread.posts.isEmpty && thread.older == nil {
             ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: GroupsStyle.Space.section) {
                     ChannelThreshold(room: room, newNote: newNote)
-                    Text(nest.kind == .diary ? "No notes yet." : "No posts yet.")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
+                    GroupsStateView.empty(title: nest.kind == .diary ? "No notes yet." : "No posts yet.")
                         .frame(maxWidth: .infinity)
                 }
-                .padding(16)
+                .padding(GroupsStyle.Space.inset)
             }
             .refreshable { await threads.refresh(nest) }
         } else {
@@ -200,17 +190,14 @@ struct ReplyView: View {
             .refreshable { await threads.refreshReplies(nest: nest, id: id) }
             .modifier(ComposerScrollEdge())
         } else if case .failed? = state {
-            ContentUnavailableView {
-                Label("Couldn't load replies", systemImage: "wifi.exclamationmark")
-            } description: {
-                Text("Your ship didn't answer. Check the connection and try again.")
-            } actions: {
-                Button("Try Again") { Task { await threads.refreshReplies(nest: nest, id: id) } }
-                    .buttonStyle(.borderedProminent)
-            }
+            failedReplies
         } else {
-            ProgressView("Loading replies")
+            GroupsStateView.loading(.replies)
         }
+    }
+
+    private var failedReplies: some View {
+        GroupsStateView.failed(.replies) { await threads.refreshReplies(nest: nest, id: id) }
     }
 
     @ViewBuilder private func lead(_ post: Post) -> some View {
@@ -243,6 +230,10 @@ struct ReplyView: View {
 
     @ViewBuilder private func replies(_ state: GroupsLoad<Post>?) -> some View {
         switch state {
+        case let .loaded(full)? where full.thread.isEmpty:
+            GroupsStateView.empty(title: repliesLabel(0))
+                .padding(.horizontal, GroupsStyle.Space.compact)
+                .padding(.top, GroupsStyle.Space.compact)
         case let .loaded(full)?:
             Text(repliesLabel(full.thread.count))
                 .font(.footnote.weight(.semibold))
@@ -258,16 +249,9 @@ struct ReplyView: View {
                 reacting: reacting
             )
         case .failed?:
-            Button("Couldn't load replies. Try again.") {
-                Task { await threads.refreshReplies(nest: nest, id: id) }
-            }
-            .font(.footnote)
-            .frame(maxWidth: .infinity, minHeight: 44)
+            failedReplies
         case nil, .loading?:
-            ProgressView()
-                .controlSize(.small)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .accessibilityLabel("Loading replies")
+            GroupsStateView.loading(.replies, inline: true)
         }
     }
 
