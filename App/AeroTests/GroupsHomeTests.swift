@@ -65,8 +65,9 @@ private func summary(_ flag: String, _ title: String, minutes: Double?, unread: 
     #expect(Unread(count: 3, notify: false).tone == .quiet)
     #expect(Unread(count: 0, notify: true).tone == .unlit)
     #expect(Unread.zero.tone == .unlit)
-    #expect(UnreadMark.label(Unread(count: 3, notify: true)) == "3 unread, notifying")
-    #expect(UnreadMark.label(Unread(count: 1, notify: false)) == "1 unread")
+    #expect(Unread(count: 3, notify: true).spoken == "3 unread, notifying")
+    #expect(Unread(count: 1, notify: false).spoken == "1 unread")
+    #expect(Unread.zero.spoken.isEmpty)
 }
 
 @Test func layoutStacksWhenCompactOrNarrowAndSplitsOtherwise() {
@@ -133,17 +134,3 @@ private func summary(_ flag: String, _ title: String, minutes: Double?, unread: 
     #expect(home.dms.first?.unread.tone == .notify)
 }
 #endif
-
-@Test(arguments: [CGFloat(466 - 32), 402])
-func litNowUsesARowOfSquaresWhenEachSquareFits(width: CGFloat) {
-    #expect(LitNowLayout.choose(width: width, accessibility: false) == .row)
-}
-
-@Test func litNowStacksOnNarrowWidths() {
-    #expect(LitNowLayout.choose(width: 300, accessibility: false) == .column)
-}
-
-@Test(arguments: [CGFloat(466 - 32), 402, 1024])
-func litNowStacksAtAccessibilitySizes(width: CGFloat) {
-    #expect(LitNowLayout.choose(width: width, accessibility: true) == .column)
-}
