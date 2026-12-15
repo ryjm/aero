@@ -577,12 +577,15 @@ private struct ChatScroll: View {
                     return geometry.frame(in: .scrollView).maxY <= viewport.height + GroupsStyle.Space.inset
                 } action: { reached in
                     atBottom = reached
-                    if reached { following = false }
+                    if reached {
+                        following = false
+                        if anchor == Self.floor { anchor = nil }
+                    }
                 }
             }
             .contentMargins(.horizontal, GroupsStyle.Space.inset, for: .scrollContent)
             .contentMargins(.top, GroupsStyle.Space.compact, for: .scrollContent)
-            .scrollPosition(id: $anchor)
+            .scrollPosition(id: $anchor, anchor: .top)
             .accessibilityIdentifier("groups-chat")
             .onChange(of: divider) { old, _ in
                 guard old == nil, opening != nil, let unread else { return }
@@ -611,7 +614,7 @@ private struct ChatScroll: View {
                 if !atBottom && !following {
                     jump("Jump to latest", icon: "arrow.down", id: "groups-jump-latest", count: arrivals.map { "\($0.count.formatted()) new" }) {
                         scrolledForward = true
-                        follow(proxy)
+                        follow()
                     }
                 }
             }
@@ -651,9 +654,9 @@ private struct ChatScroll: View {
                 case .latest:
                     if sending { scrolledForward = true }
                     if batch != nil || sending {
-                        follow(proxy)
+                        follow()
                     } else {
-                        proxy.scrollTo(Self.floor, anchor: .bottom)
+                        anchor = Self.floor
                     }
                 case .keep, .replace:
                     if case let .replace(id) = choice {
@@ -672,9 +675,9 @@ private struct ChatScroll: View {
         }
     }
 
-    private func follow(_ proxy: ScrollViewProxy) {
+    private func follow() {
         following = true
-        move { proxy.scrollTo(Self.floor, anchor: .bottom) }
+        move { anchor = Self.floor }
     }
 
     private func readLatest() {

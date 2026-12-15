@@ -5,6 +5,7 @@ final class GroupsLiveUITests: XCTestCase {
     private let app = XCUIApplication()
     private let first = "groups-post-1795545600000"
     private let last = "groups-post-1795545603000"
+    private var bottomGap: CGFloat?
 
     private func launch(_ appearance: String) {
         continueAfterFailure = false
@@ -25,7 +26,13 @@ final class GroupsLiveUITests: XCTestCase {
     private func atEnd(_ id: String) {
         let post = app.element(id)
         assertSettled(post)
-        XCTAssertLessThanOrEqual(post.frame.maxY, app.element("groups-composer").frame.minY)
+        let gap = (app.element("groups-composer").frame.minY - post.frame.maxY).rounded()
+        XCTAssertGreaterThanOrEqual(gap, 0)
+        if let bottomGap {
+            XCTAssertEqual(gap, bottomGap, accuracy: 1)
+        } else {
+            bottomGap = gap
+        }
         XCTAssertTrue(app.element("groups-jump-latest").waitForAbsence(timeout: 5))
     }
 
