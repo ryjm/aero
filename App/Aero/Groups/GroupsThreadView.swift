@@ -7,13 +7,13 @@ struct ThreadView: View {
     let layout: GroupsLayout
     let now: Date
     let visit: ChannelVisit?
+    let activity: GroupsStore<RoomActivity>?
     let markRead: @MainActor () async -> Void
     let openWeb: @MainActor () async -> Void
     let newNote: (@MainActor () -> Void)?
     let openReplies: (PostID) -> Void
     @Environment(\.colorScheme) private var colorScheme
     @State private var reaction = false
-    @State private var liveSince: PostID?
 
     private var nest: ChannelNest { room.channel.nest }
 
@@ -83,8 +83,8 @@ struct ThreadView: View {
         } else {
             switch nest.kind {
             case .chat:
-                if let visit {
-                    let opening = thread.opening(newSince: liveSince ?? (visit.channelRead ? nil : visit.newSince))
+                if let visit, let rows = threads.visiblePosts(nest) {
+                    let opening = thread.opening(newSince: visit.channelRead ? nil : visit.newSince)
                     switch opening {
                     case .earlier where thread.olderFailed:
                         GroupsStateView.failed(.posts) { await threads.loadOlder(nest) }
@@ -92,7 +92,7 @@ struct ThreadView: View {
                         GroupsStateView.loading(.posts)
                             .task(id: thread.older) { await threads.loadOlder(nest) }
                     case .latest, .unread:
-                        chat(thread, opening: opening)
+                        chat(rows, opening: opening)
                     }
                 } else {
                     GroupsStateView.loading(.posts)
@@ -122,22 +122,21 @@ struct ThreadView: View {
         }
     }
 
-    private func chat(_ thread: ChannelThread, opening: ChatOpening) -> some View {
+    private func chat(_ rows: VisiblePosts, opening: ChatOpening) -> some View {
         let store = threads
         let target = place
         let unread: ChatUnread? = if case let .unread(point) = opening { point } else { nil }
-        let items = ThreadLayout.items(thread: thread, now: now, calendar: .current, unread: unread)
-        let summaries = Dictionary(thread.posts.map { ($0.id, $0.replies) }, uniquingKeysWith: { first, _ in first })
         return ChatScroll(
             room: room,
-            thread: thread,
-            rows: ThreadItems(
-                items: items, summaries: summaries, now: now, openReplies: openReplies, reacting: reacting, unread: unread
-            ),
+            rows: rows,
+            opening: unread,
+            now: now,
+            openReplies: openReplies,
+            reacting: reacting,
             pending: threads.pending(place),
             loadOlder: { await threads.loadOlder(nest) },
+            activity: activity,
             markRead: markRead,
-            liveSince: $liveSince,
             retry: { (id: UUID) in Task { await store.retry(id, in: target) } },
             discard: { (id: UUID) in store.discard(id, in: target) }
         )
@@ -247,9 +246,7 @@ struct ReplyView: View {
             RunCard(
                 run: AuthorRun(author: post.author, messages: [post.message]),
                 heading: post.title,
-                summaries: [:],
                 now: now,
-                openReplies: nil,
                 reacting: reacting
             )
         }
@@ -280,9 +277,7 @@ struct ReplyView: View {
                 .accessibilityAddTraits(.isHeader)
             ThreadItems(
                 items: ThreadLayout.items(full.thread.map(\.message), now: now, calendar: .current),
-                summaries: [:],
                 now: now,
-                openReplies: nil,
                 reacting: reacting
             )
         case .failed?:
@@ -508,31 +503,68 @@ private struct ChatScroll: View {
     private static let floor = "chat-floor"
 
     let room: RoomChannel
-    let thread: ChannelThread
-    let rows: ThreadItems
+    let rows: VisiblePosts
+    let opening: ChatUnread?
+    let now: Date
+    let openReplies: (PostID) -> Void
+    let reacting: PostReacting?
     let pending: [PendingPost]
     let loadOlder: @MainActor () async -> Void
+    let activity: GroupsStore<RoomActivity>?
     let markRead: @MainActor () async -> Void
-    @Binding var liveSince: PostID?
     let retry: @MainActor (UUID) -> Void
     let discard: @MainActor (UUID) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var arrivals: ChatArrivals?
+    @State private var following = false
     @State private var anchor: String?
+    @State private var position = ChatPosition()
     @State private var positioned = false
     @State private var atBottom = false
     @State private var divider: DividerPosition?
     @State private var scrolledForward = false
 
+    private var thread: ChannelThread { rows.thread }
+
+    private var unread: ChatUnread? {
+        guard positioned else { return opening }
+        guard let arrivals else { return nil }
+        let start = thread.posts.lowerBound(arrivals.first)
+        guard start < thread.posts.count else { return nil }
+        return ChatUnread(lastRead: thread.posts[..<start].last?.id, first: thread.posts[start].id, count: arrivals.count)
+    }
+
     var body: some View {
-        let tail = ChatTail.target(items: rows.items, pending: pending)
+        let unread = unread
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: GroupsStyle.Space.inset) {
                     ChatTop(thread: thread, loadOlder: loadOlder) {
                         ChannelThreshold(room: room)
                     }
-                    rows.content(divider: $divider)
+                    ForEach(thread.posts, id: \.id.digits) { post in
+                        let heading = rows.heading(post, firstUnread: unread?.first, now: now, calendar: .current)
+                        VStack(alignment: .leading, spacing: GroupsStyle.Space.inset) {
+                            if let day = heading.day { DayDivider(day: day) }
+                            if let unread, post.id == unread.first {
+                                NewDivider(unread: unread, position: $divider)
+                            }
+                            ChatPost(
+                                post: post, showsAuthor: heading.author,
+                                unread: unread.map { post.id >= $0.first } ?? false,
+                                now: now, openReplies: openReplies, reacting: reacting
+                            )
+                        }
+                        .onGeometryChange(for: CGFloat?.self) { proxy in
+                            guard let viewport = proxy.bounds(of: .scrollView) else { return nil }
+                            return ChatAnchor.fraction(
+                                frame: proxy.frame(in: .scrollView), viewport: viewport.height, spacing: GroupsStyle.Space.inset
+                            )
+                        } action: { fraction in
+                            if let fraction { position.row = (post.id, fraction) }
+                        }
+                    }
                     PendingRows(items: pending, retry: retry, discard: discard)
                     Color.clear
                         .frame(height: GroupsStyle.Space.hairline)
@@ -543,21 +575,24 @@ private struct ChatScroll: View {
                 .onGeometryChange(for: Bool.self) { geometry in
                     guard let viewport = geometry.bounds(of: .scrollView) else { return false }
                     return geometry.frame(in: .scrollView).maxY <= viewport.height + GroupsStyle.Space.inset
-                } action: { atBottom = $0 }
+                } action: { reached in
+                    atBottom = reached
+                    if reached { following = false }
+                }
             }
             .contentMargins(.horizontal, GroupsStyle.Space.inset, for: .scrollContent)
             .contentMargins(.top, GroupsStyle.Space.compact, for: .scrollContent)
-            .scrollPosition(id: $anchor, anchor: .top)
+            .scrollPosition(id: $anchor)
             .accessibilityIdentifier("groups-chat")
             .onChange(of: divider) { old, _ in
-                guard old == nil, liveSince == nil, let unread = rows.unread else { return }
-                proxy.scrollTo(unread.id, anchor: readingPosition)
+                guard old == nil, opening != nil, let unread else { return }
+                proxy.scrollTo(unread.first.digits, anchor: readingPosition)
             }
             .modifier(ComposerScrollEdge())
             .background {
                 OlderProbe(
                     anchor: $anchor,
-                    ids: rows.items.map(\.id),
+                    ids: rows.prefetch,
                     open: thread.older != nil && !thread.loadingOlder && !thread.olderFailed,
                     loadOlder: loadOlder
                 )
@@ -565,18 +600,18 @@ private struct ChatScroll: View {
             .overlay(alignment: .top) {
                 if thread.loadingOlder {
                     OlderLoading()
-                } else if let unread = rows.unread, let divider, divider != .visible {
+                } else if let unread, let divider, divider != .visible {
                     jump("Jump to first unread", icon: divider == .above ? "arrow.up" : "arrow.down", id: "groups-jump-unread") {
                         scrolledForward = false
-                        move { proxy.scrollTo(unread.id, anchor: readingPosition) }
+                        move { proxy.scrollTo(unread.first.digits, anchor: readingPosition) }
                     }
                 }
             }
             .overlay(alignment: .bottom) {
-                if !atBottom {
-                    jump("Jump to latest", icon: "arrow.down", id: "groups-jump-latest", count: rows.unread?.label) {
+                if !atBottom && !following {
+                    jump("Jump to latest", icon: "arrow.down", id: "groups-jump-latest", count: arrivals.map { "\($0.count.formatted()) new" }) {
                         scrolledForward = true
-                        move { anchor = Self.floor }
+                        follow(proxy)
                     }
                 }
             }
@@ -585,8 +620,9 @@ private struct ChatScroll: View {
             } action: { _ in
                 if !positioned {
                     positioned = true
-                    if let unread = rows.unread {
-                        proxy.scrollTo(unread.id, anchor: readingPosition)
+                    if let unread {
+                        arrivals = ChatArrivals(first: unread.first, count: unread.count)
+                        proxy.scrollTo(unread.first.digits, anchor: readingPosition)
                     } else {
                         anchor = Self.floor
                     }
@@ -594,37 +630,68 @@ private struct ChatScroll: View {
                     anchor = Self.floor
                 }
             }
-            .simultaneousGesture(DragGesture().onEnded { drag in
-                guard rows.unread != nil else { return }
+            .simultaneousGesture(DragGesture().onChanged { _ in
+                following = false
+            }.onEnded { drag in
                 scrolledForward = drag.translation.height < 0
                 if atBottom && scrolledForward { caughtUp() }
             })
             .onChange(of: atBottom) { _, reached in
                 if reached && scrolledForward { caughtUp() }
+                else if reached { readLatest() }
             }
-            .onChange(of: rows.unread?.first) { _, first in
-                if first == nil && atBottom { anchor = Self.floor }
-            }
-            .onChange(of: thread.posts.last?.id) { previous, newest in
-                guard let previous, let newest, newest > previous, rows.unread == nil else { return }
-                if atBottom {
-                    anchor = Self.floor
-                } else if let post = thread.posts.first(where: { $0.id > previous && $0.author.ship != rows.reacting?.me }) {
-                    divider = .below
-                    liveSince = post.id
+            .onChange(of: activity?.value.entry) { _, _ in readLatest() }
+            .onChange(of: Content(rows: rows, pending: pending.count)) { old, next in
+                let sending = next.pending > old.pending
+                let batch = ChatArrivals.batch(after: old.rows.thread.posts.last?.id, posts: thread.posts, me: reacting?.me)
+                let choice = ChatAnchor.choose(
+                    atBottom: following || (atBottom && arrivals == nil), sending: sending, first: anchor, posts: thread.posts
+                )
+                switch choice {
+                case .latest:
+                    if sending { scrolledForward = true }
+                    if batch != nil || sending {
+                        follow(proxy)
+                    } else {
+                        proxy.scrollTo(Self.floor, anchor: .bottom)
+                    }
+                case .keep, .replace:
+                    if case let .replace(id) = choice {
+                        anchor = id.digits
+                    } else if !thread.loadingOlder, !next.rows.thread.olderFailed,
+                              let (id, fraction) = position.row, thread.posts.index(ofID: id) != nil,
+                              batch == nil || old.rows.thread.posts.first?.id != thread.posts.first?.id {
+                        proxy.scrollTo(id.digits, anchor: UnitPoint(x: UnitPoint.center.x, y: fraction))
+                    }
+                    if let batch {
+                        if arrivals == nil { divider = .below }
+                        arrivals = arrivals?.adding(batch) ?? batch
+                    }
                 }
-            }
-            .onChange(of: pending.count) { old, new in
-                guard new > old else { return }
-                move { Self.scroll(proxy, to: tail) }
             }
         }
     }
 
+    private func follow(_ proxy: ScrollViewProxy) {
+        following = true
+        move { proxy.scrollTo(Self.floor, anchor: .bottom) }
+    }
+
+    private func readLatest() {
+        guard positioned, atBottom, arrivals == nil, let entry = activity?.value.entry, entry.unread.count > 0 else { return }
+        if let first = entry.oldestUnread, let last = thread.posts.last, first > last.id { return }
+        Task { await markRead() }
+    }
+
     private func caughtUp() {
         scrolledForward = false
-        guard rows.unread != nil else { return }
-        liveSince = nil
+        guard arrivals != nil else {
+            readLatest()
+            return
+        }
+        arrivals = nil
+        divider = nil
+        anchor = Self.floor
         Task { await markRead() }
     }
 
@@ -659,28 +726,27 @@ private struct ChatScroll: View {
         .transition(.opacity)
     }
 
+    private struct Content: Equatable {
+        let rows: VisiblePosts
+        let pending: Int
+    }
+
     private struct Viewport: Equatable {
         let size: CGSize
         let bottom: CGFloat
     }
 
     private var readingPosition: UnitPoint {
-        guard let previous = rows.unread?.lastRead else { return .top }
-        let hasReplies = (rows.summaries[previous]?.count ?? 0) > 0
+        guard let previous = unread?.lastRead, let index = thread.posts.index(ofID: previous) else { return .top }
+        let hasReplies = thread.posts[index].replies.count > 0
         let context: CGFloat = typeSize.isAccessibilitySize ? 1 / 5 : 1 / 6
         return UnitPoint(x: UnitPoint.top.x, y: hasReplies ? context + 1 / 16 : context)
     }
+}
 
-    private static func scroll(_ proxy: ScrollViewProxy, to tail: ChatTail?) {
-        switch tail {
-        case let .pending(id)?:
-            proxy.scrollTo(id, anchor: .bottom)
-        case let .item(id)?:
-            proxy.scrollTo(id, anchor: .bottom)
-        case nil:
-            break
-        }
-    }
+@MainActor
+private final class ChatPosition {
+    var row: (PostID, CGFloat)?
 }
 
 private struct OlderProbe: View {
@@ -760,52 +826,20 @@ private struct OlderEdge<Start: View>: View {
 
 private struct ThreadItems: View {
     let items: [ThreadItem]
-    let summaries: [PostID: ReplySummary]
     let now: Date
-    let openReplies: ((PostID) -> Void)?
     var reacting: PostReacting?
-    var unread: ChatUnread?
 
     var body: some View {
-        content(divider: .constant(nil))
-    }
-
-    func content(divider: Binding<DividerPosition?>) -> some View {
-        ForEach(items) { @Sendable item in
-            Row(item: item, rows: self, divider: divider)
-        }
-    }
-
-    private nonisolated struct Row: View {
-        let item: ThreadItem
-        let rows: ThreadItems
-        let divider: Binding<DividerPosition?>
-
-        @MainActor var body: some View {
+        ForEach(items) { item in
             switch item {
             case let .day(day):
                 DayDivider(day: day)
-            case let .unread(unread):
-                NewDivider(unread: unread, position: divider)
+            case .unread:
+                EmptyView()
             case let .run(run):
-                if let openReplies = rows.openReplies {
-                    ChatRun(
-                        run: run, unread: rows.isUnread(run), summaries: rows.summaries,
-                        now: rows.now, openReplies: openReplies, reacting: rows.reacting
-                    )
-                } else {
-                    RunCard(
-                        run: run, heading: nil, summaries: rows.summaries,
-                        now: rows.now, openReplies: nil, reacting: rows.reacting
-                    )
-                }
+                RunCard(run: run, heading: nil, now: now, reacting: reacting)
             }
         }
-    }
-
-    private func isUnread(_ run: AuthorRun) -> Bool {
-        guard let unread, let first = run.messages.first else { return false }
-        return first.id >= unread.first
     }
 }
 
@@ -856,10 +890,10 @@ private struct NewDivider: View {
     }
 }
 
-private struct ChatRun: View {
-    let run: AuthorRun
+private struct ChatPost: View {
+    let post: Post
+    let showsAuthor: Bool
     let unread: Bool
-    let summaries: [PostID: ReplySummary]
     let now: Date
     let openReplies: (PostID) -> Void
     let reacting: PostReacting?
@@ -870,19 +904,22 @@ private struct ChatRun: View {
         Group {
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: GroupsStyle.Space.compact) {
-                    HStack(spacing: GroupsStyle.Space.regular) {
-                        avatar
-                        author
+                    if showsAuthor {
+                        HStack(spacing: GroupsStyle.Space.regular) {
+                            avatar
+                            author
+                        }
                     }
-                    messages
+                    message
                 }
             } else {
                 HStack(alignment: .top, spacing: GroupsStyle.Space.regular) {
-                    avatar
+                    if showsAuthor { avatar }
                     VStack(alignment: .leading, spacing: GroupsStyle.Space.tight) {
-                        author
-                        messages
+                        if showsAuthor { author }
+                        message
                     }
+                    .padding(.leading, showsAuthor ? 0 : GroupsStyle.chatAvatarSize + GroupsStyle.Space.regular)
                 }
             }
         }
@@ -899,24 +936,19 @@ private struct ChatRun: View {
     }
 
     private var avatar: some View {
-        GroupsAvatar(seed: run.author.ship.name, size: GroupsStyle.chatAvatarSize)
+        GroupsAvatar(seed: post.author.ship.name, size: GroupsStyle.chatAvatarSize)
             .accessibilityHidden(true)
     }
 
     private var author: some View {
-        AuthorLine(author: run.author, sent: run.messages.first?.sent, glyph: false)
+        AuthorLine(author: post.author, sent: post.sent, glyph: false)
     }
 
-    private var messages: some View {
-        VStack(alignment: .leading, spacing: GroupsStyle.Space.compact) {
-            ForEach(run.messages) { message in
-                MessageBody(
-                    message: message, replies: summaries[message.id], now: now,
-                    openReplies: openReplies, reacting: reacting
-                )
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    private var message: some View {
+        MessageBody(
+            message: post.message, replies: post.replies, now: now,
+            openReplies: openReplies, reacting: reacting
+        )
     }
 }
 
@@ -953,9 +985,7 @@ private struct DayDivider: View {
 struct RunCard: View {
     let run: AuthorRun
     let heading: String?
-    let summaries: [PostID: ReplySummary]
     let now: Date
-    let openReplies: ((PostID) -> Void)?
     var reacting: PostReacting?
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -973,13 +1003,7 @@ struct RunCard: View {
                 }
                 AuthorLine(author: run.author, sent: run.messages.first?.sent, glyph: typeSize.isAccessibilitySize)
                 ForEach(run.messages) { message in
-                    MessageBody(
-                        message: message,
-                        replies: summaries[message.id],
-                        now: now,
-                        openReplies: openReplies,
-                        reacting: reacting
-                    )
+                    MessageBody(message: message, replies: nil, now: now, openReplies: nil, reacting: reacting)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -27,6 +27,12 @@ enum ChatAnchor: Equatable {
     case keep
     case replace(PostID)
 
+    static func fraction(frame: CGRect, viewport: CGFloat, spacing: CGFloat) -> CGFloat? {
+        guard frame.minY <= viewport / 2, frame.maxY + spacing > viewport / 2,
+              abs(viewport - frame.height) >= 1 else { return nil }
+        return frame.minY / (viewport - frame.height)
+    }
+
     static func choose(atBottom: Bool, sending: Bool, first: String?, posts: [Post]) -> Self {
         if sending || atBottom { return .latest }
         guard let first, let id = PostID(first), let last = posts.last else { return .keep }
