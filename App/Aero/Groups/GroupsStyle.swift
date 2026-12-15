@@ -9,6 +9,8 @@ enum GroupsStyle {
     static let meta = Font.footnote
     static let stamp = Font.caption.monospacedDigit()
     static let avatarSize: CGFloat = 44
+    static let maximumAvatarSize: CGFloat = 72
+    static let selection = Lantern.wash.opacity(0.16)
 
     enum Space {
         static let hairline: CGFloat = 2
@@ -53,7 +55,7 @@ struct GroupsAvatar: View {
     @Environment(\.redactionReasons) private var redaction
 
     var body: some View {
-        let side = min(size, 72)
+        let side = min(size, GroupsStyle.maximumAvatarSize)
         if redaction.contains(.placeholder) {
             RoundedRectangle(cornerRadius: GroupsStyle.Radius.avatar, style: .continuous)
                 .fill(.quaternary)
