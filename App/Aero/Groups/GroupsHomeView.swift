@@ -277,6 +277,7 @@ struct GroupRail: View {
     let selected: GroupFlag?
     let now: Date
     let select: (GroupFlag?) -> Void
+    @Namespace private var highlight
 
     var body: some View {
         ScrollView(.vertical) {
@@ -291,6 +292,7 @@ struct GroupRail: View {
             .padding(.vertical, GroupsStyle.Space.regular)
             .frame(maxWidth: .infinity)
         }
+        .modifier(RevealSelection(selected: selected))
         .modifier(GroupOrderMotion(home: home))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .scrollIndicators(.hidden)
@@ -302,7 +304,7 @@ struct GroupRail: View {
 
     private var homeButton: some View {
         Button { select(nil) } label: {
-            RailTile(selected: selected == nil) {
+            RailTile(selected: selected == nil, highlight: highlight) {
                 Image(systemName: "house")
                     .font(.title3)
                     .foregroundStyle(selected == nil ? Lantern.color : .secondary)
@@ -316,8 +318,11 @@ struct GroupRail: View {
 
     private func groupButton(_ group: GroupSummary) -> some View {
         Button { select(group.flag) } label: {
-            RailTile(selected: selected == group.flag) {
+            RailTile(selected: selected == group.flag, highlight: highlight) {
                 GroupsAvatar(subject: .group(group))
+                    .anchorPreference(key: GroupsFlightBounds.self, value: .bounds) {
+                        selected == group.flag ? [.rail: $0] : [:]
+                    }
                     .modifier(UnreadDot(unread: group.unread))
             }
         }
@@ -325,23 +330,21 @@ struct GroupRail: View {
         .accessibilityLabel(group.spoken(now: now))
         .accessibilityAddTraits(selected == group.flag ? .isSelected : [])
         .accessibilityIdentifier("groups-rail-\(group.flag.wire)")
+        .id(group.flag)
     }
 }
 
 private struct RailTile<Content: View>: View {
     let selected: Bool
+    let highlight: Namespace.ID
     @ViewBuilder let content: Content
     @ScaledMetric(relativeTo: .body) private var side = GroupsStyle.avatarSize
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: GroupsStyle.Radius.surface, style: .continuous)
         content
             .frame(width: side, height: side)
             .padding(GroupsStyle.Space.tight)
-            .background { if selected { shape.fill(GroupsStyle.selection) } }
-            .overlay {
-                shape.strokeBorder(selected ? Lantern.color : .clear, lineWidth: GroupsStyle.Space.hairline)
-            }
+            .background { GroupsSelectionPill(selected: selected, namespace: highlight, rail: true) }
             .contentShape(Rectangle())
     }
 }

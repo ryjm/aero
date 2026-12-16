@@ -35,6 +35,36 @@ final class GroupsHomeUITests: XCTestCase {
         XCTAssertEqual(divider.label, "9 new")
     }
 
+    func testNextUnreadArrivalShowsGroupAndChannel() {
+        let app = launch()
+        defer { app.terminate() }
+        let next = app.element("groups-next-unread")
+        let title = app.element("groups-arrival")
+        assertSettled(next)
+
+        func checkArrival(_ expected: String) {
+            assertSettled(title, hittable: false)
+            XCTAssertEqual(title.label, expected)
+            assertHolds(title.exists && title.label == expected, for: 1.2, "The landing must keep showing \(expected)")
+        }
+
+        next.tap()
+        checkArrival("Notices, Tidepool")
+        next.tap()
+        checkArrival("Workshop, Tidepool")
+        let latest = app.element("groups-jump-latest")
+        if latest.exists && latest.isHittable { latest.tap() }
+        assertSettled(app.element("groups-post-1795545420000"))
+        XCTAssertTrue(app.element("groups-new").waitForAbsence(timeout: 6))
+        assertSettled(next)
+        next.tap()
+        checkArrival("Screens, Tidepool")
+        next.tap()
+        checkArrival("General, Night Market")
+        next.doubleTap()
+        checkArrival("General, Sailing Club")
+    }
+
     func testGroupAndChannelSortsSurviveRelaunchIndependently() {
         let app = launch()
         defer { app.terminate() }

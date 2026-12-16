@@ -335,7 +335,12 @@ enum GroupsThreadFixture {
     }
 
     static func lines(_ nest: String, scene: GroupsScene = .thread) -> [Line]? {
-        switch nest {
+        if scene == .home, nest.hasSuffix("/general"),
+           let door = GroupsFixture.rooms.flatMap(GroupsFixture.doors).first(where: { $0.nest == nest }),
+           let minutes = door.minutes {
+            return [Line(minutes: minutes, author: ship(door.author), content: [text(door.preview)])]
+        }
+        return switch nest {
         case GroupsFixture.workshop: workshopLines(scene)
         case notices: notes.sorted { $0.minutes > $1.minutes }
         case screens: gallery.sorted { $0.minutes > $1.minutes }

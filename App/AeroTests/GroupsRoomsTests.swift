@@ -13,7 +13,7 @@ private struct Door {
     var daysOld: Double? = 0.01
 }
 
-private func roomsGroup(_ sections: [(title: String, doors: [Door])]) throws -> (GroupSummary, GroupsHeads) {
+private func roomsGroup(_ sections: [(title: String, doors: [Door])], image: GroupImage? = nil) throws -> (GroupSummary, GroupsHeads) {
     var channels: [ChannelNest: GroupChannel] = [:]
     var groupSections: [GroupSection] = []
     var heads = GroupsHeads()
@@ -39,7 +39,7 @@ private func roomsGroup(_ sections: [(title: String, doors: [Door])]) throws -> 
     }
     let group = GroupSummary(
         flag: try #require(GroupFlag("~zod/rooms")),
-        meta: GroupMeta(title: "Rooms", description: "", image: nil, cover: nil),
+        meta: GroupMeta(title: "Rooms", description: "", image: image, cover: nil),
         memberCount: 3,
         sections: groupSections,
         channels: channels,
@@ -134,6 +134,58 @@ private func room(_ name: String, unread: Bool = true) throws -> RoomChannel {
     home.apply([.removed(.channel(garden))], posts: [:])
     #expect(!home.hasUnread(excluding: porch))
     #expect(home.nextUnread(from: current, sort: .unread, now: roomsNow)?.channel == porch)
+}
+
+private func arrivalHome() throws -> GroupsHome {
+    let (group, heads) = try roomsGroup([("Main", [
+        Door(nest: "chat/~zod/porch"), Door(nest: "chat/~zod/garden")
+    ])], image: .color(.tideLight))
+    var activity = GroupsActivity()
+    for nest in group.channels.keys {
+        activity.channels[nest] = ActivityEntry(unread: Unread(count: 4, notify: false), recency: roomsNow)
+    }
+    return GroupsHome(list: GroupList(groups: [group], skipped: 0), activity: activity, heads: heads, dms: [])
+}
+
+@Test func arrivalWithinAGroupLeavesRepliesAndCapturesUnreadBeforeEntry() throws {
+    var home = try arrivalHome()
+    let flag = try #require(GroupFlag("~zod/rooms"))
+    let garden = try #require(ChannelNest("chat/~zod/garden"))
+    let current = GroupsSelection(group: flag, channel: ChannelNest("chat/~zod/porch"), thread: PostID("1"))
+    let next = GroupsSelection(group: flag, channel: garden)
+    let hop = try #require(GroupsArrival(from: current, to: next, in: home, after: nil))
+    home.activity.channels[garden] = nil
+    #expect(hop.selection == next)
+    #expect(!hop.changedGroup)
+    #expect(hop.channelTitle == "garden")
+    #expect(hop.unreadCount == 4)
+    #expect(GroupsArrival(from: current, to: next, in: home, after: hop) == nil)
+}
+
+@Test func arrivalAcrossGroupsRequiresTheChannelToBelongToTheNamedGroup() throws {
+    let home = try arrivalHome()
+    let from = GroupsSelection(group: GroupFlag("~zod/other"))
+    let next = GroupsSelection(group: GroupFlag("~zod/rooms"), channel: ChannelNest("chat/~zod/porch"))
+    let hop = try #require(GroupsArrival(from: from, to: next, in: home, after: nil))
+    #expect(hop.changedGroup)
+    #expect(hop.groupTitle == "Rooms")
+    #expect(hop.channelTitle == "porch")
+    #expect(hop.image == .color(.tideLight))
+    let wrongGroup = GroupsSelection(group: from.group, channel: hop.channel)
+    #expect(GroupsArrival(from: from, to: wrongGroup, in: home, after: nil) == nil)
+}
+
+@MainActor @Test func repeatedUnreadArrivalsIncreaseEvenWhenTheDestinationRepeats() throws {
+    let store = GroupsHomeStore(try arrivalHome())
+    var previous: GroupsArrival?
+    for expected in ["porch", "garden", "porch"] {
+        let current = previous?.selection ?? GroupsSelection()
+        let next = try #require(store.nextUnread(from: current, sort: nil, now: roomsNow))
+        let hop = try #require(GroupsArrival(from: current, to: next, in: store.snapshot, after: previous))
+        #expect(hop.id > (previous?.id ?? 0))
+        #expect(hop.channelTitle == expected)
+        previous = hop
+    }
 }
 
 @MainActor @Test func channelSortsSpanRoomsAndUseLiveHeadsAndUnreadChanges() throws {

@@ -12,6 +12,8 @@ struct GroupPage: View {
     let open: (ChannelNest) -> Void
     @State private var opening = false
     @State private var titleScrolled = false
+    @Namespace private var highlight
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollView(.vertical) {
@@ -29,13 +31,16 @@ struct GroupPage: View {
                 GroupHeader(group: group)
                     .padding(.horizontal, GroupsStyle.Space.inset)
                     .padding(.bottom, GroupsStyle.Space.compact)
-                RoomList(bands: bands, sort: sort, home: home, selected: selected, now: now, open: open)
+                RoomList(bands: bands, sort: sort, home: home, selected: selected, highlight: highlight, now: now, open: open)
                     .id(group.flag)
+                    .transition(reduceMotion ? .opacity : .identity)
+                    .animation(reduceMotion ? .easeInOut(duration: 0.18) : .snappy(duration: 0.34), value: group.flag)
                 WebButton(opening: $opening)
                     .padding(.horizontal, GroupsStyle.Space.inset)
             }
             .padding(.bottom, GroupsStyle.Space.regular)
         }
+        .modifier(RevealSelection(selected: selected))
         .background(Color(.systemBackground))
         .navigationTitle(titleScrolled ? group.meta.title : "")
         .toolbarBackground(Color(.systemBackground), for: .navigationBar)
@@ -160,6 +165,7 @@ private struct RoomList: View {
     let sort: GroupsSort?
     let home: GroupsHomeStore
     let selected: ChannelNest?
+    let highlight: Namespace.ID
     let now: Date
     let open: (ChannelNest) -> Void
     @State private var held: [RoomChannel]?
@@ -209,8 +215,9 @@ private struct RoomList: View {
                 }
                 RoomButton(
                     initial: room, store: home.channels[room.id], isSelected: selected == room.id,
-                    now: now, side: side, open: open
+                    highlight: highlight, now: now, side: side, open: open
                 )
+                .id(room.id)
             }
         }
     }
@@ -220,6 +227,7 @@ private struct RoomButton: View {
     let initial: RoomChannel
     let store: GroupsStore<RoomActivity>?
     let isSelected: Bool
+    let highlight: Namespace.ID
     let now: Date
     let side: CGFloat
     let open: (ChannelNest) -> Void
@@ -246,7 +254,7 @@ private struct RoomButton: View {
                     }
                     .accessibilityHidden(true)
             }
-            .background(isSelected ? GroupsStyle.selection : Color.clear)
+            .background { GroupsSelectionPill(selected: isSelected, namespace: highlight) }
         }
         .accessibilityLabel(ChannelRooms.spoken(room, now: now))
         .accessibilityValue(preview ?? "")

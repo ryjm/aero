@@ -173,6 +173,11 @@ struct GroupsScreen: View {
     @State private var quotes: GroupsQuotes
     @State private var notes: GroupsNoteDesk
     @State private var selection: GroupsSelection
+    @State private var arrival: GroupsArrival?
+    @State private var landing = false
+    @State private var pageTurn: UInt64 = 0
+    @State private var turningPage = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("ryjm.aero.groups.group-sort") private var groupSort = GroupsSort.recent
     @AppStorage("ryjm.aero.groups.channel-sort") private var channelSort: GroupsSort?
     @State private var width: CGFloat = 0
@@ -258,9 +263,40 @@ struct GroupsScreen: View {
         return NoteSheet(nest: channel.nest, title: channel.meta.title)
     }
 
+    private func advance(in home: GroupsHomeStore) {
+        let from = current
+        guard let next = home.nextUnread(from: from, sort: channelSort, now: now()),
+              let hop = GroupsArrival(from: from, to: next, in: home.snapshot, after: arrival) else { return }
+        arrival = hop
+        selection = hop.selection
+        landing = hop.changedGroup && (layout == .stack || !reduceMotion)
+        if layout == .stack, !turningPage {
+            turningPage = true
+            pageTurn = hop.id
+        }
+        AccessibilityNotification.Announcement("Now in \(hop.channelTitle), \(hop.groupTitle)").post()
+    }
+
+    private var incoming: GroupsArrival? {
+        guard landing, let arrival, arrival.selection == current else { return nil }
+        return arrival
+    }
+
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .sensoryFeedback(trigger: arrival) { (_: GroupsArrival?, hop: GroupsArrival?) -> SensoryFeedback? in
+                guard let hop else { return nil }
+                return .impact(weight: hop.changedGroup ? .medium : .light)
+            }
+            .onChange(of: current) { _, next in
+                if next != arrival?.selection { landing = false }
+            }
+            .onChange(of: layout) { _, _ in
+                landing = false
+                turningPage = false
+            }
+            .onChange(of: reduceMotion) { _, _ in landing = false }
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.width
             } action: { value in
@@ -314,6 +350,12 @@ struct GroupsScreen: View {
             channelCount: openGroup?.channels.count ?? 0,
             writesNotes: target != nil
         )
+        if layout == .stack, place == .channel, let group = openGroup, let channel = openChannel {
+            ToolbarItem(placement: .principal) {
+                GroupsArrivalTitle(group: group, channel: channel, layout: .stack, landing: incoming != nil)
+                    .frame(width: min(220, max(120, width - 220)), height: 44)
+            }
+        }
         if let placement = toolbar.placement(for: .back) {
             ToolbarItem(placement: placement.value) {
                 Button("Back to \(backTitle)", systemImage: "chevron.backward") { back() }
@@ -323,11 +365,7 @@ struct GroupsScreen: View {
         }
         if let placement = toolbar.placement(for: .nextUnread), let home = state.phase.store {
             ToolbarItem(placement: placement.value) {
-                NextUnreadButton(home: home, current: current.channel) {
-                    if let next = home.nextUnread(from: current, sort: channelSort, now: now()) {
-                        selection = next
-                    }
-                }
+                NextUnreadButton(home: home, current: current.channel) { advance(in: home) }
             }
         }
         if let placement = toolbar.placement(for: .sortGroups) {
@@ -399,9 +437,29 @@ struct GroupsScreen: View {
             let pages = GroupsPages.visible(selection: Self.resolved(selection, in: home), layout: layout)
             switch layout {
             case .stack:
-                ForEach(pages, id: \.self) { item in
-                    page(item, store: store)
-                        .task(id: item) { await threads.show(item, latest: Self.latest(item, home: home)) }
+                ZStack {
+                    if let item = pages.first {
+                        page(item, store: store)
+                            .task(id: item) { await threads.show(item, latest: Self.latest(item, home: home)) }
+                            .id(pageTurn)
+                            .transition(reduceMotion ? .opacity : .channelTurn)
+                            .zIndex(Double(pageTurn))
+                    }
+                }
+                .transaction(value: pageTurn) { transaction in
+                    transaction.animation = reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.34)
+                    transaction.addAnimationCompletion { [pageTurn] in
+                        if pageTurn == self.pageTurn { turningPage = false }
+                    }
+                }
+                .clipped()
+                .overlay(alignment: .top) {
+                    GroupsLandingStrip(arrival: incoming, group: openGroup)
+                }
+                .task(id: incoming?.id) {
+                    guard let incoming else { return }
+                    try? await Task.sleep(for: .milliseconds(900))
+                    if !Task.isCancelled, incoming.id == arrival?.id { landing = false }
                 }
             case .split:
                 HStack(spacing: 0) {
@@ -413,6 +471,9 @@ struct GroupsScreen: View {
                             .task(id: item) { await threads.show(item, latest: Self.latest(item, home: home)) }
                     }
                 }
+                .modifier(GroupsGlyphFlight(arrival: incoming, group: openGroup) { id in
+                    if id == arrival?.id { landing = false }
+                })
             }
         }
     }
@@ -481,23 +542,34 @@ struct GroupsScreen: View {
             let openReplies: (PostID) -> Void = { id in selection.openThread(id) }
             let visit: ChannelVisit? = state.visit?.nest == nest ? state.visit : nil
             let newNote: (@MainActor () -> Void)? = newNoteAction(nest, title: room.channel.meta.title)
-            ThreadView(
-                room: room,
-                threads: threads,
-                layout: layout,
-                now: date,
-                visit: visit,
-                activity: store.channels[nest],
-                markRead: {
-                    guard state.visit?.nest == nest else { return }
-                    await state.markRead(nest, group: flag)
-                },
-                openWeb: openWeb,
-                newNote: newNote,
-                openReplies: openReplies
-            )
-            .id(nest)
-            .task(id: nest) { await state.enter(nest, group: flag) }
+            VStack(spacing: 0) {
+                if layout == .split {
+                    GroupsArrivalTitle(group: group, channel: room.channel, layout: .split, landing: incoming != nil)
+                        .padding(.horizontal, GroupsStyle.Space.inset)
+                        .padding(.vertical, GroupsStyle.Space.compact)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.bar)
+                }
+                ThreadView(
+                    room: room,
+                    threads: threads,
+                    layout: layout,
+                    now: date,
+                    visit: visit,
+                    activity: store.channels[nest],
+                    markRead: {
+                        guard state.visit?.nest == nest else { return }
+                        await state.markRead(nest, group: flag)
+                    },
+                    openWeb: openWeb,
+                    newNote: newNote,
+                    openReplies: openReplies
+                )
+                .id(nest)
+                .task(id: nest) { await state.enter(nest, group: flag) }
+                .transition(.opacity)
+            }
+            .animation(layout == .split ? .easeInOut(duration: 0.18) : nil, value: arrival?.id)
         }
     }
 
