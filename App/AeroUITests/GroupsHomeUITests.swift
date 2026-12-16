@@ -8,13 +8,68 @@ final class GroupsHomeUITests: XCTestCase {
     private func launch(largeText: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.groups-stage", "home"]
+        app.launchArguments = [
+            "-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.groups-stage", "home",
+            "-ryjm.aero.groups-stage-profile", UUID().uuidString
+        ]
         if largeText {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
         }
         app.launch()
         assertSettled(app.element("groups-home"), hittable: false)
         return app
+    }
+
+    func testGroupAndChannelSortsSurviveRelaunchIndependently() {
+        let app = launch()
+        defer { app.terminate() }
+        let school = app.element("groups-row-~sampel-palnet/hoon-school")
+        let market = app.element("groups-row-~hastuc-dibtux/night-market")
+        let workshop = app.element("groups-channel-chat/~dister-littel-wolfur/workshop")
+        let porch = app.element("groups-channel-chat/~dister-littel-wolfur/porch")
+        let shortcut = app.element("groups-lit-\(tidepool)")
+
+        assertBefore(market, school)
+        choose("Name", in: "groups-sort-groups", app: app)
+        assertBefore(school, market)
+        shortcut.tap()
+        assertBefore(porch, workshop)
+        choose("Unread first", in: "groups-sort-channels", app: app)
+        assertBefore(workshop, porch)
+        let sorted = app.element("groups-band-sorted")
+        let garden = sorted.element("groups-channel-chat/~dister-littel-wolfur/garden")
+        assertSettled(garden, hittable: false)
+        XCTAssertTrue(garden.label.contains("restricted"))
+
+        app.terminate()
+        app.launch()
+        assertBefore(school, market)
+        shortcut.tap()
+        assertBefore(workshop, porch)
+        choose("Rooms", in: "groups-sort-channels", app: app)
+        assertBefore(porch, workshop)
+        assertSettled(app.element("groups-band-quiet"), hittable: false)
+    }
+
+    private func choose(_ option: String, in menu: String, app: XCUIApplication) {
+        let sort = app.element(menu)
+        let more = app.navigationBars.buttons["More"].firstMatch
+        waitFor((sort.exists && sort.isHittable) || (more.exists && more.isHittable), "Cannot reach \(menu)")
+        if !sort.exists || !sort.isHittable {
+            more.tap()
+        }
+        assertSettled(sort)
+        sort.tap()
+        let choice = app.buttons[option].firstMatch
+        assertSettled(choice)
+        choice.tap()
+    }
+
+    private func assertBefore(_ first: XCUIElement, _ second: XCUIElement) {
+        assertSettled(first)
+        assertSettled(second)
+        waitFor(first.exists && second.exists && first.frame.minY < second.frame.minY,
+                "Expected \(first.identifier) above \(second.identifier)")
     }
 
     func testRowsDistinguishMentionsAndOpenTheGroup() {

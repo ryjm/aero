@@ -3,6 +3,7 @@ import SwiftUI
 struct GroupPage: View {
     let group: GroupSummary
     let bands: [RoomBand]
+    let sort: GroupsSort?
     let home: GroupsHomeStore
     let selected: ChannelNest?
     let now: Date
@@ -28,9 +29,8 @@ struct GroupPage: View {
                 GroupHeader(group: group)
                     .padding(.horizontal, GroupsStyle.Space.inset)
                     .padding(.bottom, GroupsStyle.Space.compact)
-                ForEach(bands) { band in
-                    RoomBandView(band: band, home: home, selected: selected, now: now, open: open)
-                }
+                RoomList(bands: bands, sort: sort, home: home, selected: selected, now: now, open: open)
+                    .id(group.flag)
                 WebButton(opening: $opening)
                     .padding(.horizontal, GroupsStyle.Space.inset)
             }
@@ -155,29 +155,44 @@ struct KindMark: View {
     }
 }
 
-private struct RoomBandView: View {
-    let band: RoomBand
+private struct RoomList: View {
+    let bands: [RoomBand]
+    let sort: GroupsSort?
     let home: GroupsHomeStore
     let selected: ChannelNest?
     let now: Date
     let open: (ChannelNest) -> Void
+    @State private var held: [RoomChannel]?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var iconSize = GroupsStyle.avatarSize
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var side: CGFloat { min(iconSize, GroupsStyle.maximumAvatarSize) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: GroupsStyle.Space.regular) {
-            if band.showsSectionTitles {
-                ForEach(band.sections) { section in
-                    rows(section.channels, title: section.title.isEmpty ? band.title : section.title)
+        if let sort {
+            let channels = held ?? ChannelRooms.ordered(bands, by: sort, home: home)
+            rows(channels, title: nil)
+                .buttonStyle(GroupPress { down in held = down ? channels : nil })
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("groups-band-sorted")
+                .animation(reduceMotion ? nil : GroupsStyle.Motion.smooth.animation(reduceMotion: reduceMotion), value: channels.map(\.id))
+        } else {
+            ForEach(bands) { band in
+                VStack(alignment: .leading, spacing: GroupsStyle.Space.regular) {
+                    if band.showsSectionTitles {
+                        ForEach(band.sections) { section in
+                            rows(section.channels, title: section.title.isEmpty ? band.title : section.title)
+                        }
+                    } else {
+                        rows(band.channels, title: band.title)
+                    }
                 }
-            } else {
-                rows(band.channels, title: band.title)
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(band.depth.identifier)
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(band.depth.identifier)
     }
 
     private func rows(_ channels: [RoomChannel], title: String?) -> some View {
@@ -193,19 +208,17 @@ private struct RoomBandView: View {
                         .padding(.horizontal, GroupsStyle.Space.inset)
                 }
                 RoomButton(
-                    initial: room, store: home.channels[room.id], depth: band.depth, isSelected: selected == room.id,
+                    initial: room, store: home.channels[room.id], isSelected: selected == room.id,
                     now: now, side: side, open: open
                 )
             }
         }
     }
-
 }
 
 private struct RoomButton: View {
     let initial: RoomChannel
     let store: GroupsStore<RoomActivity>?
-    let depth: RoomDepth
     let isSelected: Bool
     let now: Date
     let side: CGFloat
@@ -213,10 +226,10 @@ private struct RoomButton: View {
 
     var body: some View {
         let room = store.map { initial.showing($0.value) } ?? initial
-        let quiet = depth == .quiet && room.unread.tone == .unlit && !isSelected
+        let quiet = room.depth == .quiet && room.unread.tone == .unlit && !isSelected
         return Button { open(room.id) } label: {
             GroupsRow(
-                title: room.channel.meta.title, preview: preview(room), unread: room.unread,
+                title: room.channel.meta.title, preview: room.preview, unread: room.unread,
                 lastActivity: room.recency, now: now, previewLines: 1, restricted: room.restricted
             ) {
                 Image(systemName: room.id.kind.symbol)
@@ -233,15 +246,8 @@ private struct RoomButton: View {
             }
             .background(isSelected ? GroupsStyle.selection : Color.clear)
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(ChannelRooms.spoken(room, now: now))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("groups-channel-\(room.id.wire)")
-    }
-
-    private func preview(_ room: RoomChannel) -> String? {
-        guard depth == .commons else { return nil }
-        if let text = room.head?.preview, !text.isEmpty { return text }
-        return room.channel.meta.description
     }
 }
