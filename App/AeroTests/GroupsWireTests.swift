@@ -196,7 +196,7 @@ private func json(_ text: String) throws -> JSONValue {
     let content = GroupsWire.previewContent(story)
     let zod = try #require(Ship("~zod"))
     #expect(Story.plain(content) == "hi ~zod, see this very good x second verse")
-    #expect(Story.plain(content, names: GroupsNames(contacts: [zod: "Jo"])) == "hi Jo, see this very good x second verse")
+    #expect(Story.plain(content, names: GroupsNames(contacts: [zod: ContactProfile(nickname: "Jo")])) == "hi Jo, see this very good x second verse")
 }
 
 @Test func emptyFixturesGiveAnEmptyHome() throws {
