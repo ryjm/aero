@@ -7,8 +7,46 @@ final class GroupsChatUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.groups-stage", scene]
         app.launch()
-        assertSettled(app.element("groups-chat"), hittable: false)
         return app
+    }
+
+    func testOneUnreadPostClearsWithoutScrolling() {
+        let app = launch("short-unread")
+        defer { app.terminate() }
+        let divider = app.element("groups-new")
+        assertOneUnreadAtBottom(divider, in: app)
+        XCTAssertTrue(divider.waitForAbsence(timeout: 10))
+        assertLatest(app)
+        let workshop = leaveWorkshop(app)
+        waitFor(!workshop.label.contains("unread"), "Workshop still has unread posts")
+    }
+
+    func testLeavingBeforeTheDelayKeepsThePostUnread() {
+        let app = launch("short-unread")
+        defer { app.terminate() }
+        let divider = app.element("groups-new")
+        assertOneUnreadAtBottom(divider, in: app)
+        assertHolds(divider.isHittable, for: 1, "One second is too soon to mark the post read")
+        let workshop = leaveWorkshop(app)
+        assertHolds(workshop.label.contains("1 unread"), for: 4, "Leaving chat must cancel the read timer")
+        workshop.tap()
+        assertOneUnreadAtBottom(divider, in: app)
+    }
+
+    func testReturningFromRepliesClearsOneUnreadPostWithoutScrolling() {
+        let app = launch("short-unread")
+        defer { app.terminate() }
+        let divider = app.element("groups-new")
+        assertOneUnreadAtBottom(divider, in: app)
+        app.element("groups-reply-summary-1795545420000").tap()
+        let replies = app.element("groups-replies")
+        assertSettled(replies, hittable: false)
+        assertHolds(replies.exists && !app.element("groups-chat").exists, for: 4, "Replies must replace the chat")
+        let back = app.element("groups-replies-back")
+        (back.exists ? back : app.element("chrome-back")).tap()
+        assertOneUnreadAtBottom(divider, in: app)
+        XCTAssertTrue(divider.waitForAbsence(timeout: 10))
+        assertLatest(app)
     }
 
     func testOpensAtTheFirstUnreadThenJumpsToLatest() {
@@ -22,11 +60,12 @@ final class GroupsChatUITests: XCTestCase {
         assertSettled(previous)
         assertSettled(first)
         assertSettled(latest)
-        XCTAssertEqual(divider.label, "16 new")
+        XCTAssertEqual(divider.label, "48 new")
         XCTAssertLessThanOrEqual(previous.frame.maxY, divider.frame.minY)
         XCTAssertLessThan(divider.frame.midY, app.frame.height / 3)
         XCTAssertLessThanOrEqual(divider.frame.maxY, first.frame.minY)
         XCTAssertTrue(latest.label.contains(divider.label))
+        assertHolds(divider.isHittable, for: 4, "Unread posts below the fold must wait for a scroll")
         latest.tap()
         assertLatest(app)
         XCTAssertTrue(app.element("groups-jump-unread").waitForAbsence(timeout: 5))
@@ -44,7 +83,7 @@ final class GroupsChatUITests: XCTestCase {
         assertSettled(jump)
         jump.tap()
         assertSettled(divider)
-        XCTAssertEqual(divider.label, "16 new")
+        XCTAssertEqual(divider.label, "48 new")
         XCTAssertTrue(jump.waitForAbsence(timeout: 5))
     }
 
@@ -65,6 +104,24 @@ final class GroupsChatUITests: XCTestCase {
         assertLatest(app)
         XCTAssertTrue(divider.waitForAbsence(timeout: 5))
         XCTAssertTrue(app.element("groups-jump-unread").waitForAbsence(timeout: 5))
+    }
+
+    private func assertOneUnreadAtBottom(_ divider: XCUIElement, in app: XCUIApplication) {
+        let jump = app.element("groups-jump-latest")
+        waitFor(divider.exists && divider.isHittable && divider.label == "1 new" && !jump.exists,
+                "Expected one visible unread post at the bottom")
+    }
+
+    private func leaveWorkshop(_ app: XCUIApplication) -> XCUIElement {
+        let workshop = app.element("groups-channel-chat/~dister-littel-wolfur/workshop")
+        if workshop.exists {
+            app.element("groups-channel-diary/~dister-littel-wolfur/notices").tap()
+        } else {
+            app.element("chrome-back").tap()
+        }
+        XCTAssertTrue(app.element("groups-chat").waitForAbsence(timeout: 5))
+        assertSettled(workshop)
+        return workshop
     }
 
     private func assertLatest(_ app: XCUIApplication) {

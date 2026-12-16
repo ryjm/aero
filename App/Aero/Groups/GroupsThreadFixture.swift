@@ -315,9 +315,28 @@ enum GroupsThreadFixture {
         "/" + (nest.split(separator: "/").first.map(String.init) ?? "chat")
     }
 
-    static func lines(_ nest: String, quoting: Bool = false) -> [Line]? {
+    static func workshopLines(_ scene: GroupsScene) -> [Line] {
+        switch scene {
+        case .unread:
+            let updates = (1...32).map { index in
+                Line(minutes: 297 - Double(index), author: index.isMultiple(of: 2) ? palfun : nocsyx,
+                     content: [text("Workshop update \(index)")])
+            }
+            return (workshop + updates).sorted { $0.minutes > $1.minutes }
+        case .shortUnread:
+            var lines = workshop
+            lines[lines.count - 1].replies = [Line(minutes: 2, author: nocsyx, content: [text("good night")])]
+            return lines
+        case .quotes:
+            return (workshop + quotes).sorted { $0.minutes > $1.minutes }
+        default:
+            return workshop
+        }
+    }
+
+    static func lines(_ nest: String, scene: GroupsScene = .thread) -> [Line]? {
         switch nest {
-        case GroupsFixture.workshop: (quoting ? workshop + quotes : workshop).sorted { $0.minutes > $1.minutes }
+        case GroupsFixture.workshop: workshopLines(scene)
         case notices: notes.sorted { $0.minutes > $1.minutes }
         case screens: gallery.sorted { $0.minutes > $1.minutes }
         default: nil
@@ -399,12 +418,12 @@ enum GroupsThreadFixture {
         ])
     }
 
-    static func respond(_ path: ShipPath, quoting: Bool = false, live: Bool = false, pageSize: Int = newestPage) throws -> JSONValue {
+    static func respond(_ path: ShipPath, scene: GroupsScene = .thread) throws -> JSONValue {
         let knots = path.knots
         guard knots.count >= 6, knots[0] == "v5", knots[4] == "posts" else { throw AeroError.closed }
         let nest = knots[1...3].joined(separator: "/")
-        guard var all = lines(nest, quoting: quoting) else { throw AeroError.closed }
-        if live {
+        guard var all = lines(nest, scene: scene) else { throw AeroError.closed }
+        if scene == .live {
             all.removeAll { line in
                 line.content.contains { verse in
                     guard case let .object(fields) = verse, case let .object(block) = fields["block"] else { return false }
@@ -415,6 +434,7 @@ enum GroupsThreadFixture {
         let mark = kind(nest)
         switch knots[5] {
         case "newest":
+            let pageSize = scene == .unread ? 10 : newestPage
             guard nest == GroupsFixture.workshop, all.count > pageSize else {
                 return page(all, kind: mark, older: nil)
             }
