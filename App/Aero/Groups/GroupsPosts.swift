@@ -19,10 +19,20 @@ struct Author: Hashable, Sendable {
     var nickname: String?
     var avatar: URL?
     var bot = false
+}
 
-    var name: String {
-        guard let nickname, !nickname.isEmpty else { return ship.name }
-        return nickname
+struct GroupsNames: Sendable {
+    var showNicknames = true
+    var contacts: [Ship: String] = [:]
+
+    func name(_ author: Author) -> String {
+        name(author.ship, nickname: author.nickname)
+    }
+
+    func name(_ ship: Ship, nickname: String? = nil) -> String {
+        guard showNicknames else { return ship.name }
+        if let nickname, !nickname.isEmpty { return nickname }
+        return contacts[ship] ?? ship.name
     }
 }
 
@@ -225,22 +235,22 @@ struct ThreadPage: Hashable, Sendable {
 }
 
 enum Story {
-    static func plain(_ verses: [Verse]) -> String {
-        verses.map { plain($0) }.filter { !$0.isEmpty }.joined(separator: " ")
+    static func plain(_ verses: [Verse], names: GroupsNames = GroupsNames()) -> String {
+        verses.map { plain($0, names: names) }.filter { !$0.isEmpty }.joined(separator: " ")
             .split(whereSeparator: { $0.isWhitespace })
             .joined(separator: " ")
     }
 
-    static func plain(_ verse: Verse) -> String {
+    private static func plain(_ verse: Verse, names: GroupsNames) -> String {
         switch verse {
         case let .inline(inlines):
-            return plain(inlines)
+            return plain(inlines, names: names)
         case let .block(block):
             switch block {
             case let .image(_, _, _, alt): return alt.isEmpty ? "Image" : "Image: \(alt)"
             case .cite: return "Quoted post"
-            case let .listing(listing): return listing.rows.map { plain($0.content) }.joined(separator: ", ")
-            case let .header(_, content): return plain(content)
+            case let .listing(listing): return listing.rows.map { plain($0.content, names: names) }.joined(separator: ", ")
+            case let .header(_, content): return plain(content, names: names)
             case .rule: return ""
             case let .code(code, _): return code
             case let .link(preview): return preview.title ?? preview.raw
@@ -249,30 +259,30 @@ enum Story {
         }
     }
 
-    static func plain(_ inlines: [Inline]) -> String {
-        inlines.map { plain($0) }.joined()
+    static func plain(_ inlines: [Inline], names: GroupsNames) -> String {
+        inlines.map { plain($0, names: names) }.joined()
     }
 
-    static func plain(_ inline: Inline) -> String {
+    static func plain(_ inline: Inline, names: GroupsNames) -> String {
         switch inline {
         case let .text(text): return text
-        case let .bold(content), let .italic(content), let .strike(content), let .blockquote(content): return plain(content)
-        case let .mention(ship): return ship.name
+        case let .bold(content), let .italic(content), let .strike(content), let .blockquote(content): return plain(content, names: names)
+        case let .mention(ship): return names.name(ship)
         case let .role(role): return "@" + (role ?? "all")
         case .lineBreak: return " "
         case let .code(code): return code
         case let .blockReference(_, text): return text
         case let .tag(tag): return "#" + tag
         case let .link(href, content): return content.isEmpty ? href : content
-        case let .task(checked, content): return (checked ? "done: " : "to do: ") + plain(content)
+        case let .task(checked, content): return (checked ? "done: " : "to do: ") + plain(content, names: names)
         case .unsupported: return ""
         }
     }
 
-    static func firstParagraph(_ verses: [Verse]) -> String {
+    static func firstParagraph(_ verses: [Verse], names: GroupsNames = GroupsNames()) -> String {
         for verse in verses {
             guard case let .inline(inlines) = verse else { continue }
-            let text = plain(inlines).trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = plain(inlines, names: names).trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty { return text }
         }
         return ""
@@ -812,10 +822,10 @@ enum LinkText {
 }
 
 enum PostSpeech {
-    @MainActor static func label(_ message: Message, replies: ReplySummary?, now: Date) -> String {
-        var parts = [message.author.name]
+    @MainActor static func label(_ message: Message, replies: ReplySummary?, now: Date, names: GroupsNames) -> String {
+        var parts = [names.name(message.author)]
         if let time = GroupsTime.spoken(message.sent, now: now) { parts.append(time) }
-        let text = Story.plain(message.content)
+        let text = Story.plain(message.content, names: names)
         if !text.isEmpty { parts.append(text) }
         if !message.reactions.isEmpty {
             parts.append("reactions: " + message.reactions.map { "\($0.emoji) \($0.count)" }.joined(separator: ", "))

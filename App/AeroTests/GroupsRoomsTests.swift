@@ -28,7 +28,7 @@ private func roomsGroup(_ sections: [(title: String, doors: [Door])]) throws -> 
                 readers: door.readers
             )
             if let days = door.daysOld {
-                heads.channels[nest] = ChannelHead(preview: "hello", author: Ship("~zod"), recency: roomsNow.addingTimeInterval(-days * day))
+                heads.channels[nest] = ChannelHead(preview: [.inline([.text("hello")])], author: Ship("~zod"), recency: roomsNow.addingTimeInterval(-days * day))
             }
         }
         groupSections.append(GroupSection(
@@ -137,7 +137,8 @@ private func band(_ bands: [RoomBand], _ depth: RoomDepth) -> RoomBand? {
     let bands = try arrange([("Main", [Door(nest: "chat/~zod/busy"), Door(nest: "chat/~zod/calm")])], activity: activity)
     let busy = try #require(bands.first?.channels.first)
     #expect(busy.unread == Unread(count: 4, notify: true))
-    #expect(busy.head?.preview == "hello")
+    let preview = try #require(busy.head?.preview)
+    #expect(Story.plain(preview) == "hello")
     #expect(bands.first?.channels.last?.unread == .zero)
 }
 

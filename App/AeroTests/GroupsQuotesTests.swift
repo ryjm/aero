@@ -185,7 +185,7 @@ private func waitForState(_ quotes: GroupsQuotes, _ cite: Cite) async {
         return
     }
     #expect(quoted.author.ship.name == "~nocsyx-lassul")
-    #expect(quoted.snippet == "the lamp is lit")
+    #expect(quoted.snippet() == "the lamp is lit")
     #expect(quoted.channel == "Front Porch")
     #expect(quoted.replyMissing == false)
 }
@@ -208,7 +208,7 @@ private func waitForState(_ quotes: GroupsQuotes, _ cite: Cite) async {
     await quotes.load(cite)
     #expect(await log.paths.count == 1)
     await quotes.retry(cite)
-    #expect(quotes.state(cite)?.quoted?.snippet == "the lamp is lit")
+    #expect(quotes.state(cite)?.quoted?.snippet() == "the lamp is lit")
     #expect(await log.paths.count == 2)
 }
 
@@ -236,13 +236,13 @@ private func waitForState(_ quotes: GroupsQuotes, _ cite: Cite) async {
     await quotes.load(cite)
     let quoted = try #require(quotes.state(cite)?.quoted)
     #expect(quoted.author.ship.name == "~hastuc-dibtux")
-    #expect(quoted.snippet == "so it is")
+    #expect(quoted.snippet() == "so it is")
     #expect(quoted.replyMissing == false)
 
     let lost = Cite.post(nest: try nest(porch), post: try parentID(), reply: try post("7"))
     await quotes.load(lost)
     let parent = try #require(quotes.state(lost)?.quoted)
-    #expect(parent.snippet == "the lamp is lit")
+    #expect(parent.snippet() == "the lamp is lit")
     #expect(parent.replyMissing)
 }
 

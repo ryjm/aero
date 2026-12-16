@@ -183,6 +183,7 @@ private func liveQuote(_ session: AeroSession, config: GroupsLiveConfig, quoted:
     guard let loaded = quotes.state(cite)?.quoted else { throw GroupsLiveFailure.missing("quote state \(String(describing: quotes.state(cite)))") }
     let expected = QuotedPost(original, reply: nil, channel: nil)
     guard loaded.author.ship == original.author.ship else { throw GroupsLiveFailure.missing("quoted author") }
-    guard loaded.snippet == expected.snippet else { throw GroupsLiveFailure.missing("quoted snippet") }
-    return "LIVE quote nest=\(nest.wire) post=\(post.id.dotted) quoted=\(quoted.dotted) snippet=\(String(loaded.snippet.prefix(40)))"
+    let snippet = loaded.snippet()
+    guard snippet == expected.snippet() else { throw GroupsLiveFailure.missing("quoted snippet") }
+    return "LIVE quote nest=\(nest.wire) post=\(post.id.dotted) quoted=\(quoted.dotted) snippet=\(String(snippet.prefix(40)))"
 }

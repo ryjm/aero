@@ -20,15 +20,16 @@ private func composerShip(_ raw: String) throws -> Ship {
 @Test func aQuoteChipReadsAsAuthorAndOneTrimmedLine() throws {
     let author = try composerShip("~palfun-foslup")
     let quote = StagedQuote(cite: .other(""), author: author, text: "  today:\n\nthe thread   view\tfor the Duo.  \n")
-    #expect(quote.snippet == "today: the thread view for the Duo.")
-    #expect(quote.label == "Quoting ~palfun-foslup: today: the thread view for the Duo.")
+    let summary = quote.summary(names: GroupsNames())
+    #expect(summary.snippet == "today: the thread view for the Duo.")
+    #expect(summary.label == "Quoting ~palfun-foslup: today: the thread view for the Duo.")
 }
 
 @Test func aLongQuoteKeepsItsWholeTextForTheViewToTruncate() throws {
     let author = try composerShip("~palfun-foslup")
     let long = String(repeating: "lantern ", count: 60)
     let quote = StagedQuote(cite: .other(""), author: author, text: long)
-    #expect(quote.snippet == String(long.dropLast()))
+    #expect(quote.summary(names: GroupsNames()).snippet == String(long.dropLast()))
 }
 
 @Test func theComposerGrowsFewerLinesAtAccessibilitySizes() {

@@ -124,14 +124,14 @@ struct GroupSummary: Hashable, Sendable, Identifiable {
 struct DMSummary: Hashable, Sendable, Identifiable {
     let ship: Ship
     var nickname: String?
-    var preview: String?
+    var preview: [Verse]?
     var unread: Unread = .zero
     var lastActivity: Date?
     var id: Ship { ship }
 }
 
 struct ChannelHead: Hashable, Sendable {
-    let preview: String
+    let preview: [Verse]
     let author: Ship?
     let recency: Date?
     var id: PostID? = nil

@@ -88,9 +88,12 @@ private func height(_ view: some View, width: CGFloat = 320) -> CGFloat {
 @MainActor
 @Test func aLoadingQuoteIsAsTallAsTheSmallestLoadedOne() throws {
     let author = Author(ship: try #require(Ship("~sampel-palnet")))
-    let short = QuotedPost(author: author, sent: historyNow, snippet: "ok", channel: "Workshop")
-    let bare = QuotedPost(author: author, sent: historyNow, snippet: "", channel: "Workshop")
-    let long = QuotedPost(author: author, sent: historyNow, snippet: String(repeating: "a longer quoted post ", count: 20), channel: "Workshop")
+    func quote(_ text: String) -> QuotedPost {
+        QuotedPost(author: author, sent: historyNow, content: [.inline([.text(text)])], channel: "Workshop")
+    }
+    let short = quote("ok")
+    let bare = quote("")
+    let long = quote(String(repeating: "a longer quoted post ", count: 20))
     let loading = height(QuoteFace(state: .loading, footer: "Workshop", retry: {}))
     let smallest = height(QuoteFace(state: .loaded(short), footer: "Workshop", retry: {}))
     #expect(loading > 0)
