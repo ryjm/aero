@@ -95,6 +95,14 @@ enum ChatAnchor: Equatable {
     case keep
     case replace(PostID)
 
+    static func settled(dragging: Bool, decelerating: Bool, offset: CGFloat, top: CGFloat, bottom: CGFloat) -> Bool {
+        !dragging && !decelerating && offset >= top - 0.5 && offset <= max(top, bottom) + 0.5
+    }
+
+    static func layoutChanged(from old: ChannelThread, to next: ChannelThread) -> Bool {
+        (old.older == nil) != (next.older == nil) || old.seams != next.seams || old.posts != next.posts
+    }
+
     static func fraction(frame: CGRect, viewport: CGFloat, spacing: CGFloat) -> CGFloat? {
         guard frame.minY <= viewport / 2, frame.maxY + spacing > viewport / 2,
               abs(viewport - frame.height) >= 1 else { return nil }
