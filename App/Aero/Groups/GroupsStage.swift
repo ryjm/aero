@@ -7,6 +7,7 @@ enum GroupsScene: String, CaseIterable, Sendable {
     case group
     case channel
     case unread
+    case shortUnread = "short-unread"
     case quiet
     case empty
     case failed
@@ -95,9 +96,7 @@ struct GroupsStageAccess: ShipAccess {
         case (.history, "channels", let wire) where wire.hasPrefix("/v5/\(GroupsFixture.workshop)/"):
             return try GroupsHistoryFixture.respond(path)
         case (_, "channels", _):
-            return try GroupsThreadFixture.respond(
-                path, quoting: scene == .quotes, live: scene == .live, pageSize: scene == .unread ? 10 : GroupsThreadFixture.newestPage
-            )
+            return try GroupsThreadFixture.respond(path, scene: scene)
         default:
             throw AeroError.closed
         }
@@ -318,9 +317,10 @@ enum GroupsFixture {
                     switch scene {
                     case .thread, .live:
                         count = 0
-                    case .unread, .channel, .group, .home:
-                        if scene == .unread { count = 16 }
-                        oldest = GroupsThreadFixture.workshop.suffix(count).first.map(GroupsThreadFixture.dotted)
+                    case .unread, .shortUnread, .channel, .group, .home:
+                        if scene == .unread { count = 48 }
+                        if scene == .shortUnread { count = 1 }
+                        oldest = GroupsThreadFixture.workshopLines(scene).suffix(count).first.map(GroupsThreadFixture.dotted)
                     default:
                         break
                     }
@@ -473,7 +473,7 @@ struct GroupsStage: View {
         switch scene {
         case .group:
             selection.open(GroupFlag(GroupsFixture.tidepool))
-        case .channel, .unread, .thread, .compose, .composeFailed, .composeQuote, .composeLong, .quotes, .history, .live:
+        case .channel, .unread, .shortUnread, .thread, .compose, .composeFailed, .composeQuote, .composeLong, .quotes, .history, .live:
             selection.open(GroupFlag(GroupsFixture.tidepool))
             selection.select(ChannelNest(GroupsFixture.workshop))
         case .quiet:

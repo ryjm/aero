@@ -24,7 +24,7 @@ struct GroupsHomeView: View {
                         GroupsAvatar(seed: group.flag.wire)
                     }
                 }
-                .buttonStyle(GroupPress(home: home, flag: group.flag))
+                .buttonStyle(GroupPress { down in home.setPressed(group.flag, down) })
                 .listRowInsets(EdgeInsets())
                 .accessibilityLabel(group.spoken(now: now))
                 .accessibilityIdentifier("groups-row-\(group.flag.wire)")
@@ -58,16 +58,15 @@ struct GroupsHomeView: View {
     }
 }
 
-private struct GroupPress: ButtonStyle {
-    let home: GroupsHomeStore
-    let flag: GroupFlag
+struct GroupPress: ButtonStyle {
+    let changed: @MainActor (Bool) -> Void
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .opacity(configuration.isPressed ? 0.5 : 1)
-            .onChange(of: configuration.isPressed) { _, down in home.setPressed(flag, down) }
+            .onChange(of: configuration.isPressed) { _, down in changed(down) }
             .onDisappear {
-                if configuration.isPressed { home.setPressed(flag, false) }
+                if configuration.isPressed { changed(false) }
             }
     }
 }
@@ -146,7 +145,7 @@ private struct LitNow: View {
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(GroupPress(home: home, flag: group.flag))
+                    .buttonStyle(GroupPress { down in home.setPressed(group.flag, down) })
                     .accessibilityLabel(group.spoken(now: now))
                     .accessibilityIdentifier("groups-lit-\(group.flag.wire)")
                 }
@@ -322,7 +321,7 @@ struct GroupRail: View {
                     .modifier(UnreadDot(unread: group.unread))
             }
         }
-        .buttonStyle(GroupPress(home: home, flag: group.flag))
+        .buttonStyle(GroupPress { down in home.setPressed(group.flag, down) })
         .accessibilityLabel(group.spoken(now: now))
         .accessibilityAddTraits(selected == group.flag ? .isSelected : [])
         .accessibilityIdentifier("groups-rail-\(group.flag.wire)")

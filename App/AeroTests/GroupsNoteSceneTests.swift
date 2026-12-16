@@ -4,13 +4,14 @@ import Testing
 @testable import Aero
 
 @Test func aNotebookAddsNewNoteWithoutPassingThreeToolbarIcons() {
-    #expect(GroupsToolbar.folded(.channel, hosted: false, writesNotes: true) == [.back, .newNote, .openWeb])
-    #expect(GroupsToolbar.folded(.channel, hosted: false, writesNotes: false) == [.back, .openWeb])
-    #expect(GroupsToolbar.folded(.channel, hosted: true, writesNotes: true) == [.back, .appSwitcher, .shellMenu])
+    #expect(GroupsToolbar(.channel, hosted: false, writesNotes: true).visible == [.back, .newNote, .openWeb])
+    #expect(GroupsToolbar(.channel, hosted: false, writesNotes: false).visible == [.back, .openWeb])
+    #expect(GroupsToolbar(.channel, hosted: true, writesNotes: true).visible == [.back, .appSwitcher, .shellMenu])
     for place in GroupsPlace.allCases {
         for hosted in [true, false] {
             for writes in [true, false] {
-                #expect(GroupsToolbar.folded(place, hosted: hosted, writesNotes: writes).count <= 3)
+                let toolbar = GroupsToolbar(place, hosted: hosted, groupCount: 2, channelCount: 2, writesNotes: writes)
+                #expect(toolbar.visible.count <= 3)
             }
         }
     }

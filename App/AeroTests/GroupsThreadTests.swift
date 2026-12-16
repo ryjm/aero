@@ -404,11 +404,11 @@ private struct RecordingAccess: ShipAccess {
 }
 
 @Test func threadPlacesAddNoToolbarItemsWhenHosted() {
-    #expect(GroupsToolbar.folded(.channel, hosted: true) == [.back, .appSwitcher, .shellMenu])
-    #expect(GroupsToolbar.folded(.thread, hosted: true) == [.back, .appSwitcher, .shellMenu])
-    #expect(GroupsToolbar.folded(.thread, hosted: false) == [.back, .openWeb])
+    #expect(GroupsToolbar(.thread, hosted: false).visible == [.back, .openWeb])
     for place in [GroupsPlace.channel, .thread] {
-        #expect(GroupsToolbar.folded(place, hosted: true).count <= 3)
+        let toolbar = GroupsToolbar(place, hosted: true, groupCount: 2, channelCount: 2)
+        #expect(toolbar.visible == [.back, .appSwitcher, .shellMenu])
+        #expect(toolbar.overflow.isEmpty)
     }
 }
 

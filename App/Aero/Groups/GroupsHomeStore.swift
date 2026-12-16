@@ -15,12 +15,16 @@ final class GroupsHomeStore {
     private let parents: [ChannelNest: GroupFlag]
     @ObservationIgnored private var pressed: Set<GroupFlag> = []
     @ObservationIgnored private var orderPending = false
+    @ObservationIgnored var sort: GroupsSort {
+        didSet { if sort != oldValue { publishOrder() } }
+    }
     private(set) var order: [GroupFlag]
     private(set) var lit: [GroupFlag]
     private(set) var dms: [DMSummary]
 
-    init(_ home: GroupsHome) {
+    init(_ home: GroupsHome, sort: GroupsSort = .recent) {
         snapshot = home
+        self.sort = sort
         dms = home.dms
         var parents: [ChannelNest: GroupFlag] = [:]
         var channels: [ChannelNest: GroupsStore<RoomActivity>] = [:]
@@ -35,7 +39,7 @@ final class GroupsHomeStore {
         self.parents = parents
         self.groups = groups
         self.channels = channels
-        order = home.groups.map(\.flag)
+        order = home.flags(by: sort)
         lit = home.litNow.map(\.flag)
     }
 
@@ -126,23 +130,25 @@ final class GroupsHomeStore {
 
     private func updateGroups(_ flags: Set<GroupFlag>) -> Int {
         var stores = 0
-        var reorder = false
+        var recencyChanged = false
+        var unreadChanged = false
         for index in snapshot.groups.indices where flags.contains(snapshot.groups[index].flag) {
             var group = snapshot.groups[index]
             let entry = snapshot.activity.groups[group.flag]
             group.unread = entry?.unread ?? .zero
             group.lastActivity = [group.lastActivity, entry?.recency].compactMap { $0 }.max()
             guard group.unread != snapshot.groups[index].unread || group.lastActivity != snapshot.groups[index].lastActivity else { continue }
-            if group.lastActivity != snapshot.groups[index].lastActivity { reorder = true }
+            if group.lastActivity != snapshot.groups[index].lastActivity { recencyChanged = true }
+            if (group.unread.count > 0) != (snapshot.groups[index].unread.count > 0) { unreadChanged = true }
             snapshot.groups[index] = group
             groups[group.flag]?.value = group
             stores += 1
         }
-        if reorder {
-            if flags.count > 1 || flags.first != snapshot.groups.first?.flag {
-                snapshot.groups = GroupsHome.ordered(snapshot.groups)
-            }
-            publishOrder()
+        if recencyChanged, flags.count > 1 || flags.first != snapshot.groups.first?.flag {
+            snapshot.groups = GroupsHome.ordered(snapshot.groups)
+        }
+        if recencyChanged || (sort == .unread && unreadChanged) {
+            publishOrder(updateList: sort != .name)
         }
         return stores
     }
@@ -155,11 +161,13 @@ final class GroupsHomeStore {
         }
     }
 
-    private func publishOrder() {
+    private func publishOrder(updateList: Bool = true) {
         orderPending = !pressed.isEmpty
         guard !orderPending else { return }
-        let next = snapshot.groups.map(\.flag)
-        if next != order { order = next }
+        if updateList {
+            let next = snapshot.flags(by: sort)
+            if next != order { order = next }
+        }
         let recent = snapshot.litNow.map(\.flag)
         if recent != lit { lit = recent }
     }

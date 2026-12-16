@@ -40,19 +40,40 @@ extension ChannelKind {
     }
 }
 
-struct RoomChannel: Hashable, Sendable, Identifiable {
+private extension GroupChannel {
+    var restricted: Bool { !readers.isEmpty }
+}
+
+struct RoomChannel: Hashable, Sendable, Identifiable, GroupsSortItem {
     let channel: GroupChannel
     let section: String
+    let depth: RoomDepth
     let unread: Unread
     let head: ChannelHead?
     let activity: Date?
 
     var id: ChannelNest { channel.nest }
-    var restricted: Bool { !channel.readers.isEmpty }
-    var recency: Date? { [head?.recency, activity].compactMap { $0 }.max() }
+    var sortName: String { channel.meta.title }
+    var sortID: String { id.wire }
+    var restricted: Bool { channel.restricted }
+    var preview: String? {
+        guard depth == .commons else { return nil }
+        if let content = head?.preview {
+            let text = Story.plain(content)
+            if !text.isEmpty { return text }
+        }
+        return channel.meta.description
+    }
+    var recency: Date? {
+        guard let latest = head?.recency else { return activity }
+        return max(latest, activity ?? latest)
+    }
 
     func showing(_ current: RoomActivity) -> RoomChannel {
-        RoomChannel(channel: channel, section: section, unread: current.entry?.unread ?? .zero, head: current.head, activity: current.entry?.recency)
+        RoomChannel(
+            channel: channel, section: section, depth: depth,
+            unread: current.entry?.unread ?? .zero, head: current.head, activity: current.entry?.recency
+        )
     }
 }
 
@@ -87,15 +108,16 @@ enum ChannelRooms {
             for nest in section.channels {
                 guard let channel = group.channels[nest] else { continue }
                 let entry = activity.channels[nest]
-                let room = RoomChannel(
-                    channel: channel,
-                    section: section.meta.title,
-                    unread: entry?.unread ?? .zero,
-                    head: heads.channels[nest],
-                    activity: entry?.recency
+                let head = heads.channels[nest]
+                let depth = Self.depth(
+                    of: channel, head: head, sectionIndex: index, sectionCount: filled.count,
+                    anyHead: anyHead, hasOtherKinds: hasOtherKinds, now: now
                 )
-                let placement = Self.depth(of: room, sectionIndex: index, sectionCount: filled.count, anyHead: anyHead, hasOtherKinds: hasOtherKinds, now: now)
-                rooms[placement, default: []].append(room)
+                let room = RoomChannel(
+                    channel: channel, section: section.meta.title, depth: depth,
+                    unread: entry?.unread ?? .zero, head: head, activity: entry?.recency
+                )
+                rooms[depth, default: []].append(room)
             }
             for (depth, channels) in rooms {
                 placed[depth, default: []].append(RoomSection(id: section.id, title: section.meta.title, channels: channels))
@@ -112,9 +134,26 @@ enum ChannelRooms {
         }
     }
 
-    private static func depth(of room: RoomChannel, sectionIndex: Int, sectionCount: Int, anyHead: Bool, hasOtherKinds: Bool, now: Date) -> RoomDepth {
-        if room.restricted { return .quiet }
-        if let head = room.head {
+    @MainActor static func ordered(_ bands: [RoomBand], by sort: GroupsSort, home: GroupsHomeStore) -> [RoomChannel] {
+        var rooms = bands.flatMap(\.channels)
+        if sort != .name {
+            for index in rooms.indices {
+                let room = rooms[index]
+                if let current = home.channels[room.id]?.value {
+                    rooms[index] = room.showing(current)
+                }
+            }
+        }
+        rooms.sort(by: sort.precedes)
+        return rooms
+    }
+
+    private static func depth(
+        of channel: GroupChannel, head: ChannelHead?, sectionIndex: Int, sectionCount: Int,
+        anyHead: Bool, hasOtherKinds: Bool, now: Date
+    ) -> RoomDepth {
+        if channel.restricted { return .quiet }
+        if let head {
             if let recency = head.recency, now.timeIntervalSince(recency) > quietAge { return .quiet }
         } else if anyHead {
             return .quiet
@@ -122,7 +161,7 @@ enum ChannelRooms {
         if sectionCount >= 2 {
             return sectionIndex == 0 ? .entrance : .commons
         }
-        return room.channel.nest.kind == .diary && hasOtherKinds ? .entrance : .commons
+        return channel.nest.kind == .diary && hasOtherKinds ? .entrance : .commons
     }
 
     @MainActor static func spoken(_ room: RoomChannel, now: Date) -> String {

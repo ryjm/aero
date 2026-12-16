@@ -31,6 +31,22 @@ private func summary(_ flag: String, _ title: String, minutes: Double?, unread: 
     #expect(GroupsHome.ordered(groups).map(\.flag.name.value) == ["fresh", "mid", "old", "alpha", "never"])
 }
 
+@Test func unreadFirstUsesRecencyNotCountAndNameBreaksTiesByFlag() throws {
+    let one = Unread(count: 1, notify: false)
+    let many = Unread(count: 20, notify: true)
+    let groups = [
+        try summary("~zod/zulu", "Room 2", minutes: 20, unread: many),
+        try summary("~zod/ten", "Room 10", minutes: 5, unread: one),
+        try summary("~zod/alpha", "Room 2", minutes: 20, unread: one),
+        try summary("~zod/fresh", "Room 1", minutes: 1),
+        try summary("~zod/never", "Room 3", minutes: nil, unread: one),
+    ]
+    let unread = groups.sorted(by: GroupsSort.unread.precedes)
+    let names = groups.sorted(by: GroupsSort.name.precedes)
+    #expect(unread.map(\.flag.name.value) == ["ten", "alpha", "zulu", "never", "fresh"])
+    #expect(names.map(\.flag.name.value) == ["fresh", "alpha", "zulu", "never", "ten"])
+}
+
 @Test func homeOrdersGroupsByActivityAndHeads() throws {
     let list = GroupList(groups: [
         try summary("~zod/quiet", "Quiet", minutes: nil),
@@ -87,14 +103,55 @@ private func summary(_ flag: String, _ title: String, minutes: Double?, unread: 
     }
 }
 
-@Test func foldedScreensShowAtMostThreeToolbarItems() {
-    for place in GroupsPlace.allCases {
-        for hosted in [true, false] {
-            #expect(GroupsToolbar.folded(place, hosted: hosted).count <= 3)
+@Test func stackedSortMenusFollowTheVisibleList() {
+    for hosted in [true, false] {
+        let home = GroupsToolbar(.home, layout: .stack, hosted: hosted, groupCount: 2, channelCount: 0)
+        let group = GroupsToolbar(.group, layout: .stack, hosted: hosted, groupCount: 2, channelCount: 2)
+        #expect(home.placement(for: .sortGroups) == (hosted ? .secondaryAction : .primaryAction))
+        #expect(home.placement(for: .sortChannels) == nil)
+        #expect(group.placement(for: .sortChannels) == (hosted ? .secondaryAction : .primaryAction))
+        #expect(group.placement(for: .sortGroups) == nil)
+        for place in [GroupsPlace.channel, .thread] {
+            let detail = GroupsToolbar(place, layout: .stack, hosted: hosted, groupCount: 2, channelCount: 2)
+            #expect(detail.placement(for: .sortGroups) == nil)
+            #expect(detail.placement(for: .sortChannels) == nil)
         }
     }
-    #expect(GroupsToolbar.folded(.home, hosted: false) == [.openWeb])
-    #expect(GroupsToolbar.folded(.group, hosted: false).contains(.openWeb))
+}
+
+@Test func splitSortMenusFollowEachListIndependently() {
+    for hosted in [true, false] {
+        for place in [GroupsPlace.group, .channel, .thread] {
+            let both = GroupsToolbar(place, layout: .split, hosted: hosted, groupCount: 2, channelCount: 2)
+            #expect(both.placement(for: .sortGroups) == .secondaryAction)
+            #expect(both.placement(for: .sortChannels) == .secondaryAction)
+            let single = GroupsToolbar(place, layout: .split, hosted: hosted, groupCount: 2, channelCount: 1)
+            #expect(single.placement(for: .sortGroups) != nil)
+            #expect(single.placement(for: .sortChannels) == nil)
+            let only = GroupsToolbar(place, layout: .split, hosted: hosted, groupCount: 1, channelCount: 2)
+            #expect(only.placement(for: .sortGroups) == nil)
+            #expect(only.placement(for: .sortChannels) != nil)
+        }
+    }
+}
+
+@Test func sortsShareOverflowWithoutDisplacingNavigationOrNewNote() {
+    for layout in [GroupsLayout.stack, .split] {
+        for place in GroupsPlace.allCases {
+            let hosted = GroupsToolbar(place, layout: layout, hosted: true, groupCount: 2, channelCount: 2, writesNotes: true)
+            #expect(hosted.visible == [.back, .appSwitcher, .shellMenu])
+            #expect(hosted.placement(for: .back) == nil)
+            #expect(hosted.placement(for: .openWeb) == nil)
+            let standalone = GroupsToolbar(place, layout: layout, hosted: false, groupCount: 2, channelCount: 2, writesNotes: true)
+            #expect(standalone.visible.count <= 3)
+            #expect(standalone.placement(for: .openWeb) != nil)
+            #expect(standalone.visible.contains(.more) == !standalone.overflow.isEmpty)
+            if place == .channel {
+                #expect(hosted.placement(for: .newNote) == .secondaryAction)
+                #expect(standalone.placement(for: .newNote) == .primaryAction)
+            }
+        }
+    }
 }
 
 @Test func selectionDropsTheChannelAndThreadWhenTheGroupChanges() throws {
