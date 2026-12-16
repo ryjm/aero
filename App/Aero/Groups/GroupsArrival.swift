@@ -5,9 +5,14 @@ private extension GroupsArrival {
     var title: String { "\(group.title) · \(channelLabel)" }
 }
 
+extension EnvironmentValues {
+    @Entry var groupsArrivalAutoDismiss: Bool = true
+}
+
 struct GroupsArrivalPresentation: ViewModifier {
     let arrival: GroupsArrival?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.groupsArrivalAutoDismiss) private var autoDismiss
     @State private var titleFrame = CGRect.zero
     @State private var cardFrame = CGRect.zero
     @State private var phase = Phase.ready
@@ -69,7 +74,7 @@ struct GroupsArrivalPresentation: ViewModifier {
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isHeader)
             .accessibilityLabel(arrival.title)
-            .accessibilityIdentifier("groups-arrival")
+            .accessibilityIdentifier("groups-arrival-header")
             .accessibilityHidden(!visible)
     }
 
@@ -97,6 +102,7 @@ struct GroupsArrivalPresentation: ViewModifier {
             ArrivalCard(arrival: arrival)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel(arrival.title)
         .accessibilityValue("\(arrival.unreadCount) new")
         .accessibilityHint("Dismiss")
@@ -115,6 +121,7 @@ struct GroupsArrivalPresentation: ViewModifier {
         withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : spring) {
             phase = .showing(arrival.id)
         }
+        guard autoDismiss else { return }
         do {
             try await Task.sleep(for: .milliseconds(arrival.changedGroup ? 1150 : 1050))
         } catch {

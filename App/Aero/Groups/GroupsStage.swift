@@ -387,6 +387,7 @@ struct GroupsStage: View {
                 seed: Self.seed(scene),
                 seedNotes: Self.seedNotes(scene)
             )
+            .environment(\.groupsArrivalAutoDismiss, !UserDefaults.standard.bool(forKey: "ryjm.aero.groups-step-arrivals"))
             .modifier(AppToolbar(chrome: chrome, actions: IslandActions(
                 charge: nil, charges: [], kind: .native,
                 apps: {}, openWeb: {}, reload: nil, switchTo: { _ in }

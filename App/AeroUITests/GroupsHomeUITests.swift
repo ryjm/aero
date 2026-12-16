@@ -5,7 +5,7 @@ final class GroupsHomeUITests: XCTestCase {
     private let tidepool = "~dister-littel-wolfur/tidepool"
     private let patterns = "~master-littel-wolfur/patterns"
 
-    private func launch(largeText: Bool = false) -> XCUIApplication {
+    private func launch(largeText: Bool = false, stepArrivals: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = [
@@ -14,6 +14,9 @@ final class GroupsHomeUITests: XCTestCase {
         ]
         if largeText {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        }
+        if stepArrivals {
+            app.launchArguments += ["-ryjm.aero.groups-step-arrivals", "YES"]
         }
         app.launch()
         assertSettled(app.element("groups-home"), hittable: false)
@@ -33,31 +36,39 @@ final class GroupsHomeUITests: XCTestCase {
         let divider = app.element("groups-new")
         assertSettled(divider)
         XCTAssertEqual(divider.label, "9 new")
+        let header = app.navigationBars.firstMatch.element("groups-arrival-header")
+        assertSettled(header, hittable: false)
+        XCTAssertEqual(header.label, "Tidepool · #Workshop")
     }
 
     func testNextUnreadArrivalShowsGroupAndChannel() throws {
-        let app = launch()
+        let app = launch(stepArrivals: true)
         defer { app.terminate() }
         let next = app.element("groups-next-unread")
         let arrival = app.element("groups-arrival")
-        let header = app.navigationBars.firstMatch.element("groups-arrival")
+        let header = app.navigationBars.firstMatch.element("groups-arrival-header")
         assertSettled(next)
         for title in [
             "Tidepool · #Notices", "Tidepool · #Workshop", "Tidepool · #Screens",
             "Tidepool · #Workshop", "Night Market · #General",
         ] {
             next.tap()
-            waitFor(arrival.exists && arrival.label == title, "Expected \(title) on arrival")
+            assertSettled(arrival)
+            XCTAssertEqual(arrival.label, title)
+            arrival.tap()
             assertSettled(header, hittable: false)
             XCTAssertEqual(header.label, title)
         }
 
         next.tap()
+        assertSettled(arrival)
         let interrupted = try arrival.snapshot()
         next.tap()
         XCTAssertEqual(interrupted.elementType, .button)
         XCTAssertEqual(interrupted.label, "Pattern Language Circle · #General")
         waitFor(arrival.exists && arrival.label == "Sailing Club · #General", "Expected the second hop")
+        assertSettled(arrival)
+        arrival.tap()
         assertSettled(header, hittable: false)
         XCTAssertEqual(header.label, "Sailing Club · #General")
     }
