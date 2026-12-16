@@ -23,7 +23,7 @@ struct Author: Hashable, Sendable {
 
 struct GroupsNames: Sendable {
     var showNicknames = true
-    var contacts: [Ship: String] = [:]
+    var contacts: [Ship: ContactProfile] = [:]
 
     func name(_ author: Author) -> String {
         name(author.ship, nickname: author.nickname)
@@ -32,7 +32,7 @@ struct GroupsNames: Sendable {
     func name(_ ship: Ship, nickname: String? = nil) -> String {
         guard showNicknames else { return ship.name }
         if let nickname, !nickname.isEmpty { return nickname }
-        return contacts[ship] ?? ship.name
+        return contacts[ship]?.nickname ?? ship.name
     }
 }
 
@@ -370,7 +370,7 @@ enum GroupsPostsWire {
                 let clean = GroupsWire.clean(raw)
                 title = clean.isEmpty ? nil : clean
             }
-            cover = url(meta["image"]) ?? url(meta["cover"])
+            cover = GroupsWire.url(meta["image"]) ?? GroupsWire.url(meta["cover"])
         }
         return Post(
             message: message,
@@ -454,7 +454,7 @@ enum GroupsPostsWire {
                 let clean = GroupsWire.clean(name)
                 nickname = clean.isEmpty ? nil : clean
             }
-            return Author(ship: ship, nickname: nickname, avatar: url(fields["avatar"]), bot: true)
+            return Author(ship: ship, nickname: nickname, avatar: GroupsWire.url(fields["avatar"]), bot: true)
         default:
             return nil
         }
@@ -550,7 +550,7 @@ enum GroupsPostsWire {
         case "image":
             guard case let .object(image) = payload else { return .unsupported(tag) }
             return .image(
-                src: url(image["src"]),
+                src: GroupsWire.url(image["src"]),
                 width: number(image["width"]) ?? 0,
                 height: number(image["height"]) ?? 0,
                 alt: string(image["alt"]) ?? ""
@@ -574,7 +574,7 @@ enum GroupsPostsWire {
             var meta: [String: JSONValue] = [:]
             if case let .object(fields) = link["meta"] { meta = fields }
             return .link(LinkPreview(
-                url: url(.string(raw)),
+                url: GroupsWire.webURL(raw),
                 raw: raw,
                 title: nonEmpty(meta["title"]),
                 description: nonEmpty(meta["description"]),
@@ -638,11 +638,6 @@ enum GroupsPostsWire {
     private static func date(_ json: JSONValue?) -> Date? {
         guard let millis = number(json), millis > 0 else { return nil }
         return Date(timeIntervalSince1970: millis / 1000)
-    }
-
-    private static func url(_ json: JSONValue?) -> URL? {
-        guard case let .string(raw) = json, raw.hasPrefix("https://") || raw.hasPrefix("http://") else { return nil }
-        return URL(string: raw)
     }
 }
 

@@ -52,19 +52,50 @@ enum GroupsStyle {
 }
 
 struct GroupsAvatar: View {
-    let seed: String
+    enum Subject {
+        case group(GroupSummary)
+        case author(Author)
+        case placeholder
+    }
+
+    let subject: Subject
     @ScaledMetric(relativeTo: .body) var size = GroupsStyle.avatarSize
     @Environment(\.redactionReasons) private var redaction
 
     var body: some View {
         let side = min(size, GroupsStyle.maximumAvatarSize)
-        if redaction.contains(.placeholder) {
-            RoundedRectangle(cornerRadius: GroupsStyle.Radius.avatar, style: .continuous)
-                .fill(.quaternary)
-                .frame(width: side, height: side)
-        } else {
-            GroupGlyph(seed: seed, size: side, cornerRadius: GroupsStyle.Radius.avatar)
+        let radius = min(side * 0.26, GroupsStyle.Radius.avatar)
+        Group {
+            if redaction.contains(.placeholder) {
+                Rectangle().fill(.quaternary)
+            } else {
+                switch subject {
+                case let .author(author):
+                    ShipAvatar(author: author, size: side)
+                case let .group(group):
+                    switch group.meta.image {
+                    case let .color(color):
+                        let title = group.meta.title.isEmpty ? group.flag.name.value : group.meta.title
+                        color.backgroundColor.overlay {
+                            Text(title.prefix(1).uppercased())
+                                .font(.system(size: side * 0.46, weight: .semibold))
+                                .foregroundStyle(color.contrastingColor)
+                        }
+                    case let .url(url):
+                        AvatarImage(url: url) {
+                            GroupGlyph(seed: group.flag.wire, size: side, cornerRadius: radius)
+                        }
+                    case nil:
+                        GroupGlyph(seed: group.flag.wire, size: side, cornerRadius: radius)
+                    }
+                case .placeholder:
+                    GroupGlyph(seed: "groups", size: side, cornerRadius: radius)
+                }
+            }
         }
+        .frame(width: side, height: side)
+        .clipShape(.rect(cornerRadius: radius))
+        .accessibilityHidden(true)
     }
 }
 

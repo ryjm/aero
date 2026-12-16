@@ -964,8 +964,7 @@ private struct ChatPost: View {
     }
 
     private var avatar: some View {
-        GroupsAvatar(seed: post.author.ship.name, size: GroupsStyle.chatAvatarSize)
-            .accessibilityHidden(true)
+        GroupsAvatar(subject: .author(post.author), size: GroupsStyle.chatAvatarSize)
     }
 
     private var author: some View {
@@ -1020,7 +1019,7 @@ struct RunCard: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             if !typeSize.isAccessibilitySize {
-                GroupGlyph(seed: run.author.ship.name, size: 32)
+                ShipAvatar(author: run.author, size: 32)
             }
             VStack(alignment: .leading, spacing: 10) {
                 if let heading {
@@ -1064,7 +1063,7 @@ private struct AuthorLine: View {
     private var name: some View {
         HStack(spacing: GroupsStyle.Space.tight) {
             if glyph {
-                GroupGlyph(seed: author.ship.name, size: 24)
+                ShipAvatar(author: author, size: 24)
             }
             Text(names.name(author))
                 .font(GroupsStyle.meta.weight(.semibold))
@@ -1190,7 +1189,7 @@ private struct ReplySummaryRow: View {
             HStack(spacing: GroupsStyle.Space.compact) {
                 HStack(spacing: -6) {
                     ForEach(Array(summary.lastRepliers.prefix(3).enumerated()), id: \.offset) { _, author in
-                        GroupGlyph(seed: author.ship.name, size: 22)
+                        ShipAvatar(author: author, size: 22)
                             .overlay {
                                 RoundedRectangle(cornerRadius: 22 * 0.26, style: .continuous)
                                     .strokeBorder(Color(.secondarySystemGroupedBackground), lineWidth: 2)

@@ -14,6 +14,7 @@ extension EnvironmentValues {
 
 struct CiteView: View {
     let cite: Cite
+    @Environment(GroupsHomeStore.self) private var home: GroupsHomeStore?
 
     static func leading(_ verses: [Verse]) -> [Cite] {
         var cites: [Cite] = []
@@ -29,7 +30,7 @@ struct CiteView: View {
         case .post:
             QuoteCard(cite: cite)
         case let .group(flag):
-            CiteChip(title: "Group", detail: flag.wire, symbol: "person.3")
+            CiteChip(title: "Group", detail: flag.wire, symbol: "person.3", group: home?.groups[flag]?.value)
         case let .desk(flag, path):
             CiteChip(title: "App", detail: flag + path, symbol: "square.grid.2x2")
         case let .other(label):
@@ -192,11 +193,16 @@ private struct CiteChip: View {
     let title: String
     let detail: String
     let symbol: String
+    var group: GroupSummary?
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: symbol)
-                .foregroundStyle(Lantern.color)
+            if let group {
+                GroupsAvatar(subject: .group(group), size: 20)
+            } else {
+                Image(systemName: symbol)
+                    .foregroundStyle(Lantern.color)
+            }
             Text(title)
                 .font(.footnote.weight(.semibold))
             if !detail.isEmpty {

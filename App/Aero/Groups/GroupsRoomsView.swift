@@ -60,11 +60,11 @@ private struct GroupHeader: View {
             VStack(alignment: .leading, spacing: GroupsStyle.Space.compact) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: GroupsStyle.Space.regular) {
-                        GroupsAvatar(seed: group.flag.wire)
+                        GroupsAvatar(subject: .group(group))
                         members
                     }
                     VStack(alignment: .leading, spacing: GroupsStyle.Space.compact) {
-                        GroupsAvatar(seed: group.flag.wire)
+                        GroupsAvatar(subject: .group(group))
                         members
                     }
                 }
@@ -72,7 +72,7 @@ private struct GroupHeader: View {
             }
         } else {
             HStack(alignment: group.meta.description.isEmpty ? .center : .top, spacing: GroupsStyle.Space.regular) {
-                GroupsAvatar(seed: group.flag.wire)
+                GroupsAvatar(subject: .group(group))
                 VStack(alignment: .leading, spacing: GroupsStyle.Space.tight) {
                     members
                     detail

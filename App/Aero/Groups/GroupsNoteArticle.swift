@@ -57,7 +57,7 @@ private struct NoteByline: View {
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
             if !typeSize.isAccessibilitySize {
-                GroupGlyph(seed: author.ship.name, size: 24)
+                ShipAvatar(author: author, size: 24)
             }
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {

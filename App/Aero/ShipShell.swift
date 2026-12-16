@@ -343,6 +343,13 @@ final class ShipShell {
         await authenticate(address: entry.address, code: code, restoring: true)
     }
 
+    func ownProfile() async -> ContactProfile? {
+        guard case .ready = connection, let session,
+              let json = try? await session.access().scry(app: Term("contacts"), path: ShipPath("/v1/self")),
+              self.session === session else { return nil }
+        return GroupsContactsWire.profile(json)
+    }
+
     func open(_ charge: Charge) async {
         guard !disconnecting, case .ready = connection, let session else { return }
         let trace = Trace.signposter.beginInterval("Open", id: Trace.signposter.makeSignpostID())

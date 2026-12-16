@@ -713,12 +713,7 @@ private struct DockTurningTile: View {
             .overlay {
                 RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.15), lineWidth: 1)
-                Canvas { context, canvas in
-                    let mark = Text(name.replacingOccurrences(of: "~", with: "").prefix(1).uppercased())
-                        .font(.system(size: size * 0.46, weight: .semibold, design: .serif))
-                        .foregroundStyle(Color.primary.opacity(0.16))
-                    context.draw(mark, at: CGPoint(x: canvas.width / 2, y: canvas.height / 2))
-                }
+                ShipMark(name: name, size: size * 0.75)
             }
             .accessibilityHidden(true)
     }
