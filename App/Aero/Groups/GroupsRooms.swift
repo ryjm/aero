@@ -96,6 +96,24 @@ struct RoomBand: Hashable, Sendable, Identifiable {
 enum ChannelRooms {
     static let quietAge: TimeInterval = 30 * 86_400
 
+    static func nextUnread(
+        in groups: [(flag: GroupFlag, channels: [RoomChannel])], from current: GroupsSelection
+    ) -> GroupsSelection? {
+        let start = groups.firstIndex { $0.flag == current.group } ?? 0
+        let unread = { (room: RoomChannel) in room.id != current.channel && room.unread.count > 0 }
+        for (flag, channels) in groups[start...] + groups[..<start] {
+            let open = flag == current.group ? channels.firstIndex { $0.id == current.channel } : nil
+            let after = open.map { $0 + 1 } ?? 0
+            if let room = channels.dropFirst(after).first(where: unread) ?? channels.prefix(after).first(where: unread) {
+                var next = current
+                next.open(flag)
+                next.select(room.id)
+                return next
+            }
+        }
+        return nil
+    }
+
     static func arrange(group: GroupSummary, activity: GroupsActivity, heads: GroupsHeads, now: Date) -> [RoomBand] {
         let filled = group.sections.filter { section in
             section.channels.contains { group.channels[$0] != nil }
