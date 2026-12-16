@@ -40,7 +40,7 @@ extension ChannelKind {
     }
 }
 
-struct RoomChannel: Hashable, Sendable, Identifiable {
+struct RoomChannel: Hashable, Sendable, Identifiable, GroupsSortItem {
     let channel: GroupChannel
     let section: String
     let unread: Unread
@@ -48,8 +48,13 @@ struct RoomChannel: Hashable, Sendable, Identifiable {
     let activity: Date?
 
     var id: ChannelNest { channel.nest }
+    var sortName: String { channel.meta.title }
+    var sortID: String { id.wire }
     var restricted: Bool { !channel.readers.isEmpty }
-    var recency: Date? { [head?.recency, activity].compactMap { $0 }.max() }
+    var recency: Date? {
+        guard let latest = head?.recency else { return activity }
+        return max(latest, activity ?? latest)
+    }
 
     func showing(_ current: RoomActivity) -> RoomChannel {
         RoomChannel(channel: channel, section: section, unread: current.entry?.unread ?? .zero, head: current.head, activity: current.entry?.recency)
@@ -110,6 +115,20 @@ enum ChannelRooms {
                 showsSectionTitles: depth == .commons && filled.count > 1
             )
         }
+    }
+
+    @MainActor static func ordered(_ bands: [RoomBand], by sort: GroupsSort, home: GroupsHomeStore) -> [RoomChannel] {
+        var rooms = bands.flatMap(\.channels)
+        if sort != .name {
+            for index in rooms.indices {
+                let room = rooms[index]
+                if let current = home.channels[room.id]?.value {
+                    rooms[index] = room.showing(current)
+                }
+            }
+        }
+        rooms.sort(by: sort.precedes)
+        return rooms
     }
 
     private static func depth(of room: RoomChannel, sectionIndex: Int, sectionCount: Int, anyHead: Bool, hasOtherKinds: Bool, now: Date) -> RoomDepth {

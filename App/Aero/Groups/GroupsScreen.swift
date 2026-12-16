@@ -65,6 +65,7 @@ enum GroupsToolbarItem: Equatable {
     case back
     case appSwitcher
     case shellMenu
+    case sort
     case newNote
     case openWeb
 }
@@ -73,9 +74,10 @@ enum GroupsToolbar {
     static func folded(_ place: GroupsPlace, hosted: Bool, writesNotes: Bool = false) -> [GroupsToolbarItem] {
         if hosted { return [.back, .appSwitcher, .shellMenu] }
         switch place {
-        case .home: return [.openWeb]
+        case .home: return [.sort, .openWeb]
+        case .group: return [.back, .sort, .openWeb]
         case .channel where writesNotes: return [.back, .newNote, .openWeb]
-        case .group, .channel, .thread: return [.back, .openWeb]
+        case .channel, .thread: return [.back, .openWeb]
         }
     }
 }
@@ -113,6 +115,8 @@ struct GroupsScreen: View {
     @State private var quotes: GroupsQuotes
     @State private var notes: GroupsNoteDesk
     @State private var selection: GroupsSelection
+    @AppStorage("ryjm.aero.groups.group-sort") private var groupSort = GroupsSort.recent
+    @AppStorage("ryjm.aero.groups.channel-sort") private var channelSort: GroupsSort?
     @State private var width: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -218,6 +222,7 @@ struct GroupsScreen: View {
                 chrome?.inner = folded ? InnerBack(title: key.backTitle, action: { back() }) : nil
             }
             .onDisappear { chrome?.inner = nil }
+            .onChange(of: groupSort, initial: true) { _, sort in state.groupSort = sort }
             .onChange(of: current.channel) { old, _ in
                 if let old { state.leave(old) }
             }
@@ -237,6 +242,32 @@ struct GroupsScreen: View {
                 Button("Back to \(backTitle)", systemImage: "chevron.backward") { back() }
                     .labelStyle(.iconOnly)
                     .accessibilityIdentifier("groups-toolbar-back")
+            }
+        }
+        if case let .loaded(store) = state.phase, standaloneItems.contains(.sort) || layout == .split {
+            if let group = openGroup, group.channels.count > 1 {
+                ToolbarItem(placement: chrome == nil ? .primaryAction : .secondaryAction) {
+                    Menu("Sort channels", systemImage: "arrow.up.arrow.down") {
+                        Picker("Sort channels", selection: $channelSort) {
+                            Text("Rooms").tag(GroupsSort?.none)
+                            ForEach(GroupsSort.allCases, id: \.self) { sort in
+                                Text(sort.title).tag(Optional(sort))
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("groups-sort-channels")
+                }
+            } else if current.group == nil, store.groups.count > 1 {
+                ToolbarItem(placement: chrome == nil ? .primaryAction : .secondaryAction) {
+                    Menu("Sort groups", systemImage: "arrow.up.arrow.down") {
+                        Picker("Sort groups", selection: $groupSort) {
+                            ForEach(GroupsSort.allCases, id: \.self) { sort in
+                                Text(sort.title).tag(sort)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("groups-sort-groups")
+                }
             }
         }
         if chrome == nil && standaloneItems.contains(.newNote), let target = noteTarget {
@@ -345,6 +376,7 @@ struct GroupsScreen: View {
             GroupPage(
                 group: group,
                 bands: bands,
+                sort: channelSort,
                 home: store,
                 selected: selected,
                 now: date,

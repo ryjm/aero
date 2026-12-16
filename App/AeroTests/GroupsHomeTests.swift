@@ -31,6 +31,22 @@ private func summary(_ flag: String, _ title: String, minutes: Double?, unread: 
     #expect(GroupsHome.ordered(groups).map(\.flag.name.value) == ["fresh", "mid", "old", "alpha", "never"])
 }
 
+@Test func unreadFirstUsesRecencyNotCountAndNameBreaksTiesByFlag() throws {
+    let one = Unread(count: 1, notify: false)
+    let many = Unread(count: 20, notify: true)
+    let groups = [
+        try summary("~zod/zulu", "Room 2", minutes: 20, unread: many),
+        try summary("~zod/ten", "Room 10", minutes: 5, unread: one),
+        try summary("~zod/alpha", "Room 2", minutes: 20, unread: one),
+        try summary("~zod/fresh", "Room 1", minutes: 1),
+        try summary("~zod/never", "Room 3", minutes: nil, unread: one),
+    ]
+    let unread = groups.sorted(by: GroupsSort.unread.precedes)
+    let names = groups.sorted(by: GroupsSort.name.precedes)
+    #expect(unread.map(\.flag.name.value) == ["ten", "alpha", "zulu", "never", "fresh"])
+    #expect(names.map(\.flag.name.value) == ["fresh", "alpha", "zulu", "never", "ten"])
+}
+
 @Test func homeOrdersGroupsByActivityAndHeads() throws {
     let list = GroupList(groups: [
         try summary("~zod/quiet", "Quiet", minutes: nil),
@@ -93,8 +109,8 @@ private func summary(_ flag: String, _ title: String, minutes: Double?, unread: 
             #expect(GroupsToolbar.folded(place, hosted: hosted).count <= 3)
         }
     }
-    #expect(GroupsToolbar.folded(.home, hosted: false) == [.openWeb])
-    #expect(GroupsToolbar.folded(.group, hosted: false).contains(.openWeb))
+    #expect(GroupsToolbar.folded(.home, hosted: false) == [.sort, .openWeb])
+    #expect(GroupsToolbar.folded(.group, hosted: false) == [.back, .sort, .openWeb])
 }
 
 @Test func selectionDropsTheChannelAndThreadWhenTheGroupChanges() throws {

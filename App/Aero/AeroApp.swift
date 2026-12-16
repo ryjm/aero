@@ -28,7 +28,9 @@ struct AeroApp: App {
                     ForgeStage(scene: scene)
                 } else if let value = UserDefaults.standard.string(forKey: "ryjm.aero.groups-stage"),
                           let scene = GroupsScene(rawValue: value) {
+                    let profile = UserDefaults.standard.string(forKey: "ryjm.aero.groups-stage-profile") ?? value
                     GroupsStage(scene: scene)
+                        .defaultAppStorage(UserDefaults(suiteName: "ryjm.aero.groups-stage.\(profile)") ?? .standard)
                 } else {
                     ShellView(shell: shell)
                         .task { await shell.restore() }

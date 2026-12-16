@@ -61,6 +61,43 @@ private func band(_ bands: [RoomBand], _ depth: RoomDepth) -> RoomBand? {
     bands.first { $0.depth == depth }
 }
 
+@MainActor @Test func channelSortsSpanRoomsAndUseLiveHeadsAndUnreadChanges() throws {
+    let (group, heads) = try roomsGroup([
+        ("Welcome", [Door(nest: "chat/~zod/porch", daysOld: 2)]),
+        ("Work", [
+            Door(nest: "chat/~zod/workshop", daysOld: 1),
+            Door(nest: "chat/~zod/archive", readers: ["admin"], daysOld: nil),
+        ]),
+    ])
+    let archive = try #require(ChannelNest("chat/~zod/archive"))
+    let porch = try #require(ChannelNest("chat/~zod/porch"))
+    var activity = GroupsActivity()
+    let unread = ActivityEntry(unread: Unread(count: 2, notify: false), recency: nil)
+    activity.channels[archive] = unread
+    let bands = ChannelRooms.arrange(group: group, activity: activity, heads: heads, now: roomsNow)
+    let home = GroupsHomeStore(GroupsHome(list: GroupList(groups: [group], skipped: 0), activity: activity, heads: heads, dms: []))
+    func order(_ sort: GroupsSort) -> [String] {
+        ChannelRooms.ordered(bands, by: sort, home: home).map(\.id.name.value)
+    }
+    #expect(order(.recent) == ["workshop", "porch", "archive"])
+    #expect(order(.unread) == ["archive", "workshop", "porch"])
+    #expect(order(.name) == ["archive", "porch", "workshop"])
+    home.apply([.added(.channel(porch), roomsNow)], posts: [:])
+    #expect(order(.recent) == ["porch", "workshop", "archive"])
+    #expect(order(.unread) == ["archive", "porch", "workshop"])
+    home.apply([.removed(.channel(archive))], posts: [:])
+    #expect(order(.unread) == ["porch", "workshop", "archive"])
+    #expect(order(.name) == ["archive", "porch", "workshop"])
+    let message = Message(
+        id: try #require(PostID("1")), author: Author(ship: try #require(Ship("~zod"))),
+        sent: roomsNow.addingTimeInterval(1), content: [.inline([.text("Update")])], reactions: []
+    )
+    let post = Post(message: message, kind: .chat, title: nil, cover: nil, replies: .empty, thread: [])
+    home.apply([], posts: [archive: [.upsertPost(post)]])
+    #expect(order(.recent) == ["archive", "porch", "workshop"])
+    #expect(bands.map(\.depth) == [.entrance, .commons, .quiet])
+}
+
 @Test func restrictedChannelsAreQuietRooms() throws {
     let bands = try arrange([("Main", [Door(nest: "chat/~zod/open"), Door(nest: "chat/~zod/council", readers: ["admin"])])])
     #expect(names(band(bands, .quiet)) == ["council"])

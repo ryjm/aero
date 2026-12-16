@@ -23,6 +23,9 @@ enum GroupsPhase: Sendable {
 final class GroupsState {
     private(set) var phase: GroupsPhase = .idle
     private(set) var visit: ChannelVisit?
+    @ObservationIgnored var groupSort = GroupsSort.recent {
+        didSet { phase.store?.sort = groupSort }
+    }
     @ObservationIgnored private let client: GroupsClient
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var held: [GroupsBatch]?
@@ -51,7 +54,7 @@ final class GroupsState {
             let result = try await client.home()
             guard mine == generation, !Task.isCancelled else { return }
             let home = heldList.map { replacingGroups($0, in: result) } ?? result
-            let store = GroupsHomeStore(home)
+            let store = GroupsHomeStore(home, sort: groupSort)
             for batch in held ?? [] { store.apply(batch.activity, posts: batch.posts) }
             phase = home.isEmpty ? .empty(store) : .loaded(store)
         } catch {
@@ -71,7 +74,7 @@ final class GroupsState {
         guard mine == generation else { return }
         if held != nil { heldList = list }
         let home = replacingGroups(list, in: phase.home)
-        let store = GroupsHomeStore(home)
+        let store = GroupsHomeStore(home, sort: groupSort)
         phase = home.isEmpty ? .empty(store) : .loaded(store)
     }
 

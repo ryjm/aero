@@ -84,6 +84,36 @@ final class GroupsChanges {
     #expect(order.count == 1)
 }
 
+@MainActor @Test func clearingUnreadMovesTheGroupAfterReleaseWithoutChangingRecentShortcuts() async throws {
+    let state = GroupsState(client: GroupsClient(GroupsStageAccess(scene: .home)))
+    state.groupSort = .unread
+    await state.load()
+    let home = try #require(state.phase.store)
+    let tidepool = try #require(GroupFlag(GroupsFixture.tidepool))
+    let recent = home.lit
+    #expect(home.order.first == tidepool)
+    home.setPressed(tidepool, true)
+    let read = ActivityEntry(unread: .zero, recency: home.snapshot.group(tidepool)?.lastActivity)
+    home.apply([.summary(.group(tidepool), read)], posts: [:])
+    #expect(home.groups[tidepool]?.value.unread == .zero)
+    #expect(home.order.first == tidepool)
+    home.setPressed(tidepool, false)
+    #expect(home.order.prefix(4).map(\.name.value) == ["night-market", "patterns", "sailing", "tidepool"])
+    #expect(home.lit == recent)
+
+    state.groupSort = .name
+    let names = home.order
+    #expect(names.first?.name.value == "hoon-school")
+    let lighthouse = try #require(GroupFlag(GroupsFixture.lighthouse))
+    home.apply([.added(.group(lighthouse), GroupsFixture.now)], posts: [:])
+    #expect(home.order == names)
+    #expect(home.lit.first == lighthouse)
+    try await state.reloadGroups()
+    #expect(state.phase.store?.order == names)
+    state.groupSort = .recent
+    #expect(state.phase.store?.order.first == lighthouse)
+}
+
 @MainActor @Test func aPressHoldsHomeOrderWhileTheOtherChannelUpdates() throws {
     let home = GroupsHome(
         list: try GroupsWire.groups(GroupsFixture.groups),

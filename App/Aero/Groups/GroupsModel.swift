@@ -159,6 +159,48 @@ struct GroupList: Sendable {
     let skipped: Int
 }
 
+protocol GroupsSortItem {
+    var sortName: String { get }
+    var sortID: String { get }
+    var unread: Unread { get }
+    var recency: Date? { get }
+}
+
+extension GroupSummary: GroupsSortItem {
+    var sortName: String { meta.title }
+    var sortID: String { flag.wire }
+    var recency: Date? { lastActivity }
+}
+
+enum GroupsSort: String, CaseIterable, Sendable {
+    case recent, unread, name
+
+    var title: String {
+        switch self {
+        case .recent: "Recent activity"
+        case .unread: "Unread first"
+        case .name: "Name"
+        }
+    }
+
+    func precedes<Item: GroupsSortItem>(_ lhs: Item, _ rhs: Item) -> Bool {
+        if self == .unread, (lhs.unread.count > 0) != (rhs.unread.count > 0) {
+            return lhs.unread.count > 0
+        }
+        if self != .name {
+            switch (lhs.recency, rhs.recency) {
+            case let (left?, right?) where left != right: return left > right
+            case (.some, .none): return true
+            case (.none, .some): return false
+            default: break
+            }
+        }
+        let order = lhs.sortName.localizedStandardCompare(rhs.sortName)
+        if order != .orderedSame { return order == .orderedAscending }
+        return lhs.sortID < rhs.sortID
+    }
+}
+
 struct GroupsHome: Sendable {
     var groups: [GroupSummary]
     var dms: [DMSummary]
@@ -221,17 +263,12 @@ struct GroupsHome: Sendable {
     }
 
     static func ordered(_ groups: [GroupSummary]) -> [GroupSummary] {
-        groups.sorted { lhs, rhs in
-            switch (lhs.lastActivity, rhs.lastActivity) {
-            case let (left?, right?) where left != right: return left > right
-            case (.some, .none): return true
-            case (.none, .some): return false
-            default: break
-            }
-            let order = lhs.meta.title.localizedStandardCompare(rhs.meta.title)
-            if order != .orderedSame { return order == .orderedAscending }
-            return lhs.flag.wire < rhs.flag.wire
-        }
+        groups.sorted(by: GroupsSort.recent.precedes)
+    }
+
+    func flags(by sort: GroupsSort) -> [GroupFlag] {
+        if sort == .recent { return groups.map(\.flag) }
+        return groups.sorted(by: sort.precedes).map(\.flag)
     }
 
     static func ordered(_ dms: [DMSummary]) -> [DMSummary] {
