@@ -22,6 +22,68 @@ struct ChatArrivals: Equatable {
     }
 }
 
+enum ChatRead: Equatable {
+    case opening
+    case latest
+    case unread(ChatArrivals, Progress = .waiting)
+
+    enum Progress: Equatable {
+        case waiting
+        case advancing
+        case settling(until: ContinuousClock.Instant)
+        case paused(remaining: Duration)
+    }
+
+    enum Visibility {
+        case inactive, away, bottom, allUnread
+    }
+
+    static let delay: Duration = .seconds(3)
+
+    var arrivals: ChatArrivals? {
+        if case let .unread(batch, _) = self { return batch }
+        return nil
+    }
+
+    var deadline: ContinuousClock.Instant? {
+        if case let .unread(_, .settling(until)) = self { return until }
+        return nil
+    }
+
+    mutating func scroll(forward: Bool) {
+        if let arrivals { self = .unread(arrivals, forward ? .advancing : .waiting) }
+    }
+
+    mutating func receive(_ batch: ChatArrivals) {
+        let next = arrivals?.adding(batch) ?? batch
+        if case .unread(_, .advancing) = self {
+            self = .unread(next, .advancing)
+        } else {
+            self = .unread(next)
+        }
+    }
+
+    func updated(in visibility: Visibility, at now: ContinuousClock.Instant, delay: Duration = Self.delay) -> Self {
+        guard case let .unread(batch, progress) = self else { return self }
+        switch (visibility, progress) {
+        case let (.inactive, .settling(until)):
+            return .unread(batch, .paused(remaining: max(.zero, now.duration(to: until))))
+        case (.inactive, _), (.away, .advancing):
+            return self
+        case (_, .advancing):
+            return .latest
+        case (.away, _), (.bottom, _):
+            return .unread(batch)
+        case (.allUnread, .waiting):
+            return .unread(batch, .settling(until: now.advanced(by: delay)))
+        case let (.allUnread, .paused(remaining)):
+            return .unread(batch, .settling(until: now.advanced(by: remaining)))
+        case let (.allUnread, .settling(until)):
+            return now >= until ? .latest : self
+        }
+    }
+}
+
 enum ChatAnchor: Equatable {
     case latest
     case keep

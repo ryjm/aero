@@ -155,6 +155,50 @@ private func height(_ view: some View, width: CGFloat = 320) -> CGFloat {
     #expect(thread.opening(newSince: last.id) == .unread(ChatUnread(lastRead: first.id, first: last.id, count: 1)))
 }
 
+@Test func onlyASettledUnreadRangeCountsDown() throws {
+    let start = ContinuousClock.now
+    let batch = ChatArrivals(first: try #require(PostID("10")), count: 3)
+    let unread = ChatRead.unread(batch)
+    #expect(ChatRead.opening.updated(in: .allUnread, at: start) == .opening)
+    #expect(unread.updated(in: .away, at: start) == unread)
+    #expect(unread.updated(in: .bottom, at: start) == unread)
+    let visible = unread.updated(in: .allUnread, at: start)
+    #expect(visible.updated(in: .allUnread, at: start + .milliseconds(2_999)) == visible)
+    #expect(visible.updated(in: .allUnread, at: start + .seconds(3)) == .latest)
+    let away = visible.updated(in: .away, at: start + .seconds(2))
+    #expect(away.deadline == nil)
+    #expect(away.updated(in: .allUnread, at: start + .seconds(4)).deadline == start + .seconds(7))
+}
+
+@Test func theBackgroundDoesNotCountAsReadingTime() throws {
+    let start = ContinuousClock.now
+    let batch = ChatArrivals(first: try #require(PostID("10")), count: 1)
+    let visible = ChatRead.unread(batch).updated(in: .allUnread, at: start)
+    let paused = visible.updated(in: .inactive, at: start + .seconds(2))
+    #expect(paused.deadline == nil)
+    #expect(paused.updated(in: .inactive, at: start + .seconds(20)) == paused)
+    let resumed = paused.updated(in: .allUnread, at: start + .seconds(20))
+    #expect(resumed.deadline == start + .seconds(21))
+    #expect(resumed.updated(in: .allUnread, at: start + .seconds(21)) == .latest)
+}
+
+@Test func newPostsRestartTheDelayButAnExplicitCatchUpDoesNotWait() throws {
+    let start = ContinuousClock.now
+    let batch = ChatArrivals(first: try #require(PostID("10")), count: 1)
+    let more = ChatArrivals(first: try #require(PostID("11")), count: 2)
+    var read = ChatRead.unread(batch).updated(in: .allUnread, at: start)
+    read.receive(more)
+    #expect(read.arrivals == batch.adding(more))
+    read = read.updated(in: .allUnread, at: start + .seconds(2))
+    #expect(read.updated(in: .allUnread, at: start + .seconds(3)) == read)
+    #expect(read.updated(in: .allUnread, at: start + .seconds(5)) == .latest)
+    read.scroll(forward: true)
+    #expect(read.updated(in: .away, at: start) == read)
+    #expect(read.updated(in: .bottom, at: start) == .latest)
+    read.scroll(forward: false)
+    #expect(read.updated(in: .bottom, at: start).arrivals == batch.adding(more))
+}
+
 @Test func aPageOfTombstonesOnlyStopsTheSearchIfTheCursorStopsMoving() throws {
     let cursor = try #require(PostID("19"))
     let next = try #require(PostID("9"))

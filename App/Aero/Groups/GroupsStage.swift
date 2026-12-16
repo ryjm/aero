@@ -7,6 +7,7 @@ enum GroupsScene: String, CaseIterable, Sendable {
     case group
     case channel
     case unread
+    case shortUnread = "short-unread"
     case quiet
     case empty
     case failed
@@ -313,8 +314,9 @@ enum GroupsFixture {
                     switch scene {
                     case .thread, .live:
                         count = 0
-                    case .unread, .channel, .group, .home:
+                    case .unread, .shortUnread, .channel, .group, .home:
                         if scene == .unread { count = 16 }
+                        if scene == .shortUnread { count = 1 }
                         oldest = GroupsThreadFixture.workshop.suffix(count).first.map(GroupsThreadFixture.dotted)
                     default:
                         break
@@ -382,6 +384,7 @@ struct GroupsStage: View {
                 seed: Self.seed(scene),
                 seedNotes: Self.seedNotes(scene)
             )
+            .environment(\.chatReadDelay, UserDefaults.standard.bool(forKey: "ryjm.aero.groups-hold-read") ? .seconds(60) : ChatRead.delay)
             .modifier(AppToolbar(chrome: chrome, actions: IslandActions(
                 charge: nil, charges: [], kind: .native,
                 apps: {}, openWeb: {}, reload: nil, switchTo: { _ in }
@@ -468,7 +471,7 @@ struct GroupsStage: View {
         switch scene {
         case .group:
             selection.open(GroupFlag(GroupsFixture.tidepool))
-        case .channel, .unread, .thread, .compose, .composeFailed, .composeQuote, .composeLong, .quotes, .history, .live:
+        case .channel, .unread, .shortUnread, .thread, .compose, .composeFailed, .composeQuote, .composeLong, .quotes, .history, .live:
             selection.open(GroupFlag(GroupsFixture.tidepool))
             selection.select(ChannelNest(GroupsFixture.workshop))
         case .quiet:

@@ -2,13 +2,41 @@ import XCTest
 
 @MainActor
 final class GroupsChatUITests: XCTestCase {
-    private func launch(_ scene: String) -> XCUIApplication {
+    private func launch(_ scene: String, holdRead: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-ryjm.aero.ship", "", "-ryjm.aero.fleet", "", "-ryjm.aero.groups-stage", scene]
+        if holdRead { app.launchArguments += ["-ryjm.aero.groups-hold-read", "YES"] }
         app.launch()
         assertSettled(app.element("groups-chat"), hittable: false)
         return app
+    }
+
+    func testOneUnreadPostClearsWithoutScrolling() {
+        let app = launch("short-unread")
+        defer { app.terminate() }
+        assertLatest(app)
+        XCTAssertTrue(app.element("groups-new").waitForAbsence(timeout: 10))
+        app.element("chrome-back").tap()
+        let workshop = app.element("groups-channel-chat/~dister-littel-wolfur/workshop")
+        assertSettled(workshop)
+        waitFor(!workshop.label.contains("unread"), "Workshop still has unread posts")
+    }
+
+    func testLeavingBeforeTheDelayKeepsThePostUnread() {
+        let app = launch("short-unread", holdRead: true)
+        defer { app.terminate() }
+        let divider = app.element("groups-new")
+        assertSettled(divider)
+        XCTAssertEqual(divider.label, "1 new")
+        assertLatest(app)
+        app.element("chrome-back").tap()
+        let workshop = app.element("groups-channel-chat/~dister-littel-wolfur/workshop")
+        assertSettled(workshop)
+        XCTAssertTrue(workshop.label.contains("1 unread"))
+        workshop.tap()
+        assertSettled(divider)
+        XCTAssertEqual(divider.label, "1 new")
     }
 
     func testOpensAtTheFirstUnreadThenJumpsToLatest() {
@@ -27,6 +55,7 @@ final class GroupsChatUITests: XCTestCase {
         XCTAssertLessThan(divider.frame.midY, app.frame.height / 3)
         XCTAssertLessThanOrEqual(divider.frame.maxY, first.frame.minY)
         XCTAssertTrue(latest.label.contains(divider.label))
+        assertHolds(divider.isHittable, for: 4, "Unread posts below the fold must wait for a scroll")
         latest.tap()
         assertLatest(app)
         XCTAssertTrue(app.element("groups-jump-unread").waitForAbsence(timeout: 5))
