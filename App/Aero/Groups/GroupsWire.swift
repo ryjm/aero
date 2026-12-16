@@ -208,7 +208,14 @@ enum GroupsWire {
         } else {
             description = ""
         }
-        return GroupMeta(title: clean(rawTitle), description: description, image: url(fields["image"]), cover: url(fields["cover"]))
+        let image: GroupImage?
+        if case let .string(raw) = fields["image"] {
+            let value = clean(raw)
+            image = webURL(value).map(GroupImage.url) ?? DocketColor(hex: value).map(GroupImage.color)
+        } else {
+            image = nil
+        }
+        return GroupMeta(title: clean(rawTitle), description: description, image: image, cover: url(fields["cover"]))
     }
 
     static func clean(_ text: String) -> String {
@@ -217,9 +224,16 @@ enum GroupsWire {
 
     private static let invisible = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{2060}\u{200B}\u{FEFF}"))
 
-    private static func url(_ json: JSONValue?) -> URL? {
-        guard case let .string(raw) = json, raw.hasPrefix("https://") || raw.hasPrefix("http://") else { return nil }
-        return URL(string: raw)
+    static func url(_ json: JSONValue?) -> URL? {
+        guard case let .string(raw) = json else { return nil }
+        return webURL(clean(raw))
+    }
+
+    static func webURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http", let host = url.host(), !host.isEmpty,
+              url.user == nil, url.password == nil else { return nil }
+        return url
     }
 
     private static func strings(_ json: JSONValue?) -> [String] {

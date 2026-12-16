@@ -63,10 +63,15 @@ struct PostID: Hashable, Sendable, Comparable {
     }
 }
 
+enum GroupImage: Hashable, Sendable {
+    case url(URL)
+    case color(DocketColor)
+}
+
 struct GroupMeta: Hashable, Sendable {
     let title: String
     let description: String
-    let image: URL?
+    let image: GroupImage?
     let cover: URL?
 }
 

@@ -32,6 +32,24 @@ private func json(_ text: String) throws -> JSONValue {
     #expect(group.channels[nest]?.readers == [])
 }
 
+@Test func groupImagesDistinguishWebURLsColorsAndFallbacks() throws {
+    func image(_ raw: String) -> GroupImage? {
+        GroupsWire.meta(.object(["title": .string("Plaza"), "image": .string(raw)]))?.image
+    }
+
+    let url = try #require(URL(string: "https://example.com/group.png"))
+    let color = try #require(DocketColor("0xaa.bbcc"))
+    #expect(image(url.absoluteString) == .url(url))
+    #expect(image(" #aAbBcC ") == .color(color))
+    #expect(image("#abc") == .color(color))
+    #expect(image("0xaa.bbcc") == .color(color))
+    #expect(image("aa.bbcc") == .color(color))
+    #expect(image("aa..bbcc") == nil)
+    #expect(image("") == nil)
+    #expect(image("#invalid") == nil)
+    #expect(image("file:///group.png") == nil)
+}
+
 @Test func groupsListFollowsSectionOrderAndDropsUnknownKinds() throws {
     let raw = #"""
     {"~zod/plaza":{

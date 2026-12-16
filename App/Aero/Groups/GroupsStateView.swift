@@ -80,7 +80,7 @@ private struct StateMessage: View {
                     .accessibilityHidden(true)
                     .sensoryFeedback(GroupsStyle.Haptic.failure, trigger: appeared)
             } else {
-                GroupsAvatar(seed: "groups", size: 56)
+                GroupsAvatar(subject: .placeholder, size: 56)
                     .modifier(LanternShimmer(repeating: false))
             }
             VStack(spacing: GroupsStyle.Space.compact) {
@@ -137,7 +137,7 @@ private struct GroupsSkeleton: View {
 
     private func row(_ index: Int, last: Bool) -> some View {
         HStack(alignment: home ? .center : .top, spacing: GroupsStyle.Space.regular) {
-            GroupsAvatar(seed: "", size: home ? GroupsStyle.avatarSize : GroupsStyle.chatAvatarSize)
+            GroupsAvatar(subject: .placeholder, size: home ? GroupsStyle.avatarSize : GroupsStyle.chatAvatarSize)
             VStack(alignment: .leading, spacing: GroupsStyle.Space.tight) {
                 HStack(spacing: GroupsStyle.Space.compact) {
                     line(10 + index * 3 % 7, font: home ? GroupsStyle.rowTitle : GroupsStyle.meta)

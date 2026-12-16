@@ -1,3 +1,4 @@
+import AeroKit
 import SwiftUI
 import UIKit
 
@@ -54,36 +55,16 @@ struct ShipMark: View {
     let name: String
     let size: CGFloat
 
-    @Environment(\.displayScale) private var scale
-    @Environment(\.colorScheme) private var colorScheme
-    private static let images = NSCache<NSString, UIImage>()
-
-    private var image: UIImage {
-        let key = "\(name)|\(size)|\(scale)|\(colorScheme)" as NSString
-        if let cached = Self.images.object(forKey: key) { return cached }
-        let hash = name.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = scale
-        let image = UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format).image { renderer in
-            UIColor(hue: Double(hash % 360) / 360, saturation: colorScheme == .dark ? 0.45 : 0.30, brightness: colorScheme == .dark ? 0.40 : 0.92, alpha: 1).setFill()
-            renderer.cgContext.fillEllipse(in: CGRect(x: 0, y: 0, width: size, height: size))
-            let base = UIFont.systemFont(ofSize: size * 0.48, weight: .semibold)
-            let font = base.fontDescriptor.withDesign(.serif).map { UIFont(descriptor: $0, size: size * 0.48) } ?? base
-            let letter = NSAttributedString(
-                string: name.replacingOccurrences(of: "~", with: "").prefix(1).uppercased(),
-                attributes: [.font: font, .foregroundColor: colorScheme == .dark ? UIColor.white : UIColor.black]
-            )
-            let bounds = letter.size()
-            letter.draw(at: CGPoint(x: (size - bounds.width) / 2, y: (size - bounds.height) / 2))
-        }
-        Self.images.setObject(image, forKey: key)
-        return image
-    }
-
     var body: some View {
-        Image(uiImage: image).renderingMode(.original)
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
+        if let ship = Ship(name) {
+            ShipAvatar(author: Author(ship: ship), size: size)
+        } else {
+            Text(name.prefix(1).uppercased())
+                .font(.system(size: size * 0.48, weight: .semibold, design: .serif))
+                .frame(width: size, height: size)
+                .background(.regularMaterial, in: Circle())
+                .accessibilityHidden(true)
+        }
     }
 }
 
@@ -362,7 +343,7 @@ struct ShipRail: View {
             VStack(spacing: 4) {
                 ShipMark(name: entry.displayName, size: 40)
                     .overlay {
-                        Circle()
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(Color.white, lineWidth: 2)
                             .padding(-4)
                             .opacity(selected ? 1 : 0)

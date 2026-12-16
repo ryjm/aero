@@ -26,9 +26,12 @@ struct GroupsClient: Sendable {
         try GroupsWire.groups(try await scry("groups", "/v3/groups"))
     }
 
-    func contactNicknames() async -> [Ship: String] {
-        guard let book = await optional("contacts", "/v1/book") else { return [:] }
-        return GroupsContactsWire.nicknames(book)
+    func contacts() async -> [Ship: ContactProfile] {
+        if let directory = await optional("contacts", "/v1/directory"), case .object = directory {
+            return GroupsContactsWire.profiles(directory)
+        }
+        guard !Task.isCancelled, let book = await optional("contacts", "/v1/book") else { return [:] }
+        return GroupsContactsWire.profiles(book)
     }
 
     func home() async throws -> GroupsHome {

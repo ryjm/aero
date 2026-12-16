@@ -5,7 +5,13 @@ struct ShellView: View {
     let shell: ShipShell
     @State private var urlText = ""
     @State private var codeText = ""
+    @State private var profiles: [Ship: ContactProfile] = [:]
     @Environment(\.scenePhase) private var scenePhase
+
+    private var connectedShip: Ship? {
+        if case let .ready(_, ship, _) = shell.connection { return ship }
+        return nil
+    }
 
     var body: some View {
         NavigationStack {
@@ -33,6 +39,12 @@ struct ShellView: View {
                     shell.beginAdding()
                 }
             }
+        }
+        .environment(\.shipProfiles, profiles)
+        .task(id: connectedShip) {
+            guard let ship = connectedShip else { return }
+            let profile = await shell.ownProfile()
+            if !Task.isCancelled { profiles[ship] = profile }
         }
         .onChange(of: showForm) { _, shown in
             if !shown { codeText = "" }
@@ -683,9 +695,32 @@ struct DocketColor: Hashable, Sendable {
         guard raw.hasPrefix("0x") else { return nil }
         let digits = String(raw.dropFirst(2).filter { $0 != "." })
         guard digits.count == 6, let value = UInt32(digits, radix: 16) else { return nil }
-        red = Double((value >> 16) & 0xff) / 255
-        green = Double((value >> 8) & 0xff) / 255
-        blue = Double(value & 0xff) / 255
+        self.init(rgb: value)
+    }
+
+    init?(hex raw: String, tint: Bool = false) {
+        let digits: String
+        if raw.hasPrefix("#") {
+            let hex = raw.dropFirst()
+            guard hex.count == 3 || hex.count == 6 else { return nil }
+            digits = hex.count == 3 ? String(hex.flatMap { [$0, $0] }) : String(hex)
+        } else if raw.hasPrefix("0x") || tint || raw.contains(".") {
+            let hex = raw.dropFirst(raw.hasPrefix("0x") ? 2 : 0)
+            let parts = hex.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count == 1 || (parts.count == 2 && (1...2).contains(parts[0].count) && parts[1].count == 4) else { return nil }
+            digits = parts.joined()
+        } else {
+            guard raw.count == 6 else { return nil }
+            digits = raw
+        }
+        guard digits.utf8.count <= 6, digits.allSatisfy(\.isHexDigit), let value = UInt32(digits, radix: 16) else { return nil }
+        self.init(rgb: value)
+    }
+
+    private init(rgb: UInt32) {
+        red = Double((rgb >> 16) & 0xff) / 255
+        green = Double((rgb >> 8) & 0xff) / 255
+        blue = Double(rgb & 0xff) / 255
     }
 
     var isLight: Bool {

@@ -21,7 +21,7 @@ struct GroupsHomeView: View {
                         title: group.meta.title, preview: group.meta.description,
                         unread: group.unread, lastActivity: group.lastActivity, now: now
                     ) {
-                        GroupsAvatar(seed: group.flag.wire)
+                        GroupsAvatar(subject: .group(group))
                     }
                 }
                 .buttonStyle(GroupPress { down in home.setPressed(group.flag, down) })
@@ -38,7 +38,7 @@ struct GroupsHomeView: View {
                             title: title, preview: preview,
                             unread: dm.unread, lastActivity: dm.lastActivity, now: now
                         ) {
-                            GroupsAvatar(seed: dm.ship.name)
+                            GroupsAvatar(subject: .author(Author(ship: dm.ship)))
                         }
                         .listRowInsets(EdgeInsets())
                         .accessibilityElement(children: .ignore)
@@ -132,7 +132,7 @@ private struct LitNow: View {
                 GroupRows(home: home, flags: home.lit) { group in
                     Button { open(group.flag) } label: {
                         VStack(spacing: GroupsStyle.Space.compact) {
-                            GroupsAvatar(seed: group.flag.wire, size: 56)
+                            GroupsAvatar(subject: .group(group), size: 56)
                             Text(group.meta.title)
                                 .font(GroupsStyle.meta.weight(.medium))
                                 .multilineTextAlignment(.center)
@@ -317,7 +317,7 @@ struct GroupRail: View {
     private func groupButton(_ group: GroupSummary) -> some View {
         Button { select(group.flag) } label: {
             RailTile(selected: selected == group.flag) {
-                GroupsAvatar(seed: group.flag.wire)
+                GroupsAvatar(subject: .group(group))
                     .modifier(UnreadDot(unread: group.unread))
             }
         }

@@ -164,7 +164,8 @@ struct GroupsScreen: View {
     let openWeb: @MainActor () async -> Void
     private let client: GroupsClient
     @AppStorage("ryjm.aero.groups.show-nicknames") private var showNicknames = true
-    @State private var contacts: [Ship: String]?
+    @Environment(\.shipProfiles) private var ownProfiles
+    @State private var contacts: [Ship: ContactProfile]?
     private let now: @MainActor () -> Date
     @State private var live: GroupsLive
     private var state: GroupsState { live.state }
@@ -289,11 +290,14 @@ struct GroupsScreen: View {
             .modifier(NoteSheetHost(desk: notes))
             .environment(quotes)
             .environment(\.openQuote, { cite in openQuote(cite) })
+            .environment(state.phase.store)
             .environment(\.groupsNames, GroupsNames(showNicknames: showNicknames, contacts: contacts ?? [:]))
-            .task(id: showNicknames) {
-                guard showNicknames, contacts == nil else { return }
-                let book = await client.contactNicknames()
-                if !Task.isCancelled { contacts = book }
+            .environment(\.shipProfiles, contacts ?? [:])
+            .task {
+                guard contacts == nil else { return }
+                var profiles = await client.contacts()
+                if let me = threads.me, profiles[me] == nil { profiles[me] = ownProfiles[me] }
+                if !Task.isCancelled { contacts = profiles }
             }
             .task { await live.run() }
             .onChange(of: scenePhase) { _, phase in
