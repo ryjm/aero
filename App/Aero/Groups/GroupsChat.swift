@@ -38,8 +38,6 @@ enum ChatRead: Equatable {
         case inactive, away, bottom, allUnread
     }
 
-    static let delay: Duration = .seconds(3)
-
     var arrivals: ChatArrivals? {
         if case let .unread(batch, _) = self { return batch }
         return nil
@@ -55,6 +53,7 @@ enum ChatRead: Equatable {
     }
 
     mutating func receive(_ batch: ChatArrivals) {
+        guard self != .opening else { return }
         let next = arrivals?.adding(batch) ?? batch
         if case .unread(_, .advancing) = self {
             self = .unread(next, .advancing)
@@ -63,7 +62,14 @@ enum ChatRead: Equatable {
         }
     }
 
-    func updated(in visibility: Visibility, at now: ContinuousClock.Instant, delay: Duration = Self.delay) -> Self {
+    func pendingRead(in visibility: Visibility, entry: ActivityEntry?, through last: PostID?) -> ActivityEntry? {
+        guard self == .latest, visibility == .bottom || visibility == .allUnread,
+              let entry, entry.unread.count > 0 else { return nil }
+        if let first = entry.oldestUnread, let last, first > last { return nil }
+        return entry
+    }
+
+    func updated(in visibility: Visibility, at now: ContinuousClock.Instant) -> Self {
         guard case let .unread(batch, progress) = self else { return self }
         switch (visibility, progress) {
         case let (.inactive, .settling(until)):
@@ -75,7 +81,7 @@ enum ChatRead: Equatable {
         case (.away, _), (.bottom, _):
             return .unread(batch)
         case (.allUnread, .waiting):
-            return .unread(batch, .settling(until: now.advanced(by: delay)))
+            return .unread(batch, .settling(until: now.advanced(by: .seconds(3))))
         case let (.allUnread, .paused(remaining)):
             return .unread(batch, .settling(until: now.advanced(by: remaining)))
         case let (.allUnread, .settling(until)):

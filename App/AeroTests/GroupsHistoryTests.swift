@@ -170,6 +170,51 @@ private func height(_ view: some View, width: CGFloat = 320) -> CGFloat {
     #expect(away.updated(in: .allUnread, at: start + .seconds(4)).deadline == start + .seconds(7))
 }
 
+@Test func leavingAndReturningStartsANewThreeSecondDelay() throws {
+    let start = ContinuousClock.now
+    let batch = ChatArrivals(first: try #require(PostID("10")), count: 1)
+    var read = ChatRead.unread(batch).updated(in: .allUnread, at: start)
+    read = read.updated(in: .allUnread, at: start + .seconds(2))
+    read.scroll(forward: false)
+    #expect(read.deadline == nil)
+    let returned = start + .seconds(10)
+    read = read.updated(in: .allUnread, at: returned)
+    #expect(read.updated(in: .allUnread, at: returned + .seconds(2)).arrivals == batch)
+    #expect(read.updated(in: .allUnread, at: returned + .seconds(3)) == .latest)
+}
+
+@Test func catchingUpOffersOneReadAndDraggingRearmsAnUnclearedEntry() throws {
+    let last = try #require(PostID("11"))
+    let entry = ActivityEntry(unread: Unread(count: 2, notify: false), recency: nil, oldestUnread: PostID("10"))
+    var read = ChatRead.unread(ChatArrivals(first: try #require(PostID("10")), count: 2))
+    func pending(_ visibility: ChatRead.Visibility) -> ActivityEntry? {
+        read.pendingRead(in: visibility, entry: entry, through: last)
+    }
+
+    read.scroll(forward: true)
+    #expect(pending(.bottom) == nil)
+    read = read.updated(in: .bottom, at: .now)
+    #expect(pending(.bottom) == entry)
+    #expect(pending(.allUnread) == pending(.bottom))
+    #expect(pending(.away) == nil)
+    read.scroll(forward: true)
+    #expect(pending(.bottom) == entry)
+    #expect(pending(.inactive) == nil)
+    #expect(read.pendingRead(in: .bottom, entry: entry, through: PostID("9")) == nil)
+    #expect(read.pendingRead(in: .bottom, entry: ActivityEntry(unread: .zero, recency: nil), through: last) == nil)
+}
+
+@Test func arrivalsBeforeLayoutLeavePositioningToTheOpeningRange() throws {
+    let first = try post("~zod", minute: -2, id: 10)
+    let next = try post("~nec", minute: -1, id: 11)
+    var read = ChatRead.opening
+    read.receive(ChatArrivals(first: next.id, count: 1))
+    #expect(read == .opening)
+    let thread = ChannelThread(posts: [first, next], older: nil, total: 2)
+    #expect(thread.opening(newSince: first.id) == .unread(ChatUnread(lastRead: nil, first: first.id, count: 2)))
+    #expect(thread.opening(newSince: nil) == .latest)
+}
+
 @Test func theBackgroundDoesNotCountAsReadingTime() throws {
     let start = ContinuousClock.now
     let batch = ChatArrivals(first: try #require(PostID("10")), count: 1)
@@ -248,12 +293,12 @@ private func height(_ view: some View, width: CGFloat = 320) -> CGFloat {
     await state.enter(nest, group: group)
     let point = try #require(state.visit?.newSince)
     #expect(state.visit?.channelRead == false)
-    #expect(state.phase.home?.activity.channels[nest]?.unread.count == 16)
+    #expect(state.phase.home?.activity.channels[nest]?.unread.count == 48)
     await threads.load(nest)
     #expect(threads.channel(nest)?.value?.opening(newSince: point) == .earlier)
     await threads.loadOlder(nest)
     let lastRead = PostID("1795527600000")
-    let boundary = ChatUnread(lastRead: lastRead, first: point, count: 16)
+    let boundary = ChatUnread(lastRead: lastRead, first: point, count: 48)
     #expect(threads.channel(nest)?.value?.opening(newSince: point) == .unread(boundary))
     state.leave(nest)
     await state.enter(nest, group: group)

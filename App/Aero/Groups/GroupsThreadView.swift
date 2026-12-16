@@ -499,10 +499,6 @@ struct ReadOnlyBar: View {
     }
 }
 
-extension EnvironmentValues {
-    @Entry var chatReadDelay: Duration = ChatRead.delay
-}
-
 private struct ChatScroll: View {
     private static let floor = "chat-floor"
 
@@ -521,7 +517,6 @@ private struct ChatScroll: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.chatReadDelay) private var readDelay
     @GestureState private var dragging = false
     @State private var read = ChatRead.opening
     @State private var following = false
@@ -548,6 +543,7 @@ private struct ChatScroll: View {
 
     var body: some View {
         let unread = unread
+        let pendingRead = read.pendingRead(in: visibility, entry: activity?.value.entry, through: thread.posts.last?.id)
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: GroupsStyle.Space.inset) {
@@ -651,7 +647,8 @@ private struct ChatScroll: View {
             }.onEnded { drag in
                 read.scroll(forward: drag.translation.height < 0)
             })
-            .onChange(of: visibility, initial: true) { _, _ in updateRead() }
+            .onAppear { updateRead() }
+            .onChange(of: visibility) { _, _ in updateRead() }
             .onChange(of: read) { _, _ in updateRead() }
             .task(id: read.deadline) {
                 guard let deadline = read.deadline else { return }
@@ -664,10 +661,9 @@ private struct ChatScroll: View {
                 updateRead()
             }
             .onDisappear { read.scroll(forward: false) }
-            .onChange(of: atBottom) { _, reached in
-                if reached { readLatest() }
+            .onChange(of: pendingRead) { _, entry in
+                if entry != nil { Task { await markRead() } }
             }
-            .onChange(of: activity?.value.entry) { _, _ in readLatest() }
             .onChange(of: Content(rows: rows, pending: pending.count)) { old, next in
                 let sending = next.pending > old.pending
                 let batch = ChatArrivals.batch(after: old.rows.thread.posts.last?.id, posts: thread.posts, me: reacting?.me)
@@ -691,7 +687,7 @@ private struct ChatScroll: View {
                         proxy.scrollTo(id.digits, anchor: UnitPoint(x: UnitPoint.center.x, y: fraction))
                     }
                     if let batch {
-                        if read.arrivals == nil { divider = .below }
+                        if read == .latest { divider = .below }
                         read.receive(batch)
                     }
                 }
@@ -704,20 +700,13 @@ private struct ChatScroll: View {
         move { anchor = Self.floor }
     }
 
-    private func readLatest() {
-        guard read == .latest, atBottom, let entry = activity?.value.entry, entry.unread.count > 0 else { return }
-        if let first = entry.oldestUnread, let last = thread.posts.last, first > last.id { return }
-        Task { await markRead() }
-    }
-
     private func updateRead() {
-        let next = read.updated(in: visibility, at: .now, delay: readDelay)
+        let next = read.updated(in: visibility, at: .now)
         guard next != read else { return }
         read = next
         guard next == .latest else { return }
         divider = nil
         anchor = Self.floor
-        Task { await markRead() }
     }
 
     private func move(_ action: () -> Void) {
