@@ -403,11 +403,11 @@ private struct RecordingAccess: ShipAccess {
     #expect(GroupsScreen.column(.replies(flag, nest, id), total: 669).min == GroupsLayout.detailMin)
 }
 
-@Test func threadPlacesAddNoToolbarItemsWhenHosted() {
-    #expect(GroupsToolbar(.thread, hosted: false).visible == [.back, .openWeb])
+@Test func repliesShareTheChannelToolbar() {
+    #expect(GroupsToolbar(.thread, hosted: false).visible == [.back, .nextUnread, .openWeb])
     for place in [GroupsPlace.channel, .thread] {
         let toolbar = GroupsToolbar(place, hosted: true, groupCount: 2, channelCount: 2)
-        #expect(toolbar.visible == [.back, .appSwitcher, .shellMenu])
+        #expect(toolbar.visible == [.back, .appSwitcher, .nextUnread, .shellMenu])
         #expect(toolbar.overflow.isEmpty)
     }
 }

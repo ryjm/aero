@@ -365,9 +365,9 @@ private func capturedGroups() throws -> JSONValue {
     #expect(selection == GroupsSelection())
 }
 
-@Test func channelPagesFoldWithBackAndWeb() {
-    #expect(GroupsToolbar(.channel, hosted: false).visible == [.back, .openWeb])
-    #expect(GroupsToolbar(.channel, hosted: true).visible.count <= 3)
+@Test func channelPagesFoldWithBackAndNextUnread() {
+    #expect(GroupsToolbar(.channel, hosted: false).visible == [.back, .nextUnread, .openWeb])
+    #expect(GroupsToolbar(.channel, hosted: true).visible == [.back, .appSwitcher, .nextUnread, .shellMenu])
 }
 
 @Test func groupHeaderIsOneRowAtDefaultSizes() {

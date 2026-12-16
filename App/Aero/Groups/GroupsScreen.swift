@@ -82,7 +82,6 @@ struct GroupsToolbar {
         groupCount: Int = 0, channelCount: Int = 0, writesNotes: Bool = false
     ) {
         let newNote = place == .channel && writesNotes
-        let next: [GroupsToolbarItem] = layout == .split ? [.nextUnread] : []
         var actions: [GroupsToolbarItem] = []
         if groupCount > 1, layout == .split || place == .home {
             actions.append(.sortGroups)
@@ -92,7 +91,7 @@ struct GroupsToolbar {
         }
         if hosted {
             if newNote { actions.append(.newNote) }
-            visible = [.back, .appSwitcher] + next + [.shellMenu]
+            visible = [.back, .appSwitcher, .nextUnread, .shellMenu]
             overflow = actions
             return
         }
@@ -101,10 +100,10 @@ struct GroupsToolbar {
         if newNote { primary.append(.newNote) }
         actions.append(.openWeb)
         if primary.count + actions.count > 3 {
-            visible = primary + next + [.more]
+            visible = primary + [.nextUnread, .more]
             overflow = actions
         } else {
-            visible = primary + next + actions
+            visible = primary + [.nextUnread] + actions
             overflow = []
         }
     }

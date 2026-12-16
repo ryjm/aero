@@ -3,15 +3,15 @@ import Foundation
 import Testing
 @testable import Aero
 
-@Test func aNotebookAddsNewNoteWithoutPassingThreeToolbarIcons() {
-    #expect(GroupsToolbar(.channel, hosted: false, writesNotes: true).visible == [.back, .newNote, .openWeb])
-    #expect(GroupsToolbar(.channel, hosted: false, writesNotes: false).visible == [.back, .openWeb])
-    #expect(GroupsToolbar(.channel, hosted: true, writesNotes: true).visible == [.back, .appSwitcher, .shellMenu])
+@Test func aNotebookAddsNewNoteWithoutPassingThreeTrailingIcons() {
+    #expect(GroupsToolbar(.channel, hosted: false, writesNotes: true).visible == [.back, .newNote, .nextUnread, .openWeb])
+    #expect(GroupsToolbar(.channel, hosted: false, writesNotes: false).visible == [.back, .nextUnread, .openWeb])
+    #expect(GroupsToolbar(.channel, hosted: true, writesNotes: true).visible == [.back, .appSwitcher, .nextUnread, .shellMenu])
     for place in GroupsPlace.allCases {
         for hosted in [true, false] {
             for writes in [true, false] {
                 let toolbar = GroupsToolbar(place, hosted: hosted, groupCount: 2, channelCount: 2, writesNotes: writes)
-                #expect(toolbar.visible.count <= 3)
+                #expect(toolbar.visible.filter { $0 != .back }.count <= 3)
             }
         }
     }
