@@ -94,6 +94,36 @@ final class GroupsChatUITests: XCTestCase {
         XCTAssertFalse(app.element("groups-new").exists)
     }
 
+    func testDraggingPastBothEndsKeepsTheSamePostOffset() throws {
+        let app = launch("thread")
+        defer { app.terminate() }
+        assertLatest(app)
+        let chat = app.element("groups-chat")
+        let upper = chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        let lower = chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        let last = app.element("groups-post-1795545420000")
+        try assertBounce(last, from: lower, to: upper)
+        assertLatest(app)
+
+        let first = app.element("groups-post-1795340400000")
+        for _ in 0..<16 {
+            if first.isHittable { break }
+            chat.swipeDown(velocity: .fast)
+        }
+        assertSettled(first)
+        chat.swipeDown(velocity: .fast)
+        assertSettled(app.element("groups-channel-threshold"), hittable: false)
+        try assertBounce(first, from: upper, to: lower)
+    }
+
+    private func assertBounce(_ post: XCUIElement, from start: XCUICoordinate, to end: XCUICoordinate) throws {
+        let before = try XCTUnwrap(post.settledFrame())
+        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+        let after = try XCTUnwrap(post.settledFrame())
+        XCTAssertEqual(after.minY, before.minY, accuracy: 1)
+        assertHolds(post.isHittable && abs(post.frame.minY - before.minY) <= 1, for: 0.5, "Post moved again after release")
+    }
+
     func testScrollingToTheEndClearsUnread() {
         let app = launch("channel")
         defer { app.terminate() }

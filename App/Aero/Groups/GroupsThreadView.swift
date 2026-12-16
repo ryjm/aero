@@ -517,7 +517,7 @@ private struct ChatScroll: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
-    @GestureState private var dragging = false
+    @State private var held: Content?
     @State private var read = ChatRead.opening
     @State private var following = false
     @State private var anchor: String?
@@ -525,11 +525,13 @@ private struct ChatScroll: View {
     @State private var atBottom = false
     @State private var divider: DividerPosition?
 
-    private var thread: ChannelThread { rows.thread }
+    private var content: Content { held ?? Content(rows: rows, pending: pending) }
+    private var thread: ChannelThread { content.rows.thread }
+    private var settled: Bool { held == nil && position.settled }
 
     private var visibility: ChatRead.Visibility {
         guard scenePhase == .active else { return .inactive }
-        guard atBottom, !dragging else { return .away }
+        guard atBottom, settled else { return .away }
         return divider == .visible && !thread.loadingOlder ? .allUnread : .bottom
     }
 
@@ -543,6 +545,7 @@ private struct ChatScroll: View {
 
     var body: some View {
         let unread = unread
+        let content = content
         let pendingRead = read.pendingRead(in: visibility, entry: activity?.value.entry, through: thread.posts.last?.id)
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
@@ -551,7 +554,7 @@ private struct ChatScroll: View {
                         ChannelThreshold(room: room)
                     }
                     ForEach(thread.posts, id: \.id.digits) { post in
-                        let heading = rows.heading(post, firstUnread: unread?.first, now: now, calendar: .current)
+                        let heading = content.rows.heading(post, firstUnread: unread?.first, now: now, calendar: .current)
                         VStack(alignment: .leading, spacing: GroupsStyle.Space.inset) {
                             if let day = heading.day { DayDivider(day: day) }
                             if let unread, post.id == unread.first {
@@ -572,22 +575,29 @@ private struct ChatScroll: View {
                             if let fraction { position.row = (post.id, fraction) }
                         }
                     }
-                    PendingRows(items: pending, retry: retry, discard: discard)
+                    PendingRows(items: content.pending, retry: retry, discard: discard)
                     Color.clear
                         .frame(height: GroupsStyle.Space.hairline)
                         .accessibilityHidden(true)
                         .id(Self.floor)
                 }
                 .scrollTargetLayout()
+                .background {
+                    ChatScrollProbe(position: position) {
+                        held = content
+                        following = false
+                    } ended: { forward in
+                        held = nil
+                        recordBottom()
+                        read.scroll(forward: forward)
+                    }
+                }
                 .onGeometryChange(for: Bool.self) { geometry in
                     guard let viewport = geometry.bounds(of: .scrollView) else { return false }
                     return geometry.frame(in: .scrollView).maxY <= viewport.height + GroupsStyle.Space.inset
                 } action: { reached in
-                    atBottom = reached
-                    if reached {
-                        following = false
-                        if anchor == Self.floor { anchor = nil }
-                    }
+                    position.reachedBottom = reached
+                    if settled { recordBottom() }
                 }
             }
             .contentMargins(.horizontal, GroupsStyle.Space.inset, for: .scrollContent)
@@ -595,23 +605,24 @@ private struct ChatScroll: View {
             .scrollPosition(id: $anchor, anchor: .top)
             .accessibilityIdentifier("groups-chat")
             .onChange(of: divider) { old, _ in
-                guard old == nil, opening != nil, let unread else { return }
+                guard settled, old == nil, opening != nil, let unread else { return }
                 proxy.scrollTo(unread.first.digits, anchor: readingPosition)
             }
             .modifier(ComposerScrollEdge())
             .background {
                 OlderProbe(
                     anchor: $anchor,
-                    ids: rows.prefetch,
+                    ids: content.rows.prefetch,
                     open: thread.older != nil && !thread.loadingOlder && !thread.olderFailed,
                     loadOlder: loadOlder
                 )
             }
             .overlay(alignment: .top) {
-                if thread.loadingOlder {
+                if rows.thread.loadingOlder {
                     OlderLoading()
                 } else if let unread, let divider, divider != .visible {
                     jump("Jump to first unread", icon: divider == .above ? "arrow.up" : "arrow.down", id: "groups-jump-unread") {
+                        guard settled else { return }
                         read.scroll(forward: false)
                         move { proxy.scrollTo(unread.first.digits, anchor: readingPosition) }
                     }
@@ -620,6 +631,7 @@ private struct ChatScroll: View {
             .overlay(alignment: .bottom) {
                 if !atBottom && !following {
                     jump("Jump to latest", icon: "arrow.down", id: "groups-jump-latest", count: read.arrivals.map { "\($0.count.formatted()) new" }) {
+                        guard settled else { return }
                         read.scroll(forward: true)
                         follow()
                     }
@@ -628,6 +640,7 @@ private struct ChatScroll: View {
             .onGeometryChange(for: Viewport.self) { geometry in
                 Viewport(size: geometry.size, bottom: geometry.safeAreaInsets.bottom)
             } action: { _ in
+                guard settled else { return }
                 if read == .opening {
                     if let unread {
                         read = .unread(ChatArrivals(first: unread.first, count: unread.count))
@@ -640,13 +653,6 @@ private struct ChatScroll: View {
                     anchor = Self.floor
                 }
             }
-            .simultaneousGesture(DragGesture().updating($dragging) { _, active, _ in
-                active = true
-            }.onChanged { _ in
-                following = false
-            }.onEnded { drag in
-                read.scroll(forward: drag.translation.height < 0)
-            })
             .onAppear { updateRead() }
             .onChange(of: visibility) { _, _ in updateRead() }
             .onChange(of: read) { _, _ in updateRead() }
@@ -660,12 +666,17 @@ private struct ChatScroll: View {
                 guard !Task.isCancelled, read.deadline == deadline else { return }
                 updateRead()
             }
-            .onDisappear { read.scroll(forward: false) }
+            .onDisappear {
+                held = nil
+                read.scroll(forward: false)
+            }
             .onChange(of: pendingRead) { _, entry in
                 if entry != nil { Task { await markRead() } }
             }
-            .onChange(of: Content(rows: rows, pending: pending.count)) { old, next in
-                let sending = next.pending > old.pending
+            .onChange(of: content) { old, next in
+                guard settled, old.pending.count != next.pending.count ||
+                    ChatAnchor.layoutChanged(from: old.rows.thread, to: next.rows.thread) else { return }
+                let sending = next.pending.count > old.pending.count
                 let batch = ChatArrivals.batch(after: old.rows.thread.posts.last?.id, posts: thread.posts, me: reacting?.me)
                 let choice = ChatAnchor.choose(
                     atBottom: following || (atBottom && read == .latest), sending: sending, first: anchor, posts: thread.posts
@@ -695,6 +706,14 @@ private struct ChatScroll: View {
         }
     }
 
+    private func recordBottom() {
+        atBottom = position.reachedBottom
+        if atBottom {
+            following = false
+            if anchor == Self.floor { anchor = nil }
+        }
+    }
+
     private func follow() {
         following = true
         move { anchor = Self.floor }
@@ -706,7 +725,6 @@ private struct ChatScroll: View {
         read = next
         guard next == .latest else { return }
         divider = nil
-        anchor = Self.floor
     }
 
     private func move(_ action: () -> Void) {
@@ -742,7 +760,7 @@ private struct ChatScroll: View {
 
     private struct Content: Equatable {
         let rows: VisiblePosts
-        let pending: Int
+        let pending: [PendingPost]
     }
 
     private struct Viewport: Equatable {
@@ -756,11 +774,6 @@ private struct ChatScroll: View {
         let context: CGFloat = typeSize.isAccessibilitySize ? 1 / 5 : 1 / 6
         return UnitPoint(x: UnitPoint.top.x, y: hasReplies ? context + 1 / 16 : context)
     }
-}
-
-@MainActor
-private final class ChatPosition {
-    var row: (PostID, CGFloat)?
 }
 
 private struct OlderProbe: View {

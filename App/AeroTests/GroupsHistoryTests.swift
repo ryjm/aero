@@ -387,6 +387,36 @@ private func height(_ view: some View, width: CGFloat = 320) -> CGFloat {
     #expect(choice(thread) == .replace(posts[1].id))
 }
 
+@Test func chatWaitsForThePanDecelerationAndBothRubberBands() {
+    func settled(_ offset: CGFloat, dragging: Bool = false, decelerating: Bool = false) -> Bool {
+        ChatAnchor.settled(dragging: dragging, decelerating: decelerating, offset: offset, top: -8, bottom: 640)
+    }
+    #expect(!settled(200, dragging: true))
+    #expect(!settled(640, decelerating: true))
+    #expect(!settled(650))
+    #expect(!settled(-28))
+    #expect(settled(-8))
+    #expect(settled(640))
+    #expect(settled(200))
+    #expect(ChatAnchor.settled(dragging: false, decelerating: false, offset: -8, top: -8, bottom: -350))
+}
+
+@Test func loadingAndRefreshingTheSamePostsDoNotRestoreTheAnchor() throws {
+    let cursor = try #require(PostID("9"))
+    let posts = [try post("~zod", minute: -1, id: 10)]
+    let original = ChannelThread(posts: posts, older: cursor, total: 2)
+    var thread = original
+    thread.loadingOlder = true
+    #expect(!ChatAnchor.layoutChanged(from: original, to: thread))
+    let refreshed = ChannelThread.merged(page(posts, older: cursor), previous: original)
+    #expect(!ChatAnchor.layoutChanged(from: original, to: refreshed))
+    thread.prepend(page([try post("~nec", minute: -2, id: 9)], older: nil), cursor: cursor)
+    #expect(ChatAnchor.layoutChanged(from: original, to: thread))
+    var live = original
+    live.apply(.upsertPost(try post("~nec", minute: 0, id: 11)))
+    #expect(ChatAnchor.layoutChanged(from: original, to: live))
+}
+
 @Test func theReadingAnchorRestoresTheSameOffsetInsideAVariableHeightRow() throws {
     for (y, height) in [(180.0, 140.0), (230, 60), (-170, 800)] {
         let frame = CGRect(x: 0, y: y, width: 320, height: height)
