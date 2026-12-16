@@ -172,12 +172,12 @@ enum GroupsWire {
     }
 
     private static func head(_ entry: [String: JSONValue]) -> ChannelHead {
-        var preview = ""
+        var preview: [Verse] = []
         var author: Ship?
         var id: PostID?
         if case let .object(latest) = entry["latest"], case let .object(essay) = latest["essay"] {
             if case let .object(seal) = latest["seal"] { id = GroupsPostsWire.postID(seal["id"]) }
-            preview = storyPreview(essay["content"] ?? .null)
+            preview = previewContent(essay["content"])
             if case let .string(raw) = essay["author"] { author = Ship(raw) }
         }
         return ChannelHead(preview: preview, author: author, recency: date(entry["recency"]), id: id)
@@ -192,45 +192,11 @@ enum GroupsWire {
         }
     }
 
-    static func storyPreview(_ story: JSONValue) -> String {
-        guard case let .array(verses) = story else { return "" }
-        var parts: [String] = []
-        for verse in verses {
-            guard case let .object(fields) = verse, case let .array(inlines) = fields["inline"] else { continue }
-            parts.append(inlines.map(inlineText).joined())
-        }
-        return parts.joined(separator: " ")
-            .split(whereSeparator: { $0.isWhitespace })
-            .joined(separator: " ")
-    }
-
-    private static func inlineText(_ inline: JSONValue) -> String {
-        switch inline {
-        case let .string(text):
-            return text
-        case let .array(items):
-            return items.map(inlineText).joined()
-        case let .object(fields):
-            guard fields.count == 1, let (tag, payload) = fields.first else { return "" }
-            switch tag {
-            case "ship":
-                if case let .string(ship) = payload { return ship }
-                return ""
-            case "link":
-                guard case let .object(link) = payload else { return "" }
-                if case let .string(content) = link["content"], !content.isEmpty { return content }
-                if case let .string(href) = link["href"] { return href }
-                return ""
-            case "break":
-                return " "
-            case "tag":
-                if case let .string(tag) = payload { return "#" + tag }
-                return ""
-            default:
-                return inlineText(payload)
-            }
-        default:
-            return ""
+    static func previewContent(_ story: JSONValue?) -> [Verse] {
+        guard case let .array(verses) = story else { return [] }
+        return verses.compactMap { verse in
+            guard case let .object(fields) = verse, case let .array(inlines) = fields["inline"] else { return nil }
+            return .inline(inlines.map(GroupsPostsWire.inline))
         }
     }
 

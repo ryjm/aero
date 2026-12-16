@@ -58,7 +58,10 @@ struct RoomChannel: Hashable, Sendable, Identifiable, GroupsSortItem {
     var restricted: Bool { channel.restricted }
     var preview: String? {
         guard depth == .commons else { return nil }
-        if let text = head?.preview, !text.isEmpty { return text }
+        if let content = head?.preview {
+            let text = Story.plain(content)
+            if !text.isEmpty { return text }
+        }
         return channel.meta.description
     }
     var recency: Date? {

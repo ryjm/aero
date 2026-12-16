@@ -3,24 +3,31 @@ import SwiftUI
 
 struct StagedQuote: Hashable, Sendable {
     let cite: Cite
-    let author: Ship
-    let snippet: String
+    let author: Author
+    let content: [Verse]
 
     init(cite: Cite, author: Ship, text: String) {
         self.cite = cite
-        self.author = author
-        snippet = Self.snippet(text)
+        self.author = Author(ship: author)
+        content = [.inline([.text(text)])]
     }
 
     init(nest: ChannelNest, message: Message) {
-        self.init(cite: .post(nest: nest, post: message.id, reply: nil), author: message.author.ship, text: Story.plain(message.content))
+        cite = .post(nest: nest, post: message.id, reply: nil)
+        author = message.author
+        content = message.content
     }
 
-    static func snippet(_ text: String) -> String {
-        text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    struct Summary {
+        let author: String
+        let snippet: String
+
+        var label: String { "Quoting \(author): \(snippet)" }
     }
 
-    var label: String { "Quoting \(author.name): \(snippet)" }
+    func summary(names: GroupsNames) -> Summary {
+        Summary(author: names.name(author), snippet: Story.plain(content, names: names))
+    }
 }
 
 enum ComposerRules {

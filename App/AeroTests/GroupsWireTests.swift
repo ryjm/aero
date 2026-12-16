@@ -163,7 +163,8 @@ private func json(_ text: String) throws -> JSONValue {
 @Test func headsGiveAPlainTextPreview() throws {
     let heads = try GroupsWire.heads(try groupsFixture("heads-master.json"))
     let nest = try #require(ChannelNest("chat/~master-littel-wolfur/v2im5thv"))
-    #expect(heads.channels[nest]?.preview == "yo")
+    let preview = try #require(heads.channels[nest]?.preview)
+    #expect(Story.plain(preview) == "yo")
     #expect(heads.channels[nest]?.author == Ship("~master-littel-wolfur"))
     #expect(heads.channels[nest]?.recency == Date(timeIntervalSince1970: 1_788_904_992.224))
 
@@ -174,7 +175,10 @@ private func json(_ text: String) throws -> JSONValue {
       {"inline":["  second  verse "]}
     ]
     """#)
-    #expect(GroupsWire.storyPreview(story) == "hi ~zod, see this very good x second verse")
+    let content = GroupsWire.previewContent(story)
+    let zod = try #require(Ship("~zod"))
+    #expect(Story.plain(content) == "hi ~zod, see this very good x second verse")
+    #expect(Story.plain(content, names: GroupsNames(contacts: [zod: "Jo"])) == "hi Jo, see this very good x second verse")
 }
 
 @Test func emptyFixturesGiveAnEmptyHome() throws {

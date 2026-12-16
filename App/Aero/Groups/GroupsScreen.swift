@@ -152,8 +152,15 @@ enum GroupsTime {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var groupsNames: GroupsNames = GroupsNames()
+}
+
 struct GroupsScreen: View {
     let openWeb: @MainActor () async -> Void
+    private let client: GroupsClient
+    @AppStorage("ryjm.aero.groups.show-nicknames") private var showNicknames = true
+    @State private var contacts: [Ship: String]?
     private let now: @MainActor () -> Date
     @State private var live: GroupsLive
     private var state: GroupsState { live.state }
@@ -180,6 +187,7 @@ struct GroupsScreen: View {
         self.openWeb = openWeb
         self.now = now
         let client = GroupsClient(access)
+        self.client = client
         let live = GroupsLive(client: client, me: ship)
         let threads = live.threads
         seed(threads)
@@ -258,7 +266,13 @@ struct GroupsScreen: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(place == .home ? .large : .inline)
             .navigationBarBackButtonHidden(chrome != nil || place != .home)
-            .toolbar { toolbarItems }
+            .toolbar {
+                toolbarItems
+                ToolbarItem(placement: .secondaryAction) {
+                    Toggle("Show nicknames", isOn: $showNicknames)
+                        .accessibilityIdentifier("groups-show-nicknames")
+                }
+            }
             .onChange(of: GroupsChromeKey(layout: layout, place: place, backTitle: backTitle), initial: true) { _, key in
                 let folded = key.layout == .stack && key.place != .home
                 chrome?.inner = folded ? InnerBack(title: key.backTitle, action: { back() }) : nil
@@ -271,6 +285,12 @@ struct GroupsScreen: View {
             .modifier(NoteSheetHost(desk: notes))
             .environment(quotes)
             .environment(\.openQuote, { cite in openQuote(cite) })
+            .environment(\.groupsNames, GroupsNames(showNicknames: showNicknames, contacts: contacts ?? [:]))
+            .task(id: showNicknames) {
+                guard showNicknames, contacts == nil else { return }
+                let book = await client.contactNicknames()
+                if !Task.isCancelled { contacts = book }
+            }
             .task { await live.run() }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .background { live.background() }

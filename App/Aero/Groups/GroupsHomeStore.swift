@@ -175,7 +175,7 @@ final class GroupsHomeStore {
 
 private extension ChannelHead {
     init(_ post: Post) {
-        self.init(preview: Story.plain(post.content), author: post.author.ship, recency: post.sent, id: post.id)
+        self.init(preview: post.content, author: post.author.ship, recency: post.sent, id: post.id)
     }
 }
 

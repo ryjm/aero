@@ -223,13 +223,15 @@ private struct RoomButton: View {
     let now: Date
     let side: CGFloat
     let open: (ChannelNest) -> Void
+    @Environment(\.groupsNames) private var names
 
     var body: some View {
         let room = store.map { initial.showing($0.value) } ?? initial
+        let preview = self.preview(room)
         let quiet = room.depth == .quiet && room.unread.tone == .unlit && !isSelected
         return Button { open(room.id) } label: {
             GroupsRow(
-                title: room.channel.meta.title, preview: room.preview, unread: room.unread,
+                title: room.channel.meta.title, preview: preview, unread: room.unread,
                 lastActivity: room.recency, now: now, previewLines: 1, restricted: room.restricted
             ) {
                 Image(systemName: room.id.kind.symbol)
@@ -247,7 +249,17 @@ private struct RoomButton: View {
             .background(isSelected ? GroupsStyle.selection : Color.clear)
         }
         .accessibilityLabel(ChannelRooms.spoken(room, now: now))
+        .accessibilityValue(preview ?? "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("groups-channel-\(room.id.wire)")
+    }
+
+    private func preview(_ room: RoomChannel) -> String? {
+        guard room.depth == .commons else { return nil }
+        if let content = room.head?.preview {
+            let text = Story.plain(content, names: names)
+            if !text.isEmpty { return text }
+        }
+        return room.channel.meta.description
     }
 }

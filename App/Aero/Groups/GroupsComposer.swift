@@ -138,6 +138,7 @@ struct GroupsComposer: View {
 private struct ComposerQuoteChip: View {
     let quote: StagedQuote
     let clear: @MainActor () -> Void
+    @Environment(\.groupsNames) private var names
 
     var body: some View {
         HStack(spacing: 6) {
@@ -158,15 +159,16 @@ private struct ComposerQuoteChip: View {
     }
 
     private var summary: some View {
-        HStack(spacing: 6) {
+        let text = quote.summary(names: names)
+        return HStack(spacing: 6) {
             Image(systemName: "quote.opening")
                 .font(.footnote)
                 .foregroundStyle(Lantern.color)
-            Text(quote.author.name)
+            Text(text.author)
                 .font(.footnote.weight(.semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)
-            Text(quote.snippet)
+            Text(text.snippet)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -175,7 +177,7 @@ private struct ComposerQuoteChip: View {
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(quote.label)
+        .accessibilityLabel(text.label)
     }
 }
 

@@ -85,6 +85,11 @@ struct GroupsStageAccess: ShipAccess {
             return GroupsFixture.heads
         case (_, "chat", "/dm"):
             return .array(GroupsFixture.dms.map { JSONValue.string($0.ship) })
+        case (.thread, "contacts", "/v1/book"):
+            return .object(["~sampel-palnet": .array([
+                .null,
+                .object(["nickname": .object(["type": .string("text"), "value": .string("Robin")])]),
+            ])])
         case (.quotes, "channels", let wire) where wire.hasPrefix("/v5/\(GroupsThreadFixture.porch)/posts/post/"):
             try await Task.sleep(for: .seconds(86_400))
             throw AeroError.closed

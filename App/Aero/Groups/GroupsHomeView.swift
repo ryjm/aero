@@ -6,6 +6,7 @@ struct GroupsHomeView: View {
     let now: Date
     let refresh: @MainActor () async -> Void
     let open: (GroupFlag) -> Void
+    @Environment(\.groupsNames) private var names
 
     var body: some View {
         List {
@@ -31,15 +32,17 @@ struct GroupsHomeView: View {
             if !home.dms.isEmpty {
                 Section {
                     ForEach(home.dms) { dm in
+                        let title = names.name(dm.ship, nickname: dm.nickname)
+                        let preview = dm.preview.map { Story.plain($0, names: names) }
                         GroupsRow(
-                            title: dm.nickname ?? dm.ship.name, preview: dm.preview,
+                            title: title, preview: preview,
                             unread: dm.unread, lastActivity: dm.lastActivity, now: now
                         ) {
                             GroupsAvatar(seed: dm.ship.name)
                         }
                         .listRowInsets(EdgeInsets())
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(dm.spoken)
+                        .accessibilityLabel(dm.spoken(title: title, preview: preview))
                         .accessibilityIdentifier("groups-dm-\(dm.ship.name)")
                     }
                 } header: {
@@ -87,8 +90,8 @@ private extension GroupSummary {
 }
 
 private extension DMSummary {
-    var spoken: String {
-        var parts = [nickname ?? ship.name]
+    func spoken(title: String, preview: String?) -> String {
+        var parts = [title]
         if let preview, !preview.isEmpty { parts.append(preview) }
         if !unread.spoken.isEmpty { parts.append(unread.spoken) }
         return parts.joined(separator: ", ")

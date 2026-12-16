@@ -156,6 +156,7 @@ struct ReplyView: View {
     let openWeb: @MainActor () async -> Void
     let back: (@MainActor () -> Void)?
     let markRead: @MainActor (Ship) async -> Void
+    @Environment(\.groupsNames) private var names
 
     private var nest: ChannelNest { room.channel.nest }
 
@@ -197,7 +198,7 @@ struct ReplyView: View {
 
     private var replyPrompt: String {
         guard let author = threads.post(nest: nest, id: id)?.author else { return "Reply" }
-        return "Reply to \(author.ship.name)"
+        return "Reply to \(names.name(author))"
     }
 
     private var reacting: PostReacting? {
@@ -1044,6 +1045,7 @@ private struct AuthorLine: View {
     let author: Author
     let sent: Date?
     let glyph: Bool
+    @Environment(\.groupsNames) private var names
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -1064,7 +1066,7 @@ private struct AuthorLine: View {
             if glyph {
                 GroupGlyph(seed: author.ship.name, size: 24)
             }
-            Text(author.name)
+            Text(names.name(author))
                 .font(GroupsStyle.meta.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
             if author.bot {
@@ -1096,6 +1098,7 @@ struct MessageBody: View {
     let openReplies: ((PostID) -> Void)?
     let reacting: PostReacting?
     @Environment(\.openURL) private var openURL
+    @Environment(\.groupsNames) private var names
 
     private var toggle: (@MainActor (String) -> Void)? {
         guard let reacting else { return nil }
@@ -1150,7 +1153,7 @@ struct MessageBody: View {
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(PostSpeech.label(message, replies: replies, now: now))
+            .accessibilityLabel(PostSpeech.label(message, replies: replies, now: now, names: names))
             .accessibilityActions {
                 ForEach(RichInline.links(message.content), id: \.self) { url in
                     Button("Open \(url.host() ?? "link")") { openURL(url) }
@@ -1376,9 +1379,10 @@ private struct RichText: View {
     let content: [Inline]
     var font: Font = GroupsStyle.postBody
     @Environment(\.chatReader) private var reader
+    @Environment(\.groupsNames) private var names
 
     var body: some View {
-        Text(RichInline.attributed(content, reader: reader))
+        Text(RichInline.attributed(content, reader: reader, names: names))
             .font(font)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1402,9 +1406,9 @@ private struct QuoteView: View {
 }
 
 enum RichInline {
-    static func attributed(_ inlines: [Inline], reader: Ship? = nil) -> AttributedString {
+    static func attributed(_ inlines: [Inline], reader: Ship? = nil, names: GroupsNames = GroupsNames()) -> AttributedString {
         var out = AttributedString()
-        append(inlines, reader: reader, intent: [], into: &out)
+        append(inlines, reader: reader, names: names, intent: [], into: &out)
         return out
     }
 
@@ -1444,21 +1448,21 @@ enum RichInline {
         }
     }
 
-    private static func append(_ inlines: [Inline], reader: Ship?, intent: InlinePresentationIntent, into out: inout AttributedString) {
+    private static func append(_ inlines: [Inline], reader: Ship?, names: GroupsNames, intent: InlinePresentationIntent, into out: inout AttributedString) {
         for inline in inlines {
             switch inline {
             case let .text(text):
                 out += piece(text, intent)
             case let .bold(content):
-                append(content, reader: reader, intent: intent.union(.stronglyEmphasized), into: &out)
+                append(content, reader: reader, names: names, intent: intent.union(.stronglyEmphasized), into: &out)
             case let .italic(content):
-                append(content, reader: reader, intent: intent.union(.emphasized), into: &out)
+                append(content, reader: reader, names: names, intent: intent.union(.emphasized), into: &out)
             case let .strike(content):
-                append(content, reader: reader, intent: intent.union(.strikethrough), into: &out)
+                append(content, reader: reader, names: names, intent: intent.union(.strikethrough), into: &out)
             case let .blockquote(content):
-                append(content, reader: reader, intent: intent, into: &out)
+                append(content, reader: reader, names: names, intent: intent, into: &out)
             case let .mention(ship):
-                var mention = tinted(ship.name, intent)
+                var mention = tinted(names.name(ship), intent)
                 if ship == reader {
                     mention.backgroundColor = GroupsStyle.highlight
                     mention.foregroundColor = .primary
@@ -1484,7 +1488,7 @@ enum RichInline {
                 out += part
             case let .task(checked, content):
                 out += piece(checked ? "☑ " : "☐ ", intent)
-                append(content, reader: reader, intent: intent, into: &out)
+                append(content, reader: reader, names: names, intent: intent, into: &out)
             case .unsupported:
                 continue
             }
@@ -1735,6 +1739,7 @@ private struct NoteCard: View {
     let now: Date
     let mark: NoteMark
     let open: () -> Void
+    @Environment(\.groupsNames) private var names
 
     var body: some View {
         Button(action: open) {
@@ -1775,7 +1780,7 @@ private struct NoteCard: View {
         .accessibilityIdentifier("groups-post-\(post.id.digits)")
     }
 
-    private var paragraph: String { Story.firstParagraph(post.content) }
+    private var paragraph: String { Story.firstParagraph(post.content, names: names) }
 
     private var title: String {
         post.title ?? (paragraph.isEmpty ? "Untitled note" : paragraph)
@@ -1794,7 +1799,7 @@ private struct NoteCard: View {
     }
 
     private var byline: String {
-        var parts = [post.author.name, post.sent.formatted(date: .abbreviated, time: .omitted)]
+        var parts = [names.name(post.author), post.sent.formatted(date: .abbreviated, time: .omitted)]
         if post.replies.count > 0 { parts.append(NoteComments.label(post.replies.count)) }
         return parts.joined(separator: " · ")
     }
@@ -1802,7 +1807,7 @@ private struct NoteCard: View {
     private var spoken: String {
         var parts = ["Note", title]
         if let label = mark.label { parts.append(label) }
-        parts.append("by \(post.author.name)")
+        parts.append("by \(names.name(post.author))")
         if let time = GroupsTime.spoken(post.sent, now: now) { parts.append(time) }
         if post.title != nil, !paragraph.isEmpty { parts.append(paragraph) }
         if post.replies.count > 0 { parts.append(NoteComments.label(post.replies.count)) }
@@ -1849,6 +1854,7 @@ private struct GalleryTile: View {
     let post: Post
     let now: Date
     let open: () -> Void
+    @Environment(\.groupsNames) private var names
 
     var body: some View {
         Button(action: open) {
@@ -1914,7 +1920,7 @@ private struct GalleryTile: View {
             .frame(maxWidth: .infinity, minHeight: 140, alignment: .topLeading)
             .background(LitPanel(strength: 0.25, radius: 16))
         } else {
-            Text(Story.firstParagraph(post.content))
+            Text(Story.firstParagraph(post.content, names: names))
                 .font(.body)
                 .foregroundStyle(.primary)
                 .lineLimit(6)
@@ -1927,16 +1933,16 @@ private struct GalleryTile: View {
     }
 
     private var byline: String {
-        var parts = [post.author.name]
+        var parts = [names.name(post.author)]
         if let time = GroupsTime.short(post.sent, now: now) { parts.append(time) }
         if post.replies.count > 0 { parts.append(post.replies.label) }
         return parts.joined(separator: " · ")
     }
 
     private var spoken: String {
-        var parts = [post.title ?? "Gallery item", "by \(post.author.name)"]
+        var parts = [post.title ?? "Gallery item", "by \(names.name(post.author))"]
         if let time = GroupsTime.spoken(post.sent, now: now) { parts.append(time) }
-        let text = Story.plain(post.content)
+        let text = Story.plain(post.content, names: names)
         if !text.isEmpty { parts.append(text) }
         if post.replies.count > 0 { parts.append(post.replies.label) }
         return parts.joined(separator: ", ")

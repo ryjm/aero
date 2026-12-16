@@ -179,7 +179,7 @@ private struct RecordingAccess: ShipAccess {
     #expect(first?.parent == mapped.id)
     #expect(reactions == ["❤️"])
     #expect(mapped.replies.count == 2)
-    let lastRepliers = mapped.replies.lastRepliers.map(\.name)
+    let lastRepliers = mapped.replies.lastRepliers.map { GroupsNames().name($0) }
     #expect(lastRepliers == ["~nec", "Zod"])
     #expect(mapped.replies.lastReply == Date(timeIntervalSince1970: 1_795_545_000))
     let tupled = page.posts[1]
@@ -195,9 +195,10 @@ private struct RecordingAccess: ShipAccess {
     let bot = page.posts[1].author
     #expect(bot.bot)
     #expect(bot.ship.name == "~dister-littel-wolfur")
-    #expect(bot.name == "Lamplighter")
+    #expect(GroupsNames().name(bot) == "Lamplighter")
+    #expect(GroupsNames(showNicknames: false).name(bot) == "~dister-littel-wolfur")
     #expect(bot.avatar == URL(string: "https://example.com/lamp.png"))
-    #expect(page.posts[0].author.name == "~zod")
+    #expect(GroupsNames().name(page.posts[0].author) == "~zod")
 }
 
 @Test func notesKeepTheirTitleCoverAndKind() throws {
@@ -313,7 +314,7 @@ private struct RecordingAccess: ShipAccess {
 @Test func spokenPostsReadAuthorTimeTextReactionsAndReplies() throws {
     let page = try GroupsPostsWire.page(try threadFixture("posts-rich.json"))
     let post = page.posts[3]
-    let spoken = PostSpeech.label(post.message, replies: ReplySummary(count: 3, lastRepliers: [], lastReply: nil), now: threadNow)
+    let spoken = PostSpeech.label(post.message, replies: ReplySummary(count: 3, lastRepliers: [], lastReply: nil), now: threadNow, names: GroupsNames())
     #expect(spoken.hasPrefix("~nec, "))
     #expect(spoken.contains("reactions: ❤️ 2, 😂 1"))
     #expect(spoken.hasSuffix("3 replies"))

@@ -89,46 +89,34 @@ enum GroupsCite {
 struct QuotedPost: Hashable, Sendable {
     let author: Author
     let sent: Date
-    let snippet: String
+    let content: [Verse]
     let channel: String?
     var replyMissing = false
 
     static let snippetLimit = 240
 
-    init(author: Author, sent: Date, snippet: String, channel: String?, replyMissing: Bool = false) {
-        self.author = author
-        self.sent = sent
-        self.snippet = snippet
-        self.channel = channel
-        self.replyMissing = replyMissing
+    func snippet(names: GroupsNames = GroupsNames()) -> String {
+        Self.snippet(content, names: names)
     }
 
-    init(_ post: Post, reply: PostID?, channel: String?) {
-        if let reply, let found = post.thread.first(where: { $0.id == reply }) {
-            self.init(author: found.message.author, sent: found.message.sent, snippet: Self.snippet(found.message.content), channel: channel)
-        } else {
-            self.init(author: post.author, sent: post.sent, snippet: Self.snippet(post.content), channel: channel, replyMissing: reply != nil)
-        }
-    }
-
-    static func snippet(_ verses: [Verse]) -> String {
-        let text = verses.map(label).filter { !$0.isEmpty }.joined(separator: " ")
+    static func snippet(_ verses: [Verse], names: GroupsNames = GroupsNames()) -> String {
+        let text = verses.map { label($0, names: names) }.filter { !$0.isEmpty }.joined(separator: " ")
             .split(whereSeparator: { $0.isWhitespace })
             .joined(separator: " ")
         guard text.count > snippetLimit else { return text }
         return String(text.prefix(snippetLimit - 1)) + "…"
     }
 
-    private static func label(_ verse: Verse) -> String {
+    private static func label(_ verse: Verse, names: GroupsNames) -> String {
         switch verse {
         case let .inline(inlines):
-            return inlines.map(spaced).joined()
+            return inlines.map { spaced($0, names: names) }.joined()
         case let .block(block):
             switch block {
             case .image: return "Image"
             case .cite: return "Quote"
-            case let .listing(listing): return listing.rows.map { Story.plain($0.content) }.joined(separator: ", ")
-            case let .header(_, content): return Story.plain(content)
+            case let .listing(listing): return listing.rows.map { Story.plain($0.content, names: names) }.joined(separator: ", ")
+            case let .header(_, content): return Story.plain(content, names: names)
             case .rule: return ""
             case .code: return "Code"
             case let .link(preview): return preview.title ?? "Link"
@@ -137,12 +125,23 @@ struct QuotedPost: Hashable, Sendable {
         }
     }
 
-    private static func spaced(_ inline: Inline) -> String {
+    private static func spaced(_ inline: Inline, names: GroupsNames) -> String {
         switch inline {
         case .lineBreak: return " "
-        case let .blockquote(content): return " " + content.map(spaced).joined() + " "
-        default: return Story.plain(inline)
+        case let .blockquote(content): return " " + content.map { spaced($0, names: names) }.joined() + " "
+        default: return Story.plain(inline, names: names)
         }
+    }
+}
+
+extension QuotedPost {
+    init(_ post: Post, reply: PostID?, channel: String?) {
+        let found = reply.flatMap { id in post.thread.first { $0.id == id } }
+        let message = found?.message ?? post.message
+        self.init(
+            author: message.author, sent: message.sent, content: message.content, channel: channel,
+            replyMissing: reply != nil && found == nil
+        )
     }
 }
 

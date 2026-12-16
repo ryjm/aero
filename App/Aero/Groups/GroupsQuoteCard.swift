@@ -39,15 +39,10 @@ struct CiteView: View {
 }
 
 enum QuoteSpeech {
-    static func ship(_ author: Author) -> String {
-        let name = author.ship.name
-        return name.hasPrefix("~") ? String(name.dropFirst()) : name
-    }
-
-    static func label(_ state: QuoteState) -> String {
+    static func label(_ state: QuoteState, names: GroupsNames) -> String {
         switch state {
         case .loading: "Quote, loading"
-        case let .loaded(quoted): "Quote from \(ship(quoted.author)): \(quoted.snippet)"
+        case let .loaded(quoted): "Quote from \(names.name(quoted.author)): \(quoted.snippet(names: names))"
         case .missing: "Quoted post isn't available"
         case .failed: "Couldn't load quote"
         }
@@ -58,6 +53,7 @@ private struct QuoteCard: View {
     let cite: Cite
     @Environment(GroupsQuotes.self) private var quotes: GroupsQuotes?
     @Environment(\.openQuote) private var openQuote
+    @Environment(\.groupsNames) private var names
 
     private var state: QuoteState {
         quotes?.state(cite) ?? .loading
@@ -73,7 +69,7 @@ private struct QuoteCard: View {
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .onTapGesture { openQuote?(cite) }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(QuoteSpeech.label(state))
+            .accessibilityLabel(QuoteSpeech.label(state, names: names))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { openQuote?(cite) }
             .accessibilityActions {
@@ -96,6 +92,7 @@ struct QuoteFace: View {
     let state: QuoteState
     let footer: String
     let retry: @MainActor () -> Void
+    @Environment(\.groupsNames) private var names
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -150,8 +147,9 @@ struct QuoteFace: View {
                         time(quoted)
                     }
                 }
-                if !quoted.snippet.isEmpty {
-                    Text(quoted.snippet)
+                let snippet = quoted.snippet(names: names)
+                if !snippet.isEmpty {
+                    Text(snippet)
                         .font(.subheadline)
                         .lineLimit(4)
                         .truncationMode(.tail)
@@ -175,7 +173,7 @@ struct QuoteFace: View {
     }
 
     private func author(_ quoted: QuotedPost) -> some View {
-        Text(quoted.author.name)
+        Text(names.name(quoted.author))
             .font(.footnote.weight(.semibold))
             .lineLimit(1)
             .truncationMode(.middle)

@@ -52,6 +52,7 @@ private struct NoteByline: View {
     let author: Author
     let sent: Date
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.groupsNames) private var names
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
@@ -70,11 +71,11 @@ private struct NoteByline: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("by \(author.name), \(sent.formatted(date: .long, time: .omitted))")
+        .accessibilityLabel("by \(names.name(author)), \(sent.formatted(date: .long, time: .omitted))")
     }
 
     private var name: some View {
-        Text(author.name)
+        Text(names.name(author))
             .font(.subheadline.weight(.semibold))
             .lineLimit(1)
             .truncationMode(.middle)
