@@ -20,6 +20,21 @@ final class GroupsHomeUITests: XCTestCase {
         return app
     }
 
+    func testNextUnreadOpensTheNotebookThenChatAtTheUnreadDivider() {
+        let app = launch()
+        defer { app.terminate() }
+        let next = app.element("groups-next-unread")
+        assertSettled(next)
+        XCTAssertEqual(next.label, "Next unread channel")
+        next.tap()
+        assertSettled(app.element("groups-new-note"))
+        assertSettled(next)
+        next.tap()
+        let divider = app.element("groups-new")
+        assertSettled(divider)
+        XCTAssertEqual(divider.label, "9 new")
+    }
+
     func testGroupAndChannelSortsSurviveRelaunchIndependently() {
         let app = launch()
         defer { app.terminate() }
