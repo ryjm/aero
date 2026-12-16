@@ -66,6 +66,7 @@ enum GroupsToolbarItem: Equatable {
     case appSwitcher
     case shellMenu
     case more
+    case nextUnread
     case sortGroups
     case sortChannels
     case newNote
@@ -81,6 +82,7 @@ struct GroupsToolbar {
         groupCount: Int = 0, channelCount: Int = 0, writesNotes: Bool = false
     ) {
         let newNote = place == .channel && writesNotes
+        let next: [GroupsToolbarItem] = layout == .split ? [.nextUnread] : []
         var actions: [GroupsToolbarItem] = []
         if groupCount > 1, layout == .split || place == .home {
             actions.append(.sortGroups)
@@ -90,7 +92,7 @@ struct GroupsToolbar {
         }
         if hosted {
             if newNote { actions.append(.newNote) }
-            visible = [.back, .appSwitcher, .shellMenu]
+            visible = [.back, .appSwitcher] + next + [.shellMenu]
             overflow = actions
             return
         }
@@ -99,21 +101,23 @@ struct GroupsToolbar {
         if newNote { primary.append(.newNote) }
         actions.append(.openWeb)
         if primary.count + actions.count > 3 {
-            visible = primary + [.more]
+            visible = primary + next + [.more]
             overflow = actions
         } else {
-            visible = primary + actions
+            visible = primary + next + actions
             overflow = []
         }
     }
 
     enum Placement: Equatable {
-        case navigation, primaryAction, secondaryAction
+        case navigation, primaryAction, secondaryAction, topBarTrailing
     }
 
     func placement(for item: GroupsToolbarItem) -> Placement? {
         if overflow.contains(item) { return .secondaryAction }
-        if item == .more || visible.contains(.shellMenu) || !visible.contains(item) { return nil }
+        guard visible.contains(item) else { return nil }
+        if item == .nextUnread { return .topBarTrailing }
+        if item == .more || visible.contains(.shellMenu) { return nil }
         return item == .back ? .navigation : .primaryAction
     }
 }
@@ -124,6 +128,7 @@ private extension GroupsToolbar.Placement {
         case .navigation: .navigation
         case .primaryAction: .primaryAction
         case .secondaryAction: .secondaryAction
+        case .topBarTrailing: .topBarTrailing
         }
     }
 }
@@ -311,6 +316,15 @@ struct GroupsScreen: View {
                 Button("Back to \(backTitle)", systemImage: "chevron.backward") { back() }
                     .labelStyle(.iconOnly)
                     .accessibilityIdentifier("groups-toolbar-back")
+            }
+        }
+        if let placement = toolbar.placement(for: .nextUnread), let home = state.phase.store {
+            ToolbarItem(placement: placement.value) {
+                NextUnreadButton(home: home, current: current.channel) {
+                    if let next = home.nextUnread(from: current, sort: channelSort, now: now()) {
+                        selection = next
+                    }
+                }
             }
         }
         if let placement = toolbar.placement(for: .sortGroups) {
@@ -560,6 +574,20 @@ struct GroupsScreen: View {
         case .channel, .replies, .pickChannel:
             return (GroupsLayout.detailMin, .infinity)
         }
+    }
+}
+
+private struct NextUnreadButton: View {
+    let home: GroupsHomeStore
+    let current: ChannelNest?
+    let action: @MainActor () -> Void
+
+    var body: some View {
+        Button("Next unread channel", systemImage: "arrow.down.to.line", action: action)
+            .labelStyle(.iconOnly)
+            .tint(.primary)
+            .disabled(!home.hasUnread(excluding: current))
+            .accessibilityIdentifier("groups-next-unread")
     }
 }
 

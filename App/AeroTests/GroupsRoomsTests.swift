@@ -61,6 +61,81 @@ private func band(_ bands: [RoomBand], _ depth: RoomDepth) -> RoomBand? {
     bands.first { $0.depth == depth }
 }
 
+private func room(_ name: String, unread: Bool = true) throws -> RoomChannel {
+    let nest = try #require(ChannelNest("chat/~zod/\(name)"))
+    let meta = GroupMeta(title: name, description: "", image: nil, cover: nil)
+    return RoomChannel(
+        channel: GroupChannel(nest: nest, meta: meta, readers: []), section: "", depth: .commons,
+        unread: unread ? Unread(count: 1, notify: false) : .zero, head: nil, activity: nil
+    )
+}
+
+@Test func nextUnreadSearchesAfterTheOpenRoomThenWrapsBeforeLeavingTheGroup() throws {
+    let group = try #require(GroupFlag("~zod/home"))
+    let other = try #require(GroupFlag("~zod/other"))
+    let first = try room("porch")
+    let open = try room("hall")
+    let last = try room("garden")
+    let groups = [
+        (flag: group, channels: [first, open, try room("read", unread: false), last]),
+        (flag: other, channels: [try room("away")]),
+    ]
+    let thread = GroupsSelection(group: group, channel: open.id, thread: PostID("1"))
+    let end = GroupsSelection(group: group, channel: last.id)
+    #expect(ChannelRooms.nextUnread(in: groups, from: thread) == end)
+    #expect(ChannelRooms.nextUnread(in: groups, from: end) == GroupsSelection(group: group, channel: first.id))
+}
+
+@Test func nextUnreadStartsAfterTheCurrentGroupAndWrapsInListOrder() throws {
+    let first = try #require(GroupFlag("~zod/west"))
+    let middle = try #require(GroupFlag("~zod/east"))
+    let last = try #require(GroupFlag("~zod/south"))
+    let west = try room("west")
+    let east = try room("east")
+    let south = try room("south")
+    let groups = [
+        (flag: first, channels: [west]),
+        (flag: middle, channels: [east]),
+        (flag: last, channels: [try room("read", unread: false), south]),
+    ]
+    let start = GroupsSelection(group: first, channel: west.id)
+    let end = GroupsSelection(group: last, channel: south.id)
+    #expect(ChannelRooms.nextUnread(in: groups, from: GroupsSelection(group: middle, channel: east.id)) == end)
+    #expect(ChannelRooms.nextUnread(in: groups, from: end) == start)
+    #expect(ChannelRooms.nextUnread(in: groups, from: GroupsSelection()) == start)
+}
+
+@Test func nextUnreadSkipsTheCurrentChannelAndReturnsNilWhenCaughtUp() throws {
+    let group = try #require(GroupFlag("~zod/home"))
+    let open = try room("hall")
+    let read = try room("porch", unread: false)
+    let current = GroupsSelection(group: group, channel: open.id)
+    #expect(ChannelRooms.nextUnread(in: [(group, [open, read])], from: current) == nil)
+    #expect(ChannelRooms.nextUnread(in: [(group, [read])], from: GroupsSelection()) == nil)
+    #expect(ChannelRooms.nextUnread(in: [], from: GroupsSelection()) == nil)
+}
+
+@MainActor @Test func nextUnreadUsesLiveChannelCountsAndTheSelectedSort() throws {
+    let (group, heads) = try roomsGroup([("Main", [
+        Door(nest: "chat/~zod/porch", daysOld: 2), Door(nest: "chat/~zod/garden", daysOld: 1),
+    ])])
+    let list = GroupList(groups: [group], skipped: 0)
+    let home = GroupsHomeStore(GroupsHome(list: list, activity: nil, heads: heads, dms: []))
+    let porch = try #require(ChannelNest("chat/~zod/porch"))
+    let garden = try #require(ChannelNest("chat/~zod/garden"))
+    let current = GroupsSelection(group: group.flag)
+    let unread = ActivityEntry(unread: Unread(count: 1, notify: false), recency: nil)
+    #expect(!home.hasUnread(excluding: nil))
+    home.apply([.summary(.channel(porch), unread), .summary(.channel(garden), unread)], posts: [:])
+    #expect(home.hasUnread(excluding: porch))
+    #expect(home.nextUnread(from: current, sort: nil, now: roomsNow)?.channel == porch)
+    #expect(home.nextUnread(from: current, sort: .name, now: roomsNow)?.channel == garden)
+    #expect(home.nextUnread(from: current, sort: .recent, now: roomsNow)?.channel == garden)
+    home.apply([.removed(.channel(garden))], posts: [:])
+    #expect(!home.hasUnread(excluding: porch))
+    #expect(home.nextUnread(from: current, sort: .unread, now: roomsNow)?.channel == porch)
+}
+
 @MainActor @Test func channelSortsSpanRoomsAndUseLiveHeadsAndUnreadChanges() throws {
     let (group, heads) = try roomsGroup([
         ("Welcome", [Door(nest: "chat/~zod/porch", daysOld: 2)]),

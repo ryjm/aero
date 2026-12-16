@@ -43,6 +43,22 @@ final class GroupsHomeStore {
         lit = home.litNow.map(\.flag)
     }
 
+    func hasUnread(excluding current: ChannelNest?) -> Bool {
+        channels.contains { nest, row in
+            nest != current && (row.value.entry?.unread.count ?? 0) > 0
+        }
+    }
+
+    func nextUnread(from current: GroupsSelection, sort: GroupsSort?, now: Date) -> GroupsSelection? {
+        let rooms = order.map { flag -> (flag: GroupFlag, channels: [RoomChannel]) in
+            guard let group = groups[flag]?.value else { return (flag, []) }
+            let bands = ChannelRooms.arrange(group: group, activity: snapshot.activity, heads: snapshot.heads, now: now)
+            let channels = sort.map { ChannelRooms.ordered(bands, by: $0, home: self) } ?? bands.flatMap(\.channels)
+            return (flag, channels)
+        }
+        return ChannelRooms.nextUnread(in: rooms, from: current)
+    }
+
     @discardableResult
     func apply(_ changes: [ActivityChange], posts: [ChannelNest: [ChannelUpdate]]) -> Int {
         var stores = 0

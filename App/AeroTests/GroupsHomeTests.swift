@@ -139,11 +139,16 @@ private func summary(_ flag: String, _ title: String, minutes: Double?, unread: 
     for layout in [GroupsLayout.stack, .split] {
         for place in GroupsPlace.allCases {
             let hosted = GroupsToolbar(place, layout: layout, hosted: true, groupCount: 2, channelCount: 2, writesNotes: true)
-            #expect(hosted.visible == [.back, .appSwitcher, .shellMenu])
+            let shell: [GroupsToolbarItem] = layout == .split
+                ? [.back, .appSwitcher, .nextUnread, .shellMenu] : [.back, .appSwitcher, .shellMenu]
+            #expect(hosted.visible == shell)
             #expect(hosted.placement(for: .back) == nil)
             #expect(hosted.placement(for: .openWeb) == nil)
             let standalone = GroupsToolbar(place, layout: layout, hosted: false, groupCount: 2, channelCount: 2, writesNotes: true)
-            #expect(standalone.visible.count <= 3)
+            #expect(standalone.visible.count <= (layout == .split ? 4 : 3))
+            for toolbar in [hosted, standalone] {
+                #expect(toolbar.placement(for: .nextUnread) == (layout == .split ? .topBarTrailing : nil))
+            }
             #expect(standalone.placement(for: .openWeb) != nil)
             #expect(standalone.visible.contains(.more) == !standalone.overflow.isEmpty)
             if place == .channel {
