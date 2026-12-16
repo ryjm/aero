@@ -133,7 +133,7 @@ extension Post {
 
 @MainActor @Observable
 final class GroupsThreads {
-    private var channels: [ChannelNest: GroupsStore<GroupsLoad<ChannelThread>>] = [:]
+    private var channels: [ChannelNest: ChannelStore] = [:]
     private var threads: [ThreadKey: GroupsStore<GroupsLoad<Post>>] = [:]
     @ObservationIgnored private var outbox: [ComposePlace: GroupsStore<[PendingPost]>] = [:]
     private(set) var quotes: [ComposePlace: StagedQuote] = [:]
@@ -265,11 +265,14 @@ final class GroupsThreads {
         pendingStore(place).value = items
     }
 
-    private func reconcile(_ place: ComposePlace, with messages: [Message]) {
-        guard let me, let items = outbox[place]?.value, !items.isEmpty else { return }
+    @discardableResult
+    private func reconcile(_ place: ComposePlace, with messages: [Message]) -> Bool {
+        guard let me, let items = outbox[place]?.value, !items.isEmpty else { return false }
         let landed = Set(messages.filter { $0.author.ship == me }.map { GroupsWrites.millis($0.sent) })
         let left = items.filter { !landed.contains(GroupsWrites.millis($0.sent)) }
-        if items.count != left.count { pendingStore(place).value = left }
+        guard items.count != left.count else { return false }
+        pendingStore(place).value = left
+        return true
     }
 
     private func message(nest: ChannelNest, target: ReactTarget) -> Message? {
@@ -309,6 +312,10 @@ final class GroupsThreads {
         channels[nest]?.value
     }
 
+    func visiblePosts(_ nest: ChannelNest) -> VisiblePosts? {
+        channels[nest]?.visiblePosts
+    }
+
     func thread(nest: ChannelNest, id: PostID) -> GroupsLoad<Post>? {
         threads[ThreadKey(nest: nest, post: id)]?.value
     }
@@ -345,12 +352,14 @@ final class GroupsThreads {
         await refresh(nest)
     }
 
-    func apply(_ updates: [ChannelUpdate], to nest: ChannelNest) {
+    @discardableResult
+    func apply(_ updates: [ChannelUpdate], to nest: ChannelNest) -> Int {
         if refreshDepth[nest] != nil {
             heldFacts[nest, default: []].append(contentsOf: updates)
         }
         var channel = self.channel(nest)?.value
         var channelChanged = false
+        var landed: [ComposePlace: [Message]] = [:]
         var changed: [ThreadKey: GroupsLoad<Post>] = [:]
         for update in updates {
             if channel?.apply(update) == true { channelChanged = true }
@@ -365,18 +374,25 @@ final class GroupsThreads {
             }
             switch update {
             case let .upsertPost(post):
-                reconcile(.channel(nest), with: [post.message])
-                if !post.thread.isEmpty, outbox[.replies(key)] != nil {
-                    reconcile(.replies(key), with: post.thread.map(\.message))
+                if outbox[.channel(nest)]?.value.isEmpty == false, post.author.ship == me {
+                    landed[.channel(nest), default: []].append(post.message)
                 }
-            case let .upsertReply(_, reply, _):
-                reconcile(.replies(key), with: [reply.message])
+                if !post.thread.isEmpty, outbox[.replies(key)]?.value.isEmpty == false {
+                    landed[.replies(key), default: []].append(contentsOf: post.thread.map(\.message))
+                }
+            case let .upsertReply(_, reply, _) where outbox[.replies(key)]?.value.isEmpty == false:
+                landed[.replies(key), default: []].append(reply.message)
             default:
                 break
             }
         }
         if channelChanged, let channel { channels[nest]?.value = .loaded(channel) }
         for (key, load) in changed { threads[key]?.value = load }
+        var stores = changed.count + (channelChanged ? 1 : 0)
+        for (place, messages) in landed {
+            if reconcile(place, with: messages) { stores += 1 }
+        }
+        return stores
     }
 
     private func beginRefresh(_ nest: ChannelNest) {
@@ -438,7 +454,7 @@ final class GroupsThreads {
 
     private func applyNewest(_ nest: ChannelNest) async {
         let previous = channel(nest)?.value
-        if channels[nest] == nil { channels[nest] = GroupsStore(.loading) }
+        if channels[nest] == nil { channels[nest] = ChannelStore() }
         else if previous == nil { channels[nest]?.value = .loading }
         beginRefresh(nest)
         defer { endRefresh(nest) }

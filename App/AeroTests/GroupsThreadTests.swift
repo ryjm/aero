@@ -499,25 +499,10 @@ private struct RecordingAccess: ShipAccess {
 }
 #endif
 
-@Test func theChatTailIsTheLastPendingPostWhenOneIsQueued() throws {
-    let items = ThreadLayout.items([try message("~zod", -60, id: 1)], now: threadNow, calendar: utc())
-    let first = PendingPost(id: UUID(), text: "a", sent: threadNow, state: .sending)
-    let last = PendingPost(id: UUID(), text: "b", sent: threadNow, state: .sending)
-    #expect(ChatTail.target(items: items, pending: [first, last]) == .pending(last.id))
-}
-
-@Test func theChatTailIsTheLastPostWithNothingQueued() throws {
-    let items = ThreadLayout.items(
-        [try message("~zod", -86_400 * 2, id: 1), try message("~nec", -60, id: 2)],
-        now: threadNow,
-        calendar: utc()
-    )
-    let tail = try #require(items.last)
-    #expect(ChatTail.target(items: items, pending: []) == .item(tail.id))
-}
-
-@Test func anEmptyChatHasNoTail() {
-    #expect(ChatTail.target(items: [], pending: []) == nil)
+@Test func sendingOrFollowingUsesTheEndEvenWithNoConfirmedPosts() {
+    #expect(ChatAnchor.choose(atBottom: false, sending: true, first: "1", posts: []) == .latest)
+    #expect(ChatAnchor.choose(atBottom: true, sending: false, first: "1", posts: []) == .latest)
+    #expect(ChatAnchor.choose(atBottom: false, sending: false, first: nil, posts: []) == .keep)
 }
 
 private final class NewestPage: @unchecked Sendable {

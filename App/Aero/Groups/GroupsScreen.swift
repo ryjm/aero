@@ -313,7 +313,7 @@ struct GroupsScreen: View {
         case let .group(flag):
             groupPage(flag: flag, store: store)
         case let .channel(flag, nest):
-            threadPage(flag: flag, nest: nest, home: store.snapshot)
+            threadPage(flag: flag, nest: nest, store: store)
         case let .replies(flag, nest, id):
             repliesPage(flag: flag, nest: nest, id: id, home: store.snapshot)
         case .pickChannel:
@@ -355,7 +355,8 @@ struct GroupsScreen: View {
         }
     }
 
-    @ViewBuilder private func threadPage(flag: GroupFlag, nest: ChannelNest, home: GroupsHome) -> some View {
+    @ViewBuilder private func threadPage(flag: GroupFlag, nest: ChannelNest, store: GroupsHomeStore) -> some View {
+        let home = store.snapshot
         let date: Date = now()
         if let group = home.group(flag), let room = Self.room(nest, in: group, home: home, now: date) {
             let openReplies: (PostID) -> Void = { id in selection.openThread(id) }
@@ -367,6 +368,7 @@ struct GroupsScreen: View {
                 layout: layout,
                 now: date,
                 visit: visit,
+                activity: store.channels[nest],
                 markRead: {
                     guard state.visit?.nest == nest else { return }
                     await state.markRead(nest, group: flag)

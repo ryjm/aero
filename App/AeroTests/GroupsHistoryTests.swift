@@ -218,6 +218,14 @@ private func height(_ view: some View, width: CGFloat = 320) -> CGFloat {
     await state.markRead(nest, group: group)
     #expect(state.visit?.channelRead == true)
     #expect(state.phase.home?.activity.channels[nest]?.unread.count == 0)
+
+    var batch = GroupsBatch()
+    let entry = ActivityEntry(unread: Unread(count: 2, notify: false), recency: GroupsFixture.now)
+    batch.append(.activity([.summary(.channel(nest), entry)]))
+    state.apply(batch)
+    #expect(state.phase.home?.activity.channels[nest]?.unread.count == 2)
+    await state.markRead(nest, group: group)
+    #expect(state.phase.home?.activity.channels[nest]?.unread.count == 0)
 }
 #endif
 
@@ -243,4 +251,59 @@ private func height(_ view: some View, width: CGFloat = 320) -> CGFloat {
         #expect(abs(height(placeholder, width: 240) - 240 / ratio) < 0.5)
         #expect(height(loading, width: 240) == height(placeholder, width: 240))
     }
+}
+
+@Test func liveCountsIgnoreEditsReactionsDeletesHistoryAndOurOwnPosts() throws {
+    let posts = try (1...6).map { try post("~nec", minute: $0, id: $0) }
+    let me = try #require(Ship("~zod"))
+    let tail = posts[3].id
+    var thread = ChannelThread(posts: Array(posts[1...3]), older: posts[0].id, total: 4)
+    thread.prepend(page([posts[0]], older: nil), cursor: posts[0].id)
+    thread.apply(.setReacts(posts[1].id, Reaction.grouped([me: "👍"])))
+    thread.apply(.setEssay(posts[2].id, try post("~nec", minute: 10, id: 3)))
+    thread.apply(.deletePost(tail))
+    #expect(ChatArrivals.batch(after: tail, posts: thread.posts, me: me) == nil)
+    for post in posts[4...] {
+        thread.apply(.upsertPost(post))
+        thread.apply(.upsertPost(post))
+    }
+    thread.apply(.upsertPost(try post("~zod", minute: 7, id: 7)))
+    let batch = try #require(ChatArrivals.batch(after: tail, posts: thread.posts, me: me))
+    #expect(batch == ChatArrivals(first: posts[4].id, count: 2))
+    let opening = ChatArrivals(first: posts[1].id, count: 3)
+    #expect(opening.adding(batch) == ChatArrivals(first: posts[1].id, count: 5))
+    #expect(ChatArrivals.batch(after: posts[5].id, posts: thread.posts, me: me) == nil)
+}
+
+@Test func anchorSurvivesPagesRegroupingAndRecoveryOrMovesToANeighbor() throws {
+    let posts = try (1...6).map { try post($0 == 3 ? "~zod" : "~nec", minute: $0, id: $0) }
+    let cursor = posts[0].id
+    var thread = ChannelThread(posts: Array(posts[1...4]), older: cursor, total: 5)
+    func choice(_ thread: ChannelThread) -> ChatAnchor {
+        ChatAnchor.choose(atBottom: false, sending: false, first: posts[3].id.digits, posts: thread.posts)
+    }
+    thread.prepend(page([posts[0]], older: nil), cursor: cursor)
+    #expect(choice(thread) == .keep)
+    thread.apply(.deletePost(posts[2].id))
+    #expect(choice(thread) == .keep)
+    let visible = VisiblePosts(thread)
+    #expect(!visible.heading(posts[3], firstUnread: nil, now: historyNow, calendar: utc()).author)
+    #expect(visible.heading(posts[3], firstUnread: posts[3].id, now: historyNow, calendar: utc()).author)
+    thread = ChannelThread.merged(page(Array(posts[3...]), older: nil), previous: thread)
+    #expect(choice(thread) == .keep)
+    thread.apply(.deletePost(posts[3].id))
+    #expect(choice(thread) == .replace(posts[4].id))
+    thread.apply(.deletePost(posts[4].id))
+    thread.apply(.deletePost(posts[5].id))
+    #expect(choice(thread) == .replace(posts[1].id))
+}
+
+@Test func theReadingAnchorRestoresTheSameOffsetInsideAVariableHeightRow() throws {
+    for (y, height) in [(180.0, 140.0), (230, 60), (-170, 800)] {
+        let frame = CGRect(x: 0, y: y, width: 320, height: height)
+        let fraction = try #require(ChatAnchor.fraction(frame: frame, viewport: 600, spacing: 16))
+        #expect(abs((600 - height) * fraction - y) < 0.001)
+    }
+    #expect(ChatAnchor.fraction(frame: .zero, viewport: 600, spacing: 16) == nil)
+    #expect(ChatAnchor.fraction(frame: CGRect(x: 0, y: 0, width: 320, height: 600), viewport: 600, spacing: 16) == nil)
 }

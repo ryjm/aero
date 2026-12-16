@@ -21,6 +21,7 @@ enum GroupsScene: String, CaseIterable, Sendable {
     case composeLong = "compose-long"
     case quotes
     case history
+    case live
     case notebook
     case note
     case noteCompose = "note-compose"
@@ -30,13 +31,16 @@ enum GroupsScene: String, CaseIterable, Sendable {
 
 struct GroupsStageAccess: ShipAccess {
     let scene: GroupsScene
+    var feeds: GroupsStageFeeds? = nil
+    var pages: AsyncStream<Void>? = nil
 
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse { throw AeroError.closed }
     func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
     func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription {
-        Subscription(events: AsyncThrowingStream { _ in })
+        if let feeds { return try await feeds.subscribe(app, path) }
+        return Subscription(events: AsyncThrowingStream { _ in })
     }
-    func unsubscribe(_ subscription: Subscription) async throws {}
+    func unsubscribe(_ subscription: Subscription) async throws { await feeds?.unsubscribe(subscription) }
 
     func poke(app: Term, mark: Term, json: JSONValue) async throws {
         try await Task.sleep(for: .milliseconds(300))
@@ -45,10 +49,17 @@ struct GroupsStageAccess: ShipAccess {
 
     func scry(app: Term, path: ShipPath) async throws -> JSONValue {
         switch scene {
+        case .live:
+            break
         case .slow:
             try await Task.sleep(for: .seconds(4))
         case .history where path.wire.contains("/posts/older/"):
-            try await Task.sleep(for: .milliseconds(1_500))
+            if let pages {
+                for await _ in pages { break }
+                try Task.checkCancellation()
+            } else {
+                try await Task.sleep(for: .milliseconds(1_500))
+            }
         case .history where path.wire.contains("/posts/post/"):
             try await Task.sleep(for: .milliseconds(300))
         default:
@@ -64,7 +75,7 @@ struct GroupsStageAccess: ShipAccess {
         case (.empty, _, _):
             throw AeroError.closed
         case (_, "groups", "/v3/groups"):
-            return GroupsFixture.groups
+            return await feeds?.groups ?? GroupsFixture.groups
         case (_, "activity", let wire) where wire.hasPrefix("/v6/activity/threads/"):
             return GroupsThreadFixture.threadActivity(path)
         case (_, "activity", "/v6/activity"):
@@ -80,7 +91,7 @@ struct GroupsStageAccess: ShipAccess {
             return try GroupsHistoryFixture.respond(path)
         case (_, "channels", _):
             return try GroupsThreadFixture.respond(
-                path, quoting: scene == .quotes, pageSize: scene == .unread ? 10 : GroupsThreadFixture.newestPage
+                path, quoting: scene == .quotes, live: scene == .live, pageSize: scene == .unread ? 10 : GroupsThreadFixture.newestPage
             )
         default:
             throw AeroError.closed
@@ -300,7 +311,7 @@ enum GroupsFixture {
                 var oldest = door.nest == GroupsThreadFixture.notices ? GroupsThreadFixture.newNote : nil
                 if door.nest == workshop {
                     switch scene {
-                    case .thread:
+                    case .thread, .live:
                         count = 0
                     case .unread, .channel, .group, .home:
                         if scene == .unread { count = 16 }
@@ -351,11 +362,19 @@ enum GroupsFixture {
 struct GroupsStage: View {
     let scene: GroupsScene
     @State private var chrome = AppChrome()
+    @State private var feeds = GroupsStageFeeds()
+    @State private var pages = AsyncStream<Void>.makeStream()
+
+    private var stepHistory: Bool {
+        scene == .history && UserDefaults.standard.bool(forKey: "ryjm.aero.groups-step-history")
+    }
 
     var body: some View {
         NavigationStack {
             GroupsScreen(
-                access: GroupsStageAccess(scene: scene),
+                access: GroupsStageAccess(
+                    scene: scene, feeds: scene == .live ? feeds : nil, pages: stepHistory ? pages.stream : nil
+                ),
                 ship: Self.ship,
                 openWeb: {},
                 selection: Self.selection(scene),
@@ -368,6 +387,26 @@ struct GroupsStage: View {
                 apps: {}, openWeb: {}, reload: nil, switchTo: { _ in }
             )))
         }
+        .overlay(alignment: .trailing) {
+            if stepHistory {
+                control("older") { pages.continuation.yield(()) }
+            } else if scene == .live {
+                VStack(spacing: 0) {
+                    ForEach(GroupsStageFeeds.Step.allCases, id: \.self) { step in
+                        control(step.rawValue) { Task { await feeds.send(step) } }
+                    }
+                }
+            }
+        }
+    }
+
+    private func control(_ name: String, action: @escaping @MainActor () -> Void) -> some View {
+        Button(action: action) {
+            Color.clear.frame(width: 24, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+        .accessibilityIdentifier("groups-live-\(name)")
     }
 
     static let ship = Ship("~sampel-palnet")
@@ -429,7 +468,7 @@ struct GroupsStage: View {
         switch scene {
         case .group:
             selection.open(GroupFlag(GroupsFixture.tidepool))
-        case .channel, .unread, .thread, .compose, .composeFailed, .composeQuote, .composeLong, .quotes, .history:
+        case .channel, .unread, .thread, .compose, .composeFailed, .composeQuote, .composeLong, .quotes, .history, .live:
             selection.open(GroupFlag(GroupsFixture.tidepool))
             selection.select(ChannelNest(GroupsFixture.workshop))
         case .quiet:

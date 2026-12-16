@@ -1,9 +1,14 @@
 import AeroKit
 import Foundation
+import os
 
 @MainActor
 final class GroupsLive {
     typealias Pause = @Sendable (Duration) async throws -> Void
+
+    private static let signposter = OSSignposter(
+        subsystem: Bundle.main.bundleIdentifier ?? "ryjm.aero", category: "groups-live"
+    )
 
     private let access: any ShipAccess
     let state: GroupsState
@@ -155,9 +160,17 @@ final class GroupsLive {
         guard !pending.isEmpty else { return }
         let batch = pending
         pending = GroupsBatch()
-        for (nest, updates) in batch.posts { threads.apply(updates, to: nest) }
-        state.apply(batch)
+        let log = Self.signposter
+        let interval = log.beginInterval("GroupsLive.flush", id: log.makeSignpostID(), "events=\(batch.eventCount)")
+        var stores = 0
+        for (nest, updates) in batch.posts {
+            stores += log.withIntervalSignpost("Channel apply", id: log.makeSignpostID(), "updates=\(updates.count)") {
+                threads.apply(updates, to: nest)
+            }
+        }
+        stores += log.withIntervalSignpost("Home apply", id: log.makeSignpostID()) { state.apply(batch) }
         if batch.groupsChanged { refreshStructure() }
+        log.endInterval("GroupsLive.flush", interval, "stores=\(stores)")
     }
 
     private func recover() {

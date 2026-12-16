@@ -665,7 +665,7 @@ enum ChatOpening: Equatable, Sendable {
 extension ChannelThread {
     func opening(newSince point: PostID?) -> ChatOpening {
         guard let point else { return .latest }
-        let start = posts.firstIndex(where: { $0.id >= point }) ?? posts.endIndex
+        let start = posts.lowerBound(point)
         if start == posts.startIndex, older != nil { return .earlier }
         guard start < posts.endIndex else { return .latest }
         return .unread(ChatUnread(lastRead: posts[..<start].last?.id, first: posts[start].id, count: posts.count - start))
@@ -683,17 +683,6 @@ enum ThreadItem: Hashable, Sendable, Identifiable {
         case let .day(day): "day-" + day.key
         case let .run(run): "run-" + run.id
         }
-    }
-}
-
-enum ChatTail: Hashable, Sendable {
-    case pending(UUID)
-    case item(String)
-
-    static func target(items: [ThreadItem], pending: [PendingPost]) -> ChatTail? {
-        if let last = pending.last { return .pending(last.id) }
-        if let last = items.last { return .item(last.id) }
-        return nil
     }
 }
 

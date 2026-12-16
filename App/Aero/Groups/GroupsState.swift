@@ -75,9 +75,10 @@ final class GroupsState {
         phase = home.isEmpty ? .empty(store) : .loaded(store)
     }
 
-    func apply(_ batch: GroupsBatch) {
+    @discardableResult
+    func apply(_ batch: GroupsBatch) -> Int {
         held?.append(batch)
-        phase.store?.apply(batch.activity, posts: batch.posts)
+        let stores = phase.store?.apply(batch.activity, posts: batch.posts) ?? 0
         for change in batch.activity {
             guard case let .thread(key) = change.source, key.nest == visit?.nest else { continue }
             let unread: Unread
@@ -90,6 +91,7 @@ final class GroupsState {
             if unread.count > 0 { visit?.read.remove(key.post) }
             if visit?.threads != nil { visit?.threads?[key.post] = unread }
         }
+        return stores
     }
 
     private func clear(_ count: Int, from nest: ChannelNest, ifUnchanged entry: ActivityEntry?) {
@@ -126,7 +128,6 @@ final class GroupsState {
         let entry = phase.home?.activity.channels[nest]
         begin(nest, newSince: entry?.unread.count == 0 ? nil : entry?.oldestUnread)
         guard let unread = entry?.unread.count, unread > 0,
-              visit?.channelRead != true,
               !reading.contains(nest)
         else { return }
         reading.insert(nest)
