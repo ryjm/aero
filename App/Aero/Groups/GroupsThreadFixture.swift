@@ -339,6 +339,10 @@ enum GroupsThreadFixture {
         case GroupsFixture.workshop: workshopLines(scene)
         case notices: notes.sorted { $0.minutes > $1.minutes }
         case screens: gallery.sorted { $0.minutes > $1.minutes }
+        case _ where scene == .home && nest.hasSuffix("/general"):
+            GroupsFixture.rooms.flatMap(GroupsFixture.doors).first { $0.nest == nest }.map { door in
+                [Line(minutes: door.minutes ?? 0, author: ship(door.author), content: [text(door.preview)])]
+            }
         default: nil
         }
     }

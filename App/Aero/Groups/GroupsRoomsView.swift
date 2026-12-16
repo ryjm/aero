@@ -163,6 +163,7 @@ private struct RoomList: View {
     let now: Date
     let open: (ChannelNest) -> Void
     @State private var held: [RoomChannel]?
+    @Namespace private var highlight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var iconSize = GroupsStyle.avatarSize
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -211,8 +212,18 @@ private struct RoomList: View {
                     initial: room, store: home.channels[room.id], isSelected: selected == room.id,
                     now: now, side: side, open: open
                 )
+                .background {
+                    if selected == room.id {
+                        RoundedRectangle(cornerRadius: GroupsStyle.Radius.surface, style: .continuous)
+                            .fill(GroupsStyle.selection)
+                            .padding(.horizontal, GroupsStyle.Space.compact)
+                            .matchedGeometryEffect(id: "channel", in: highlight, properties: reduceMotion ? [] : .frame)
+                            .transition(reduceMotion ? .opacity : .identity)
+                    }
+                }
             }
         }
+        .animation(GroupsStyle.Motion.smooth.animation(reduceMotion: reduceMotion), value: selected)
     }
 }
 
@@ -246,7 +257,6 @@ private struct RoomButton: View {
                     }
                     .accessibilityHidden(true)
             }
-            .background(isSelected ? GroupsStyle.selection : Color.clear)
         }
         .accessibilityLabel(ChannelRooms.spoken(room, now: now))
         .accessibilityValue(preview ?? "")
