@@ -36,6 +36,10 @@ final class GroupsHomeUITests: XCTestCase {
         assertBefore(porch, workshop)
         choose("Unread first", in: "groups-sort-channels", app: app)
         assertBefore(workshop, porch)
+        let sorted = app.element("groups-band-sorted")
+        let garden = sorted.element("groups-channel-chat/~dister-littel-wolfur/garden")
+        assertSettled(garden, hittable: false)
+        XCTAssertTrue(garden.label.contains("restricted"))
 
         app.terminate()
         app.launch()
@@ -44,13 +48,16 @@ final class GroupsHomeUITests: XCTestCase {
         assertBefore(workshop, porch)
         choose("Rooms", in: "groups-sort-channels", app: app)
         assertBefore(porch, workshop)
+        assertSettled(app.element("groups-band-quiet"), hittable: false)
     }
 
     private func choose(_ option: String, in menu: String, app: XCUIApplication) {
-        let more = app.navigationBars.buttons["More"].firstMatch
-        assertSettled(more)
-        more.tap()
         let sort = app.element(menu)
+        let more = app.navigationBars.buttons["More"].firstMatch
+        waitFor((sort.exists && sort.isHittable) || (more.exists && more.isHittable), "Cannot reach \(menu)")
+        if !sort.exists || !sort.isHittable {
+            more.tap()
+        }
         assertSettled(sort)
         sort.tap()
         let choice = app.buttons[option].firstMatch
@@ -61,7 +68,8 @@ final class GroupsHomeUITests: XCTestCase {
     private func assertBefore(_ first: XCUIElement, _ second: XCUIElement) {
         assertSettled(first)
         assertSettled(second)
-        XCTAssertLessThan(first.frame.minY, second.frame.minY)
+        waitFor(first.exists && second.exists && first.frame.minY < second.frame.minY,
+                "Expected \(first.identifier) above \(second.identifier)")
     }
 
     func testRowsDistinguishMentionsAndOpenTheGroup() {

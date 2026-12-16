@@ -65,19 +65,65 @@ enum GroupsToolbarItem: Equatable {
     case back
     case appSwitcher
     case shellMenu
-    case sort
+    case more
+    case sortGroups
+    case sortChannels
     case newNote
     case openWeb
 }
 
-enum GroupsToolbar {
-    static func folded(_ place: GroupsPlace, hosted: Bool, writesNotes: Bool = false) -> [GroupsToolbarItem] {
-        if hosted { return [.back, .appSwitcher, .shellMenu] }
-        switch place {
-        case .home: return [.sort, .openWeb]
-        case .group: return [.back, .sort, .openWeb]
-        case .channel where writesNotes: return [.back, .newNote, .openWeb]
-        case .channel, .thread: return [.back, .openWeb]
+struct GroupsToolbar {
+    let visible: [GroupsToolbarItem]
+    let overflow: [GroupsToolbarItem]
+
+    init(
+        _ place: GroupsPlace, layout: GroupsLayout = .stack, hosted: Bool,
+        groupCount: Int = 0, channelCount: Int = 0, writesNotes: Bool = false
+    ) {
+        let newNote = place == .channel && writesNotes
+        var actions: [GroupsToolbarItem] = []
+        if groupCount > 1, layout == .split || place == .home {
+            actions.append(.sortGroups)
+        }
+        if channelCount > 1, place == .group || (layout == .split && place != .home) {
+            actions.append(.sortChannels)
+        }
+        if hosted {
+            if newNote { actions.append(.newNote) }
+            visible = [.back, .appSwitcher, .shellMenu]
+            overflow = actions
+            return
+        }
+
+        var primary: [GroupsToolbarItem] = place == .home ? [] : [.back]
+        if newNote { primary.append(.newNote) }
+        actions.append(.openWeb)
+        if primary.count + actions.count > 3 {
+            visible = primary + [.more]
+            overflow = actions
+        } else {
+            visible = primary + actions
+            overflow = []
+        }
+    }
+
+    enum Placement: Equatable {
+        case navigation, primaryAction, secondaryAction
+    }
+
+    func placement(for item: GroupsToolbarItem) -> Placement? {
+        if overflow.contains(item) { return .secondaryAction }
+        if item == .more || visible.contains(.shellMenu) || !visible.contains(item) { return nil }
+        return item == .back ? .navigation : .primaryAction
+    }
+}
+
+private extension GroupsToolbar.Placement {
+    var value: ToolbarItemPlacement {
+        switch self {
+        case .navigation: .navigation
+        case .primaryAction: .primaryAction
+        case .secondaryAction: .secondaryAction
         }
     }
 }
@@ -199,10 +245,6 @@ struct GroupsScreen: View {
         return NoteSheet(nest: channel.nest, title: channel.meta.title)
     }
 
-    private var standaloneItems: [GroupsToolbarItem] {
-        GroupsToolbar.folded(place, hosted: false, writesNotes: noteTarget != nil)
-    }
-
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -237,57 +279,65 @@ struct GroupsScreen: View {
     }
 
     @ToolbarContentBuilder private var toolbarItems: some ToolbarContent {
-        if chrome == nil && standaloneItems.contains(.back) {
-            ToolbarItem(placement: .navigation) {
+        let target = noteTarget
+        let toolbar = GroupsToolbar(
+            place, layout: layout, hosted: chrome != nil,
+            groupCount: state.phase.store?.groups.count ?? 0,
+            channelCount: openGroup?.channels.count ?? 0,
+            writesNotes: target != nil
+        )
+        if let placement = toolbar.placement(for: .back) {
+            ToolbarItem(placement: placement.value) {
                 Button("Back to \(backTitle)", systemImage: "chevron.backward") { back() }
                     .labelStyle(.iconOnly)
                     .accessibilityIdentifier("groups-toolbar-back")
             }
         }
-        if case let .loaded(store) = state.phase, standaloneItems.contains(.sort) || layout == .split {
-            if let group = openGroup, group.channels.count > 1 {
-                ToolbarItem(placement: chrome == nil ? .primaryAction : .secondaryAction) {
-                    Menu("Sort channels", systemImage: "arrow.up.arrow.down") {
-                        Picker("Sort channels", selection: $channelSort) {
-                            Text("Rooms").tag(GroupsSort?.none)
-                            ForEach(GroupsSort.allCases, id: \.self) { sort in
-                                Text(sort.title).tag(Optional(sort))
-                            }
+        if let placement = toolbar.placement(for: .sortGroups) {
+            ToolbarItem(placement: placement.value) {
+                Menu("Sort groups", systemImage: "arrow.up.arrow.down") {
+                    Picker("Sort groups", selection: $groupSort) {
+                        ForEach(GroupsSort.allCases, id: \.self) { sort in
+                            Text(sort.title).tag(sort)
                         }
                     }
-                    .accessibilityIdentifier("groups-sort-channels")
                 }
-            } else if current.group == nil, store.groups.count > 1 {
-                ToolbarItem(placement: chrome == nil ? .primaryAction : .secondaryAction) {
-                    Menu("Sort groups", systemImage: "arrow.up.arrow.down") {
-                        Picker("Sort groups", selection: $groupSort) {
-                            ForEach(GroupsSort.allCases, id: \.self) { sort in
-                                Text(sort.title).tag(sort)
-                            }
+                .accessibilityIdentifier("groups-sort-groups")
+            }
+        }
+        if let placement = toolbar.placement(for: .sortChannels) {
+            ToolbarItem(placement: placement.value) {
+                Menu("Sort channels", systemImage: "arrow.up.arrow.down") {
+                    Picker("Sort channels", selection: $channelSort) {
+                        Text("Rooms").tag(GroupsSort?.none)
+                        ForEach(GroupsSort.allCases, id: \.self) { sort in
+                            Text(sort.title).tag(Optional(sort))
                         }
                     }
-                    .accessibilityIdentifier("groups-sort-groups")
+                }
+                .accessibilityIdentifier("groups-sort-channels")
+            }
+        }
+        if let placement = toolbar.placement(for: .newNote), let target {
+            ToolbarItem(placement: placement.value) {
+                if placement == .primaryAction {
+                    NewNoteButton(target: target, desk: notes).labelStyle(.iconOnly)
+                } else {
+                    NewNoteButton(target: target, desk: notes)
                 }
             }
         }
-        if chrome == nil && standaloneItems.contains(.newNote), let target = noteTarget {
-            ToolbarItem(placement: .primaryAction) {
-                NewNoteButton(target: target, desk: notes)
-                    .labelStyle(.iconOnly)
-            }
-        }
-        if chrome != nil, let target = noteTarget {
-            ToolbarItem(placement: .secondaryAction) {
-                NewNoteButton(target: target, desk: notes)
-            }
-        }
-        if chrome == nil && standaloneItems.contains(.openWeb) {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Open on web", systemImage: "safari") {
+        if let placement = toolbar.placement(for: .openWeb) {
+            ToolbarItem(placement: placement.value) {
+                let button = Button("Open on web", systemImage: "safari") {
                     Task { await openWeb() }
                 }
-                .labelStyle(.iconOnly)
                 .accessibilityIdentifier("groups-toolbar-web")
+                if placement == .primaryAction {
+                    button.labelStyle(.iconOnly)
+                } else {
+                    button
+                }
             }
         }
     }

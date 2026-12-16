@@ -77,7 +77,13 @@ private func band(_ bands: [RoomBand], _ depth: RoomDepth) -> RoomBand? {
     let bands = ChannelRooms.arrange(group: group, activity: activity, heads: heads, now: roomsNow)
     let home = GroupsHomeStore(GroupsHome(list: GroupList(groups: [group], skipped: 0), activity: activity, heads: heads, dms: []))
     func order(_ sort: GroupsSort) -> [String] {
-        ChannelRooms.ordered(bands, by: sort, home: home).map(\.id.name.value)
+        let rows = ChannelRooms.ordered(bands, by: sort, home: home)
+        let restricted = rows.first { $0.id == archive }
+        #expect(restricted?.depth == .quiet)
+        #expect(restricted?.preview == nil)
+        #expect(rows.first { $0.id == porch }?.depth == .entrance)
+        #expect(rows.first { $0.id.name.value == "workshop" }?.preview == "hello")
+        return rows.map(\.id.name.value)
     }
     #expect(order(.recent) == ["workshop", "porch", "archive"])
     #expect(order(.unread) == ["archive", "workshop", "porch"])
@@ -95,7 +101,7 @@ private func band(_ bands: [RoomBand], _ depth: RoomDepth) -> RoomBand? {
     let post = Post(message: message, kind: .chat, title: nil, cover: nil, replies: .empty, thread: [])
     home.apply([], posts: [archive: [.upsertPost(post)]])
     #expect(order(.recent) == ["archive", "porch", "workshop"])
-    #expect(bands.map(\.depth) == [.entrance, .commons, .quiet])
+    #expect(order(.unread) == ["archive", "porch", "workshop"])
 }
 
 @Test func restrictedChannelsAreQuietRooms() throws {
@@ -284,8 +290,8 @@ private func capturedGroups() throws -> JSONValue {
 }
 
 @Test func channelPagesFoldWithBackAndWeb() {
-    #expect(GroupsToolbar.folded(.channel, hosted: false) == [.back, .openWeb])
-    #expect(GroupsToolbar.folded(.channel, hosted: true).count <= 3)
+    #expect(GroupsToolbar(.channel, hosted: false).visible == [.back, .openWeb])
+    #expect(GroupsToolbar(.channel, hosted: true).visible.count <= 3)
 }
 
 @Test func groupHeaderIsOneRowAtDefaultSizes() {
