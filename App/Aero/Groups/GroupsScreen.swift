@@ -37,11 +37,6 @@ enum GroupsPage: Hashable {
     case pickChannel
 }
 
-struct GroupsShow: Hashable {
-    let page: GroupsPage
-    let latest: Date?
-}
-
 enum GroupsPages {
     static func visible(selection: GroupsSelection, layout: GroupsLayout) -> [GroupsPage] {
         let middle: GroupsPage = selection.group.map { .group($0) } ?? .home
@@ -112,12 +107,14 @@ enum GroupsTime {
 struct GroupsScreen: View {
     let openWeb: @MainActor () async -> Void
     private let now: @MainActor () -> Date
-    @State private var state: GroupsState
-    @State private var threads: GroupsThreads
+    @State private var live: GroupsLive
+    private var state: GroupsState { live.state }
+    private var threads: GroupsThreads { live.threads }
     @State private var quotes: GroupsQuotes
     @State private var notes: GroupsNoteDesk
     @State private var selection: GroupsSelection
     @State private var width: CGFloat = 0
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(AppChrome.self) private var chrome: AppChrome?
 
@@ -133,20 +130,19 @@ struct GroupsScreen: View {
         self.openWeb = openWeb
         self.now = now
         let client = GroupsClient(access)
-        let threads = GroupsThreads(client: client, me: ship)
+        let live = GroupsLive(client: client, me: ship)
+        let threads = live.threads
         seed(threads)
         let notes = GroupsNoteDesk(
             client: client,
             me: ship,
-            landed: { nest in await threads.refresh(nest) },
+            landed: { nest in if !threads.channelsLive { await threads.refresh(nest) } },
             announce: { text in UIAccessibility.post(notification: .announcement, argument: text) }
         )
         seedNotes(notes)
-        let groups = GroupsState(client: client)
-        _state = State(initialValue: groups)
-        _threads = State(initialValue: threads)
+        _live = State(initialValue: live)
         _notes = State(initialValue: notes)
-        _quotes = State(initialValue: GroupsQuotes(client: client, title: { nest in groups.phase.home?.channelTitle(nest) }))
+        _quotes = State(initialValue: GroupsQuotes(client: client, title: { nest in live.state.phase.home?.channelTitle(nest) }))
         _selection = State(initialValue: selection)
     }
 
@@ -228,7 +224,11 @@ struct GroupsScreen: View {
             .modifier(NoteSheetHost(desk: notes))
             .environment(quotes)
             .environment(\.openQuote, { cite in openQuote(cite) })
-            .task { await state.load() }
+            .task { await live.run() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background { live.background() }
+                if phase == .active { live.activate() }
+            }
     }
 
     @ToolbarContentBuilder private var toolbarItems: some ToolbarContent {
@@ -276,24 +276,23 @@ struct GroupsScreen: View {
         case .failed:
             GroupsStateView.failed(.groups) { await state.retry() }
                 .accessibilityIdentifier("groups-failed")
-        case let .loaded(home):
+        case let .loaded(store):
+            let home = store.snapshot
             let pages = GroupsPages.visible(selection: Self.resolved(selection, in: home), layout: layout)
             switch layout {
             case .stack:
                 ForEach(pages, id: \.self) { item in
-                    page(item, home: home)
-                        .task(id: GroupsShow(page: item, latest: Self.latest(item, home: home))) { await threads.show(item, latest: Self.latest(item, home: home)) }
-                        .task(id: Self.live(item)) { if let nest = Self.live(item) { await threads.listen(nest) } }
+                    page(item, store: store)
+                        .task(id: item) { await threads.show(item, latest: Self.latest(item, home: home)) }
                 }
             case .split:
                 HStack(spacing: 0) {
                     ForEach(Array(pages.enumerated()), id: \.offset) { index, item in
                         if index > 0 { Divider() }
                         let column = Self.column(item, total: width)
-                        page(item, home: home)
+                        page(item, store: store)
                             .frame(minWidth: column.min, maxWidth: column.max, maxHeight: .infinity)
-                            .task(id: GroupsShow(page: item, latest: Self.latest(item, home: home))) { await threads.show(item, latest: Self.latest(item, home: home)) }
-                            .task(id: Self.live(item)) { if let nest = Self.live(item) { await threads.listen(nest) } }
+                            .task(id: item) { await threads.show(item, latest: Self.latest(item, home: home)) }
                     }
                 }
             }
@@ -305,44 +304,38 @@ struct GroupsScreen: View {
         return home.heads.channels[nest]?.recency
     }
 
-    private static func live(_ item: GroupsPage) -> ChannelNest? {
-        switch item {
-        case let .channel(_, nest), let .replies(_, nest, _): nest
-        case .rail, .home, .group, .pickChannel: nil
-        }
-    }
-
-    @ViewBuilder private func page(_ item: GroupsPage, home: GroupsHome) -> some View {
+    @ViewBuilder private func page(_ item: GroupsPage, store: GroupsHomeStore) -> some View {
         switch item {
         case .rail:
-            railPage(home: home)
+            railPage(home: store)
         case .home:
-            homePage(home: home)
+            homePage(home: store)
         case let .group(flag):
-            groupPage(flag: flag, home: home)
+            groupPage(flag: flag, store: store)
         case let .channel(flag, nest):
-            threadPage(flag: flag, nest: nest, home: home)
+            threadPage(flag: flag, nest: nest, home: store.snapshot)
         case let .replies(flag, nest, id):
-            repliesPage(flag: flag, nest: nest, id: id, home: home)
+            repliesPage(flag: flag, nest: nest, id: id, home: store.snapshot)
         case .pickChannel:
             pickChannelPage()
         }
     }
 
-    @ViewBuilder private func railPage(home: GroupsHome) -> some View {
+    @ViewBuilder private func railPage(home: GroupsHomeStore) -> some View {
         let date: Date = now()
         let open: (GroupFlag?) -> Void = { flag in selection.open(flag) }
         GroupRail(home: home, selected: current.group, now: date, select: open)
     }
 
-    @ViewBuilder private func homePage(home: GroupsHome) -> some View {
+    @ViewBuilder private func homePage(home: GroupsHomeStore) -> some View {
         let date: Date = now()
         let refresh: @MainActor () async -> Void = { await state.load() }
         let open: (GroupFlag) -> Void = { flag in selection.open(flag) }
         GroupsHomeView(home: home, now: date, refresh: refresh, open: open)
     }
 
-    @ViewBuilder private func groupPage(flag: GroupFlag, home: GroupsHome) -> some View {
+    @ViewBuilder private func groupPage(flag: GroupFlag, store: GroupsHomeStore) -> some View {
+        let home = store.snapshot
         if let group = home.group(flag) {
             let date: Date = now()
             let bands: [RoomBand] = ChannelRooms.arrange(group: group, activity: home.activity, heads: home.heads, now: date)
@@ -352,6 +345,7 @@ struct GroupsScreen: View {
             GroupPage(
                 group: group,
                 bands: bands,
+                home: store,
                 selected: selected,
                 now: date,
                 refresh: refresh,

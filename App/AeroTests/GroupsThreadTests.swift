@@ -67,7 +67,7 @@ private struct RecordingAccess: ShipAccess {
     #expect(page.total == 1)
     #expect(page.older == nil)
     #expect(page.newer == nil)
-    #expect(page.deleted == 0)
+    #expect(page.deleted.isEmpty)
     #expect(page.skipped == 0)
     let post = try #require(page.posts.first)
     #expect(page.posts.count == 1)
@@ -94,7 +94,7 @@ private struct RecordingAccess: ShipAccess {
 @Test func theRichPageKeepsLivePostsSkipsDeletedAndMalformedOnes() throws {
     let page = try GroupsPostsWire.page(try threadFixture("posts-rich.json"))
     #expect(page.posts.map { String($0.id.digits.suffix(3)) } == ["101", "102", "104", "106"])
-    #expect(page.deleted == 1)
+    #expect(page.deleted.count == 1)
     #expect(page.skipped == 1)
     #expect(page.total == 6)
     #expect(page.older?.dotted == "170.141.184.508.000.000.000.000.000.000.000.000.100")
@@ -345,21 +345,22 @@ private struct RecordingAccess: ShipAccess {
     }
     let cursor = try #require(PostID("10"))
     var thread = ChannelThread(posts: [try post(20), try post(21)], older: try #require(PostID("19")), total: 5)
-    thread.prepend(ThreadPage(posts: [try post(18), try post(19), try post(20)], older: cursor, newer: nil, total: 5, deleted: 0, skipped: 0), cursor: try #require(PostID("19")))
+    thread.prepend(ThreadPage(posts: [try post(18), try post(19), try post(20)], older: cursor, newer: nil, total: 5, deleted: [], skipped: 0), cursor: try #require(PostID("19")))
     #expect(thread.posts.map(\.id.digits) == ["18", "19", "20", "21"])
     #expect(thread.older == cursor)
-    thread.prepend(ThreadPage(posts: [], older: cursor, newer: nil, total: 5, deleted: 0, skipped: 0), cursor: cursor)
+    thread.prepend(ThreadPage(posts: [], older: cursor, newer: nil, total: 5, deleted: [], skipped: 0), cursor: cursor)
     #expect(thread.older == nil)
     let refreshed = ChannelThread.merged(
-        ThreadPage(posts: [try post(21), try post(22)], older: try #require(PostID("20")), newer: nil, total: 6, deleted: 0, skipped: 0),
+        ThreadPage(posts: [try post(21), try post(22)], older: try #require(PostID("20")), newer: nil, total: 6, deleted: [], skipped: 0),
         previous: thread
     )
     #expect(refreshed.posts.map(\.id.digits) == ["18", "19", "20", "21", "22"])
     let gap = ChannelThread.merged(
-        ThreadPage(posts: [try post(40)], older: try #require(PostID("39")), newer: nil, total: 40, deleted: 0, skipped: 0),
+        ThreadPage(posts: [try post(40)], older: try #require(PostID("39")), newer: nil, total: 40, deleted: [], skipped: 0),
         previous: thread
     )
-    #expect(gap.posts.map(\.id.digits) == ["40"])
+    #expect(gap.posts.map(\.id.digits) == ["18", "19", "20", "21", "40"])
+    #expect(gap.seams.contains(try #require(PostID("40"))))
     #expect(gap.older?.digits == "39")
 }
 

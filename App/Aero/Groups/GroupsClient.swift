@@ -22,12 +22,16 @@ struct GroupsClient: Sendable {
         readMark = GroupsReadMark()
     }
 
+    func groups() async throws -> GroupList {
+        try GroupsWire.groups(try await scry("groups", "/v3/groups"))
+    }
+
     func home() async throws -> GroupsHome {
-        async let groups = scry("groups", "/v3/groups")
+        async let groups = self.groups()
         async let activity = optional("activity", "/v6/activity")
         async let heads = optional("groups-ui", "/v4/heads")
         async let dms = optional("chat", "/dm")
-        let list = try GroupsWire.groups(try await groups)
+        let list = try await groups
         let activityJSON = await activity
         let headsJSON = await heads
         let dmsJSON = await dms
@@ -51,14 +55,6 @@ struct GroupsClient: Sendable {
 
     func post(nest: ChannelNest, id: PostID) async throws -> Post {
         try GroupsPostsWire.single(try await scry("channels", "/v5/\(nest.wire)/posts/post/\(id.dotted)"))
-    }
-
-    func subscribe(nest: ChannelNest) async throws -> Subscription {
-        try await access.subscribe(app: try Term("channels"), path: try ShipPath("/v4/\(nest.wire)"), ship: nil)
-    }
-
-    func unsubscribe(_ subscription: Subscription) async throws {
-        try await access.unsubscribe(subscription)
     }
 
     func send(nest: ChannelNest, text: String, author: Ship, sent: Date) async throws {

@@ -49,7 +49,11 @@ struct RoomChannel: Hashable, Sendable, Identifiable {
 
     var id: ChannelNest { channel.nest }
     var restricted: Bool { !channel.readers.isEmpty }
-    var recency: Date? { head?.recency ?? activity }
+    var recency: Date? { [head?.recency, activity].compactMap { $0 }.max() }
+
+    func showing(_ current: RoomActivity) -> RoomChannel {
+        RoomChannel(channel: channel, section: section, unread: current.entry?.unread ?? .zero, head: current.head, activity: current.entry?.recency)
+    }
 }
 
 struct RoomSection: Hashable, Sendable, Identifiable {

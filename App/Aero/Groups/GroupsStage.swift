@@ -33,7 +33,9 @@ struct GroupsStageAccess: ShipAccess {
 
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse { throw AeroError.closed }
     func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
-    func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription { throw AeroError.closed }
+    func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription {
+        Subscription(events: AsyncThrowingStream { _ in })
+    }
     func unsubscribe(_ subscription: Subscription) async throws {}
 
     func poke(app: Term, mark: Term, json: JSONValue) async throws {

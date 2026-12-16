@@ -3,6 +3,7 @@ import SwiftUI
 struct GroupPage: View {
     let group: GroupSummary
     let bands: [RoomBand]
+    let home: GroupsHomeStore
     let selected: ChannelNest?
     let now: Date
     let refresh: @MainActor () async -> Void
@@ -28,7 +29,7 @@ struct GroupPage: View {
                     .padding(.horizontal, GroupsStyle.Space.inset)
                     .padding(.bottom, GroupsStyle.Space.compact)
                 ForEach(bands) { band in
-                    RoomBandView(band: band, selected: selected, now: now, open: open)
+                    RoomBandView(band: band, home: home, selected: selected, now: now, open: open)
                 }
                 WebButton(opening: $opening)
                     .padding(.horizontal, GroupsStyle.Space.inset)
@@ -156,6 +157,7 @@ struct KindMark: View {
 
 private struct RoomBandView: View {
     let band: RoomBand
+    let home: GroupsHomeStore
     let selected: ChannelNest?
     let now: Date
     let open: (ChannelNest) -> Void
@@ -190,14 +192,28 @@ private struct RoomBandView: View {
                         .padding(.leading, typeSize.isAccessibilitySize ? 0 : side + GroupsStyle.Space.regular)
                         .padding(.horizontal, GroupsStyle.Space.inset)
                 }
-                button(room)
+                RoomButton(
+                    initial: room, store: home.channels[room.id], depth: band.depth, isSelected: selected == room.id,
+                    now: now, side: side, open: open
+                )
             }
         }
     }
 
-    private func button(_ room: RoomChannel) -> some View {
-        let isSelected = selected == room.id
-        let quiet = band.depth == .quiet && room.unread.tone == .unlit && !isSelected
+}
+
+private struct RoomButton: View {
+    let initial: RoomChannel
+    let store: GroupsStore<RoomActivity>?
+    let depth: RoomDepth
+    let isSelected: Bool
+    let now: Date
+    let side: CGFloat
+    let open: (ChannelNest) -> Void
+
+    var body: some View {
+        let room = store.map { initial.showing($0.value) } ?? initial
+        let quiet = depth == .quiet && room.unread.tone == .unlit && !isSelected
         return Button { open(room.id) } label: {
             GroupsRow(
                 title: room.channel.meta.title, preview: preview(room), unread: room.unread,
@@ -224,7 +240,7 @@ private struct RoomBandView: View {
     }
 
     private func preview(_ room: RoomChannel) -> String? {
-        guard band.depth == .commons else { return nil }
+        guard depth == .commons else { return nil }
         if let text = room.head?.preview, !text.isEmpty { return text }
         return room.channel.meta.description
     }

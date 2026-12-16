@@ -220,7 +220,7 @@ struct ThreadPage: Hashable, Sendable {
     let older: PostID?
     let newer: PostID?
     let total: Int
-    let deleted: Int
+    let deleted: Set<PostID>
     let skipped: Int
 }
 
@@ -301,11 +301,11 @@ enum GroupsPostsWire {
             throw GroupsWireError.unexpectedShape("posts")
         }
         var posts: [PostID: Post] = [:]
-        var deleted = 0
+        var deleted = Set<PostID>()
         var skipped = 0
         for (key, value) in entries {
-            if case .null = value {
-                deleted += 1
+            if isTombstone(value), let id = PostID(key) {
+                deleted.insert(id)
                 continue
             }
             guard let parsed = post(value, key: PostID(key)) else {
@@ -322,6 +322,14 @@ enum GroupsPostsWire {
             deleted: deleted,
             skipped: skipped
         )
+    }
+
+    static func isTombstone(_ json: JSONValue) -> Bool {
+        switch json {
+        case .null: true
+        case let .object(fields): fields["type"] == .string("tombstone")
+        default: false
+        }
     }
 
     static func single(_ json: JSONValue) throws -> Post {

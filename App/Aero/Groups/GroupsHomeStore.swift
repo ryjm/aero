@@ -1,0 +1,166 @@
+import AeroKit
+import Foundation
+import Observation
+
+struct RoomActivity: Equatable {
+    let entry: ActivityEntry?
+    let head: ChannelHead?
+}
+
+@MainActor @Observable
+final class GroupsHomeStore {
+    @ObservationIgnored private(set) var snapshot: GroupsHome
+    let channels: [ChannelNest: GroupsStore<RoomActivity>]
+    let groups: [GroupFlag: GroupsStore<GroupSummary>]
+    private let parents: [ChannelNest: GroupFlag]
+    private(set) var order: [GroupFlag]
+    private(set) var lit: [GroupFlag]
+    private(set) var dms: [DMSummary]
+
+    init(_ home: GroupsHome) {
+        snapshot = home
+        dms = home.dms
+        var parents: [ChannelNest: GroupFlag] = [:]
+        var channels: [ChannelNest: GroupsStore<RoomActivity>] = [:]
+        var groups: [GroupFlag: GroupsStore<GroupSummary>] = [:]
+        for group in home.groups {
+            groups[group.flag] = GroupsStore(group)
+            for nest in group.channels.keys {
+                parents[nest] = group.flag
+                channels[nest] = GroupsStore(RoomActivity(entry: home.activity.channels[nest], head: home.heads.channels[nest]))
+            }
+        }
+        self.parents = parents
+        self.groups = groups
+        self.channels = channels
+        order = home.groups.map(\.flag)
+        lit = home.litNow.map(\.flag)
+    }
+
+    func apply(_ changes: [ActivityChange], posts: [ChannelNest: [ChannelUpdate]]) {
+        var touched = Set<ChannelNest>()
+        var flags = Set<GroupFlag>()
+        var direct = Set<Ship>()
+        var totals = Set<GroupFlag>()
+        for change in changes {
+            switch change.source {
+            case let .channel(nest):
+                snapshot.activity.channels[nest] = change.applying(to: snapshot.activity.channels[nest])
+                touched.insert(nest)
+            case let .group(flag):
+                snapshot.activity.groups[flag] = change.applying(to: snapshot.activity.groups[flag])
+                totals.insert(flag)
+            case let .dm(ship):
+                snapshot.activity.dms[ship] = change.applying(to: snapshot.activity.dms[ship])
+                direct.insert(ship)
+            case .thread:
+                break
+            }
+        }
+        for (nest, updates) in posts {
+            let original = snapshot.heads.channels[nest]
+            var latest = original?.id
+            var preview: Post?
+            for update in updates {
+                switch update {
+                case let .upsertPost(post) where latest.map({ $0 <= post.id }) ?? true:
+                    latest = post.id
+                    preview = post
+                case let .setEssay(id, post) where latest == id:
+                    preview = post
+                case let .deletePost(id) where latest == id:
+                    latest = nil
+                    preview = nil
+                default:
+                    continue
+                }
+            }
+            guard preview != nil || latest != original?.id else { continue }
+            let head = preview.map(ChannelHead.init)
+            if head != snapshot.heads.channels[nest] {
+                snapshot.heads.channels[nest] = head
+                touched.insert(nest)
+            }
+        }
+        for nest in touched {
+            guard let row = channels[nest], let flag = parents[nest] else { continue }
+            let entry = snapshot.activity.channels[nest]
+            let next = RoomActivity(entry: entry, head: snapshot.heads.channels[nest])
+            guard row.value != next else { continue }
+            let previous = row.value.entry
+            row.value = next
+            guard !totals.contains(flag), previous != entry else { continue }
+            flags.insert(flag)
+            let delta = (entry?.unread.count ?? 0) - (previous?.unread.count ?? 0)
+            let old = snapshot.activity.groups[flag]
+            let (sum, overflow) = (old?.unread.count ?? 0).addingReportingOverflow(delta)
+            let count = overflow ? Int.max : max(0, sum)
+            let notify = count > 0 && (old?.unread.notify == true || entry?.unread.notify == true)
+            snapshot.activity.groups[flag] = ActivityEntry(
+                unread: Unread(count: count, notify: notify),
+                recency: [old?.recency, entry?.recency].compactMap { $0 }.max()
+            )
+        }
+        flags.formUnion(totals)
+        if !flags.isEmpty { updateGroups(flags) }
+        if !direct.isEmpty {
+            for index in snapshot.dms.indices where direct.contains(snapshot.dms[index].ship) {
+                let ship = snapshot.dms[index].ship
+                let entry = snapshot.activity.dms[ship]
+                snapshot.dms[index].unread = entry?.unread ?? .zero
+                snapshot.dms[index].lastActivity = [entry?.recency, snapshot.heads.dms[ship]?.recency].compactMap { $0 }.max()
+            }
+            snapshot.dms = GroupsHome.ordered(snapshot.dms)
+            if dms != snapshot.dms { dms = snapshot.dms }
+        }
+    }
+
+    private func updateGroups(_ flags: Set<GroupFlag>) {
+        var reorder = false
+        for index in snapshot.groups.indices where flags.contains(snapshot.groups[index].flag) {
+            var group = snapshot.groups[index]
+            let entry = snapshot.activity.groups[group.flag]
+            group.unread = entry?.unread ?? .zero
+            group.lastActivity = [group.lastActivity, entry?.recency].compactMap { $0 }.max()
+            guard group.unread != snapshot.groups[index].unread || group.lastActivity != snapshot.groups[index].lastActivity else { continue }
+            if group.lastActivity != snapshot.groups[index].lastActivity { reorder = true }
+            snapshot.groups[index] = group
+            groups[group.flag]?.value = group
+        }
+        if reorder {
+            if flags.count > 1 || flags.first != snapshot.groups.first?.flag {
+                snapshot.groups = GroupsHome.ordered(snapshot.groups)
+            }
+            let next = snapshot.groups.map(\.flag)
+            if next != order { order = next }
+            let recent = snapshot.litNow.map(\.flag)
+            if recent != lit { lit = recent }
+        }
+    }
+}
+
+private extension ChannelHead {
+    init(_ post: Post) {
+        self.init(preview: Story.plain(post.content), author: post.author.ship, recency: post.sent, id: post.id)
+    }
+}
+
+extension ActivityChange {
+    var source: ActivitySource {
+        switch self {
+        case let .summary(source, _), let .added(source, _), let .removed(source): source
+        }
+    }
+
+    func applying(to entry: ActivityEntry?) -> ActivityEntry? {
+        switch self {
+        case let .summary(_, summary):
+            return summary
+        case let .added(_, time):
+            if let last = entry?.recency, time <= last { return entry }
+            return ActivityEntry(unread: entry?.unread ?? .zero, recency: time, oldestUnread: entry?.oldestUnread)
+        case .removed:
+            return nil
+        }
+    }
+}

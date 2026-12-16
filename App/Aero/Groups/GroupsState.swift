@@ -5,14 +5,18 @@ import Observation
 enum GroupsPhase: Sendable {
     case idle
     case loading
-    case loaded(GroupsHome)
-    case empty
+    case loaded(GroupsHomeStore)
+    case empty(GroupsHomeStore)
     case failed
 
-    var home: GroupsHome? {
-        if case let .loaded(home) = self { return home }
-        return nil
+    var store: GroupsHomeStore? {
+        switch self {
+        case let .loaded(store), let .empty(store): store
+        default: nil
+        }
     }
+
+    @MainActor var home: GroupsHome? { store?.snapshot }
 }
 
 @MainActor @Observable
@@ -21,6 +25,9 @@ final class GroupsState {
     private(set) var visit: ChannelVisit?
     @ObservationIgnored private let client: GroupsClient
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var held: [GroupsBatch]?
+    @ObservationIgnored private var heldList: GroupList?
+    @ObservationIgnored private var threadChanges: [PostID: Unread]?
     @ObservationIgnored private var reading: Set<ChannelNest> = []
     @ObservationIgnored private var readingThreads: Set<ThreadKey> = []
 
@@ -31,15 +38,71 @@ final class GroupsState {
     func load() async {
         generation += 1
         let mine = generation
+        held = []
+        heldList = nil
+        defer {
+            if mine == generation {
+                held = nil
+                heldList = nil
+            }
+        }
         if phase.home == nil { phase = .loading }
         do {
-            let home = try await client.home()
-            guard mine == generation else { return }
-            phase = home.isEmpty ? .empty : .loaded(home)
+            let result = try await client.home()
+            guard mine == generation, !Task.isCancelled else { return }
+            let home = heldList.map { replacingGroups($0, in: result) } ?? result
+            let store = GroupsHomeStore(home)
+            for batch in held ?? [] { store.apply(batch.activity, posts: batch.posts) }
+            phase = home.isEmpty ? .empty(store) : .loaded(store)
         } catch {
             guard mine == generation, !Task.isCancelled else { return }
             if phase.home == nil { phase = .failed }
         }
+    }
+
+    private func replacingGroups(_ list: GroupList, in current: GroupsHome?) -> GroupsHome {
+        GroupsHome(list: list, activity: current?.activity, heads: current?.heads, dms: current?.dms.map(\.ship) ?? [])
+    }
+
+    func reloadGroups() async throws {
+        let mine = generation
+        let list = try await client.groups()
+        try Task.checkCancellation()
+        guard mine == generation else { return }
+        if held != nil { heldList = list }
+        let home = replacingGroups(list, in: phase.home)
+        let store = GroupsHomeStore(home)
+        phase = home.isEmpty ? .empty(store) : .loaded(store)
+    }
+
+    func apply(_ batch: GroupsBatch) {
+        held?.append(batch)
+        phase.store?.apply(batch.activity, posts: batch.posts)
+        for change in batch.activity {
+            guard case let .thread(key) = change.source, key.nest == visit?.nest else { continue }
+            let unread: Unread
+            switch change {
+            case let .summary(_, entry): unread = entry.unread
+            case .removed: unread = .zero
+            case .added: continue
+            }
+            threadChanges?[key.post] = unread
+            if unread.count > 0 { visit?.read.remove(key.post) }
+            if visit?.threads != nil { visit?.threads?[key.post] = unread }
+        }
+    }
+
+    private func clear(_ count: Int, from nest: ChannelNest, ifUnchanged entry: ActivityEntry?) {
+        guard let entry, count > 0, phase.home?.activity.channels[nest] == entry else { return }
+        let left = max(0, entry.unread.count - count)
+        let next = ActivityEntry(
+            unread: Unread(count: left, notify: left > 0 && entry.unread.notify),
+            recency: entry.recency,
+            oldestUnread: left > 0 ? entry.oldestUnread : nil
+        )
+        var batch = GroupsBatch()
+        batch.append(.activity([.summary(.channel(nest), next)]))
+        apply(batch)
     }
 
     func retry() async {
@@ -74,14 +137,15 @@ final class GroupsState {
             return
         }
         if visit?.nest == nest { visit?.channelRead = true }
-        guard let home = phase.home else { return }
-        phase = .loaded(home.markingRead(nest))
+        clear(unread, from: nest, ifUnchanged: entry)
     }
 
     func loadThreads(_ nest: ChannelNest, group: GroupFlag) async {
         begin(nest, newSince: nil)
+        threadChanges = [:]
+        defer { if visit?.nest == nest { threadChanges = nil } }
         guard let unreads = try? await client.threadUnreads(nest: nest, group: group), visit?.nest == nest else { return }
-        visit?.threads = unreads
+        visit?.threads = unreads.merging(threadChanges ?? [:]) { _, new in new }
     }
 
     func markThreadRead(_ nest: ChannelNest, group: GroupFlag, post: PostID, author: Ship) async {
@@ -89,6 +153,8 @@ final class GroupsState {
         visit?.opened.insert(post)
         let key = ThreadKey(nest: nest, post: post)
         guard visit?.knownRead(post) != true, !readingThreads.contains(key) else { return }
+        let entry = phase.home?.activity.channels[nest]
+        let before = visit?.threads?[post]
         readingThreads.insert(key)
         defer { readingThreads.remove(key) }
         do {
@@ -96,12 +162,11 @@ final class GroupsState {
         } catch {
             return
         }
-        guard visit?.nest == nest else { return }
-        let cleared = visit?.threads?[post]?.count ?? 0
+        guard visit?.nest == nest, visit?.threads?[post] == before else { return }
         visit?.read.insert(post)
         if visit?.threads?[post] != nil { visit?.threads?[post] = .zero }
-        guard cleared > 0, let home = phase.home else { return }
-        phase = .loaded(home.clearing(cleared, from: nest))
+        threadChanges?[post] = .zero
+        clear(before?.count ?? 0, from: nest, ifUnchanged: entry)
     }
 
     func leave(_ nest: ChannelNest) {
