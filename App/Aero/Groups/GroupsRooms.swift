@@ -93,6 +93,48 @@ struct RoomBand: Hashable, Sendable, Identifiable {
     var channels: [RoomChannel] { sections.flatMap(\.channels) }
 }
 
+struct GroupIdentity: Equatable, Sendable {
+    let flag: GroupFlag
+    let title: String
+    let image: GroupImage?
+
+    init(_ group: GroupSummary) {
+        flag = group.flag
+        title = group.meta.title.isEmpty ? group.flag.name.value : group.meta.title
+        image = group.meta.image
+    }
+}
+
+struct GroupsArrival: Identifiable, Equatable, Sendable {
+    let id: UInt64
+    let group: GroupIdentity
+    let previousGroup: GroupIdentity?
+    let channel: ChannelNest
+    let channelTitle: String
+    let unreadCount: Int
+
+    var changedGroup: Bool { previousGroup != nil }
+    var selection: GroupsSelection { GroupsSelection(group: group.flag, channel: channel) }
+
+    init?(from current: GroupsSelection, to next: GroupsSelection, in home: GroupsHome, after lastID: UInt64) {
+        guard lastID < .max, next.thread == nil, let flag = next.group, let destination = home.group(flag),
+              let nest = next.channel, nest != current.channel, let room = destination.channels[nest],
+              let count = home.activity.channels[nest]?.unread.count, count > 0
+        else { return nil }
+        id = lastID + 1
+        group = GroupIdentity(destination)
+        if let origin = current.group, origin != flag {
+            guard let previous = home.group(origin) else { return nil }
+            previousGroup = GroupIdentity(previous)
+        } else {
+            previousGroup = nil
+        }
+        channel = nest
+        channelTitle = room.meta.title.isEmpty ? nest.name.value : room.meta.title
+        unreadCount = count
+    }
+}
+
 enum ChannelRooms {
     static let quietAge: TimeInterval = 30 * 86_400
 

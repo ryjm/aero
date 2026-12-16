@@ -289,6 +289,59 @@ private func capturedGroups() throws -> JSONValue {
 }
 
 #if DEBUG
+private func arrivalHome() throws -> GroupsHome {
+    GroupsHome(
+        list: try GroupsWire.groups(GroupsFixture.groups),
+        activity: try GroupsWire.activity(GroupsFixture.activity(.home)),
+        heads: try GroupsWire.heads(GroupsFixture.heads), dms: []
+    )
+}
+
+@Test func arrivalWithinAGroupKeepsTheOriginalUnreadCount() throws {
+    var home = try arrivalHome()
+    let from = GroupsSelection(group: GroupFlag(GroupsFixture.tidepool), channel: ChannelNest(GroupsThreadFixture.notices))
+    let nest = try #require(ChannelNest(GroupsFixture.workshop))
+    let next = GroupsSelection(group: from.group, channel: nest)
+    let hop = try #require(GroupsArrival(from: from, to: next, in: home, after: 0))
+    home.activity.channels[nest] = nil
+    #expect(!hop.changedGroup)
+    #expect(hop.previousGroup == nil)
+    #expect(hop.group.title == "Tidepool")
+    #expect(hop.channelTitle == "Workshop")
+    #expect(hop.selection == next)
+    #expect(hop.unreadCount == 9)
+    #expect(GroupsArrival(from: from, to: next, in: home, after: hop.id) == nil)
+}
+
+@Test func arrivalAcrossGroupsCarriesTheDepartingGlyph() throws {
+    let home = try arrivalHome()
+    let from = GroupsSelection(group: GroupFlag(GroupsFixture.tidepool), channel: ChannelNest(GroupsFixture.workshop))
+    let market = try #require(home.groups.first { $0.meta.title == "Night Market" })
+    let next = GroupsSelection(group: market.flag, channel: market.channels.keys.first)
+    let jump = try #require(GroupsArrival(from: from, to: next, in: home, after: 7))
+    #expect(jump.changedGroup)
+    #expect(jump.previousGroup?.flag == from.group)
+    #expect(jump.previousGroup?.title == "Tidepool")
+    #expect(jump.group == GroupIdentity(market))
+    #expect(jump.channelTitle == "General")
+    #expect(jump.unreadCount == 27)
+    #expect(GroupsArrival(from: from, to: GroupsSelection(group: from.group, channel: next.channel), in: home, after: 7) == nil)
+}
+
+@MainActor @Test func repeatedNextUnreadTapsIncreaseArrivalIDsEvenWhenWrapping() throws {
+    let store = GroupsHomeStore(try arrivalHome())
+    var current = GroupsSelection()
+    var id: UInt64 = 0
+    for title in ["Notices", "Workshop", "Screens", "Notices"] {
+        let next = try #require(store.nextUnread(from: current, sort: nil, now: GroupsFixture.now))
+        let hop = try #require(GroupsArrival(from: current, to: next, in: store.snapshot, after: id))
+        #expect(hop.id > id)
+        #expect(hop.channelTitle == title)
+        current = hop.selection
+        id = hop.id
+    }
+}
+
 @MainActor
 @Test func tidepoolHasAllThreeBands() async throws {
     let home = try await GroupsClient(GroupsStageAccess(scene: .group)).home()

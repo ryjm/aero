@@ -35,6 +35,33 @@ final class GroupsHomeUITests: XCTestCase {
         XCTAssertEqual(divider.label, "9 new")
     }
 
+    func testNextUnreadArrivalShowsGroupAndChannel() throws {
+        let app = launch()
+        defer { app.terminate() }
+        let next = app.element("groups-next-unread")
+        let arrival = app.element("groups-arrival")
+        let header = app.navigationBars.firstMatch.element("groups-arrival")
+        assertSettled(next)
+        for title in [
+            "Tidepool · #Notices", "Tidepool · #Workshop", "Tidepool · #Screens",
+            "Tidepool · #Workshop", "Night Market · #General",
+        ] {
+            next.tap()
+            waitFor(arrival.exists && arrival.label == title, "Expected \(title) on arrival")
+            assertSettled(header, hittable: false)
+            XCTAssertEqual(header.label, title)
+        }
+
+        next.tap()
+        let interrupted = try arrival.snapshot()
+        next.tap()
+        XCTAssertEqual(interrupted.elementType, .button)
+        XCTAssertEqual(interrupted.label, "Pattern Language Circle · #General")
+        waitFor(arrival.exists && arrival.label == "Sailing Club · #General", "Expected the second hop")
+        assertSettled(header, hittable: false)
+        XCTAssertEqual(header.label, "Sailing Club · #General")
+    }
+
     func testGroupAndChannelSortsSurviveRelaunchIndependently() {
         let app = launch()
         defer { app.terminate() }

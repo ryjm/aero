@@ -173,6 +173,8 @@ struct GroupsScreen: View {
     @State private var quotes: GroupsQuotes
     @State private var notes: GroupsNoteDesk
     @State private var selection: GroupsSelection
+    @State private var arrival: GroupsArrival?
+    @State private var lastArrivalID: UInt64 = 0
     @AppStorage("ryjm.aero.groups.group-sort") private var groupSort = GroupsSort.recent
     @AppStorage("ryjm.aero.groups.channel-sort") private var channelSort: GroupsSort?
     @State private var width: CGFloat = 0
@@ -259,7 +261,7 @@ struct GroupsScreen: View {
     }
 
     var body: some View {
-        content
+        ZStack { content }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.width
@@ -271,6 +273,7 @@ struct GroupsScreen: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(place == .home ? .large : .inline)
             .navigationBarBackButtonHidden(chrome != nil || place != .home)
+            .modifier(GroupsArrivalPresentation(arrival: arrival?.selection == current ? arrival : nil))
             .toolbar {
                 toolbarItems
                 ToolbarItem(placement: .secondaryAction) {
@@ -284,8 +287,9 @@ struct GroupsScreen: View {
             }
             .onDisappear { chrome?.inner = nil }
             .onChange(of: groupSort, initial: true) { _, sort in state.groupSort = sort }
-            .onChange(of: current.channel) { old, _ in
-                if let old { state.leave(old) }
+            .onChange(of: current) { old, new in
+                if let channel = old.channel, channel != new.channel { state.leave(channel) }
+                if let arrival, arrival.selection != new { self.arrival = nil }
             }
             .modifier(NoteSheetHost(desk: notes))
             .environment(quotes)
@@ -324,9 +328,14 @@ struct GroupsScreen: View {
         if let placement = toolbar.placement(for: .nextUnread), let home = state.phase.store {
             ToolbarItem(placement: placement.value) {
                 NextUnreadButton(home: home, current: current.channel) {
-                    if let next = home.nextUnread(from: current, sort: channelSort, now: now()) {
-                        selection = next
-                    }
+                    let from = current
+                    guard let next = home.nextUnread(from: from, sort: channelSort, now: now()),
+                          let jump = GroupsArrival(from: from, to: next, in: home.snapshot, after: lastArrivalID)
+                    else { return }
+                    lastArrivalID = jump.id
+                    arrival = jump
+                    selection = jump.selection
+                    AccessibilityNotification.Announcement("Now in \(jump.channelTitle), \(jump.group.title)").post()
                 }
             }
         }

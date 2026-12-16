@@ -53,9 +53,11 @@ enum GroupsStyle {
 
 struct GroupsAvatar: View {
     enum Subject {
-        case group(GroupSummary)
+        case identity(GroupIdentity)
         case author(Author)
         case placeholder
+
+        static func group(_ group: GroupSummary) -> Self { .identity(GroupIdentity(group)) }
     }
 
     let subject: Subject
@@ -72,12 +74,11 @@ struct GroupsAvatar: View {
                 switch subject {
                 case let .author(author):
                     ShipAvatar(author: author, size: side)
-                case let .group(group):
-                    switch group.meta.image {
+                case let .identity(group):
+                    switch group.image {
                     case let .color(color):
-                        let title = group.meta.title.isEmpty ? group.flag.name.value : group.meta.title
                         color.backgroundColor.overlay {
-                            Text(title.prefix(1).uppercased())
+                            Text(group.title.prefix(1).uppercased())
                                 .font(.system(size: side * 0.46, weight: .semibold))
                                 .foregroundStyle(color.contrastingColor)
                         }
