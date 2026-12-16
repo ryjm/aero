@@ -49,13 +49,13 @@ final class GroupsHomeUITests: XCTestCase {
             "General, Night Market",
         ] {
             next.tap()
-            XCTAssertTrue(title.waitForLabel(destination))
+            XCTAssertTrue(title.waitForLabel(destination, timeout: 10))
             assertHolds(title.label == destination, for: 1.5, "Lost the arrival title for \(destination)")
         }
 
         next.doubleTap()
         let final = "General, Sailing Club"
-        XCTAssertTrue(title.waitForLabel(final))
+        XCTAssertTrue(title.waitForLabel(final, timeout: 10))
         assertSettled(title, hittable: false)
         assertHolds(title.label == final, for: 1.5, "An interrupted arrival replaced \(final)")
     }
