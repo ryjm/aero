@@ -159,25 +159,25 @@ enum GroupsWire {
         if case let .array(channels) = fields["channels"] {
             for item in channels {
                 guard case let .object(entry) = item, case let .string(raw) = entry["nest"], let nest = ChannelNest(raw) else { continue }
-                heads.channels[nest] = head(entry)
+                heads.channels[nest] = head(entry, content: previewContent)
             }
         }
         if case let .array(dms) = fields["dms"] {
             for item in dms {
                 guard case let .object(entry) = item, case let .string(raw) = entry["whom"], let ship = Ship(raw) else { continue }
-                heads.dms[ship] = head(entry)
+                heads.dms[ship] = head(entry, content: GroupsPostsWire.story)
             }
         }
         return heads
     }
 
-    private static func head(_ entry: [String: JSONValue]) -> ChannelHead {
+    private static func head(_ entry: [String: JSONValue], content: (JSONValue?) -> [Verse]) -> ChannelHead {
         var preview: [Verse] = []
         var author: Ship?
         var id: PostID?
         if case let .object(latest) = entry["latest"], case let .object(essay) = latest["essay"] {
             if case let .object(seal) = latest["seal"] { id = GroupsPostsWire.postID(seal["id"]) }
-            preview = previewContent(essay["content"])
+            preview = content(essay["content"])
             if case let .string(raw) = essay["author"] { author = Ship(raw) }
         }
         return ChannelHead(preview: preview, author: author, recency: date(entry["recency"]), id: id)

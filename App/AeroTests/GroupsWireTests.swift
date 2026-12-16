@@ -199,6 +199,43 @@ private func json(_ text: String) throws -> JSONValue {
     #expect(Story.plain(content, names: GroupsNames(contacts: [zod: ContactProfile(nickname: "Jo")])) == "hi Jo, see this very good x second verse")
 }
 
+@Test func messageTextUsesTheDisplayedMentionNameAndKeepsLiteralText() throws {
+    let ship = try #require(Ship("~zod"))
+    var names = GroupsNames(contacts: [ship: ContactProfile(nickname: "Jo")])
+    let plain: [Verse] = [.inline([.text("Hello ~zod")])]
+    #expect(Story.plain(plain, names: names) == "Hello ~zod")
+
+    let mention: [Verse] = [.inline([.text("Hello "), .bold([.mention(ship)])])]
+    #expect(Story.plain(mention, names: names) == "Hello Jo")
+    #expect(Story.selectionText(mention, names: names) == "Hello Jo")
+    names.showNicknames = false
+    #expect(Story.plain(mention, names: names) == "Hello ~zod")
+}
+
+@Test func messageTextUsesLinkLabelsAndImageDescriptionsWhenAvailable() {
+    let content: [Verse] = [
+        .inline([.link(href: "/guide", content: "Guide"), .text(" or "), .link(href: "/help", content: "")]),
+        .block(.image(src: URL(string: "/photo.png"), width: 1, height: 1, alt: "harbour")),
+        .block(.link(LinkPreview(url: nil, raw: "/map", title: "Map", description: nil, site: nil))),
+    ]
+    #expect(Story.plain(content) == "Guide or /help Image: harbour Map")
+}
+
+@Test func directMessageSelectionKeepsParagraphsLineBreaksAndCodeIndentation() throws {
+    let raw = #"""
+    {"dms":[{"whom":"~nec","latest":{"essay":{"content":[
+      {"inline":["Try ",{"inline-code":"run()"},{"break":null},"then"]},
+      {"block":{"code":{"code":"if ready {\n    run()\n}"}}},
+      {"inline":["Done."]}
+    ]}}}]}
+    """#
+    let heads = try GroupsWire.heads(try json(raw))
+    let ship = try #require(Ship("~nec"))
+    let content = try #require(heads.dms[ship]?.preview)
+    #expect(Story.plain(content) == "Try run() then if ready { run() } Done.")
+    #expect(Story.selectionText(content, names: GroupsNames()) == "Try run()\nthen\n\nif ready {\n    run()\n}\n\nDone.")
+}
+
 @Test func emptyFixturesGiveAnEmptyHome() throws {
     let list = try GroupsWire.groups(try groupsFixture("groups-empty.json"))
     let heads = try GroupsWire.heads(try groupsFixture("heads-empty.json"))

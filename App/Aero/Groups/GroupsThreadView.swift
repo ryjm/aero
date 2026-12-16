@@ -1,5 +1,6 @@
 import AeroKit
 import SwiftUI
+import UIKit
 
 struct ThreadView: View {
     let room: RoomChannel
@@ -1138,19 +1139,6 @@ struct MessageBody: View {
             .padding(.vertical, vertical)
             .background(openReplies == nil ? Color.clear : Color(.systemBackground))
             .contentShape(Rectangle())
-            .contextMenu {
-                let menu = ReactMenu(toggle: toggle, quote: quote, reply: reply)
-                if openReplies != nil {
-                    Section {
-                        menu
-                    } header: {
-                        Text(message.sent.formatted(date: .omitted, time: .shortened))
-                            .font(GroupsStyle.stamp)
-                    }
-                } else {
-                    menu
-                }
-            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(PostSpeech.label(message, replies: replies, now: now, names: names))
             .accessibilityActions {
@@ -1167,6 +1155,10 @@ struct MessageBody: View {
                 }
             }
             .accessibilityIdentifier("groups-post-\(message.id.digits)")
+            .modifier(MessageMenu(
+                verses: message.content, sent: openReplies == nil ? nil : message.sent,
+                toggle: toggle, quote: quote, reply: reply
+            ))
             .padding(.horizontal, -horizontal)
             .padding(.vertical, -vertical)
             if let replies, replies.count > 0, let openReplies {
@@ -1217,19 +1209,52 @@ private struct ReplySummaryRow: View {
     }
 }
 
-private struct ReactMenu: View {
-    let toggle: (@MainActor (String) -> Void)?
-    let quote: (@MainActor () -> Void)?
-    let reply: (@MainActor () -> Void)?
+struct MessageMenu: ViewModifier {
+    let verses: [Verse]
+    var sent: Date?
+    var toggle: (@MainActor (String) -> Void)?
+    var quote: (@MainActor () -> Void)?
+    var reply: (@MainActor () -> Void)?
+    @Environment(\.groupsNames) private var names
+    @State private var copied = false
+    @State private var selection: Selection?
 
-    var body: some View {
+    func body(content: Content) -> some View {
+        content
+            .contextMenu {
+                if let sent {
+                    Section {
+                        actions
+                    } header: {
+                        Text(sent.formatted(date: .omitted, time: .shortened))
+                            .font(GroupsStyle.stamp)
+                    }
+                } else {
+                    actions
+                }
+            }
+            .accessibilityActions { textActions }
+            .sensoryFeedback(.impact(weight: .light), trigger: copied)
+            .sheet(item: $selection) { item in
+                NavigationStack {
+                    SelectableMessage(text: item.text)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { selection = nil }
+                            }
+                        }
+                }
+                .presentationDetents([.medium, .large])
+            }
+    }
+
+    @ViewBuilder private var actions: some View {
         if let toggle {
             ForEach(QuickReaction.all) { quick in
                 Button { toggle(quick.emoji) } label: { Text(quick.emoji) }
                     .accessibilityLabel("React with \(quick.name)")
             }
-        }
-        if quote != nil || reply != nil {
             Divider()
         }
         if let reply {
@@ -1238,6 +1263,43 @@ private struct ReactMenu: View {
         if let quote {
             Button(action: quote) { Label("Quote", systemImage: "quote.opening") }
         }
+        textActions
+    }
+
+    @ViewBuilder private var textActions: some View {
+        let text = Story.plain(verses, names: names)
+        if !text.isEmpty {
+            Button("Copy", systemImage: "doc.on.doc") {
+                UIPasteboard.general.string = text
+                copied.toggle()
+            }
+            Button("Select Text", systemImage: "text.cursor") {
+                selection = Selection(text: Story.selectionText(verses, names: names))
+            }
+        }
+    }
+
+    private struct Selection: Identifiable {
+        let id = UUID()
+        let text: String
+    }
+}
+
+private struct SelectableMessage: UIViewRepresentable {
+    let text: String
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textContainerInset = UIEdgeInsets(top: 8, left: 12, bottom: 16, right: 12)
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        if view.text != text { view.text = text }
     }
 }
 
@@ -1385,7 +1447,6 @@ private struct RichText: View {
             .font(font)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .textSelection(.enabled)
     }
 }
 
@@ -1610,7 +1671,6 @@ private struct CodeBlock: View {
             ScrollView(.horizontal) {
                 Text(code)
                     .font(.system(.footnote, design: .monospaced))
-                    .textSelection(.enabled)
                     .fixedSize(horizontal: true, vertical: true)
             }
             .scrollIndicators(.hidden)
