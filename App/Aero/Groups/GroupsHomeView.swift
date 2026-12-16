@@ -44,6 +44,7 @@ struct GroupsHomeView: View {
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(dm.spoken(title: title, preview: preview))
                         .accessibilityIdentifier("groups-dm-\(dm.ship.name)")
+                        .modifier(MessageMenu(verses: dm.preview ?? []))
                     }
                 } header: {
                     GroupsSectionHeader(title: "Messages")

@@ -236,15 +236,19 @@ struct ThreadPage: Hashable, Sendable {
 
 enum Story {
     static func plain(_ verses: [Verse], names: GroupsNames = GroupsNames()) -> String {
-        verses.map { plain($0, names: names) }.filter { !$0.isEmpty }.joined(separator: " ")
+        selectionText(verses, names: names)
             .split(whereSeparator: { $0.isWhitespace })
             .joined(separator: " ")
+    }
+
+    static func selectionText(_ verses: [Verse], names: GroupsNames) -> String {
+        verses.map { plain($0, names: names) }.filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     private static func plain(_ verse: Verse, names: GroupsNames) -> String {
         switch verse {
         case let .inline(inlines):
-            return plain(inlines, names: names)
+            return plain(inlines, names: names, lineBreak: "\n")
         case let .block(block):
             switch block {
             case let .image(_, _, _, alt): return alt.isEmpty ? "Image" : "Image: \(alt)"
@@ -259,22 +263,23 @@ enum Story {
         }
     }
 
-    static func plain(_ inlines: [Inline], names: GroupsNames) -> String {
-        inlines.map { plain($0, names: names) }.joined()
+    static func plain(_ inlines: [Inline], names: GroupsNames, lineBreak: String = " ") -> String {
+        inlines.map { plain($0, names: names, lineBreak: lineBreak) }.joined()
     }
 
-    static func plain(_ inline: Inline, names: GroupsNames) -> String {
+    static func plain(_ inline: Inline, names: GroupsNames, lineBreak: String = " ") -> String {
         switch inline {
         case let .text(text): return text
-        case let .bold(content), let .italic(content), let .strike(content), let .blockquote(content): return plain(content, names: names)
+        case let .bold(content), let .italic(content), let .strike(content), let .blockquote(content):
+            return plain(content, names: names, lineBreak: lineBreak)
         case let .mention(ship): return names.name(ship)
         case let .role(role): return "@" + (role ?? "all")
-        case .lineBreak: return " "
+        case .lineBreak: return lineBreak
         case let .code(code): return code
         case let .blockReference(_, text): return text
         case let .tag(tag): return "#" + tag
         case let .link(href, content): return content.isEmpty ? href : content
-        case let .task(checked, content): return (checked ? "done: " : "to do: ") + plain(content, names: names)
+        case let .task(checked, content): return (checked ? "done: " : "to do: ") + plain(content, names: names, lineBreak: lineBreak)
         case .unsupported: return ""
         }
     }
