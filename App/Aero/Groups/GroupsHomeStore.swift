@@ -52,8 +52,9 @@ struct ChannelArrival: Identifiable, Equatable, Sendable {
     let channelTitle: String
     let unreadCount: Int
     let changedGroup: Bool
+    private let chats: Bool
 
-    var selection: GroupsSelection { GroupsSelection(group: group, channel: channel) }
+    var selection: GroupsSelection { GroupsSelection(group: group, channel: channel, chats: chats) }
 
     var announcement: String {
         Self.announcement(channel: channelTitle, group: groupTitle, unreadCount: unreadCount)
@@ -79,6 +80,7 @@ struct ChannelArrival: Identifiable, Equatable, Sendable {
         channelTitle = channel.displayTitle
         unreadCount = count
         changedGroup = current.group != nil && current.group != flag
+        chats = next.chats
     }
 }
 

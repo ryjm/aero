@@ -19,10 +19,11 @@ final class GroupsChatsUITests: XCTestCase {
     }
 
     private func openChats(_ app: XCUIApplication) {
-        let chats = app.element("groups-home-mode").buttons.element(boundBy: 1)
-        assertSettled(chats)
+        let picker = app.element("groups-home-mode")
+        let chats = picker.buttons.element(boundBy: 1)
+        assertSettled(chats, hittable: false)
         XCTAssertEqual(chats.label, "Chats")
-        chats.tap()
+        picker.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)).tap()
         assertSettled(app.element("groups-chats"), hittable: false)
     }
 

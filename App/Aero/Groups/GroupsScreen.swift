@@ -254,7 +254,6 @@ struct GroupsScreen: View {
 
     private var title: String {
         if place == .channel { return "" }
-        if place == .home, case .loaded = state.phase { return "" }
         if layout == .stack, place == .thread {
             return openChannel?.nest.kind == .diary ? "Note" : "Replies"
         }
@@ -290,7 +289,7 @@ struct GroupsScreen: View {
             .background(Color(place == .home || place == .group ? .systemBackground : .systemGroupedBackground))
             .tint(Lantern.color)
             .navigationTitle(title)
-            .navigationBarTitleDisplayMode(place == .home && !title.isEmpty ? .large : .inline)
+            .navigationBarTitleDisplayMode(place == .home ? .large : .inline)
             .navigationBarBackButtonHidden(chrome != nil || place != .home)
             .toolbar {
                 if place == .channel, let group = openGroup, let channel = openChannel {

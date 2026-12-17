@@ -118,7 +118,10 @@ private func chatsHome() throws -> GroupsHome {
     #expect(GroupsPages.visible(selection: selection, layout: .split, sidebarHidden: true) == [.channel(flag, nest)])
     let store = GroupsHomeStore(home)
     let next = try #require(store.nextUnread(from: selection, sort: nil, now: GroupsFixture.now))
-    #expect(next.selection == GroupsSelection(group: flag, channel: ChannelNest(GroupsThreadFixture.screens)))
+    var afterNext = next.selection
+    #expect(afterNext == GroupsSelection(group: flag, channel: ChannelNest(GroupsThreadFixture.screens), chats: true))
+    afterNext.back()
+    #expect(afterNext == GroupsSelection(chats: true))
     var rail = selection
     rail.open(flag)
     #expect(rail == GroupsSelection(group: flag))
