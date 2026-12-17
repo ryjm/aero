@@ -35,22 +35,30 @@ enum GroupsPage: Hashable {
     case channel(GroupFlag, ChannelNest)
     case replies(GroupFlag, ChannelNest, PostID)
     case pickChannel
+
+    enum Column: Hashable {
+        case rail, middle, detail
+    }
+
+    var column: Column {
+        switch self {
+        case .rail: .rail
+        case .home, .group: .middle
+        case .channel, .replies, .pickChannel: .detail
+        }
+    }
 }
 
 enum GroupsPages {
-    static func visible(selection: GroupsSelection, layout: GroupsLayout) -> [GroupsPage] {
+    static func visible(selection: GroupsSelection, layout: GroupsLayout, sidebarHidden: Bool = false) -> [GroupsPage] {
         let middle: GroupsPage = selection.group.map { .group($0) } ?? .home
         let detail: GroupsPage? = selection.group.flatMap { flag in
             selection.channel.map { nest in
                 selection.thread.map { GroupsPage.replies(flag, nest, $0) } ?? GroupsPage.channel(flag, nest)
             }
         }
-        switch layout {
-        case .stack:
-            return [detail ?? middle]
-        case .split:
-            return [.rail, middle, detail ?? .pickChannel]
-        }
+        guard layout == .split, !sidebarHidden else { return [detail ?? middle] }
+        return [.rail, middle, detail ?? .pickChannel]
     }
 }
 
@@ -63,6 +71,7 @@ enum GroupsPlace: Equatable, CaseIterable {
 
 enum GroupsToolbarItem: Equatable {
     case back
+    case sidebarToggle
     case appSwitcher
     case shellMenu
     case more
@@ -81,6 +90,8 @@ struct GroupsToolbar {
         _ place: GroupsPlace, layout: GroupsLayout = .stack, hosted: Bool,
         groupCount: Int = 0, channelCount: Int = 0, writesNotes: Bool = false
     ) {
+        var leading: [GroupsToolbarItem] = hosted || place != .home ? [.back] : []
+        if layout == .split { leading.append(.sidebarToggle) }
         let newNote = place == .channel && writesNotes
         var actions: [GroupsToolbarItem] = []
         if groupCount > 1, layout == .split || place == .home {
@@ -91,30 +102,30 @@ struct GroupsToolbar {
         }
         if hosted {
             if newNote { actions.append(.newNote) }
-            visible = [.back, .appSwitcher, .nextUnread, .shellMenu]
+            visible = leading + [.appSwitcher, .nextUnread, .shellMenu]
             overflow = actions
             return
         }
 
-        var primary: [GroupsToolbarItem] = place == .home ? [] : [.back]
-        if newNote { primary.append(.newNote) }
+        let trailing: [GroupsToolbarItem] = newNote ? [.newNote, .nextUnread] : [.nextUnread]
         actions.append(.openWeb)
-        if primary.count + actions.count > 3 {
-            visible = primary + [.nextUnread, .more]
+        if trailing.count + actions.count > 3 {
+            visible = leading + trailing + [.more]
             overflow = actions
         } else {
-            visible = primary + [.nextUnread] + actions
+            visible = leading + trailing + actions
             overflow = []
         }
     }
 
     enum Placement: Equatable {
-        case navigation, primaryAction, secondaryAction, topBarTrailing
+        case navigation, primaryAction, secondaryAction, topBarLeading, topBarTrailing
     }
 
     func placement(for item: GroupsToolbarItem) -> Placement? {
         if overflow.contains(item) { return .secondaryAction }
         guard visible.contains(item) else { return nil }
+        if item == .sidebarToggle { return .topBarLeading }
         if item == .nextUnread { return .topBarTrailing }
         if item == .more || visible.contains(.shellMenu) { return nil }
         return item == .back ? .navigation : .primaryAction
@@ -127,6 +138,7 @@ private extension GroupsToolbar.Placement {
         case .navigation: .navigation
         case .primaryAction: .primaryAction
         case .secondaryAction: .secondaryAction
+        case .topBarLeading: .topBarLeading
         case .topBarTrailing: .topBarTrailing
         }
     }
@@ -178,6 +190,8 @@ struct GroupsScreen: View {
     @AppStorage("ryjm.aero.groups.group-sort") private var groupSort = GroupsSort.recent
     @AppStorage("ryjm.aero.groups.channel-sort") private var channelSort: GroupsSort?
     @State private var width: CGFloat = 0
+    @State private var sidebarHidden = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(AppChrome.self) private var chrome: AppChrome?
@@ -352,6 +366,16 @@ struct GroupsScreen: View {
                     .accessibilityIdentifier("groups-toolbar-back")
             }
         }
+        if let placement = toolbar.placement(for: .sidebarToggle) {
+            ToolbarItem(placement: placement.value) {
+                Button(sidebarHidden ? "Show sidebar" : "Hide sidebar", systemImage: "sidebar.left") {
+                    sidebarHidden.toggle()
+                }
+                .labelStyle(.iconOnly)
+                .tint(.primary)
+                .accessibilityIdentifier("groups-sidebar-toggle")
+            }
+        }
         if let placement = toolbar.placement(for: .nextUnread), let home = state.phase.store {
             ToolbarItem(placement: placement.value) {
                 NextUnreadButton(home: home, current: current.channel) {
@@ -429,7 +453,9 @@ struct GroupsScreen: View {
                 .accessibilityIdentifier("groups-failed")
         case let .loaded(store):
             let home = store.snapshot
-            let pages = GroupsPages.visible(selection: Self.resolved(selection, in: home), layout: layout)
+            let pages = GroupsPages.visible(
+                selection: Self.resolved(selection, in: home), layout: layout, sidebarHidden: sidebarHidden
+            )
             switch layout {
             case .stack:
                 if let item = pages.first {
@@ -437,13 +463,17 @@ struct GroupsScreen: View {
                 }
             case .split:
                 HStack(spacing: 0) {
-                    ForEach(Array(pages.enumerated()), id: \.offset) { index, item in
-                        if index > 0 { Divider() }
+                    ForEach(pages, id: \.column) { item in
+                        if item != pages.first { Divider() }
                         let column = Self.column(item, total: width)
                         pageSlot(item, store: store)
-                            .frame(minWidth: column.min, maxWidth: column.max, maxHeight: .infinity)
+                            .frame(
+                                minWidth: column.min, maxWidth: sidebarHidden ? .infinity : column.max,
+                                maxHeight: .infinity
+                            )
                     }
                 }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: sidebarHidden)
             }
         }
     }
@@ -606,13 +636,13 @@ struct GroupsScreen: View {
     }
 
     static func column(_ item: GroupsPage, total: CGFloat) -> (min: CGFloat, max: CGFloat) {
-        switch item {
+        switch item.column {
         case .rail:
             return (GroupsLayout.railWidth, GroupsLayout.railWidth)
-        case .home, .group:
+        case .middle:
             let width = GroupsLayout.groupWidth(total: total)
             return (width, width)
-        case .channel, .replies, .pickChannel:
+        case .detail:
             return (GroupsLayout.detailMin, .infinity)
         }
     }
