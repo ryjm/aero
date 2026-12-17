@@ -137,15 +137,17 @@ private func summary(_ flag: String, _ title: String, minutes: Double?, unread: 
 
 @Test func sortsShareOverflowWithoutDisplacingNavigationOrNewNote() {
     for layout in [GroupsLayout.stack, .split] {
+        let leading: [GroupsToolbarItem] = layout == .split ? [.back, .sidebarToggle] : [.back]
         for place in GroupsPlace.allCases {
             let hosted = GroupsToolbar(place, layout: layout, hosted: true, groupCount: 2, channelCount: 2, writesNotes: true)
-            #expect(hosted.visible == [.back, .appSwitcher, .nextUnread, .shellMenu])
+            #expect(hosted.visible == leading + [.appSwitcher, .nextUnread, .shellMenu])
             #expect(hosted.placement(for: .back) == nil)
             #expect(hosted.placement(for: .openWeb) == nil)
             let standalone = GroupsToolbar(place, layout: layout, hosted: false, groupCount: 2, channelCount: 2, writesNotes: true)
             #expect(standalone.placement(for: .back) == (place == .home ? nil : .navigation))
-            #expect(standalone.visible.count <= 4)
             for toolbar in [hosted, standalone] {
+                #expect(toolbar.visible.filter { !leading.contains($0) }.count <= 3)
+                #expect(toolbar.placement(for: .sidebarToggle) == (layout == .split ? .topBarLeading : nil))
                 #expect(toolbar.placement(for: .nextUnread) == .topBarTrailing)
             }
             let overflows = layout == .split && place != .home

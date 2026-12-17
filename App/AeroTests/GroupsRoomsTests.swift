@@ -426,12 +426,20 @@ private func capturedGroups() throws -> JSONValue {
     var selection = GroupsSelection()
     #expect(GroupsPages.visible(selection: selection, layout: .stack) == [.home])
     #expect(GroupsPages.visible(selection: selection, layout: .split) == [.rail, .home, .pickChannel])
+    #expect(GroupsPages.visible(selection: selection, layout: .split, sidebarHidden: true) == [.home])
     selection.open(flag)
     #expect(GroupsPages.visible(selection: selection, layout: .stack) == [.group(flag)])
     #expect(GroupsPages.visible(selection: selection, layout: .split) == [.rail, .group(flag), .pickChannel])
+    #expect(GroupsPages.visible(selection: selection, layout: .split, sidebarHidden: true) == [.group(flag)])
     selection.select(nest)
     #expect(GroupsPages.visible(selection: selection, layout: .stack) == [.channel(flag, nest)])
     #expect(GroupsPages.visible(selection: selection, layout: .split) == [.rail, .group(flag), .channel(flag, nest)])
+    #expect(GroupsPages.visible(selection: selection, layout: .split, sidebarHidden: true) == [.channel(flag, nest)])
+    let id = try #require(PostID("1"))
+    selection.openThread(id)
+    for layout in [GroupsLayout.stack, .split] {
+        #expect(GroupsPages.visible(selection: selection, layout: layout, sidebarHidden: true) == [.replies(flag, nest, id)])
+    }
     #expect(GroupsPages.visible(selection: GroupsSelection(group: nil, channel: nest, thread: nil), layout: .stack) == [.home])
 }
 

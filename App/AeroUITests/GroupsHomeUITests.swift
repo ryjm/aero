@@ -20,6 +20,57 @@ final class GroupsHomeUITests: XCTestCase {
         return app
     }
 
+    func testSidebarStaysHiddenThroughRotationAndNextUnread() throws {
+        let app = launch()
+        defer { app.terminate() }
+        let rail = app.element("groups-rail")
+        guard rail.exists else { throw XCTSkip("Requires the Groups split layout") }
+        let toggle = app.element("groups-sidebar-toggle")
+        let next = app.element("groups-next-unread")
+        let title = app.element("groups-arrival")
+        let group = app.element("groups-group-page")
+        let thread = app.element("groups-thread")
+        assertSettled(next)
+        next.tap()
+        XCTAssertTrue(title.waitForLabel("Notices, Tidepool", timeout: 10))
+        assertSettled(rail, hittable: false)
+        assertSettled(group, hittable: false)
+        assertSettled(thread, hittable: false)
+        let splitWidth = thread.frame.width
+
+        let back = app.element("chrome-back")
+        assertSettled(back)
+        assertSettled(toggle)
+        XCTAssertLessThan(back.frame.midX, toggle.frame.midX)
+        XCTAssertLessThan(toggle.frame.midX, title.frame.midX)
+        XCTAssertEqual(toggle.label, "Hide sidebar")
+        toggle.tap()
+        waitFor(!rail.exists && !group.exists, "Expected both sidebar columns to disappear")
+        assertSettled(thread, hittable: false)
+        XCTAssertGreaterThan(thread.frame.width, splitWidth)
+        assertSettled(next)
+        next.tap()
+        XCTAssertTrue(title.waitForLabel("Workshop, Tidepool", timeout: 10))
+
+        let orientation = XCUIDevice.shared.orientation
+        defer { XCUIDevice.shared.orientation = orientation }
+        let landscape = app.frame.width > app.frame.height
+        for rotated in [!landscape, landscape] {
+            XCUIDevice.shared.orientation = rotated ? .landscapeLeft : .portrait
+            waitFor((app.frame.width > app.frame.height) == rotated, "App did not rotate")
+            assertSettled(thread, hittable: false)
+            XCTAssertFalse(rail.exists)
+        }
+        assertSettled(toggle)
+        XCTAssertEqual(toggle.label, "Show sidebar")
+        toggle.tap()
+        assertSettled(rail, hittable: false)
+        assertSettled(group, hittable: false)
+        assertSettled(thread, hittable: false)
+        XCTAssertEqual(thread.frame.width, splitWidth, accuracy: 1)
+        XCTAssertEqual(title.label, "Workshop, Tidepool")
+    }
+
     func testNextUnreadOpensTheNotebookThenChatAtTheUnreadDivider() {
         let app = launch()
         defer { app.terminate() }
