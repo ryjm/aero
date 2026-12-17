@@ -116,13 +116,14 @@ final class GroupsState {
     }
 
     func enter(_ nest: ChannelNest, group: GroupFlag) async {
+        guard !Task.isCancelled else { return }
         if nest.kind == .chat, let entry = phase.home?.activity.channels[nest],
            entry.unread.count > 0, let point = entry.oldestUnread {
             begin(nest, newSince: point)
             return
         }
         await markRead(nest, group: group)
-        if nest.kind == .diary {
+        if nest.kind == .diary, visit?.nest == nest, !Task.isCancelled {
             await loadThreads(nest, group: group)
         }
     }

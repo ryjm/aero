@@ -361,6 +361,7 @@ private struct NoteGate: Sendable {
 private struct NoteAccess: ShipAccess {
     let log: NotePokes
     var gate: NoteGate?
+    var pokeStarted: NoteGate?
 
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse { throw AeroError.closed }
     func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
@@ -368,6 +369,7 @@ private struct NoteAccess: ShipAccess {
     func unsubscribe(_ subscription: Subscription) async throws {}
 
     func poke(app: Term, mark: Term, json: JSONValue) async throws {
+        pokeStarted?.release()
         if let gate { await gate.wait() }
         try await log.record(LoggedPoke(app: app.value, mark: mark.value, json: json))
     }
@@ -472,6 +474,31 @@ private func loadedState(_ log: NotePokes) async -> GroupsState {
     await state.enter(nest, group: flag)
     #expect(await log.pokes.count == 1)
     #expect(state.visit?.mark(try #require(PostID(noteID))) == .new)
+}
+
+@MainActor
+@Test func aLateNotebookReadCannotReplaceTheNextChatVisit() async throws {
+    let notebook = try #require(noteNest)
+    let chat = try #require(chatNest)
+    let flag = try #require(noteFlag)
+    let started = NoteGate()
+    let gate = NoteGate()
+    let access = NoteAccess(log: NotePokes(), gate: gate, pokeStarted: started)
+    let state = GroupsState(client: GroupsClient(access))
+    await state.load()
+    let store = try #require(state.phase.store)
+    try #require(store.snapshot.activity.channels[notebook]?.unread.count == 5)
+    let first = try #require(PostID(noteID))
+    let entry = ActivityEntry(unread: Unread(count: 1, notify: false), recency: nil, oldestUnread: first)
+    store.apply([.summary(.channel(chat), entry)], posts: [:])
+
+    let opening = Task { await state.enter(notebook, group: flag) }
+    await started.wait()
+    state.leave(notebook)
+    await state.enter(chat, group: flag)
+    gate.release()
+    await opening.value
+    #expect(state.visit?.nest == chat)
 }
 
 @MainActor

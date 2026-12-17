@@ -173,6 +173,8 @@ struct GroupsScreen: View {
     @State private var quotes: GroupsQuotes
     @State private var notes: GroupsNoteDesk
     @State private var selection: GroupsSelection
+    @State private var arrival: ChannelArrival?
+    @State private var showingCount = false
     @AppStorage("ryjm.aero.groups.group-sort") private var groupSort = GroupsSort.recent
     @AppStorage("ryjm.aero.groups.channel-sort") private var channelSort: GroupsSort?
     @State private var width: CGFloat = 0
@@ -236,11 +238,9 @@ struct GroupsScreen: View {
     }
 
     private var title: String {
+        if place == .channel { return "" }
         if layout == .stack, place == .thread {
             return openChannel?.nest.kind == .diary ? "Note" : "Replies"
-        }
-        if layout == .stack, let channel = openChannel {
-            return channel.meta.title
         }
         return openGroup?.meta.title ?? "Groups"
     }
@@ -272,6 +272,15 @@ struct GroupsScreen: View {
             .navigationBarTitleDisplayMode(place == .home ? .large : .inline)
             .navigationBarBackButtonHidden(chrome != nil || place != .home)
             .toolbar {
+                if place == .channel, let group = openGroup, let channel = openChannel {
+                    ToolbarItem(placement: .principal) {
+                        ChannelArrivalTitle(
+                            group: group, channel: channel,
+                            arrival: arrival?.selection == current ? arrival : nil,
+                            showingCount: showingCount
+                        )
+                    }
+                }
                 toolbarItems
                 ToolbarItem(placement: .secondaryAction) {
                     Toggle("Show nicknames", isOn: $showNicknames)
@@ -283,9 +292,31 @@ struct GroupsScreen: View {
                 chrome?.inner = folded ? InnerBack(title: key.backTitle, action: { back() }) : nil
             }
             .onDisappear { chrome?.inner = nil }
+            .sensoryFeedback(trigger: arrival) { _, next in
+                guard let next else { return nil }
+                return .impact(weight: next.changedGroup ? .medium : .light)
+            }
+            .onChange(of: arrival) { _, next in
+                guard let next else { return }
+                AccessibilityNotification.Announcement(next.announcement).post()
+            }
+            .task(id: arrival?.id) { [id = arrival?.id] in
+                guard let id else { return }
+                do {
+                    try await Task.sleep(for: .milliseconds(1600))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, arrival?.id == id else { return }
+                showingCount = false
+            }
             .onChange(of: groupSort, initial: true) { _, sort in state.groupSort = sort }
-            .onChange(of: current.channel) { old, _ in
-                if let old { state.leave(old) }
+            .onChange(of: current) { old, new in
+                if let channel = old.channel, channel != new.channel { state.leave(channel) }
+                if let arrival, arrival.selection != new {
+                    self.arrival = nil
+                    showingCount = false
+                }
             }
             .modifier(NoteSheetHost(desk: notes))
             .environment(quotes)
@@ -324,8 +355,10 @@ struct GroupsScreen: View {
         if let placement = toolbar.placement(for: .nextUnread), let home = state.phase.store {
             ToolbarItem(placement: placement.value) {
                 NextUnreadButton(home: home, current: current.channel) {
-                    if let next = home.nextUnread(from: current, sort: channelSort, now: now()) {
-                        selection = next
+                    if let next = home.nextUnread(from: current, sort: channelSort, now: now(), after: arrival) {
+                        showingCount = true
+                        selection = next.selection
+                        arrival = next
                     }
                 }
             }
@@ -399,22 +432,30 @@ struct GroupsScreen: View {
             let pages = GroupsPages.visible(selection: Self.resolved(selection, in: home), layout: layout)
             switch layout {
             case .stack:
-                ForEach(pages, id: \.self) { item in
-                    page(item, store: store)
-                        .task(id: item) { await threads.show(item, latest: Self.latest(item, home: home)) }
+                if let item = pages.first {
+                    pageSlot(item, store: store)
                 }
             case .split:
                 HStack(spacing: 0) {
                     ForEach(Array(pages.enumerated()), id: \.offset) { index, item in
                         if index > 0 { Divider() }
                         let column = Self.column(item, total: width)
-                        page(item, store: store)
+                        pageSlot(item, store: store)
                             .frame(minWidth: column.min, maxWidth: column.max, maxHeight: .infinity)
-                            .task(id: item) { await threads.show(item, latest: Self.latest(item, home: home)) }
                     }
                 }
             }
         }
+    }
+
+    private func pageSlot(_ item: GroupsPage, store: GroupsHomeStore) -> some View {
+        ZStack {
+            page(item, store: store)
+                .id(item)
+                .transition(.opacity)
+        }
+        .animation(.easeInOut(duration: 0.2), value: arrival?.id)
+        .task(id: item) { await threads.show(item, latest: Self.latest(item, home: store.snapshot)) }
     }
 
     private static func latest(_ item: GroupsPage, home: GroupsHome) -> Date? {
@@ -496,7 +537,6 @@ struct GroupsScreen: View {
                 newNote: newNote,
                 openReplies: openReplies
             )
-            .id(nest)
             .task(id: nest) { await state.enter(nest, group: flag) }
         }
     }
@@ -511,7 +551,6 @@ struct GroupsScreen: View {
         let date: Date = now()
         if let group = home.group(flag), let room = Self.room(nest, in: group, home: home, now: date) {
             let back: (@MainActor () -> Void)? = replyBack()
-            let key: GroupsPage = .replies(flag, nest, id)
             let markRead: @MainActor (Ship) async -> Void = { author in
                 await state.markThreadRead(nest, group: flag, post: id, author: author)
             }
@@ -524,7 +563,6 @@ struct GroupsScreen: View {
                 back: back,
                 markRead: markRead
             )
-            .id(key)
         }
     }
 

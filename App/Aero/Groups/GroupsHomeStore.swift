@@ -7,6 +7,45 @@ struct RoomActivity: Equatable {
     let head: ChannelHead?
 }
 
+struct ChannelArrival: Identifiable, Equatable, Sendable {
+    let id: UInt64
+    let group: GroupFlag
+    let groupTitle: String
+    let groupImage: GroupImage?
+    let channel: ChannelNest
+    let channelTitle: String
+    let unreadCount: Int
+    let changedGroup: Bool
+
+    var selection: GroupsSelection { GroupsSelection(group: group, channel: channel) }
+
+    var announcement: String {
+        Self.announcement(channel: channelTitle, group: groupTitle, unreadCount: unreadCount)
+    }
+
+    static func announcement(channel: String, group: String, unreadCount: Int) -> String {
+        let destination = "Now in \(GroupChannel.hashtag(channel)), \(group)"
+        return unreadCount > 0 ? "\(destination), \(unreadCount) new" : destination
+    }
+
+    init?(
+        from current: GroupsSelection, to next: GroupsSelection,
+        in home: GroupsHome, after previous: ChannelArrival?
+    ) {
+        guard let flag = next.group, let nest = next.channel, next.thread == nil,
+              nest != current.channel, let group = home.group(flag), let channel = group.channels[nest],
+              let count = home.activity.channels[nest]?.unread.count, count > 0 else { return nil }
+        id = (previous?.id ?? 0) + 1
+        self.group = flag
+        groupTitle = group.displayTitle
+        groupImage = group.meta.image
+        self.channel = nest
+        channelTitle = channel.displayTitle
+        unreadCount = count
+        changedGroup = current.group != nil && current.group != flag
+    }
+}
+
 @MainActor @Observable
 final class GroupsHomeStore {
     @ObservationIgnored private(set) var snapshot: GroupsHome
@@ -49,14 +88,16 @@ final class GroupsHomeStore {
         }
     }
 
-    func nextUnread(from current: GroupsSelection, sort: GroupsSort?, now: Date) -> GroupsSelection? {
-        let rooms = order.map { flag -> (flag: GroupFlag, channels: [RoomChannel]) in
-            guard let group = groups[flag]?.value else { return (flag, []) }
+    func nextUnread(
+        from current: GroupsSelection, sort: GroupsSort?, now: Date, after previous: ChannelArrival? = nil
+    ) -> ChannelArrival? {
+        let next = ChannelRooms.nextUnread(in: order, from: current) { flag in
+            guard let group = groups[flag]?.value else { return [] }
             let bands = ChannelRooms.arrange(group: group, activity: snapshot.activity, heads: snapshot.heads, now: now)
-            let channels = sort.map { ChannelRooms.ordered(bands, by: $0, home: self) } ?? bands.flatMap(\.channels)
-            return (flag, channels)
+            return sort.map { ChannelRooms.ordered(bands, by: $0, home: self) } ?? bands.flatMap(\.channels)
         }
-        return ChannelRooms.nextUnread(in: rooms, from: current)
+        guard let next else { return nil }
+        return ChannelArrival(from: current, to: next, in: snapshot, after: previous)
     }
 
     @discardableResult
