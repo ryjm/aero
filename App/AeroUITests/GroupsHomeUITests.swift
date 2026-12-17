@@ -35,6 +35,49 @@ final class GroupsHomeUITests: XCTestCase {
         XCTAssertEqual(divider.label, "9 new")
     }
 
+    func testNextUnreadArrivalShowsGroupAndChannel() {
+        let app = launch()
+        defer { app.terminate() }
+        let next = app.element("groups-next-unread")
+        let title = app.element("groups-arrival")
+        let unread = app.element("groups-arrival-unread")
+        assertSettled(next)
+        for destination in ["Notices, Tidepool", "Workshop, Tidepool", "Screens, Tidepool"] {
+            next.tap()
+            XCTAssertTrue(title.waitForLabel(destination, timeout: 10))
+            assertSettled(title, hittable: false)
+            XCTAssertTrue(unread.waitForAbsence(timeout: 5))
+            XCTAssertEqual(title.label, destination)
+        }
+
+        next.tap()
+        waitFor(title.exists && title.label != "Screens, Tidepool", "Expected the next unread channel")
+        if title.label == "Workshop, Tidepool" {
+            assertSettled(next)
+            next.tap()
+        }
+        XCTAssertTrue(unread.waitForLabel("27 new", timeout: 10))
+        XCTAssertTrue(title.waitForLabel("General, Night Market", timeout: 10))
+        let frame = title.frame
+        XCTAssertTrue(unread.waitForAbsence(timeout: 5))
+        XCTAssertEqual(title.frame, frame)
+        XCTAssertEqual(title.label, "General, Night Market")
+        if app.element("groups-rail").exists {
+            let group = app.element("groups-rail-~hastuc-dibtux/night-market")
+            let room = app.element("groups-channel-chat/~hastuc-dibtux/general")
+            waitFor(group.exists && group.isSelected && room.exists && room.isSelected,
+                    "Expected Night Market and General to be selected")
+        }
+
+        next.doubleTap()
+        let final = "General, Sailing Club"
+        XCTAssertTrue(unread.waitForLabel("1 new", timeout: 10))
+        XCTAssertTrue(title.waitForLabel(final, timeout: 10))
+        assertSettled(title, hittable: false)
+        XCTAssertTrue(unread.waitForAbsence(timeout: 5))
+        XCTAssertEqual(title.label, final)
+    }
+
     func testGroupAndChannelSortsSurviveRelaunchIndependently() {
         let app = launch()
         defer { app.terminate() }

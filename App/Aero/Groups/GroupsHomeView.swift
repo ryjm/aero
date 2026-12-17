@@ -278,6 +278,8 @@ struct GroupRail: View {
     let selected: GroupFlag?
     let now: Date
     let select: (GroupFlag?) -> Void
+    @Namespace private var highlight
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollView(.vertical) {
@@ -291,6 +293,7 @@ struct GroupRail: View {
             }
             .padding(.vertical, GroupsStyle.Space.regular)
             .frame(maxWidth: .infinity)
+            .animation(GroupsStyle.Motion.smooth.animation(reduceMotion: reduceMotion), value: selected)
         }
         .modifier(GroupOrderMotion(home: home))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -303,7 +306,7 @@ struct GroupRail: View {
 
     private var homeButton: some View {
         Button { select(nil) } label: {
-            RailTile(selected: selected == nil) {
+            RailTile(selected: selected == nil, highlight: highlight) {
                 Image(systemName: "house")
                     .font(.title3)
                     .foregroundStyle(selected == nil ? Lantern.color : .secondary)
@@ -317,7 +320,7 @@ struct GroupRail: View {
 
     private func groupButton(_ group: GroupSummary) -> some View {
         Button { select(group.flag) } label: {
-            RailTile(selected: selected == group.flag) {
+            RailTile(selected: selected == group.flag, highlight: highlight) {
                 GroupsAvatar(subject: .group(group))
                     .modifier(UnreadDot(unread: group.unread))
             }
@@ -331,7 +334,9 @@ struct GroupRail: View {
 
 private struct RailTile<Content: View>: View {
     let selected: Bool
+    let highlight: Namespace.ID
     @ViewBuilder let content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var side = GroupsStyle.avatarSize
 
     var body: some View {
@@ -339,9 +344,13 @@ private struct RailTile<Content: View>: View {
         content
             .frame(width: side, height: side)
             .padding(GroupsStyle.Space.tight)
-            .background { if selected { shape.fill(GroupsStyle.selection) } }
-            .overlay {
-                shape.strokeBorder(selected ? Lantern.color : .clear, lineWidth: GroupsStyle.Space.hairline)
+            .background {
+                if selected {
+                    shape.fill(GroupsStyle.selection)
+                        .overlay { shape.strokeBorder(Lantern.color, lineWidth: GroupsStyle.Space.hairline) }
+                        .matchedGeometryEffect(id: "group", in: highlight, properties: reduceMotion ? [] : .frame)
+                        .transition(reduceMotion ? .opacity : .identity)
+                }
             }
             .contentShape(Rectangle())
     }

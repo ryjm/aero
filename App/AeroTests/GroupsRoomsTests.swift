@@ -76,14 +76,16 @@ private func room(_ name: String, unread: Bool = true) throws -> RoomChannel {
     let first = try room("porch")
     let open = try room("hall")
     let last = try room("garden")
-    let groups = [
-        (flag: group, channels: [first, open, try room("read", unread: false), last]),
-        (flag: other, channels: [try room("away")]),
-    ]
+    let groups = [group, other]
+    let channels = [first, open, try room("read", unread: false), last]
+    func rooms(_ flag: GroupFlag) -> [RoomChannel] {
+        #expect(flag == group)
+        return channels
+    }
     let thread = GroupsSelection(group: group, channel: open.id, thread: PostID("1"))
     let end = GroupsSelection(group: group, channel: last.id)
-    #expect(ChannelRooms.nextUnread(in: groups, from: thread) == end)
-    #expect(ChannelRooms.nextUnread(in: groups, from: end) == GroupsSelection(group: group, channel: first.id))
+    #expect(ChannelRooms.nextUnread(in: groups, from: thread, rooms: rooms) == end)
+    #expect(ChannelRooms.nextUnread(in: groups, from: end, rooms: rooms) == GroupsSelection(group: group, channel: first.id))
 }
 
 @Test func nextUnreadStartsAfterTheCurrentGroupAndWrapsInListOrder() throws {
@@ -93,16 +95,15 @@ private func room(_ name: String, unread: Bool = true) throws -> RoomChannel {
     let west = try room("west")
     let east = try room("east")
     let south = try room("south")
-    let groups = [
-        (flag: first, channels: [west]),
-        (flag: middle, channels: [east]),
-        (flag: last, channels: [try room("read", unread: false), south]),
-    ]
+    let groups = [first, middle, last]
+    let channels = [first: [west], middle: [east], last: [try room("read", unread: false), south]]
+    func rooms(_ flag: GroupFlag) -> [RoomChannel] { channels[flag] ?? [] }
     let start = GroupsSelection(group: first, channel: west.id)
     let end = GroupsSelection(group: last, channel: south.id)
-    #expect(ChannelRooms.nextUnread(in: groups, from: GroupsSelection(group: middle, channel: east.id)) == end)
-    #expect(ChannelRooms.nextUnread(in: groups, from: end) == start)
-    #expect(ChannelRooms.nextUnread(in: groups, from: GroupsSelection()) == start)
+    let current = GroupsSelection(group: middle, channel: east.id)
+    #expect(ChannelRooms.nextUnread(in: groups, from: current, rooms: rooms) == end)
+    #expect(ChannelRooms.nextUnread(in: groups, from: end, rooms: rooms) == start)
+    #expect(ChannelRooms.nextUnread(in: groups, from: GroupsSelection(), rooms: rooms) == start)
 }
 
 @Test func nextUnreadSkipsTheCurrentChannelAndReturnsNilWhenCaughtUp() throws {
@@ -110,9 +111,9 @@ private func room(_ name: String, unread: Bool = true) throws -> RoomChannel {
     let open = try room("hall")
     let read = try room("porch", unread: false)
     let current = GroupsSelection(group: group, channel: open.id)
-    #expect(ChannelRooms.nextUnread(in: [(group, [open, read])], from: current) == nil)
-    #expect(ChannelRooms.nextUnread(in: [(group, [read])], from: GroupsSelection()) == nil)
-    #expect(ChannelRooms.nextUnread(in: [], from: GroupsSelection()) == nil)
+    #expect(ChannelRooms.nextUnread(in: [group], from: current, rooms: { _ in [open, read] }) == nil)
+    #expect(ChannelRooms.nextUnread(in: [group], from: GroupsSelection(), rooms: { _ in [read] }) == nil)
+    #expect(ChannelRooms.nextUnread(in: [], from: GroupsSelection(), rooms: { _ in [open] }) == nil)
 }
 
 @MainActor @Test func nextUnreadUsesLiveChannelCountsAndTheSelectedSort() throws {
@@ -135,6 +136,87 @@ private func room(_ name: String, unread: Bool = true) throws -> RoomChannel {
     #expect(!home.hasUnread(excluding: porch))
     #expect(home.nextUnread(from: current, sort: .unread, now: roomsNow)?.channel == porch)
 }
+
+@Test func arrivalUsesTheDestinationTintAndFallbackNames() throws {
+    let nest = try #require(ChannelNest("chat/~zod/general"))
+    let list = try GroupsWire.groups(.object([
+        "~zod/market": .object([
+            "meta": .object(["title": .string(""), "image": .string("#345678")]),
+            "channels": .object([nest.wire: .object(["meta": .object(["title": .string("")])])]),
+        ]),
+    ]))
+    var activity = GroupsActivity()
+    activity.channels[nest] = ActivityEntry(unread: Unread(count: 127, notify: false), recency: nil)
+    let home = GroupsHome(list: list, activity: activity, heads: nil, dms: [])
+    let start = GroupsSelection(group: GroupFlag("~zod/rooms"))
+    let end = GroupsSelection(group: GroupFlag("~zod/market"), channel: nest)
+    let hop = try #require(ChannelArrival(from: start, to: end, in: home, after: nil))
+    let color = try #require(DocketColor(hex: "#345678"))
+    #expect(hop.changedGroup)
+    #expect(hop.groupImage == .color(color))
+    #expect(hop.announcement == "Now in #general, market, 127 new")
+}
+
+@Test func arrivalAnnouncementOmitsZeroAndKeepsOneChannelPrefix() {
+    let announcement = ChannelArrival.announcement(channel: "#General", group: "Night Market", unreadCount: 0)
+    #expect(announcement == "Now in #General, Night Market")
+}
+
+#if DEBUG
+@MainActor private func arrivalStore() throws -> GroupsHomeStore {
+    GroupsHomeStore(GroupsHome(
+        list: try GroupsWire.groups(GroupsFixture.groups),
+        activity: try GroupsWire.activity(GroupsFixture.activity(.home)),
+        heads: try GroupsWire.heads(GroupsFixture.heads), dms: []
+    ))
+}
+
+@MainActor @Test func arrivalKeepsTheGroupAndCapturesUnreadBeforeEntry() throws {
+    let store = try arrivalStore()
+    let start = GroupsSelection(group: GroupFlag(GroupsFixture.tidepool), channel: ChannelNest(GroupsThreadFixture.notices))
+    let hop = try #require(store.nextUnread(from: start, sort: nil, now: roomsNow))
+    #expect(!hop.changedGroup)
+    #expect(hop.group == start.group)
+    #expect(hop.groupTitle == "Tidepool")
+    #expect(hop.channel == ChannelNest(GroupsFixture.workshop))
+    #expect(hop.channelTitle == "Workshop")
+    store.apply([.removed(.channel(hop.channel))], posts: [:])
+    #expect(hop.unreadCount == 9)
+    #expect(hop.announcement == "Now in #Workshop, Tidepool, 9 new")
+    #expect(ChannelArrival(from: start, to: hop.selection, in: store.snapshot, after: hop) == nil)
+}
+
+@MainActor @Test func arrivalDistinguishesIdenticallyNamedChannelsAcrossGroups() throws {
+    let store = try arrivalStore()
+    let start = GroupsSelection(
+        group: GroupFlag("~hastuc-dibtux/night-market"),
+        channel: ChannelNest("chat/~hastuc-dibtux/general"), thread: PostID("1")
+    )
+    let hop = try #require(store.nextUnread(from: start, sort: nil, now: roomsNow))
+    #expect(hop.changedGroup)
+    #expect(hop.group == GroupFlag("~master-littel-wolfur/patterns"))
+    #expect(hop.groupTitle == "Pattern Language Circle")
+    #expect(hop.channel == ChannelNest("chat/~master-littel-wolfur/general"))
+    #expect(hop.channelTitle == "General")
+    #expect(hop.unreadCount == 3)
+    #expect(hop.announcement == "Now in #General, Pattern Language Circle, 3 new")
+    #expect(hop.selection.thread == nil)
+    let mismatch = GroupsSelection(group: start.group, channel: hop.channel)
+    #expect(ChannelArrival(from: start, to: mismatch, in: store.snapshot, after: nil) == nil)
+}
+
+@MainActor @Test func successiveArrivalsIncreaseEvenWhenWrappingToTheSameChannel() throws {
+    let store = try arrivalStore()
+    var hops: [ChannelArrival] = []
+    for _ in 0..<4 {
+        let current = hops.last?.selection ?? GroupsSelection()
+        let next = try #require(store.nextUnread(from: current, sort: nil, now: roomsNow, after: hops.last))
+        hops.append(next)
+    }
+    #expect(hops.map(\.id) == [1, 2, 3, 4])
+    #expect(hops.map(\.channelTitle) == ["Notices", "Workshop", "Screens", "Notices"])
+}
+#endif
 
 @MainActor @Test func channelSortsSpanRoomsAndUseLiveHeadsAndUnreadChanges() throws {
     let (group, heads) = try roomsGroup([

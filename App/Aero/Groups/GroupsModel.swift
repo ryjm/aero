@@ -80,6 +80,11 @@ struct GroupChannel: Hashable, Sendable, Identifiable {
     let meta: GroupMeta
     let readers: [String]
     var id: ChannelNest { nest }
+    var displayTitle: String { meta.title.isEmpty ? nest.name.value : meta.title }
+
+    static func hashtag(_ title: String) -> String {
+        title.hasPrefix("#") ? title : "#\(title)"
+    }
 }
 
 struct GroupSection: Hashable, Sendable, Identifiable {
@@ -124,6 +129,7 @@ struct GroupSummary: Hashable, Sendable, Identifiable {
     var unread: Unread = .zero
     var lastActivity: Date?
     var id: GroupFlag { flag }
+    var displayTitle: String { meta.title.isEmpty ? flag.name.value : meta.title }
 }
 
 struct DMSummary: Hashable, Sendable, Identifiable {
