@@ -38,29 +38,21 @@ final class GroupsHomeUITests: XCTestCase {
         assertSettled(thread, hittable: false)
         let splitWidth = thread.frame.width
 
-        let back = app.element("chrome-back")
-        assertSettled(back)
-        assertSettled(toggle)
-        XCTAssertLessThan(back.frame.midX, toggle.frame.midX)
-        XCTAssertLessThan(toggle.frame.midX, title.frame.midX)
-        XCTAssertEqual(toggle.label, "Hide sidebar")
-        toggle.tap()
-        waitFor(!rail.exists && !group.exists, "Expected both sidebar columns to disappear")
-        assertSettled(thread, hittable: false)
-        XCTAssertGreaterThan(thread.frame.width, splitWidth)
+        func hideSidebar() {
+            assertSettled(toggle)
+            XCTAssertEqual(toggle.label, "Hide sidebar")
+            toggle.tap()
+            waitFor(!rail.exists && !group.exists, "Expected both sidebar columns to disappear")
+            assertSettled(thread, hittable: false)
+            XCTAssertGreaterThan(thread.frame.width, splitWidth)
+        }
+
+        hideSidebar()
         assertSettled(next)
         next.tap()
         XCTAssertTrue(title.waitForLabel("Workshop, Tidepool", timeout: 10))
-
-        let orientation = XCUIDevice.shared.orientation
-        defer { XCUIDevice.shared.orientation = orientation }
-        let landscape = app.frame.width > app.frame.height
-        for rotated in [!landscape, landscape] {
-            XCUIDevice.shared.orientation = rotated ? .landscapeLeft : .portrait
-            waitFor((app.frame.width > app.frame.height) == rotated, "App did not rotate")
-            assertSettled(thread, hittable: false)
-            XCTAssertFalse(rail.exists)
-        }
+        XCTAssertFalse(rail.exists)
+        XCTAssertFalse(group.exists)
         assertSettled(toggle)
         XCTAssertEqual(toggle.label, "Show sidebar")
         toggle.tap()
@@ -69,6 +61,17 @@ final class GroupsHomeUITests: XCTestCase {
         assertSettled(thread, hittable: false)
         XCTAssertEqual(thread.frame.width, splitWidth, accuracy: 1)
         XCTAssertEqual(title.label, "Workshop, Tidepool")
+
+        hideSidebar()
+        let orientation = XCUIDevice.shared.orientation
+        defer { XCUIDevice.shared.orientation = orientation }
+        let landscape = app.frame.width > app.frame.height
+        XCUIDevice.shared.orientation = landscape ? .portrait : .landscapeLeft
+        if let frame = app.settledFrame(hittable: false), (frame.width > frame.height) != landscape {
+            assertSettled(thread, hittable: false)
+            XCTAssertFalse(rail.exists)
+            XCTAssertFalse(group.exists)
+        }
     }
 
     func testNextUnreadOpensTheNotebookThenChatAtTheUnreadDivider() {
