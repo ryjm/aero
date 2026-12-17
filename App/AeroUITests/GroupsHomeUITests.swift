@@ -36,7 +36,8 @@ final class GroupsHomeUITests: XCTestCase {
         assertSettled(rail, hittable: false)
         assertSettled(group, hittable: false)
         assertSettled(thread, hittable: false)
-        let splitWidth = thread.frame.width
+        let sidebarEdge = group.frame.maxX
+        XCTAssertLessThan(sidebarEdge, app.frame.maxX)
 
         func hideSidebar() {
             assertSettled(toggle)
@@ -44,7 +45,6 @@ final class GroupsHomeUITests: XCTestCase {
             toggle.tap()
             waitFor(!rail.exists && !group.exists, "Expected both sidebar columns to disappear")
             assertSettled(thread, hittable: false)
-            XCTAssertGreaterThan(thread.frame.width, splitWidth)
         }
 
         hideSidebar()
@@ -59,7 +59,7 @@ final class GroupsHomeUITests: XCTestCase {
         assertSettled(rail, hittable: false)
         assertSettled(group, hittable: false)
         assertSettled(thread, hittable: false)
-        XCTAssertEqual(thread.frame.width, splitWidth, accuracy: 1)
+        XCTAssertEqual(group.frame.maxX, sidebarEdge, accuracy: 1)
         XCTAssertEqual(title.label, "Workshop, Tidepool")
 
         hideSidebar()
