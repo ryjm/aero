@@ -174,7 +174,6 @@ struct GroupsScreen: View {
     @State private var notes: GroupsNoteDesk
     @State private var selection: GroupsSelection
     @State private var arrival: ChannelArrival?
-    @State private var enteringChannel = false
     @State private var showingCount = false
     @AppStorage("ryjm.aero.groups.group-sort") private var groupSort = GroupsSort.recent
     @AppStorage("ryjm.aero.groups.channel-sort") private var channelSort: GroupsSort?
@@ -278,9 +277,8 @@ struct GroupsScreen: View {
                         ChannelArrivalTitle(
                             group: group, channel: channel,
                             arrival: arrival?.selection == current ? arrival : nil,
-                            entering: enteringChannel, showingCount: showingCount
+                            showingCount: showingCount
                         )
-                        .onAppear { enteringChannel = false }
                     }
                 }
                 toolbarItems
@@ -317,7 +315,6 @@ struct GroupsScreen: View {
                 if let channel = old.channel, channel != new.channel { state.leave(channel) }
                 if let arrival, arrival.selection != new {
                     self.arrival = nil
-                    enteringChannel = false
                     showingCount = false
                 }
             }
@@ -359,7 +356,6 @@ struct GroupsScreen: View {
             ToolbarItem(placement: placement.value) {
                 NextUnreadButton(home: home, current: current.channel) {
                     if let next = home.nextUnread(from: current, sort: channelSort, now: now(), after: arrival) {
-                        enteringChannel = place != .channel
                         showingCount = true
                         selection = next.selection
                         arrival = next

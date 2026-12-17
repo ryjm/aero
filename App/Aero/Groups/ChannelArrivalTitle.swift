@@ -4,7 +4,6 @@ struct ChannelArrivalTitle: View {
     let group: GroupSummary
     let channel: GroupChannel
     let arrival: ChannelArrival?
-    let entering: Bool
     let showingCount: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSize
@@ -15,6 +14,10 @@ struct ChannelArrivalTitle: View {
         reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.85)
     }
 
+    private var countMotion: Animation {
+        showingCount ? motion : .easeOut(duration: 0.18)
+    }
+
     private var pillTransition: AnyTransition {
         reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.86, anchor: .trailing))
     }
@@ -23,25 +26,24 @@ struct ChannelArrivalTitle: View {
         let compact = verticalSize == .compact
         let side: CGFloat = compact ? 26 : GroupsStyle.chatAvatarSize
         let label = "\(channel.displayTitle), \(group.displayTitle)"
-        let crossGroup = arrival?.changedGroup == true
-        let showGroup = !entering || !crossGroup
-        let step = entering ? nil : arrival?.id
         ZStack(alignment: .topTrailing) {
             HStack(spacing: 0) {
-                glyph(side: side, visible: showGroup)
+                glyph(side: side)
+                    .animation(motion, value: arrival?.id)
                 VStack(alignment: .leading, spacing: 0) {
-                    line(group.displayTitle, id: group.flag, visible: showGroup)
+                    groupLine
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, GroupsStyle.Space.hairline)
-                        .padding(.trailing, arrival == nil ? 0 : pillWidth + GroupsStyle.Space.tight)
-                    line(GroupChannel.hashtag(channel.displayTitle), id: step, visible: !entering)
+                    Text(verbatim: GroupChannel.hashtag(channel.displayTitle))
                         .font(.headline)
                         .foregroundStyle(.primary)
-                        .animation(crossGroup && !reduceMotion ? motion.delay(0.06) : motion, value: step)
                 }
+                .lineLimit(1)
+                .allowsTightening(true)
+                .minimumScaleFactor(0.85)
+                .contentTransition(.identity)
             }
-            .animation(motion, value: step)
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isHeader)
             .accessibilityLabel(label)
@@ -62,7 +64,18 @@ struct ChannelArrivalTitle: View {
         .padding(.leading, GroupsStyle.Space.tight)
         .frame(minWidth: 0, maxWidth: .infinity)
         .clipped()
-        .animation(showingCount ? motion : .easeOut(duration: 0.18), value: showingCount)
+        .animation(countMotion, value: showingCount)
+    }
+
+    private var groupLine: some View {
+        let name = Text(verbatim: group.displayTitle)
+        let slot = arrival == nil ? 0 : pillWidth + GroupsStyle.Space.tight
+        let widthGuide = name.hidden().padding(.trailing, slot)
+        return widthGuide.overlay(alignment: .leading) {
+            name
+                .padding(.trailing, showingCount ? slot : 0)
+                .animation(reduceMotion ? nil : countMotion, value: showingCount)
+        }
     }
 
     private func unreadPill(_ count: Int) -> some View {
@@ -77,16 +90,12 @@ struct ChannelArrivalTitle: View {
             .accessibilityIdentifier("groups-arrival-unread")
     }
 
-    private func glyph(side: CGFloat, visible: Bool) -> some View {
-        Color.clear.frame(width: side, height: side)
-            .overlay {
-                if visible {
-                    GroupsAvatar(subject: .group(group), size: side)
-                        .dynamicTypeSize(.large)
-                        .id(group.flag)
-                        .transition(reduceMotion ? .opacity : GlyphTurn.transition)
-                }
-            }
+    private func glyph(side: CGFloat) -> some View {
+        GroupsAvatar(subject: .group(group), size: side)
+            .dynamicTypeSize(.large)
+            .id(group.flag)
+            .transition(reduceMotion ? .opacity : GlyphTurn.transition)
+            .frame(width: side, height: side)
             .padding(.trailing, GroupsStyle.Space.compact)
             .overlay(alignment: .trailing) {
                 if let arrival, arrival.changedGroup, showingCount {
@@ -106,25 +115,6 @@ struct ChannelArrivalTitle: View {
         case let .url(url): AvatarImage(url: url) { Lantern.color }.blur(radius: 3)
         case nil: Lantern.color
         }
-    }
-
-    private func line(_ title: String, id: some Hashable, visible: Bool) -> some View {
-        Text(verbatim: title)
-            .lineLimit(1)
-            .hidden()
-            .overlay(alignment: .leading) {
-                if visible {
-                    Text(verbatim: title)
-                        .lineLimit(1)
-                        .allowsTightening(true)
-                        .minimumScaleFactor(0.85)
-                        .id(id)
-                        .transition(.asymmetric(
-                            insertion: reduceMotion ? .opacity : LogbookMotion.turnover, removal: .identity
-                        ))
-                }
-            }
-            .clipped()
     }
 }
 

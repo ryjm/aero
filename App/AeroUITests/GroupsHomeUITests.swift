@@ -35,7 +35,7 @@ final class GroupsHomeUITests: XCTestCase {
         XCTAssertEqual(divider.label, "9 new")
     }
 
-    func testNextUnreadArrivalShowsGroupAndChannel() {
+    func testNextUnreadArrivalShowsGroupAndChannel() throws {
         let app = launch()
         defer { app.terminate() }
         let next = app.element("groups-next-unread")
@@ -50,17 +50,22 @@ final class GroupsHomeUITests: XCTestCase {
             XCTAssertEqual(title.label, destination)
         }
 
-        next.tap()
+        func tapNext() throws -> (count: String, frame: CGRect) {
+            next.tap()
+            let count = try unread.snapshot().label
+            return (count, title.frame)
+        }
+
+        var arrival = try tapNext()
         waitFor(title.exists && title.label != "Screens, Tidepool", "Expected the next unread channel")
         if title.label == "Workshop, Tidepool" {
             assertSettled(next)
-            next.tap()
+            arrival = try tapNext()
         }
-        XCTAssertTrue(unread.waitForLabel("27 new", timeout: 10))
+        XCTAssertEqual(arrival.count, "27 new")
         XCTAssertTrue(title.waitForLabel("General, Night Market", timeout: 10))
-        let frame = title.frame
         XCTAssertTrue(unread.waitForAbsence(timeout: 5))
-        XCTAssertEqual(title.frame, frame)
+        XCTAssertEqual(title.frame, arrival.frame)
         XCTAssertEqual(title.label, "General, Night Market")
         if app.element("groups-rail").exists {
             let group = app.element("groups-rail-~hastuc-dibtux/night-market")
@@ -70,8 +75,8 @@ final class GroupsHomeUITests: XCTestCase {
         }
 
         next.doubleTap()
+        XCTAssertEqual(try unread.snapshot().label, "1 new")
         let final = "General, Sailing Club"
-        XCTAssertTrue(unread.waitForLabel("1 new", timeout: 10))
         XCTAssertTrue(title.waitForLabel(final, timeout: 10))
         assertSettled(title, hittable: false)
         XCTAssertTrue(unread.waitForAbsence(timeout: 5))
