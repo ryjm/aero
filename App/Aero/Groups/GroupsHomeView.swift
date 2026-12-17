@@ -59,6 +59,69 @@ struct GroupsHomeView: View {
     }
 }
 
+struct ChatInbox: View {
+    let home: GroupsHomeStore
+    let selected: ChannelNest?
+    let now: Date
+    let refresh: @MainActor () async -> Void
+    let open: @MainActor (GroupFlag, ChannelNest) -> Void
+    @State private var held: [ChannelNest]?
+
+    var body: some View {
+        let order = held ?? home.chatOrder
+        List(order, id: \.self) { nest in
+            ChatInboxButton(home: home, nest: nest, selected: selected == nest, now: now, open: open)
+                .buttonStyle(GroupPress { down in held = down ? order : nil })
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(selected == nest ? GroupsStyle.selection : Color.clear)
+        }
+        .listStyle(.plain)
+        .overlay {
+            if order.isEmpty { GroupsStateView.empty(title: "No chats") }
+        }
+        .refreshable { await refresh() }
+        .accessibilityIdentifier("groups-chats")
+    }
+}
+
+private struct ChatInboxButton: View {
+    let home: GroupsHomeStore
+    let nest: ChannelNest
+    let selected: Bool
+    let now: Date
+    let open: @MainActor (GroupFlag, ChannelNest) -> Void
+    @Environment(\.groupsNames) private var names
+
+    var body: some View {
+        if let row = home.chatRow(nest) {
+            let preview = row.preview(names: names)
+            Button { open(row.group.flag, nest) } label: {
+                GroupsRow(
+                    title: row.channel.displayTitle, preview: preview, unread: row.unread,
+                    lastActivity: row.recency, now: now, restricted: !row.channel.readers.isEmpty,
+                    groupName: row.group.displayTitle
+                ) {
+                    GroupsAvatar(subject: .group(row.group))
+                }
+            }
+            .accessibilityLabel(row.spoken(preview: preview, now: now))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("groups-chat-\(nest.wire)")
+        }
+    }
+}
+
+private extension ChatInboxRow {
+    @MainActor func spoken(preview: String?, now: Date) -> String {
+        var parts = [channel.displayTitle, group.displayTitle]
+        if !channel.readers.isEmpty { parts.append("restricted") }
+        if !unread.spoken.isEmpty { parts.append(unread.spoken) }
+        if let preview, !preview.isEmpty { parts.append(preview) }
+        if let when = GroupsTime.spoken(recency, now: now) { parts.append(when) }
+        return parts.joined(separator: ", ")
+    }
+}
+
 struct GroupPress: ButtonStyle {
     let changed: @MainActor (Bool) -> Void
 
@@ -169,6 +232,7 @@ struct GroupsRow<Icon: View>: View {
     let now: Date
     var previewLines = 2
     var restricted = false
+    var groupName: String?
     @ViewBuilder let icon: Icon
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -193,7 +257,7 @@ struct GroupsRow<Icon: View>: View {
                 }
                 detail
             } else {
-                let hasPreview = preview?.isEmpty == false
+                let hasPreview = groupName != nil || preview?.isEmpty == false
                 HStack(alignment: hasPreview ? .top : .center, spacing: GroupsStyle.Space.regular) {
                     avatar
                     HStack(alignment: hasPreview ? .firstTextBaseline : .center, spacing: GroupsStyle.Space.compact) {
@@ -232,6 +296,13 @@ struct GroupsRow<Icon: View>: View {
     }
 
     @ViewBuilder private var detail: some View {
+        if let groupName {
+            Text(groupName)
+                .font(GroupsStyle.meta)
+                .foregroundStyle(.secondary)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         if let preview, !preview.isEmpty {
             Text(preview)
                 .font(GroupsStyle.preview)

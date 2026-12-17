@@ -31,6 +31,7 @@ enum GroupsLayout: Equatable {
 enum GroupsPage: Hashable {
     case rail
     case home
+    case chats
     case group(GroupFlag)
     case channel(GroupFlag, ChannelNest)
     case replies(GroupFlag, ChannelNest, PostID)
@@ -43,7 +44,7 @@ enum GroupsPage: Hashable {
     var column: Column {
         switch self {
         case .rail: .rail
-        case .home, .group: .middle
+        case .home, .chats, .group: .middle
         case .channel, .replies, .pickChannel: .detail
         }
     }
@@ -51,7 +52,7 @@ enum GroupsPage: Hashable {
 
 enum GroupsPages {
     static func visible(selection: GroupsSelection, layout: GroupsLayout, sidebarHidden: Bool = false) -> [GroupsPage] {
-        let middle: GroupsPage = selection.group.map { .group($0) } ?? .home
+        let middle: GroupsPage = selection.chats ? .chats : selection.group.map { .group($0) } ?? .home
         let detail: GroupsPage? = selection.group.flatMap { flag in
             selection.channel.map { nest in
                 selection.thread.map { GroupsPage.replies(flag, nest, $0) } ?? GroupsPage.channel(flag, nest)
@@ -262,9 +263,14 @@ struct GroupsScreen: View {
     private var backTitle: String {
         switch place {
         case .thread: openChannel?.meta.title ?? "Channel"
-        case .channel: openGroup?.meta.title ?? "Groups"
+        case .channel: current.chats ? "Chats" : openGroup?.meta.title ?? "Groups"
         case .home, .group: "Groups"
         }
+    }
+
+    private var innerBackTitle: String? {
+        guard place != .home, layout == .stack || sidebarHidden || current.chats else { return nil }
+        return backTitle
     }
 
     private var noteTarget: NoteSheet? {
@@ -301,9 +307,8 @@ struct GroupsScreen: View {
                         .accessibilityIdentifier("groups-show-nicknames")
                 }
             }
-            .onChange(of: GroupsChromeKey(layout: layout, place: place, backTitle: backTitle), initial: true) { _, key in
-                let folded = key.layout == .stack && key.place != .home
-                chrome?.inner = folded ? InnerBack(title: key.backTitle, action: { back() }) : nil
+            .onChange(of: innerBackTitle, initial: true) { _, title in
+                chrome?.inner = title.map { InnerBack(title: $0, action: { back() }) }
             }
             .onDisappear { chrome?.inner = nil }
             .sensoryFeedback(trigger: arrival) { _, next in
@@ -353,10 +358,11 @@ struct GroupsScreen: View {
 
     @ToolbarContentBuilder private var toolbarItems: some ToolbarContent {
         let target = noteTarget
+        let showsGroups = !current.chats || (layout == .split && !sidebarHidden)
         let toolbar = GroupsToolbar(
             place, layout: layout, hosted: chrome != nil,
-            groupCount: state.phase.store?.groups.count ?? 0,
-            channelCount: openGroup?.channels.count ?? 0,
+            groupCount: showsGroups ? state.phase.store?.groups.count ?? 0 : 0,
+            channelCount: current.chats ? 0 : openGroup?.channels.count ?? 0,
             writesNotes: target != nil
         )
         if let placement = toolbar.placement(for: .back) {
@@ -497,8 +503,8 @@ struct GroupsScreen: View {
         switch item {
         case .rail:
             railPage(home: store)
-        case .home:
-            homePage(home: store)
+        case .home, .chats:
+            homePage(home: store, chats: item == .chats)
         case let .group(flag):
             groupPage(flag: flag, store: store)
         case let .channel(flag, nest):
@@ -506,21 +512,47 @@ struct GroupsScreen: View {
         case let .replies(flag, nest, id):
             repliesPage(flag: flag, nest: nest, id: id, home: store.snapshot)
         case .pickChannel:
-            pickChannelPage()
+            if current.chats {
+                if !store.chatOrder.isEmpty {
+                    GroupsStateView.empty(title: "Pick a chat")
+                        .accessibilityIdentifier("groups-detail")
+                }
+            } else {
+                pickChannelPage()
+            }
         }
     }
 
     @ViewBuilder private func railPage(home: GroupsHomeStore) -> some View {
         let date: Date = now()
         let open: (GroupFlag?) -> Void = { flag in selection.open(flag) }
-        GroupRail(home: home, selected: current.group, now: date, select: open)
+        GroupRail(home: home, selected: current.chats ? nil : current.group, now: date, select: open)
     }
 
-    @ViewBuilder private func homePage(home: GroupsHomeStore) -> some View {
+    @ViewBuilder private func homePage(home: GroupsHomeStore, chats: Bool) -> some View {
         let date: Date = now()
         let refresh: @MainActor () async -> Void = { await state.load() }
-        let open: (GroupFlag) -> Void = { flag in selection.open(flag) }
-        GroupsHomeView(home: home, now: date, refresh: refresh, open: open)
+        let mode = Binding(get: { selection.chats }, set: { selection = GroupsSelection(chats: $0) })
+        VStack(spacing: 0) {
+            Picker("View", selection: mode) {
+                Text("Groups").tag(false)
+                Text("Chats").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, GroupsStyle.Space.inset)
+            .padding(.vertical, GroupsStyle.Space.compact)
+            .accessibilityIdentifier("groups-home-mode")
+
+            if chats {
+                ChatInbox(home: home, selected: current.channel, now: date, refresh: refresh) { flag, nest in
+                    selection = GroupsSelection(group: flag, channel: nest, chats: true)
+                }
+            } else {
+                GroupsHomeView(home: home, now: date, refresh: refresh) { flag in selection.open(flag) }
+            }
+        }
+        .background(Color(.systemBackground))
     }
 
     @ViewBuilder private func groupPage(flag: GroupFlag, store: GroupsHomeStore) -> some View {
@@ -621,7 +653,7 @@ struct GroupsScreen: View {
     }
 
     static func resolved(_ selection: GroupsSelection, in home: GroupsHome) -> GroupsSelection {
-        guard let flag = selection.group, let group = home.group(flag) else { return GroupsSelection() }
+        guard let flag = selection.group, let group = home.group(flag) else { return GroupsSelection(chats: selection.chats) }
         var current = selection
         if let nest = current.channel, group.channels[nest] == nil {
             current.select(nil)
@@ -660,10 +692,4 @@ private struct NextUnreadButton: View {
             .disabled(!home.hasUnread(excluding: current))
             .accessibilityIdentifier("groups-next-unread")
     }
-}
-
-private struct GroupsChromeKey: Equatable {
-    let layout: GroupsLayout
-    let place: GroupsPlace
-    let backTitle: String
 }

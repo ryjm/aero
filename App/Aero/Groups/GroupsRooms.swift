@@ -106,7 +106,7 @@ enum ChannelRooms {
             let open = flag == current.group ? channels.firstIndex { $0.id == current.channel } : nil
             let after = open.map { $0 + 1 } ?? 0
             if let room = channels.dropFirst(after).first(where: unread) ?? channels.prefix(after).first(where: unread) {
-                return GroupsSelection(group: flag, channel: room.id)
+                return GroupsSelection(group: flag, channel: room.id, chats: current.chats)
             }
         }
         return nil

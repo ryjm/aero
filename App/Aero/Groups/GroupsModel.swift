@@ -146,6 +146,14 @@ struct ChannelHead: Hashable, Sendable {
     let author: Ship?
     let recency: Date?
     var id: PostID? = nil
+    var sent: Date? = nil
+    var nickname: String? = nil
+
+    var messageDate: Date? {
+        if let sent { return sent }
+        guard id != nil || author != nil || !preview.isEmpty else { return nil }
+        return recency
+    }
 }
 
 struct ActivityEntry: Hashable, Sendable {
@@ -302,16 +310,16 @@ struct GroupsSelection: Hashable, Sendable {
     var group: GroupFlag?
     var channel: ChannelNest?
     var thread: PostID?
+    var chats = false
 
     mutating func open(_ flag: GroupFlag?) {
-        guard group != flag else { return }
-        group = flag
-        channel = nil
-        thread = nil
+        guard chats || group != flag else { return }
+        self = GroupsSelection(group: flag)
     }
 
     mutating func select(_ nest: ChannelNest?) {
         guard channel != nest else { return }
+        if chats && nest == nil { group = nil }
         channel = nest
         thread = nil
     }
