@@ -7,6 +7,42 @@ struct RoomActivity: Equatable {
     let head: ChannelHead?
 }
 
+struct ChatInboxRow: Identifiable, GroupsSortItem {
+    let group: GroupSummary
+    let channel: GroupChannel
+    let activity: RoomActivity
+
+    var id: ChannelNest { channel.nest }
+    var sortName: String { channel.displayTitle }
+    var sortID: String { id.wire }
+    var unread: Unread { activity.entry?.unread ?? .zero }
+    var recency: Date? { activity.head?.messageDate }
+
+    func preview(names: GroupsNames) -> String? {
+        guard let head = activity.head else { return nil }
+        let text = Story.plain(head.preview, names: names)
+        guard let author = head.author else { return text }
+        let name = names.name(author, nickname: head.nickname)
+        return text.isEmpty ? name : "\(name): \(text)"
+    }
+}
+
+extension GroupsHome {
+    var chatInbox: [ChatInboxRow] {
+        groups.flatMap { group in
+            group.channels.values.compactMap { channel -> ChatInboxRow? in
+                guard channel.nest.kind == .chat else { return nil }
+                return ChatInboxRow(group: group, channel: channel, activity: roomActivity(channel.nest))
+            }
+        }
+        .sorted(by: GroupsSort.recent.precedes)
+    }
+
+    fileprivate func roomActivity(_ nest: ChannelNest) -> RoomActivity {
+        RoomActivity(entry: activity.channels[nest], head: heads.channels[nest])
+    }
+}
+
 struct ChannelArrival: Identifiable, Equatable, Sendable {
     let id: UInt64
     let group: GroupFlag
@@ -58,6 +94,7 @@ final class GroupsHomeStore {
         didSet { if sort != oldValue { publishOrder() } }
     }
     private(set) var order: [GroupFlag]
+    private(set) var chatOrder: [ChannelNest]
     private(set) var lit: [GroupFlag]
     private(set) var dms: [DMSummary]
 
@@ -72,14 +109,21 @@ final class GroupsHomeStore {
             groups[group.flag] = GroupsStore(group)
             for nest in group.channels.keys {
                 parents[nest] = group.flag
-                channels[nest] = GroupsStore(RoomActivity(entry: home.activity.channels[nest], head: home.heads.channels[nest]))
+                channels[nest] = GroupsStore(home.roomActivity(nest))
             }
         }
         self.parents = parents
         self.groups = groups
         self.channels = channels
         order = home.flags(by: sort)
+        chatOrder = home.chatInbox.map(\.id)
         lit = home.litNow.map(\.flag)
+    }
+
+    func chatRow(_ nest: ChannelNest) -> ChatInboxRow? {
+        guard nest.kind == .chat, let flag = parents[nest], let group = snapshot.group(flag),
+              let channel = group.channels[nest], let activity = channels[nest] else { return nil }
+        return ChatInboxRow(group: group, channel: channel, activity: activity.value)
     }
 
     func hasUnread(excluding current: ChannelNest?) -> Bool {
@@ -147,11 +191,13 @@ final class GroupsHomeStore {
                 touched.insert(nest)
             }
         }
+        var chatsChanged = false
         for nest in touched {
             guard let row = channels[nest], let flag = parents[nest] else { continue }
-            let entry = snapshot.activity.channels[nest]
-            let next = RoomActivity(entry: entry, head: snapshot.heads.channels[nest])
+            let next = snapshot.roomActivity(nest)
             guard row.value != next else { continue }
+            if nest.kind == .chat, row.value.head?.messageDate != next.head?.messageDate { chatsChanged = true }
+            let entry = next.entry
             let previous = row.value.entry
             row.value = next
             stores += 1
@@ -169,6 +215,10 @@ final class GroupsHomeStore {
         }
         flags.formUnion(totals)
         if !flags.isEmpty { stores += updateGroups(flags) }
+        if chatsChanged {
+            let next = snapshot.chatInbox.map(\.id)
+            if next != chatOrder { chatOrder = next }
+        }
         if !direct.isEmpty {
             for index in snapshot.dms.indices where direct.contains(snapshot.dms[index].ship) {
                 let ship = snapshot.dms[index].ship
@@ -232,7 +282,10 @@ final class GroupsHomeStore {
 
 private extension ChannelHead {
     init(_ post: Post) {
-        self.init(preview: post.content, author: post.author.ship, recency: post.sent, id: post.id)
+        self.init(
+            preview: post.content, author: post.author.ship, recency: post.sent,
+            id: post.id, sent: post.sent, nickname: post.author.nickname
+        )
     }
 }
 
