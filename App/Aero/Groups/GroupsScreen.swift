@@ -175,6 +175,7 @@ struct GroupsScreen: View {
     @State private var selection: GroupsSelection
     @State private var arrival: ChannelArrival?
     @State private var enteringChannel = false
+    @State private var showingCount = false
     @AppStorage("ryjm.aero.groups.group-sort") private var groupSort = GroupsSort.recent
     @AppStorage("ryjm.aero.groups.channel-sort") private var channelSort: GroupsSort?
     @State private var width: CGFloat = 0
@@ -276,7 +277,8 @@ struct GroupsScreen: View {
                     ToolbarItem(placement: .principal) {
                         ChannelArrivalTitle(
                             group: group, channel: channel,
-                            arrival: arrival?.selection == current ? arrival : nil, entering: enteringChannel
+                            arrival: arrival?.selection == current ? arrival : nil,
+                            entering: enteringChannel, showingCount: showingCount
                         )
                         .onAppear { enteringChannel = false }
                     }
@@ -300,12 +302,23 @@ struct GroupsScreen: View {
                 guard let next else { return }
                 AccessibilityNotification.Announcement(next.announcement).post()
             }
+            .task(id: arrival?.id) { [id = arrival?.id] in
+                guard let id else { return }
+                do {
+                    try await Task.sleep(for: .milliseconds(1600))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, arrival?.id == id else { return }
+                showingCount = false
+            }
             .onChange(of: groupSort, initial: true) { _, sort in state.groupSort = sort }
             .onChange(of: current) { old, new in
                 if let channel = old.channel, channel != new.channel { state.leave(channel) }
                 if let arrival, arrival.selection != new {
                     self.arrival = nil
                     enteringChannel = false
+                    showingCount = false
                 }
             }
             .modifier(NoteSheetHost(desk: notes))
@@ -347,6 +360,7 @@ struct GroupsScreen: View {
                 NextUnreadButton(home: home, current: current.channel) {
                     if let next = home.nextUnread(from: current, sort: channelSort, now: now(), after: arrival) {
                         enteringChannel = place != .channel
+                        showingCount = true
                         selection = next.selection
                         arrival = next
                     }
