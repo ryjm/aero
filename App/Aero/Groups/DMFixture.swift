@@ -143,15 +143,46 @@ actor DMFixture {
                 ? Self.club(Self.invitationTitle, team: [Self.me, Self.hester, Self.robin]) : nil
             return
         }
-        guard case let .object(writ) = delta["writ"] ?? fields["diff"],
-              case let .object(action) = writ["delta"], let id = writ["id"],
-              case let .object(add) = action["add"], let essay = add["essay"] else { return }
+        guard case let .object(writ) = delta["writ"] ?? fields["diff"] else { throw AeroError.closed }
         if fields["ship"] != nil, !accepted.contains(whom) { accepted.append(whom) }
-        let key = String(500 + writes.count)
-        pages[whom, default: [:]][key] = .object([
-            "type": .string("post"), "essay": essay,
-            "seal": .object(["time": .string(key), "id": id, "reacts": .object([:]), "replies": .object([:])]),
-        ])
+        try Self.apply(writ, key: String(500 + writes.count), to: &pages[whom, default: [:]])
+    }
+
+    private static func apply(_ diff: [String: JSONValue], key: String, to rows: inout [String: JSONValue]) throws {
+        guard let id = diff["id"], case let .object(delta) = diff["delta"] else { throw AeroError.closed }
+        if case let .object(add) = delta["add"] {
+            let field = add["essay"] == nil ? "reply-essay" : "essay"
+            guard let essay = add[field] else { throw AeroError.closed }
+            rows[key] = .object([
+                "type": .string("post"), field: essay,
+                "seal": .object(["time": .string(key), "id": id, "reacts": .object([:]), "replies": .object([:])]),
+            ])
+            return
+        }
+        for (slot, row) in rows {
+            guard case var .object(fields) = row, case var .object(seal) = fields["seal"], seal["id"] == id,
+                  case var .object(reacts) = seal["reacts"] else { continue }
+            if case let .object(reply) = delta["reply"], case var .object(replies) = seal["replies"] {
+                try apply(reply, key: key, to: &replies)
+                seal["replies"] = .object(replies)
+            } else if case let .object(add) = delta["add-react"], case let .string(ship) = add["author"] {
+                reacts[ship] = add["react"]
+            } else if case let .string(ship) = delta["del-react"] {
+                reacts[ship] = nil
+            } else if delta["del"] == .null {
+                rows[slot] = .object([
+                    "type": .string("tombstone"), "time": .string(slot), "id": id, "deleted-at": GroupsFixture.millis(0),
+                ])
+                return
+            } else {
+                throw AeroError.closed
+            }
+            seal["reacts"] = .object(reacts)
+            fields["seal"] = .object(seal)
+            rows[slot] = .object(fields)
+            return
+        }
+        throw AeroError.closed
     }
 }
 #endif

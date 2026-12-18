@@ -190,6 +190,60 @@ struct DMTests {
         #expect(state.phase.home?.activity.dms[robin] == nil)
     }
 
+    @Test func repliesAndReactionsRoundTripThroughBothChatMarks() async throws {
+        for id in [robin, sailing] {
+            let dm = messages.conversation(id)
+            await dm.enter()
+            let last = try #require(dm.letters.last)
+            await dm.react(":heart:", to: last)
+            #expect(dm.letters.last?.message?.reactions.isEmpty == true)
+            await dm.react("🔥", to: last)
+            #expect(dm.letters.last?.message?.reactions.first?.emoji == "🔥")
+            await dm.react(nil, to: last)
+            #expect(dm.letters.last?.message?.reactions.isEmpty == true)
+            dm.setDraft("Main", parent: nil)
+            dm.setDraft("See you there", parent: last.id)
+            let sent = await dm.send("See you there", parent: last.id)
+            #expect(sent)
+            #expect(dm.draft(nil) == "Main")
+            #expect(dm.draft(last.id).isEmpty)
+            let reply = try #require(dm.letters.last?.replies.last)
+            #expect(reply.parent == last.id)
+            #expect(reply.id.author == me)
+            await dm.react("♥", to: reply)
+            #expect(dm.letters.last?.replies.last?.message?.reactions.first?.emoji == "♥")
+            await dm.delete(reply)
+            let deleted = try #require(dm.letters.last?.replies.last)
+            #expect(deleted.id == reply.id)
+            #expect(deleted.message == nil)
+            await dm.delete(last)
+            #expect(dm.letters.last?.message != nil)
+        }
+        let writes = await access.direct.writes
+        #expect(writes == Array(repeating: "chat-dm-action-2", count: 5) + Array(repeating: "chat-club-action-2", count: 5))
+    }
+
+    @Test func v4ChangeReloadsAnOlderReplyAndTheInboxHead() async throws {
+        let dm = messages.conversation(robin)
+        await dm.enter()
+        let parent = try #require(dm.letters.first { !$0.replies.isEmpty })
+        let target = try #require(parent.replies.last)
+        let action = try #require(DMWrite.react(robin, post: parent.id, reply: target.id, emoji: "👍", ship: me))
+        try await access.direct.record(action.mark, action.json)
+        let raw = """
+        {"whom":"\(robin.whom)","id":"\(parent.id.wire)","response":{
+            "reply":{"id":"\(target.id.wire)","delta":{"add-react":{"author":"~zod","react":"👍"}}}}}
+        """
+        let event = try #require(GroupsFeed.chat.event(try JSONValue.parse(Data(raw.utf8))))
+        var batch = GroupsBatch()
+        batch.append(event)
+        messages.receive(batch)
+        await messages.syncing?.value
+        let updated = try #require(dm.letters.first { $0.id == parent.id })
+        #expect(updated.replies.last?.message?.reactions.first?.emoji == "👍")
+        #expect(state.phase.home?.summary(robin)?.head?.id == PostID("104"))
+    }
+
     @Test func pagedHistoryUsesLocalKeysAndKeepsEarlierMessagesOnRefresh() throws {
         func page(_ time: String, older: String? = nil) throws -> DMPage {
             let json = """
