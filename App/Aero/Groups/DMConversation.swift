@@ -11,6 +11,7 @@ final class DMConversation {
     private let clock: @MainActor () -> Date
     @ObservationIgnored private var thread: DMThread
     @ObservationIgnored private var opening: ActivityEntry?
+    @ObservationIgnored private var visiting = false
     @ObservationIgnored private var reading = false
     @ObservationIgnored private var revision = 0
     private var drafts: [WritID?: String] = [:]
@@ -32,6 +33,8 @@ final class DMConversation {
     }
 
     func enter() async {
+        if visiting && loaded { return }
+        visiting = true
         opening = state.phase.home?.activity.dms[id]
         unread = thread.divider(for: opening, in: letters)
         if case .ship = id, state.phase.home?.summary(id) == nil {
@@ -39,6 +42,18 @@ final class DMConversation {
         } else {
             await refresh()
         }
+    }
+
+    func leave() {
+        visiting = false
+        opening = nil
+        unread = nil
+    }
+
+    func activityChanged() {
+        guard visiting, unread == nil, let entry = state.phase.home?.activity.dms[id], entry.unread.count > 0 else { return }
+        opening = entry
+        unread = thread.divider(for: entry, in: letters)
     }
 
     func refresh(changed: Set<WritID> = []) async {

@@ -32,6 +32,10 @@ final class DMMessages {
         return next
     }
 
+    func leave(_ id: DMID) {
+        conversations[id]?.leave()
+    }
+
     func start(_ recipients: [Ship]) async throws -> DMID {
         guard let me, let first = recipients.first else { throw GroupsWriteError.empty }
         let members = Set(recipients)
@@ -50,15 +54,25 @@ final class DMMessages {
         guard let me, invitation.status == .incomingInvite else { throw GroupsWriteError.empty }
         try await client.write(.rsvp(invitation.id, ok: accept, ship: me))
         if accept {
-            var joined = state.phase.home?.summary(invitation.id) ?? invitation
-            joined.status = .active
-            state.updateDM(.upsert(joined))
+            let accepted = state.phase.home?.summary(invitation.id) ?? invitation
+            switch accepted.peer {
+            case .ship: state.updateDM(.upsert(DMSummary(peer: accepted.peer)))
+            case let .club(id, club):
+                let joined = ClubMetadata(
+                    title: club.title, description: club.description, image: club.image, cover: club.cover,
+                    team: club.team.union([me]), hive: club.hive.subtracting([me])
+                )
+                state.updateDM(.upsert(DMSummary(peer: .club(id, joined))))
+            }
         } else {
             state.updateDM(.remove(invitation.id))
         }
     }
 
     func receive(_ batch: GroupsBatch) {
+        for change in batch.activity {
+            if case let .dm(id) = change.source { conversations[id]?.activityChanged() }
+        }
         for update in batch.direct {
             if case let .remove(id) = update { conversations[id] = nil }
         }

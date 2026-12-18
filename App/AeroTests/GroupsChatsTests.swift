@@ -119,7 +119,8 @@ private func chatsHome() throws -> GroupsHome {
     let store = GroupsHomeStore(home)
     let next = try #require(store.nextUnread(from: selection, sort: nil, now: GroupsFixture.now))
     var afterNext = next.selection
-    #expect(afterNext == GroupsSelection(dm: DMID(whom: "~sampel-palnet"), chats: true))
+    let dm = try #require(DMID(whom: "~sampel-palnet"))
+    #expect(afterNext == GroupsSelection(dm: dm, chats: true))
     afterNext.back()
     #expect(afterNext == GroupsSelection(chats: true))
     var rail = selection

@@ -103,9 +103,18 @@ struct DMTests {
         #expect(state.phase.home?.summary(robin)?.unread.count == 0)
         #expect(dm.unread?.count == 2)
         await dm.enter()
+        #expect(dm.unread?.first == PostID("103"))
+        messages.leave(robin)
+        await dm.enter()
         #expect(dm.unread == nil)
         await dm.markRead()
         #expect(await access.direct.writes == ["activity-action-2", "activity-action-2"])
+        var batch = GroupsBatch()
+        let entry = ActivityEntry(unread: Unread(count: 1, notify: true), recency: GroupsFixture.now, oldestUnread: PostID("104"))
+        batch.append(.activity([.summary(.dm(robin), entry)]))
+        state.apply(batch)
+        messages.receive(batch)
+        #expect(dm.unread?.first == PostID("104"))
     }
 
     @Test func firstSendCreatesTheConversationAndKeepsFailedDrafts() async throws {

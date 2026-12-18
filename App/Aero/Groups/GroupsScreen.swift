@@ -342,6 +342,7 @@ struct GroupsScreen: View {
             .onChange(of: groupSort, initial: true) { _, sort in state.groupSort = sort }
             .onChange(of: current) { old, new in
                 if let channel = old.channel, channel != new.channel { state.leave(channel) }
+                if let dm = old.dm, dm != new.dm { live.messages.leave(dm) }
                 if let arrival, arrival.selection != new {
                     self.arrival = nil
                     showingCount = false

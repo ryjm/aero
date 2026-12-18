@@ -296,11 +296,23 @@ struct GroupsHome: Sendable {
 }
 
 struct GroupsSelection: Hashable, Sendable {
-    var group: GroupFlag?
-    var channel: ChannelNest?
-    var thread: PostID?
-    var dm: DMID?
-    var chats = false
+    private(set) var group: GroupFlag?
+    private(set) var channel: ChannelNest?
+    private(set) var thread: PostID?
+    private(set) var dm: DMID?
+    var chats: Bool
+
+    init(group: GroupFlag? = nil, channel: ChannelNest? = nil, thread: PostID? = nil, chats: Bool = false) {
+        self.group = group
+        self.channel = group == nil ? nil : channel
+        self.thread = self.channel == nil ? nil : thread
+        self.chats = chats
+    }
+
+    init(dm: DMID, chats: Bool = false) {
+        self.dm = dm
+        self.chats = chats
+    }
 
     mutating func open(_ flag: GroupFlag?) {
         guard dm != nil || chats || group != flag else { return }
@@ -312,9 +324,8 @@ struct GroupsSelection: Hashable, Sendable {
     }
 
     mutating func select(_ nest: ChannelNest?) {
-        guard channel != nest else { return }
+        guard group != nil, channel != nest else { return }
         if chats && nest == nil { group = nil }
-        dm = nil
         channel = nest
         thread = nil
     }
