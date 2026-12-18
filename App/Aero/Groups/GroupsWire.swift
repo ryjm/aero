@@ -149,7 +149,7 @@ enum GroupsWire {
 
     private static func unreadPoint(_ json: JSONValue?, source: ActivitySource?) -> PostID? {
         guard case let .object(point) = json else { return nil }
-        if case .dm = source, let time = GroupsPostsWire.postID(point["time"]) { return time }
+        if case .dm = source { return GroupsPostsWire.postID(point["time"]) }
         for key in ["id", "time"] {
             guard case let .string(raw) = point[key], let last = raw.split(separator: "/").last else { continue }
             if let id = PostID(String(last)) { return id }
@@ -180,11 +180,19 @@ enum GroupsWire {
         var author: Author?
         var sent: Date?
         var id: PostID?
-        if case let .object(latest) = entry["latest"], case let .object(essay) = latest["essay"] {
-            if case let .object(seal) = latest["seal"] { id = GroupsPostsWire.postID(seal["id"]) ?? GroupsPostsWire.postID(seal["time"]) }
-            preview = content(essay["content"])
-            author = GroupsPostsWire.author(essay["author"])
-            sent = date(essay["sent"])
+        if case let .object(latest) = entry["latest"] {
+            if entry["whom"] != nil, latest["type"] == .string("tombstone") {
+                preview = [.inline([.text("Message deleted")])]
+                id = GroupsPostsWire.postID(latest["time"])
+            } else if case let .object(essay) = latest["essay"] {
+                if case let .object(seal) = latest["seal"] {
+                    let time = GroupsPostsWire.postID(seal["time"])
+                    id = entry["whom"] == nil ? GroupsPostsWire.postID(seal["id"]) ?? time : time
+                }
+                preview = content(essay["content"])
+                if essay["kind"] != .string("/chat/notice") { author = GroupsPostsWire.author(essay["author"]) }
+                sent = date(essay["sent"])
+            }
         }
         return ChannelHead(
             preview: preview, author: author?.ship, recency: date(entry["recency"]),

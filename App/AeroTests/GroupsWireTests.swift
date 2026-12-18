@@ -314,10 +314,34 @@ private struct GroupsFixtureAccess: ShipAccess {
     #expect(first.title(names: GroupsNames(), me: me) == "~bud, ~nec")
     #expect(first.preview(names: GroupsNames(), me: me) == "You: Sailing?")
     #expect(first.unread.count == 2)
+    #expect(first.head?.id == PostID("90"))
     #expect(home.activity.dms[club]?.oldestUnread == PostID("90"))
     #expect(home.dms.filter(\.visible).map(\.id.whom) == ["0v42", "~nec"])
     #expect(home.dms.last(where: { $0.visible })?.sharedGroups == ["Tidepool"])
     #expect(home.dms.filter { $0.status == .incomingInvite }.map(\.id.whom) == ["0v71", "~bud"])
+}
+
+@Test func dmActivityNeverUsesAnAuthorsClockAndSystemPreviewsStandAlone() throws {
+    let peer = try #require(DMID(whom: "~nec"))
+    let club = try #require(DMID(whom: "0v42"))
+    let activity = try GroupsWire.activity(json(#"{"ship/~nec":{"count":1,"unread":{"id":"~nec/70"}}}"#))
+    let entry = try #require(activity.dms[peer])
+    #expect(entry.oldestUnread == nil)
+    #expect(entry.unread.count == 1)
+    let heads = try GroupsWire.heads(json(#"""
+    {"dms":[
+      {"whom":"~nec","latest":{"type":"post","seal":{"id":"~nec/70","time":"92"},
+       "essay":{"kind":"/chat/notice","author":"~nec","content":[{"inline":["~nec joined the chat"]}]}}},
+      {"whom":"0v42","latest":{"type":"tombstone","id":"~nec/135","time":"156","deleted-at":12000}}
+    ]}
+    """#))
+    let joined = try #require(heads.dms[peer])
+    #expect(joined.author == nil)
+    #expect(joined.id == PostID("92"))
+    #expect(Story.plain(joined.preview, names: GroupsNames()) == "~nec joined the chat")
+    let deleted = try #require(heads.dms[club])
+    #expect(deleted.id == PostID("156"))
+    #expect(Story.plain(deleted.preview, names: GroupsNames()) == "Message deleted")
 }
 
 @Test func clubActivityDecodesReadChangesAndIgnoresReplyUnreads() throws {
