@@ -26,6 +26,65 @@ struct DMTests {
         await state.load()
     }
 
+    @Test func allChatsInterleaveDMsAndRoomsWithoutInvites() throws {
+        let home = try #require(state.phase.store)
+        let workshop = try #require(ChannelNest(GroupsFixture.workshop))
+        let market = try #require(ChannelNest("chat/~hastuc-dibtux/general"))
+        let hester = try #require(DMID(whom: DMFixture.hester))
+        #expect(Array(home.inbox(.all).prefix(4)) == [.dm(robin), .room(workshop), .dm(sailing), .room(market)])
+        #expect(home.inbox(.rooms) == home.snapshot.chatInbox.map { .room($0.id) })
+        #expect(home.inbox(.dms) == [.dm(robin), .dm(sailing), .dm(hester)])
+        #expect(home.unreadDMs == 3)
+        #expect(home.invitations.count == 2)
+        let recent = ActivityEntry(unread: Unread(count: 2, notify: false), recency: GroupsFixture.now)
+        home.apply([.summary(.dm(sailing), recent)], posts: [:])
+        #expect(home.inbox(.all).first == .dm(sailing))
+        #expect(home.unreadDMs == 4)
+    }
+
+    @Test func unreadWalkUsesInboxOrderAndReturnsToChats() throws {
+        let home = try #require(state.phase.store)
+        let start = GroupsSelection(chats: true)
+        let first = try #require(home.nextUnread(from: start, sort: .name, now: GroupsFixture.now))
+        #expect(first.selection == GroupsSelection(dm: robin, chats: true))
+        #expect(first.unreadCount == 2)
+        let second = try #require(home.nextUnread(from: first.selection, sort: .name, now: GroupsFixture.now, after: first))
+        #expect(second.channel?.wire == GroupsFixture.workshop)
+        let third = try #require(home.nextUnread(from: second.selection, sort: nil, now: GroupsFixture.now, after: second))
+        #expect(third.selection.dm == sailing)
+        #expect(third.announcement == "Now in Saturday sail, 1 new")
+        #expect(third.id == 3)
+        var back = third.selection
+        back.back()
+        #expect(back == start)
+        let caughtUp = home.channels.keys.map { ActivityChange.removed(.channel($0)) }
+        home.apply(caughtUp + [.removed(.dm(sailing))], posts: [:])
+        #expect(home.nextUnread(from: third.selection, sort: nil, now: GroupsFixture.now)?.selection.dm == robin)
+        #expect(home.nextUnread(from: first.selection, sort: nil, now: GroupsFixture.now) == nil)
+        #expect(!home.hasUnread(excluding: nil, dm: robin))
+    }
+
+    @Test func openingALetterClearsRoomStateAcrossBothLayouts() throws {
+        let home = try #require(state.phase.home)
+        for chats in [false, true] {
+            var selection = GroupsSelection(
+                group: GroupFlag(GroupsFixture.tidepool), channel: ChannelNest(GroupsFixture.workshop),
+                thread: PostID("1"), chats: chats
+            )
+            selection.openDM(sailing)
+            #expect(selection == GroupsSelection(dm: sailing, chats: chats))
+            #expect(GroupsScreen.resolved(selection, in: home) == selection)
+            #expect(GroupsPages.visible(selection: selection, layout: .stack) == [.dm(sailing)])
+            #expect(GroupsPages.visible(selection: selection, layout: .split) == [.rail, chats ? .chats : .home, .dm(sailing)])
+            #expect(GroupsPages.visible(selection: selection, layout: .split, sidebarHidden: true) == [.dm(sailing)])
+            selection.back()
+            #expect(selection == GroupsSelection(chats: chats))
+            selection.openDM(robin)
+            selection.open(nil)
+            #expect(selection == GroupsSelection())
+        }
+    }
+
     @Test func readKeepsVisitDividerAndDoesNotClearOnFailure() async throws {
         let dm = messages.conversation(robin)
         await dm.enter()

@@ -299,16 +299,22 @@ struct GroupsSelection: Hashable, Sendable {
     var group: GroupFlag?
     var channel: ChannelNest?
     var thread: PostID?
+    var dm: DMID?
     var chats = false
 
     mutating func open(_ flag: GroupFlag?) {
-        guard chats || group != flag else { return }
+        guard dm != nil || chats || group != flag else { return }
         self = GroupsSelection(group: flag)
+    }
+
+    mutating func openDM(_ id: DMID) {
+        self = GroupsSelection(dm: id, chats: chats)
     }
 
     mutating func select(_ nest: ChannelNest?) {
         guard channel != nest else { return }
         if chats && nest == nil { group = nil }
+        dm = nil
         channel = nest
         thread = nil
     }
@@ -321,6 +327,8 @@ struct GroupsSelection: Hashable, Sendable {
     mutating func back() {
         if thread != nil {
             thread = nil
+        } else if dm != nil {
+            dm = nil
         } else if channel != nil {
             select(nil)
         } else {
