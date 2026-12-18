@@ -31,7 +31,7 @@ private func event(_ feed: GroupsFeed, _ raw: String) throws -> GroupsEvent? {
     #expect(changes.contains(.summary(.channel(nest), ActivityEntry(unread: Unread(count: 4, notify: true), recency: time, oldestUnread: point))))
     #expect(changes.contains(.summary(.thread(ThreadKey(nest: nest, post: point)), ActivityEntry(unread: Unread(count: 1, notify: false), recency: time))))
     #expect(changes.contains(.summary(.group(flag), ActivityEntry(unread: Unread(count: 7, notify: true), recency: time))))
-    #expect(changes.contains(.summary(.dm(ship), ActivityEntry(unread: .zero, recency: Date(timeIntervalSince1970: 1)))))
+    #expect(changes.contains(.summary(.dm(.ship(ship)), ActivityEntry(unread: .zero, recency: Date(timeIntervalSince1970: 1)))))
 }
 
 @Test func activityReadAddAndDeleteUseTheAgentsSourceFormats() throws {

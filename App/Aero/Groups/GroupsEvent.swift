@@ -55,7 +55,7 @@ enum ActivitySource: Hashable, Sendable {
     case channel(ChannelNest)
     case group(GroupFlag)
     case thread(ThreadKey)
-    case dm(Ship)
+    case dm(DMID)
 
     init?(key: String) {
         guard let slash = key.firstIndex(of: "/") else { return nil }
@@ -67,9 +67,9 @@ enum ActivitySource: Hashable, Sendable {
         case "channel":
             guard let nest = ChannelNest(rest) else { return nil }
             self = .channel(nest)
-        case "ship":
-            guard let ship = Ship(rest) else { return nil }
-            self = .dm(ship)
+        case "ship", "club":
+            guard let id = DMID(activityKey: key) else { return nil }
+            self = .dm(id)
         case "thread":
             guard let split = rest.lastIndex(of: "/"),
                   let nest = ChannelNest(String(rest[..<split])),
@@ -92,9 +92,8 @@ enum ActivitySource: Hashable, Sendable {
                   case let .string(raw) = thread["channel"], let nest = ChannelNest(raw),
                   case let .object(key) = thread["key"], let post = GroupsPostsWire.postID(key["time"]) {
             self = .thread(ThreadKey(nest: nest, post: post))
-        } else if case let .object(dm) = fields["dm"],
-                  case let .string(raw) = dm["ship"], let ship = Ship(raw) {
-            self = .dm(ship)
+        } else if let json, let id = DMID(activitySource: json) {
+            self = .dm(id)
         } else {
             return nil
         }

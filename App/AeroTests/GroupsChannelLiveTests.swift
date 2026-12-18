@@ -329,7 +329,7 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     #expect(paths.sorted() == ["activity/v6", "channels/v4", "groups/v1/groups"])
     _ = await reads.next()
     await session.live.recovery?.value
-    #expect(await session.access.scries.count == 4)
+    #expect(await session.access.scries.count == 7)
     await session.threads.load(nest)
     session.threads.hold("live hello", state: .sending, in: .channel(nest))
     await session.access.send(.watchAck(id: 1, result: .ok), on: .channels)
@@ -339,7 +339,7 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     await session.advance()
     #expect(session.threads.pending(.channel(nest)).isEmpty)
     #expect(session.threads.channel(nest)?.value?.posts.last?.id.digits == liveID)
-    #expect(await session.access.scries.count == 5)
+    #expect(await session.access.scries.count == 8)
     await session.access.send(.kick(id: 1), on: .channels)
     let delay = await delays.next()
     #expect(delay == .seconds(1))
@@ -350,7 +350,7 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     #expect(recoveryWindow == .milliseconds(16))
     await session.advance()
     await session.live.recovery?.value
-    #expect(await session.access.scries.count == 10)
+    #expect(await session.access.scries.count == 16)
     task.cancel()
     await task.value
     #expect(await session.access.unsubscribed == 4)
@@ -379,7 +379,7 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
         session.live.connected(feed)
     }
     await session.advance()
-    for _ in 0..<6 { _ = await reads.next() }
+    for _ in 0..<9 { _ = await reads.next() }
     let add = try fact("channel-response-post-add.json")
     session.live.enqueue(.channel(add))
     session.live.enqueue(.channel(add))
@@ -394,7 +394,7 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     #expect(posts.first?.reactions.map(\.emoji) == ["👍"])
     #expect(session.state.phase.home?.activity.channels[nest] == entry)
     #expect(session.threads.pending(.channel(nest)).count == 1)
-    #expect(await session.access.scries.count == 8)
+    #expect(await session.access.scries.count == 11)
     #expect(await session.access.scries.filter { $0 == "groups/v3/groups" }.count == 1)
     session.live.activate()
     #expect(session.live.frame == nil)
@@ -403,7 +403,7 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     session.live.activate()
     await session.advance()
     await session.live.recovery?.value
-    #expect(await session.access.scries.count == 14)
+    #expect(await session.access.scries.count == 20)
 }
 
 @MainActor @Test func structuralChangesCoalesceAndKeepActivity() async throws {
@@ -419,7 +419,7 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     #expect(session.state.phase.home?.groups.first?.channels[nest] != nil)
     #expect(session.state.phase.home?.groups.first?.unread == entry.unread)
     #expect(session.state.phase.store?.channels[nest]?.value.entry == entry)
-    #expect(await session.access.scries.count == 5)
+    #expect(await session.access.scries.count == 8)
     #expect(await session.access.scries.last == "groups/v3/groups")
     await session.access.setGroups(.object([:]))
     session.live.enqueue(.groupsChanged)

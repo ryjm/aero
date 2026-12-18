@@ -100,6 +100,9 @@ final class GroupsHomeStore {
     private(set) var lit: [GroupFlag]
     private(set) var dms: [DMSummary]
 
+    var messages: [DMSummary] { dms.filter(\.visible) }
+    var invitations: [DMSummary] { dms.filter { $0.status == .incomingInvite } }
+
     init(_ home: GroupsHome, sort: GroupsSort = .recent) {
         snapshot = home
         self.sort = sort
@@ -151,7 +154,7 @@ final class GroupsHomeStore {
         var stores = 0
         var touched = Set<ChannelNest>()
         var flags = Set<GroupFlag>()
-        var direct = Set<Ship>()
+        var direct = Set<DMID>()
         var totals = Set<GroupFlag>()
         for change in changes {
             switch change.source {
@@ -161,9 +164,9 @@ final class GroupsHomeStore {
             case let .group(flag):
                 snapshot.activity.groups[flag] = change.applying(to: snapshot.activity.groups[flag])
                 totals.insert(flag)
-            case let .dm(ship):
-                snapshot.activity.dms[ship] = change.applying(to: snapshot.activity.dms[ship])
-                direct.insert(ship)
+            case let .dm(id):
+                snapshot.activity.dms[id] = change.applying(to: snapshot.activity.dms[id])
+                direct.insert(id)
             case .thread:
                 break
             }
@@ -222,11 +225,9 @@ final class GroupsHomeStore {
             if next != chatOrder { chatOrder = next }
         }
         if !direct.isEmpty {
-            for index in snapshot.dms.indices where direct.contains(snapshot.dms[index].ship) {
-                let ship = snapshot.dms[index].ship
-                let entry = snapshot.activity.dms[ship]
-                snapshot.dms[index].unread = entry?.unread ?? .zero
-                snapshot.dms[index].lastActivity = [entry?.recency, snapshot.heads.dms[ship]?.recency].compactMap { $0 }.max()
+            for index in snapshot.dms.indices where direct.contains(snapshot.dms[index].id) {
+                let id = snapshot.dms[index].id
+                snapshot.dms[index].update(head: snapshot.heads.dms[id], activity: snapshot.activity.dms[id])
             }
             snapshot.dms = GroupsHome.ordered(snapshot.dms)
             if dms != snapshot.dms {

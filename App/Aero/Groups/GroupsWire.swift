@@ -34,11 +34,14 @@ enum GroupsWire {
                 channels[nest] = GroupChannel(nest: nest, meta: channelMeta, readers: strings(channel["readers"]))
             }
         }
+        let members: Set<Ship>
         let memberCount: Int
         if case let .object(seats) = fields["seats"] {
             memberCount = seats.count
+            members = Set(seats.keys.compactMap(Ship.init))
         } else {
             memberCount = 0
+            members = []
         }
         return GroupSummary(
             flag: flag,
@@ -46,7 +49,7 @@ enum GroupsWire {
             memberCount: memberCount,
             sections: sections(fields, channels: channels),
             channels: channels,
-            droppedChannels: dropped
+            droppedChannels: dropped, members: members
         )
     }
 
@@ -81,11 +84,11 @@ enum GroupsWire {
         guard case let .object(entries) = json else { throw GroupsWireError.unexpectedShape("activity") }
         var activity = GroupsActivity()
         for (key, value) in entries {
-            guard let source = ActivitySource(key: key), let entry = activityEntry(value) else { continue }
+            guard let source = ActivitySource(key: key), let entry = activityEntry(value, source: source) else { continue }
             switch source {
             case let .group(flag): activity.groups[flag] = entry
             case let .channel(nest): activity.channels[nest] = entry
-            case let .dm(ship): activity.dms[ship] = entry
+            case let .dm(id): activity.dms[id] = entry
             case .thread: break
             }
         }
@@ -97,13 +100,13 @@ enum GroupsWire {
         switch (kind, payload) {
         case let ("activity", .object(entries)):
             let changes = entries.compactMap { key, value -> ActivityChange? in
-                guard let source = ActivitySource(key: key), let entry = activityEntry(value) else { return nil }
+                guard let source = ActivitySource(key: key), let entry = activityEntry(value, source: source) else { return nil }
                 return .summary(source, entry)
             }
             return changes.isEmpty ? nil : changes
         case let ("read", .object(read)):
             guard let source = ActivitySource(read["source"]), let summary = read["activity"],
-                  let entry = activityEntry(summary) else { return nil }
+                  let entry = activityEntry(summary, source: source) else { return nil }
             return [.summary(source, entry)]
         case let ("add", .object(add)):
             guard case let .string(key) = add["source-key"], let source = ActivitySource(key: key),
@@ -127,7 +130,7 @@ enum GroupsWire {
         return threads
     }
 
-    private static func activityEntry(_ json: JSONValue) -> ActivityEntry? {
+    private static func activityEntry(_ json: JSONValue, source: ActivitySource? = nil) -> ActivityEntry? {
         guard case let .object(fields) = json, let rawCount = integer(fields["count"]) else { return nil }
         let count = max(0, rawCount)
         let notifyCount = integer(fields["notify-count"]) ?? 0
@@ -140,12 +143,13 @@ enum GroupsWire {
         return ActivityEntry(
             unread: Unread(count: count, notify: notify),
             recency: date(fields["recency"]),
-            oldestUnread: unreadPoint(fields["unread"])
+            oldestUnread: unreadPoint(fields["unread"], source: source)
         )
     }
 
-    private static func unreadPoint(_ json: JSONValue?) -> PostID? {
+    private static func unreadPoint(_ json: JSONValue?, source: ActivitySource?) -> PostID? {
         guard case let .object(point) = json else { return nil }
+        if case .dm = source, let time = GroupsPostsWire.postID(point["time"]) { return time }
         for key in ["id", "time"] {
             guard case let .string(raw) = point[key], let last = raw.split(separator: "/").last else { continue }
             if let id = PostID(String(last)) { return id }
@@ -164,8 +168,8 @@ enum GroupsWire {
         }
         if case let .array(dms) = fields["dms"] {
             for item in dms {
-                guard case let .object(entry) = item, case let .string(raw) = entry["whom"], let ship = Ship(raw) else { continue }
-                heads.dms[ship] = head(entry, content: GroupsPostsWire.story)
+                guard case let .object(entry) = item, case let .string(raw) = entry["whom"], let id = DMID(whom: raw) else { continue }
+                heads.dms[id] = head(entry, content: GroupsPostsWire.story)
             }
         }
         return heads
@@ -177,7 +181,7 @@ enum GroupsWire {
         var sent: Date?
         var id: PostID?
         if case let .object(latest) = entry["latest"], case let .object(essay) = latest["essay"] {
-            if case let .object(seal) = latest["seal"] { id = GroupsPostsWire.postID(seal["id"]) }
+            if case let .object(seal) = latest["seal"] { id = GroupsPostsWire.postID(seal["id"]) ?? GroupsPostsWire.postID(seal["time"]) }
             preview = content(essay["content"])
             author = GroupsPostsWire.author(essay["author"])
             sent = date(essay["sent"])
@@ -189,12 +193,8 @@ enum GroupsWire {
     }
 
     static func dms(_ json: JSONValue) throws -> [Ship] {
-        guard case let .array(items) = json else { throw GroupsWireError.unexpectedShape("dms") }
-        var seen: Set<Ship> = []
-        return items.compactMap { item in
-            guard case let .string(raw) = item, let ship = Ship(raw), seen.insert(ship).inserted else { return nil }
-            return ship
-        }
+        guard case .array = json else { throw GroupsWireError.unexpectedShape("dms") }
+        return DMWire.ships(json)
     }
 
     static func previewContent(_ story: JSONValue?) -> [Verse] {

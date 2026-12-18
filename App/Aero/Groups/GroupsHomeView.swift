@@ -29,22 +29,22 @@ struct GroupsHomeView: View {
                 .accessibilityLabel(group.spoken(now: now))
                 .accessibilityIdentifier("groups-row-\(group.flag.wire)")
             }
-            if !home.dms.isEmpty {
+            if !home.messages.isEmpty {
                 Section {
-                    ForEach(home.dms) { dm in
-                        let title = names.name(dm.ship, nickname: dm.nickname)
-                        let preview = dm.preview.map { Story.plain($0, names: names) }
+                    ForEach(home.messages) { dm in
+                        let title = dm.title(names: names, me: nil)
+                        let preview = dm.preview(names: names, me: nil)
                         GroupsRow(
                             title: title, preview: preview,
                             unread: dm.unread, lastActivity: dm.lastActivity, now: now
                         ) {
-                            GroupsAvatar(subject: .author(Author(ship: dm.ship)))
+                            DMAvatar(summary: dm, me: nil, size: GroupsStyle.avatarSize)
                         }
                         .listRowInsets(EdgeInsets())
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(dm.spoken(title: title, preview: preview))
-                        .accessibilityIdentifier("groups-dm-\(dm.ship.name)")
-                        .modifier(MessageMenu(verses: dm.preview ?? []))
+                        .accessibilityIdentifier("groups-dm-\(dm.id.whom)")
+                        .modifier(MessageMenu(verses: dm.head?.preview ?? []))
                     }
                 } header: {
                     GroupsSectionHeader(title: "Messages")

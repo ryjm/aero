@@ -174,7 +174,7 @@ private func json(_ text: String) throws -> JSONValue {
     #expect(activity.groups[loud]?.unread.tone == .notify)
     #expect(activity.groups[soft]?.unread.tone == .quiet)
     #expect(activity.groups[soft]?.unread.count == 3)
-    #expect(activity.dms[nec]?.unread.tone == .notify)
+    #expect(activity.dms[.ship(nec)]?.unread.tone == .notify)
     #expect(activity.groups.count == 2)
 }
 
@@ -231,7 +231,7 @@ private func json(_ text: String) throws -> JSONValue {
     """#
     let heads = try GroupsWire.heads(try json(raw))
     let ship = try #require(Ship("~nec"))
-    let content = try #require(heads.dms[ship]?.preview)
+    let content = try #require(heads.dms[.ship(ship)]?.preview)
     #expect(Story.plain(content) == "Try run() then if ready { run() } Done.")
     #expect(Story.selectionText(content, names: GroupsNames()) == "Try run()\nthen\n\nif ready {\n    run()\n}\n\nDone.")
 }
@@ -261,7 +261,7 @@ private func json(_ text: String) throws -> JSONValue {
     ])
     let home = try await GroupsClient(full).home()
     #expect(home.groups.count == 1)
-    #expect(home.dms.map(\.ship.name) == ["~nec"])
+    #expect(home.dms.map(\.id.whom) == ["~nec"])
     #expect(home.groups.first?.lastActivity == Date(timeIntervalSince1970: 1_788_904_992.224))
 
     let bare = GroupsFixtureAccess(answers: ["groups/v3/groups": try groupsFixture("groups-master.json")])
@@ -285,4 +285,45 @@ private struct GroupsFixtureAccess: ShipAccess {
         guard let answer = answers[app.value + path.wire] else { throw AeroError.http(status: 404, body: "") }
         return answer
     }
+}
+
+@Test func clubAndInviteScriesJoinWithHeadsAndActivityByWhom() async throws {
+    let access = GroupsFixtureAccess(answers: [
+        "groups/v3/groups": try json(#"{"~zod/club":{"meta":{"title":"Tidepool"},"seats":{"~nec":{}}}}"#),
+        "activity/v6/activity": try json(#"""
+        {"club/0v42":{"count":2,"notify":true,"recency":8000,"unread":{"id":"~zod/55","time":"90"}},
+         "ship/~nec":{"count":1,"notify":false,"recency":2000}}
+        """#),
+        "groups-ui/v4/heads": try json(#"""
+        {"dms":[{"whom":"0v42","recency":7000,"latest":{"seal":{"id":"~zod/55","time":"90"},
+            "essay":{"content":[{"inline":["Sailing?"]}],"author":"~zod","sent":6000}}}]}
+        """#),
+        "chat/dm": try json(#"["~nec","~bus"]"#),
+        "chat/dm/invited": try json(#"["~bud"]"#),
+        "chat/dm/archive": try json(#"["~bus"]"#),
+        "chat/clubs": try json(#"""
+        {"0v42":{"team":["~zod","~nec"],"hive":["~bud"],"net":"done","meta":{"title":""}},
+         "0v71":{"net":"invited","meta":{"title":"Picnic"}},"0v19":{"net":"archive"}}
+        """#),
+    ])
+    let home = try await GroupsClient(access).home()
+    let club = try #require(DMID(whom: "0v42"))
+    let me = try #require(Ship("~zod"))
+    let first = try #require(home.dms.first)
+    #expect(first.id == club)
+    #expect(first.title(names: GroupsNames(), me: me) == "~bud, ~nec")
+    #expect(first.preview(names: GroupsNames(), me: me) == "You: Sailing?")
+    #expect(first.unread.count == 2)
+    #expect(home.activity.dms[club]?.oldestUnread == PostID("90"))
+    #expect(home.dms.filter(\.visible).map(\.id.whom) == ["0v42", "~nec"])
+    #expect(home.dms.last(where: { $0.visible })?.sharedGroups == ["Tidepool"])
+    #expect(home.dms.filter { $0.status == .incomingInvite }.map(\.id.whom) == ["0v71", "~bud"])
+}
+
+@Test func clubActivityDecodesReadChangesAndIgnoresReplyUnreads() throws {
+    let id = try #require(DMID(whom: "0v42"))
+    let raw = try json(#"{"read":{"source":{"dm":{"club":"0v42"}},"activity":{"count":0}}}"#)
+    #expect(GroupsWire.activityChanges(raw) == [.summary(.dm(id), ActivityEntry(unread: .zero, recency: nil))])
+    #expect(ActivitySource(key: "dm-thread/0v42/12") == nil)
+    #expect(ActivitySource(key: "club/~nec") == nil)
 }

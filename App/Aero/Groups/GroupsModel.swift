@@ -126,19 +126,11 @@ struct GroupSummary: Hashable, Sendable, Identifiable {
     let sections: [GroupSection]
     let channels: [ChannelNest: GroupChannel]
     let droppedChannels: Int
+    var members: Set<Ship> = []
     var unread: Unread = .zero
     var lastActivity: Date?
     var id: GroupFlag { flag }
     var displayTitle: String { meta.title.isEmpty ? flag.name.value : meta.title }
-}
-
-struct DMSummary: Hashable, Sendable, Identifiable {
-    let ship: Ship
-    var nickname: String?
-    var preview: [Verse]?
-    var unread: Unread = .zero
-    var lastActivity: Date?
-    var id: Ship { ship }
 }
 
 struct ChannelHead: Hashable, Sendable {
@@ -165,12 +157,12 @@ struct ActivityEntry: Hashable, Sendable {
 struct GroupsActivity: Sendable {
     var groups: [GroupFlag: ActivityEntry] = [:]
     var channels: [ChannelNest: ActivityEntry] = [:]
-    var dms: [Ship: ActivityEntry] = [:]
+    var dms: [DMID: ActivityEntry] = [:]
 }
 
 struct GroupsHeads: Sendable {
     var channels: [ChannelNest: ChannelHead] = [:]
-    var dms: [Ship: ChannelHead] = [:]
+    var dms: [DMID: ChannelHead] = [:]
 }
 
 struct GroupList: Sendable {
@@ -222,12 +214,16 @@ enum GroupsSort: String, CaseIterable, Sendable {
 
 struct GroupsHome: Sendable {
     var groups: [GroupSummary]
-    var dms: [DMSummary]
+    var dms: [DMSummary] = []
     var heads: GroupsHeads
     var activity: GroupsActivity
     let skippedGroups: Int
 
     init(list: GroupList, activity: GroupsActivity?, heads: GroupsHeads?, dms: [Ship]) {
+        self.init(list: list, activity: activity, heads: heads, conversations: dms.map { DMSummary(peer: .ship($0)) })
+    }
+
+    init(list: GroupList, activity: GroupsActivity?, heads: GroupsHeads?, conversations: [DMSummary]) {
         var activity = activity ?? GroupsActivity()
         let heads = heads ?? GroupsHeads()
         let groups = list.groups.map { group in
@@ -253,19 +249,10 @@ struct GroupsHome: Sendable {
             return group
         }
         self.groups = Self.ordered(groups)
-        self.dms = Self.ordered(dms.map { ship in
-            let entry = activity.dms[ship]
-            let head = heads.dms[ship]
-            return DMSummary(
-                ship: ship,
-                preview: head?.preview,
-                unread: entry?.unread ?? .zero,
-                lastActivity: Self.latest([entry?.recency, head?.recency])
-            )
-        })
         self.heads = heads
         self.activity = activity
         skippedGroups = list.skipped
+        dms = Self.ordered(conversations.map(populated))
     }
 
     var isEmpty: Bool { groups.isEmpty && dms.isEmpty }
@@ -296,7 +283,7 @@ struct GroupsHome: Sendable {
             case let (left?, right?) where left != right: return left > right
             case (.some, .none): return true
             case (.none, .some): return false
-            default: return lhs.ship.name < rhs.ship.name
+            default: return lhs.id.whom < rhs.id.whom
             }
         }
     }

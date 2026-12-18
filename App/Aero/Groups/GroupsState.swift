@@ -64,7 +64,7 @@ final class GroupsState {
     }
 
     private func replacingGroups(_ list: GroupList, in current: GroupsHome?) -> GroupsHome {
-        GroupsHome(list: list, activity: current?.activity, heads: current?.heads, dms: current?.dms.map(\.ship) ?? [])
+        GroupsHome(list: list, activity: current?.activity, heads: current?.heads, conversations: current?.dms ?? [])
     }
 
     func reloadGroups() async throws {
