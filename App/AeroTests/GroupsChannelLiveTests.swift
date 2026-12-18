@@ -312,7 +312,7 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     #expect(untouched.count == 0)
 }
 
-@MainActor @Test func aGroupsSessionOwnsThreeWatchesAndRetriesAKick() async throws {
+@MainActor @Test func aGroupsSessionOwnsFourWatchesAndRetriesAKick() async throws {
     let me = try #require(Ship("~master-littel-wolfur"))
     let session = LiveSession(me: me)
     let nest = try #require(ChannelNest(testNest))
@@ -322,11 +322,11 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     var reads = session.access.reads.stream.makeAsyncIterator()
     var delays = session.clock.scheduled.stream.makeAsyncIterator()
     var paths: [String] = []
-    for _ in 0..<3 {
+    for _ in 0..<4 {
         let path = await watches.next()
         paths.append(try #require(path))
     }
-    #expect(paths.sorted() == ["activity/v6", "channels/v4", "groups/v1/groups"])
+    #expect(paths.sorted() == ["activity/v6", "channels/v4", "chat/v4", "groups/v1/groups"])
     _ = await reads.next()
     await session.live.recovery?.value
     #expect(await session.access.scries.count == 7)
@@ -353,7 +353,7 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     #expect(await session.access.scries.count == 16)
     task.cancel()
     await task.value
-    #expect(await session.access.unsubscribed == 4)
+    #expect(await session.access.unsubscribed == 5)
     #expect(!session.threads.channelsLive)
 }
 

@@ -150,7 +150,7 @@ final class GroupsHomeStore {
     }
 
     @discardableResult
-    func apply(_ changes: [ActivityChange], posts: [ChannelNest: [ChannelUpdate]]) -> Int {
+    func apply(_ changes: [ActivityChange], posts: [ChannelNest: [ChannelUpdate]], messages: [DMUpdate] = []) -> Int {
         var stores = 0
         var touched = Set<ChannelNest>()
         var flags = Set<GroupFlag>()
@@ -223,6 +223,24 @@ final class GroupsHomeStore {
         if chatsChanged {
             let next = snapshot.chatInbox.map(\.id)
             if next != chatOrder { chatOrder = next }
+        }
+        for update in messages {
+            switch update {
+            case let .upsert(summary):
+                snapshot.dms.removeAll { $0.id == summary.id }
+                let row = snapshot.populated(summary)
+                snapshot.dms.append(row)
+                direct.insert(summary.id)
+            case let .remove(id):
+                snapshot.dms.removeAll { $0.id == id }
+                snapshot.heads.dms[id] = nil
+                snapshot.activity.dms[id] = nil
+                direct.insert(id)
+            case let .head(id, head):
+                if let latest = snapshot.heads.dms[id]?.id, let key = head.id, key < latest { continue }
+                snapshot.heads.dms[id] = head
+                direct.insert(id)
+            }
         }
         if !direct.isEmpty {
             for index in snapshot.dms.indices where direct.contains(snapshot.dms[index].id) {

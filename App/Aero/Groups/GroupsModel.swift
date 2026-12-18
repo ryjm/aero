@@ -54,6 +54,8 @@ struct PostID: Hashable, Sendable, Comparable {
         digits = groups.joined()
     }
 
+    init(received key: WritKey) { digits = key.digits }
+
     private static func isDigits(_ part: Substring) -> Bool {
         !part.isEmpty && part.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
     }

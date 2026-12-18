@@ -1,0 +1,144 @@
+#if DEBUG
+import AeroKit
+import Foundation
+import Testing
+@testable import Aero
+
+@MainActor
+struct DMTests {
+    let access: GroupsStageAccess
+    let state: GroupsState
+    let messages: DMMessages
+    let me: Ship
+    let robin: DMID
+    let sailing: DMID
+
+    init() async throws {
+        let access = GroupsStageAccess(scene: .dms)
+        self.access = access
+        let client = GroupsClient(access)
+        let state = GroupsState(client: client)
+        self.state = state
+        me = try #require(Ship(DMFixture.me))
+        robin = try #require(DMID(whom: DMFixture.robin))
+        sailing = try #require(DMID(whom: DMFixture.sailing))
+        messages = DMMessages(client: client, state: state, me: me, clock: { GroupsFixture.now })
+        await state.load()
+    }
+
+    @Test func readKeepsVisitDividerAndDoesNotClearOnFailure() async throws {
+        let dm = messages.conversation(robin)
+        await dm.enter()
+        #expect(dm.loaded)
+        #expect(dm.letters.map(\.key.digits) == ["101", "102", "103", "104"])
+        #expect(dm.letters.first?.message?.reactions.first?.count == 2)
+        let parent = try #require(dm.letters.first { !$0.replies.isEmpty })
+        #expect(parent.key == PostID("102"))
+        #expect(parent.id.wire == DMFixture.robin + "/152")
+        #expect(parent.replies.map(\.parent) == [parent.id, parent.id])
+        #expect(dm.unread?.first == PostID("103"))
+        await access.direct.rejectNext()
+        await dm.markRead()
+        #expect(state.phase.home?.summary(robin)?.unread.count == 2)
+        await dm.markRead()
+        #expect(state.phase.home?.summary(robin)?.unread.count == 0)
+        #expect(dm.unread?.count == 2)
+        await dm.enter()
+        #expect(dm.unread == nil)
+        await dm.markRead()
+        #expect(await access.direct.writes == ["activity-action-2", "activity-action-2"])
+    }
+
+    @Test func firstSendCreatesTheConversationAndKeepsFailedDrafts() async throws {
+        let ship = try #require(Ship("~bud"))
+        let id = try await messages.start([ship])
+        #expect(id == .ship(ship))
+        let dm = messages.conversation(id)
+        await dm.enter()
+        #expect(dm.loaded && dm.letters.isEmpty)
+        #expect(state.phase.home?.summary(id) == nil)
+        #expect(await access.direct.writes.isEmpty)
+        dm.setDraft("Hello", parent: nil)
+        await access.direct.rejectNext()
+        let failed = await dm.send("Hello", parent: nil)
+        #expect(!failed)
+        #expect(dm.draft(nil) == "Hello")
+        #expect(state.phase.home?.summary(id) == nil)
+        let sent = await dm.send("Hello", parent: nil)
+        #expect(sent)
+        #expect(dm.draft(nil).isEmpty)
+        #expect(dm.letters.first?.message?.author.ship == me)
+        #expect(state.phase.home?.summary(id)?.preview(names: GroupsNames(), me: me) == "You: Hello")
+        #expect(await access.direct.writes == ["chat-dm-action-2", "chat-dm-action-2"])
+    }
+
+    @Test func clubsOpenWithMembershipAndPreserveNoticesAndDeletions() async throws {
+        let dm = messages.conversation(sailing)
+        await dm.enter()
+        #expect(dm.letters.first?.notice == true)
+        let tombstone = try #require(dm.letters.first { $0.key == PostID("203") })
+        #expect(tombstone.message == nil)
+        #expect(dm.unread?.first == PostID("205"))
+        let contacts = [DMFixture.robin, DMFixture.hester].compactMap(Ship.init)
+        let created = try await messages.start(contacts)
+        let summary = try #require(state.phase.home?.summary(created))
+        #expect(summary.members(excluding: me) == Array(contacts.reversed()))
+        #expect(summary.club?.team == [me])
+        #expect(await access.direct.writes == ["chat-club-create"])
+    }
+
+    @Test func invitationsRemainUntilTheShipAcceptsAnAnswer() async throws {
+        let invites = try #require(state.phase.store?.invitations)
+        let ship = try #require(invites.first { $0.club == nil })
+        let club = try #require(invites.first { $0.club != nil })
+        await access.direct.rejectNext()
+        await #expect(throws: AeroError.self) { try await messages.respond(ship, accept: true) }
+        #expect(state.phase.store?.invitations.count == 2)
+        try await messages.respond(ship, accept: true)
+        try await messages.respond(club, accept: false)
+        #expect(state.phase.home?.summary(ship.id)?.status == .active)
+        #expect(state.phase.home?.summary(club.id) == nil)
+        #expect(state.phase.store?.invitations.isEmpty == true)
+    }
+
+    @Test func coalescesWritChangesAndTracksOutgoingStatusUntilRemoval() async throws {
+        let dm = messages.conversation(robin)
+        await dm.enter()
+        let ship = try #require(Ship(DMFixture.robin))
+        let id = try #require(WritID(DMFixture.robin + "/154"))
+        var batch = GroupsBatch()
+        batch.append(.chat(.status(ship, .outgoingPending)))
+        for _ in 1...40 { batch.append(.chat(.writ(robin, id))) }
+        #expect(batch.writs[robin]?.count == 1)
+        state.apply(batch)
+        messages.receive(batch)
+        await messages.syncing?.value
+        #expect(state.phase.home?.summary(robin)?.status == .outgoingPending)
+        var removal = GroupsBatch()
+        removal.append(.chat(.status(ship, nil)))
+        state.apply(removal)
+        messages.receive(removal)
+        #expect(state.phase.home?.summary(robin) == nil)
+        #expect(state.phase.home?.activity.dms[robin] == nil)
+    }
+
+    @Test func pagedHistoryUsesLocalKeysAndKeepsEarlierMessagesOnRefresh() throws {
+        func page(_ time: String, older: String? = nil) throws -> DMPage {
+            let json = """
+            {"writs":{"\(time)":{"seal":{"id":"~nec/1.\(time)","time":"\(time)"},
+              "essay":{"author":"~nec","sent":2000,"content":[{"inline":["OK"]}]}}},
+              "older":\(older.map { "\"\($0)\"" } ?? "null")}
+            """
+            return try DMWire.page(JSONValue.parse(Data(json.utf8)))
+        }
+        let latest = try page("200", older: "100")
+        var thread = DMThread(id: robin)
+        thread.merge(latest, request: .newest)
+        let older = try #require(thread.older)
+        thread.merge(try page("100"), request: .older(older))
+        thread.merge(latest, request: .newest)
+        #expect(thread.older == nil)
+        #expect(thread.ordered.map(\.id.wire) == ["~nec/1.100", "~nec/1.200"])
+    }
+}
+#endif
