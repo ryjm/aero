@@ -207,7 +207,7 @@ private struct DMHeading: View {
                     Text(ship.name).font(GroupsStyle.meta.monospaced())
                 }
                 if !summary.sharedGroups.isEmpty {
-                    Text("In \(summary.sharedGroups.prefix(2).formatted(.list(type: .and))) together")
+                    Text("Also in \(summary.sharedGroups.prefix(2).formatted(.list(type: .and)))")
                         .padding(.top, GroupsStyle.Space.tight)
                 }
             case let .club(_, club):

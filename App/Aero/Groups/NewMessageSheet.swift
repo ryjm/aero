@@ -16,7 +16,7 @@ struct NewMessageSheet: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var heightClass
 
-    private static let failure = "Couldn’t start the conversation. Try again."
+    private static let failure = "Couldn’t start chat. Try again."
 
     init(names: GroupsNames, me: Ship, start: @escaping @MainActor ([Ship]) async throws -> Void) {
         self.names = names
@@ -103,7 +103,7 @@ struct NewMessageSheet: View {
                         focused = true
                     }
                     .accessibilityLabel("To")
-                    .accessibilityHint("Search contacts or enter a ship name.")
+                    .accessibilityHint("Find a contact or enter a ship.")
                     .accessibilityIdentifier("groups-new-message-to")
                 if !recipients.query.isEmpty {
                     Button {
@@ -176,14 +176,11 @@ struct NewMessageSheet: View {
 
     @ViewBuilder private func suggestions(_ matches: [Ship]) -> some View {
         if recipients.selected.contains(recipients.me) || recipients.address.map({ !recipients.canChoose($0) }) == true {
-            hint("Your ship is already included in group DMs.")
+            hint("Group DMs already include you.")
         } else if matches.isEmpty {
-            hint("Enter a valid ship name, such as ~zod.", error: submitted)
-        } else if recipients.query.isEmpty {
-            GroupsSectionHeader(title: "Contacts")
-                .padding(GroupsStyle.Space.tight)
+            hint("Enter a ship name like ~zod.", error: submitted)
         } else if submitted && recipients.targets(matching: matches) == nil {
-            hint("Choose a contact or enter a full ship name.", error: true)
+            hint("Pick a contact or finish the name.", error: true)
         }
         ForEach(matches, id: \.self) { ship in
             contact(ship)
@@ -268,7 +265,7 @@ struct NewMessageSheet: View {
                 if let targets { begin(targets) }
             } label: {
                 HStack {
-                    if starting { ProgressView().tint(Color(.systemBackground)) }
+                    if starting { ProgressView().tint(Color(.darkText)) }
                     Text(label)
                         .font(.headline)
                         .fixedSize(horizontal: false, vertical: true)
@@ -277,13 +274,13 @@ struct NewMessageSheet: View {
                 .padding(.horizontal, GroupsStyle.Space.inset)
                 .padding(.vertical, GroupsStyle.Space.regular)
                 .frame(maxWidth: .infinity, minHeight: 50)
-                .foregroundStyle(targets == nil ? Color.secondary : Color(.systemBackground))
+                .foregroundStyle(targets == nil ? Color.secondary : Color(.darkText))
                 .background(targets == nil ? Color(.tertiarySystemFill) : Lantern.color, in: shape)
                 .contentShape(shape)
             }
             .buttonStyle(.plain)
             .disabled(targets == nil)
-            .accessibilityLabel(starting ? "Starting conversation" : label)
+            .accessibilityLabel(starting ? "Starting chat" : label)
             .accessibilityIdentifier("groups-new-message-start")
         }
         .padding(.vertical, GroupsStyle.Space.compact)

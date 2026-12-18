@@ -207,6 +207,6 @@ private struct DMReplyPreview: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(summary)
-        .accessibilityHint("Opens the replies")
+        .accessibilityHint("Opens replies")
     }
 }

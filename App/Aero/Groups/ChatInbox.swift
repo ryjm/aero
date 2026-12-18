@@ -49,8 +49,8 @@ struct ChatInbox: View {
     private var emptyTitle: String {
         switch filter {
         case .all: "No chats"
-        case .dms: "No direct messages"
-        case .rooms: "No chat rooms"
+        case .dms: "No DMs"
+        case .rooms: "No rooms"
         }
     }
 
@@ -75,6 +75,7 @@ struct ChatInbox: View {
                 pills
                 ScrollView(.horizontal) { pills }
                     .scrollIndicators(.hidden)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
             if me != nil {
@@ -201,13 +202,22 @@ struct DMInvitation: View {
         .accessibilityIdentifier("groups-invite-\(invitation.id.whom)")
     }
 
+    private var subtitle: String {
+        switch invitation.id {
+        case let .ship(ship):
+            return names.name(ship) == ship.name ? "DM invite" : ship.name
+        case .club:
+            return "Group DM invite"
+        }
+    }
+
     private var identity: some View {
         HStack(spacing: GroupsStyle.Space.compact) {
             DMAvatar(summary: invitation, me: me, size: 40)
             VStack(alignment: .leading, spacing: GroupsStyle.Space.hairline) {
                 Text(invitation.title(names: names, me: me))
                     .font(GroupsStyle.preview.weight(.semibold))
-                Text(invitation.club == nil ? "Wants to message you" : "Group DM invitation")
+                Text(subtitle)
                     .font(GroupsStyle.meta)
                     .foregroundStyle(.secondary)
             }
@@ -236,7 +246,7 @@ struct DMInvitation: View {
         } label: {
             Text(accept ? "Accept" : "Decline")
                 .font(GroupsStyle.preview.weight(.semibold))
-                .foregroundStyle(accept ? Color(.systemBackground) : Lantern.letterInk)
+                .foregroundStyle(accept ? Color(.darkText) : Lantern.letterInk)
                 .padding(.horizontal, accept ? GroupsStyle.Space.regular : GroupsStyle.Space.tight)
                 .padding(.vertical, 6)
                 .background(accept ? Lantern.color : Color.clear, in: Capsule())

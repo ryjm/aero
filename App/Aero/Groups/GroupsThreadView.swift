@@ -1247,7 +1247,7 @@ struct MessageMenu: ViewModifier {
             .sensoryFeedback(.impact(weight: .light), trigger: copied)
             .confirmationDialog("Delete this message?", isPresented: $confirmingDelete, titleVisibility: .visible) {
                 if let delete {
-                    Button("Delete message", role: .destructive, action: delete)
+                    Button("Delete", role: .destructive, action: delete)
                 }
             }
             .sheet(item: $selection) { item in
