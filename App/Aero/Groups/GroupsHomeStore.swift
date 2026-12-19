@@ -45,19 +45,18 @@ extension GroupsHome {
 
 struct ChannelArrival: Identifiable, Equatable, Sendable {
     let id: UInt64
-    let group: GroupFlag
+    let selection: GroupsSelection
+    var group: GroupFlag? { selection.group }
     let groupTitle: String
     let groupImage: GroupImage?
-    let channel: ChannelNest
+    var channel: ChannelNest? { selection.channel }
     let channelTitle: String
     let unreadCount: Int
     let changedGroup: Bool
-    private let chats: Bool
-
-    var selection: GroupsSelection { GroupsSelection(group: group, channel: channel, chats: chats) }
 
     var announcement: String {
-        Self.announcement(channel: channelTitle, group: groupTitle, unreadCount: unreadCount)
+        if selection.dm != nil { return "Now in \(channelTitle), \(unreadCount) new" }
+        return Self.announcement(channel: channelTitle, group: groupTitle, unreadCount: unreadCount)
     }
 
     static func announcement(channel: String, group: String, unreadCount: Int) -> String {
@@ -67,20 +66,27 @@ struct ChannelArrival: Identifiable, Equatable, Sendable {
 
     init?(
         from current: GroupsSelection, to next: GroupsSelection,
-        in home: GroupsHome, after previous: ChannelArrival?
+        in home: GroupsHome, after previous: ChannelArrival?, names: GroupsNames = GroupsNames(), me: Ship? = nil
     ) {
+        id = (previous?.id ?? 0) + 1
+        selection = next
+        if let dm = next.dm {
+            guard dm != current.dm, let row = home.summary(dm), row.visible, row.unread.count > 0 else { return nil }
+            groupTitle = ""
+            groupImage = nil
+            channelTitle = row.title(names: names, me: me)
+            unreadCount = row.unread.count
+            changedGroup = false
+            return
+        }
         guard let flag = next.group, let nest = next.channel, next.thread == nil,
               nest != current.channel, let group = home.group(flag), let channel = group.channels[nest],
               let count = home.activity.channels[nest]?.unread.count, count > 0 else { return nil }
-        id = (previous?.id ?? 0) + 1
-        self.group = flag
         groupTitle = group.displayTitle
         groupImage = group.meta.image
-        self.channel = nest
         channelTitle = channel.displayTitle
         unreadCount = count
         changedGroup = current.group != nil && current.group != flag
-        chats = next.chats
     }
 }
 
@@ -96,9 +102,12 @@ final class GroupsHomeStore {
         didSet { if sort != oldValue { publishOrder() } }
     }
     private(set) var order: [GroupFlag]
-    private(set) var chatOrder: [ChannelNest]
+    private(set) var inboxOrder: [ChatDestination]
     private(set) var lit: [GroupFlag]
     private(set) var dms: [DMSummary]
+
+    var messages: [DMSummary] { dms.filter(\.visible) }
+    var invitations: [DMSummary] { dms.filter { $0.status == .incomingInvite } }
 
     init(_ home: GroupsHome, sort: GroupsSort = .recent) {
         snapshot = home
@@ -118,7 +127,7 @@ final class GroupsHomeStore {
         self.groups = groups
         self.channels = channels
         order = home.flags(by: sort)
-        chatOrder = home.chatInbox.map(\.id)
+        inboxOrder = home.inbox
         lit = home.litNow.map(\.flag)
     }
 
@@ -128,30 +137,34 @@ final class GroupsHomeStore {
         return ChatInboxRow(group: group, channel: channel, activity: activity.value)
     }
 
-    func hasUnread(excluding current: ChannelNest?) -> Bool {
-        channels.contains { nest, row in
+    func hasUnread(excluding current: ChannelNest?, dm: DMID? = nil) -> Bool {
+        messages.contains { $0.id != dm && $0.unread.count > 0 } || channels.contains { nest, row in
             nest != current && (row.value.entry?.unread.count ?? 0) > 0
         }
     }
 
     func nextUnread(
-        from current: GroupsSelection, sort: GroupsSort?, now: Date, after previous: ChannelArrival? = nil
+        from current: GroupsSelection, sort: GroupsSort?, now: Date, after previous: ChannelArrival? = nil,
+        names: GroupsNames = GroupsNames(), me: Ship? = nil
     ) -> ChannelArrival? {
-        let next = ChannelRooms.nextUnread(in: order, from: current) { flag in
+        if current.chats || current.dm != nil, let next = nextChat(from: current) {
+            return ChannelArrival(from: current, to: next, in: snapshot, after: previous, names: names, me: me)
+        }
+        let room = ChannelRooms.nextUnread(in: order, from: current) { flag in
             guard let group = groups[flag]?.value else { return [] }
             let bands = ChannelRooms.arrange(group: group, activity: snapshot.activity, heads: snapshot.heads, now: now)
             return sort.map { ChannelRooms.ordered(bands, by: $0, home: self) } ?? bands.flatMap(\.channels)
         }
-        guard let next else { return nil }
-        return ChannelArrival(from: current, to: next, in: snapshot, after: previous)
+        guard let next = room ?? nextChat(from: current) else { return nil }
+        return ChannelArrival(from: current, to: next, in: snapshot, after: previous, names: names, me: me)
     }
 
     @discardableResult
-    func apply(_ changes: [ActivityChange], posts: [ChannelNest: [ChannelUpdate]]) -> Int {
+    func apply(_ changes: [ActivityChange], posts: [ChannelNest: [ChannelUpdate]], messages: [DMUpdate] = []) -> Int {
         var stores = 0
         var touched = Set<ChannelNest>()
         var flags = Set<GroupFlag>()
-        var direct = Set<Ship>()
+        var direct = Set<DMID>()
         var totals = Set<GroupFlag>()
         for change in changes {
             switch change.source {
@@ -161,9 +174,9 @@ final class GroupsHomeStore {
             case let .group(flag):
                 snapshot.activity.groups[flag] = change.applying(to: snapshot.activity.groups[flag])
                 totals.insert(flag)
-            case let .dm(ship):
-                snapshot.activity.dms[ship] = change.applying(to: snapshot.activity.dms[ship])
-                direct.insert(ship)
+            case let .dm(id):
+                snapshot.activity.dms[id] = change.applying(to: snapshot.activity.dms[id])
+                direct.insert(id)
             case .thread:
                 break
             }
@@ -217,22 +230,38 @@ final class GroupsHomeStore {
         }
         flags.formUnion(totals)
         if !flags.isEmpty { stores += updateGroups(flags) }
-        if chatsChanged {
-            let next = snapshot.chatInbox.map(\.id)
-            if next != chatOrder { chatOrder = next }
+        for update in messages {
+            switch update {
+            case let .upsert(summary):
+                snapshot.dms.removeAll { $0.id == summary.id }
+                let row = snapshot.populated(summary)
+                snapshot.dms.append(row)
+                direct.insert(summary.id)
+            case let .remove(id):
+                snapshot.dms.removeAll { $0.id == id }
+                snapshot.heads.dms[id] = nil
+                snapshot.activity.dms[id] = nil
+                direct.insert(id)
+            case let .head(id, head):
+                if let latest = snapshot.heads.dms[id]?.id, let key = head.id, key < latest { continue }
+                snapshot.heads.dms[id] = head
+                direct.insert(id)
+            }
         }
         if !direct.isEmpty {
-            for index in snapshot.dms.indices where direct.contains(snapshot.dms[index].ship) {
-                let ship = snapshot.dms[index].ship
-                let entry = snapshot.activity.dms[ship]
-                snapshot.dms[index].unread = entry?.unread ?? .zero
-                snapshot.dms[index].lastActivity = [entry?.recency, snapshot.heads.dms[ship]?.recency].compactMap { $0 }.max()
+            for index in snapshot.dms.indices where direct.contains(snapshot.dms[index].id) {
+                let id = snapshot.dms[index].id
+                snapshot.dms[index].update(head: snapshot.heads.dms[id], activity: snapshot.activity.dms[id])
             }
             snapshot.dms = GroupsHome.ordered(snapshot.dms)
             if dms != snapshot.dms {
                 dms = snapshot.dms
                 stores += 1
             }
+        }
+        if chatsChanged || !direct.isEmpty {
+            let next = snapshot.inbox
+            if next != inboxOrder { inboxOrder = next }
         }
         return stores
     }

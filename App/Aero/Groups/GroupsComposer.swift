@@ -44,10 +44,6 @@ struct GroupsComposer: View {
     let placeholder: String
     @State private var model: ComposerModel
     @FocusState private var focused: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private static let lineHeight: CGFloat = 36
 
     init(placeholder: String, place: ComposePlace, threads: GroupsThreads) {
         self.placeholder = placeholder
@@ -68,10 +64,13 @@ struct GroupsComposer: View {
     }
 
     private var pill: some View {
-        let shape = RoundedRectangle(cornerRadius: Self.lineHeight / 2, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: ComposerEntry.channelHeight / 2, style: .continuous)
         return VStack(alignment: .leading, spacing: 0) {
             chip
-            row
+            ComposerEntry(
+                placeholder: placeholder, text: $model.text, focused: $focused,
+                shown: model.showsSend, identifier: "groups-composer"
+            ) { [model] in _ = model.submit() }
         }
         .background {
             shape.fill(Color(.secondarySystemGroupedBackground))
@@ -91,47 +90,64 @@ struct GroupsComposer: View {
                 .padding(.horizontal, 14)
         }
     }
+}
 
-    private var row: some View {
-        let shown: Bool = model.showsSend
+struct ComposerEntry: View {
+    static let channelHeight: CGFloat = 36
+    let placeholder: String
+    @Binding var text: String
+    let focused: FocusState<Bool>.Binding
+    let shown: Bool
+    let identifier: String
+    var height = ComposerEntry.channelHeight
+    var sending = false
+    let submit: @MainActor () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
         let animation: Animation = reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.28, bounce: 0.25)
         let transition: AnyTransition = reduceMotion ? .opacity : .scale(scale: 0.4).combined(with: .opacity)
         return HStack(alignment: .bottom, spacing: 4) {
-            field(trailing: shown ? 0 : 14)
-            if shown {
+            field(trailing: shown || sending ? 0 : 14)
+            if sending {
+                ProgressView()
+                    .frame(width: height, height: height)
+                    .accessibilityLabel("Sending")
+            } else if shown {
                 send.transition(transition)
             }
         }
-        .animation(animation, value: shown)
+        .animation(animation, value: shown || sending)
     }
 
     private func field(trailing: CGFloat) -> some View {
-        TextField(placeholder, text: $model.text, axis: .vertical)
+        TextField(placeholder, text: $text, axis: .vertical)
             .lineLimit(1...ComposerRules.lineCap(typeSize))
             .font(.body)
-            .focused($focused)
+            .focused(focused)
             .padding(.leading, 14)
             .padding(.trailing, trailing)
             .padding(.vertical, 5)
-            .frame(minHeight: Self.lineHeight)
-            .accessibilityIdentifier("groups-composer-field")
+            .frame(minHeight: height)
+            .accessibilityIdentifier("\(identifier)-field")
     }
 
     private var send: some View {
-        let submit: @MainActor () -> Void = { [model] in _ = model.submit() }
+        let diameter = height - 8
         return Button(action: submit) {
             Image(systemName: "arrow.up.circle.fill")
                 .resizable()
                 .scaledToFit()
                 .symbolRenderingMode(.palette)
-                .foregroundStyle(Color.white, Lantern.color)
-                .frame(width: 28, height: 28)
-                .hitTarget(28)
+                .foregroundStyle(Color(.systemBackground), Lantern.color)
+                .frame(width: diameter, height: diameter)
+                .hitTarget(diameter)
         }
         .buttonStyle(.plain)
         .padding(4)
         .accessibilityLabel("Send")
-        .accessibilityIdentifier("groups-composer-send")
+        .accessibilityIdentifier("\(identifier)-send")
     }
 }
 

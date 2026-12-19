@@ -229,5 +229,13 @@ final class GroupsHomeUITests: XCTestCase {
         assertSettled(message)
         XCTAssertTrue(message.label.contains("the fold animation is so good now"))
         XCTAssertTrue(message.label.contains("2 unread, notifying"))
+        message.tap()
+        assertSettled(app.element("groups-dm-composer-field"))
+        let back = app.element("chrome-back")
+        assertSettled(back)
+        XCTAssertEqual(back.label, "Back to Groups")
+        back.tap()
+        assertSettled(app.element("groups-home"), hittable: false)
+        XCTAssertTrue(app.element("groups-dm-thread").waitForAbsence(timeout: 5))
     }
 }

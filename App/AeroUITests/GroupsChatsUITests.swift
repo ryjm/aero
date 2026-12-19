@@ -24,6 +24,9 @@ final class GroupsChatsUITests: XCTestCase {
         assertSettled(chats, hittable: false)
         XCTAssertEqual(chats.label, "Chats")
         picker.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)).tap()
+        let rooms = app.element("groups-filter-rooms")
+        assertSettled(rooms)
+        rooms.tap()
         assertSettled(app.element("groups-chats"), hittable: false)
     }
 

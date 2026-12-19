@@ -13,6 +13,7 @@ final class GroupsLive {
     private let access: any ShipAccess
     let state: GroupsState
     let threads: GroupsThreads
+    let messages: DMMessages
     private let pause: Pause
     private var session: Task<Void, Never>?
     private var starting: Set<GroupsFeed> = []
@@ -32,6 +33,7 @@ final class GroupsLive {
     ) {
         access = client.access
         state = GroupsState(client: client)
+        messages = DMMessages(client: client, state: state, me: me, clock: clock)
         threads = GroupsThreads(client: client, me: me, clock: clock)
         self.pause = pause
     }
@@ -67,6 +69,7 @@ final class GroupsLive {
         backgrounded = false
         structureChanged = false
         threads.channelsLive = false
+        messages.stop()
         session = nil
     }
 
@@ -170,11 +173,13 @@ final class GroupsLive {
         }
         stores += log.withIntervalSignpost("Home apply", id: log.makeSignpostID()) { state.apply(batch) }
         if batch.groupsChanged { refreshStructure() }
+        messages.receive(batch)
         log.endInterval("GroupsLive.flush", interval, "stores=\(stores)")
     }
 
     private func recover() {
         needsRecovery = false
+        messages.stop()
         structure?.cancel()
         structure = nil
         structureChanged = false
@@ -182,7 +187,8 @@ final class GroupsLive {
             guard !Task.isCancelled else { return }
             async let home: Void = state.load()
             async let pages: Void = threads.resync()
-            _ = await (home, pages)
+            async let direct: Void = messages.resync()
+            _ = await (home, pages, direct)
             guard !Task.isCancelled else { return }
             recovery = nil
             flush()

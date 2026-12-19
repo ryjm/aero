@@ -975,7 +975,7 @@ private struct ChatPost: View {
     private var message: some View {
         MessageBody(
             message: post.message, replies: post.replies, now: now,
-            openReplies: openReplies, reacting: reacting
+            openReplies: { openReplies($0) }, reacting: reacting
         )
     }
 }
@@ -1095,8 +1095,10 @@ struct MessageBody: View {
     let message: Message
     let replies: ReplySummary?
     let now: Date
-    let openReplies: ((PostID) -> Void)?
+    let openReplies: (@MainActor (PostID) -> Void)?
     let reacting: PostReacting?
+    var identifier: String?
+    var delete: (@MainActor () -> Void)?
     @Environment(\.openURL) private var openURL
     @Environment(\.groupsNames) private var names
 
@@ -1120,8 +1122,8 @@ struct MessageBody: View {
 
     var body: some View {
         let lead = CiteView.leading(message.content)
-        let horizontal = openReplies == nil ? 0 : GroupsStyle.Space.regular
-        let vertical = openReplies == nil ? 0 : GroupsStyle.Space.tight
+        let horizontal = replies == nil ? 0 : GroupsStyle.Space.regular
+        let vertical = replies == nil ? 0 : GroupsStyle.Space.tight
         VStack(alignment: .leading, spacing: GroupsStyle.Space.compact) {
             ForEach(Array(lead.enumerated()), id: \.offset) { _, cite in
                 CiteView(cite: cite)
@@ -1137,7 +1139,7 @@ struct MessageBody: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, horizontal)
             .padding(.vertical, vertical)
-            .background(openReplies == nil ? Color.clear : Color(.systemBackground))
+            .background(replies == nil ? Color.clear : Color(.systemBackground))
             .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(PostSpeech.label(message, replies: replies, now: now, names: names))
@@ -1146,6 +1148,9 @@ struct MessageBody: View {
                     Button("Open \(url.host() ?? "link")") { openURL(url) }
                 }
                 if let toggle {
+                    if let me = reacting?.me, let mine = message.reactions.first(where: { $0.ships.contains(me) }) {
+                        Button("Remove \(mine.emoji) reaction") { toggle(mine.emoji) }
+                    }
                     ForEach(QuickReaction.all) { quick in
                         Button("React with \(quick.name)") { toggle(quick.emoji) }
                     }
@@ -1153,11 +1158,14 @@ struct MessageBody: View {
                 if let quote {
                     Button("Quote", action: quote)
                 }
+                if let reply {
+                    Button("Reply", action: reply)
+                }
             }
-            .accessibilityIdentifier("groups-post-\(message.id.digits)")
+            .accessibilityIdentifier(identifier ?? "groups-post-\(message.id.digits)")
             .modifier(MessageMenu(
                 verses: message.content, sent: openReplies == nil ? nil : message.sent,
-                toggle: toggle, quote: quote, reply: reply
+                toggle: toggle, quote: quote, reply: reply, delete: delete
             ))
             .padding(.horizontal, -horizontal)
             .padding(.vertical, -vertical)
@@ -1215,9 +1223,11 @@ struct MessageMenu: ViewModifier {
     var toggle: (@MainActor (String) -> Void)?
     var quote: (@MainActor () -> Void)?
     var reply: (@MainActor () -> Void)?
+    var delete: (@MainActor () -> Void)?
     @Environment(\.groupsNames) private var names
     @State private var copied = false
     @State private var selection: Selection?
+    @State private var confirmingDelete = false
 
     func body(content: Content) -> some View {
         content
@@ -1235,6 +1245,11 @@ struct MessageMenu: ViewModifier {
             }
             .accessibilityActions { textActions }
             .sensoryFeedback(.impact(weight: .light), trigger: copied)
+            .confirmationDialog("Delete this message?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                if let delete {
+                    Button("Delete", role: .destructive, action: delete)
+                }
+            }
             .sheet(item: $selection) { item in
                 NavigationStack {
                     SelectableMessage(text: item.text)
@@ -1276,6 +1291,9 @@ struct MessageMenu: ViewModifier {
             Button("Select Text", systemImage: "text.cursor") {
                 selection = Selection(text: Story.selectionText(verses, names: names))
             }
+        }
+        if delete != nil {
+            Button("Delete", systemImage: "trash", role: .destructive) { confirmingDelete = true }
         }
     }
 
@@ -1329,8 +1347,12 @@ private struct ReactionPill: View {
 
     var body: some View {
         if let toggle, lit || !reaction.isShortcode {
-            Button { toggle(reaction.emoji) } label: { face }
-                .buttonStyle(.plain)
+            Button { toggle(reaction.emoji) } label: {
+                face
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         } else {
             face
         }

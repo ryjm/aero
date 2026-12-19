@@ -38,17 +38,44 @@ struct GroupsClient: Sendable {
         async let groups = self.groups()
         async let activity = optional("activity", "/v6/activity")
         async let heads = optional("groups-ui", "/v4/heads")
-        async let dms = optional("chat", "/dm")
+        async let dms = conversations()
         let list = try await groups
         let activityJSON = await activity
         let headsJSON = await heads
-        let dmsJSON = await dms
+        let roster = await dms
         return GroupsHome(
             list: list,
             activity: activityJSON.flatMap { try? GroupsWire.activity($0) },
             heads: headsJSON.flatMap { try? GroupsWire.heads($0) },
-            dms: dmsJSON.flatMap { try? GroupsWire.dms($0) } ?? []
+            conversations: roster
         )
+    }
+
+    private func conversations() async -> [DMSummary] {
+        async let accepted = optional("chat", "/dm")
+        async let invited = optional("chat", "/dm/invited")
+        async let archived = optional("chat", "/dm/archive")
+        async let clubs = optional("chat", "/clubs")
+        return await DMSummary.roster(
+            accepted: DMWire.ships(accepted ?? .null),
+            invited: DMWire.ships(invited ?? .null),
+            archived: DMWire.ships(archived ?? .null),
+            clubs: DMWire.clubs(clubs ?? .null)
+        )
+    }
+
+    func clubs() async throws -> [ClubID: DMClub] {
+        let json = try await scry("chat", "/clubs")
+        guard case .object = json else { throw GroupsWireError.unexpectedShape("clubs") }
+        return DMWire.clubs(json)
+    }
+
+    func writs(_ id: DMID, _ request: DMPageRequest = .newest, count: Int = pageSize, mode: DMPageMode = .heavy) async throws -> DMPage {
+        try DMWire.page(try await scry("chat", request.path(for: id, count: count, mode: mode)))
+    }
+
+    func write(_ action: DMWrite) async throws {
+        try await access.poke(app: try Term(action.app), mark: try Term(action.mark), json: action.json)
     }
 
     static let pageSize = 50

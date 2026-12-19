@@ -4,6 +4,7 @@ import SwiftUI
 
 enum GroupsScene: String, CaseIterable, Sendable {
     case home
+    case dms
     case group
     case channel
     case unread
@@ -32,6 +33,7 @@ enum GroupsScene: String, CaseIterable, Sendable {
 
 struct GroupsStageAccess: ShipAccess {
     let scene: GroupsScene
+    let direct = DMFixture()
     var feeds: GroupsStageFeeds? = nil
     var pages: AsyncStream<Void>? = nil
 
@@ -44,13 +46,17 @@ struct GroupsStageAccess: ShipAccess {
     func unsubscribe(_ subscription: Subscription) async throws { await feeds?.unsubscribe(subscription) }
 
     func poke(app: Term, mark: Term, json: JSONValue) async throws {
+        if app.value == "chat" || scene == .dms {
+            try await direct.record(mark.value, json)
+            return
+        }
         try await Task.sleep(for: .milliseconds(300))
         if scene == .noteFailed && app.value == "channels" { throw AeroError.pokeRejected("nack") }
     }
 
     func scry(app: Term, path: ShipPath) async throws -> JSONValue {
         switch scene {
-        case .live:
+        case .live, .dms:
             break
         case .slow:
             try await Task.sleep(for: .seconds(4))
@@ -75,6 +81,10 @@ struct GroupsStageAccess: ShipAccess {
             return .array([])
         case (.empty, _, _):
             throw AeroError.closed
+        case (.dms, "groups", "/v3/groups"): return DMFixture.groups
+        case (.dms, "activity", "/v6/activity"): return DMFixture.activity
+        case (.dms, "groups-ui", "/v4/heads"): return DMFixture.heads
+        case (.dms, "contacts", "/v1/directory"): return DMFixture.directory
         case (_, "groups", "/v3/groups"):
             return await feeds?.groups ?? GroupsFixture.groups
         case (_, "activity", let wire) where wire.hasPrefix("/v6/activity/threads/"):
@@ -83,8 +93,8 @@ struct GroupsStageAccess: ShipAccess {
             return GroupsFixture.activity(scene)
         case (_, "groups-ui", "/v4/heads"):
             return GroupsFixture.heads
-        case (_, "chat", "/dm"):
-            return .array(GroupsFixture.dms.map { JSONValue.string($0.ship) })
+        case (_, "chat", let path):
+            return try await direct.read(path, rich: scene == .dms)
         case (.thread, "contacts", "/v1/book"):
             return .object(["~sampel-palnet": .array([
                 .null,
@@ -380,7 +390,7 @@ struct GroupsStage: View {
                 access: GroupsStageAccess(
                     scene: scene, feeds: scene == .live ? feeds : nil, pages: stepHistory ? pages.stream : nil
                 ),
-                ship: Self.ship,
+                ship: scene == .dms ? Ship(DMFixture.me) : Self.ship,
                 openWeb: {},
                 selection: Self.selection(scene),
                 now: { GroupsFixture.now },
@@ -471,6 +481,8 @@ struct GroupsStage: View {
     static func selection(_ scene: GroupsScene) -> GroupsSelection {
         var selection = GroupsSelection()
         switch scene {
+        case .dms:
+            selection.chats = true
         case .group:
             selection.open(GroupFlag(GroupsFixture.tidepool))
         case .channel, .unread, .shortUnread, .thread, .compose, .composeFailed, .composeQuote, .composeLong, .quotes, .history, .live:

@@ -55,8 +55,8 @@ final class GroupsState {
             guard mine == generation, !Task.isCancelled else { return }
             let home = heldList.map { replacingGroups($0, in: result) } ?? result
             let store = GroupsHomeStore(home, sort: groupSort)
-            for batch in held ?? [] { store.apply(batch.activity, posts: batch.posts) }
-            phase = home.isEmpty ? .empty(store) : .loaded(store)
+            for batch in held ?? [] { store.apply(batch.activity, posts: batch.posts, messages: batch.direct) }
+            phase = store.snapshot.isEmpty ? .empty(store) : .loaded(store)
         } catch {
             guard mine == generation, !Task.isCancelled else { return }
             if phase.home == nil { phase = .failed }
@@ -64,7 +64,7 @@ final class GroupsState {
     }
 
     private func replacingGroups(_ list: GroupList, in current: GroupsHome?) -> GroupsHome {
-        GroupsHome(list: list, activity: current?.activity, heads: current?.heads, dms: current?.dms.map(\.ship) ?? [])
+        GroupsHome(list: list, activity: current?.activity, heads: current?.heads, conversations: current?.dms ?? [])
     }
 
     func reloadGroups() async throws {
@@ -75,13 +75,26 @@ final class GroupsState {
         if held != nil { heldList = list }
         let home = replacingGroups(list, in: phase.home)
         let store = GroupsHomeStore(home, sort: groupSort)
-        phase = home.isEmpty ? .empty(store) : .loaded(store)
+        phase = store.snapshot.isEmpty ? .empty(store) : .loaded(store)
+    }
+
+    func updateDM(_ update: DMUpdate) {
+        var batch = GroupsBatch()
+        batch.direct = [update]
+        apply(batch)
     }
 
     @discardableResult
     func apply(_ batch: GroupsBatch) -> Int {
         held?.append(batch)
-        let stores = phase.store?.apply(batch.activity, posts: batch.posts) ?? 0
+        let stores = phase.store?.apply(batch.activity, posts: batch.posts, messages: batch.direct) ?? 0
+        if !batch.direct.isEmpty, let store = phase.store {
+            switch phase {
+            case .empty where !store.snapshot.isEmpty: phase = .loaded(store)
+            case .loaded where store.snapshot.isEmpty: phase = .empty(store)
+            default: break
+            }
+        }
         for change in batch.activity {
             guard case let .thread(key) = change.source, key.nest == visit?.nest else { continue }
             let unread: Unread

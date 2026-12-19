@@ -54,6 +54,8 @@ struct PostID: Hashable, Sendable, Comparable {
         digits = groups.joined()
     }
 
+    init(received key: WritKey) { digits = key.digits }
+
     private static func isDigits(_ part: Substring) -> Bool {
         !part.isEmpty && part.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
     }
@@ -126,19 +128,11 @@ struct GroupSummary: Hashable, Sendable, Identifiable {
     let sections: [GroupSection]
     let channels: [ChannelNest: GroupChannel]
     let droppedChannels: Int
+    var members: Set<Ship> = []
     var unread: Unread = .zero
     var lastActivity: Date?
     var id: GroupFlag { flag }
     var displayTitle: String { meta.title.isEmpty ? flag.name.value : meta.title }
-}
-
-struct DMSummary: Hashable, Sendable, Identifiable {
-    let ship: Ship
-    var nickname: String?
-    var preview: [Verse]?
-    var unread: Unread = .zero
-    var lastActivity: Date?
-    var id: Ship { ship }
 }
 
 struct ChannelHead: Hashable, Sendable {
@@ -165,12 +159,12 @@ struct ActivityEntry: Hashable, Sendable {
 struct GroupsActivity: Sendable {
     var groups: [GroupFlag: ActivityEntry] = [:]
     var channels: [ChannelNest: ActivityEntry] = [:]
-    var dms: [Ship: ActivityEntry] = [:]
+    var dms: [DMID: ActivityEntry] = [:]
 }
 
 struct GroupsHeads: Sendable {
     var channels: [ChannelNest: ChannelHead] = [:]
-    var dms: [Ship: ChannelHead] = [:]
+    var dms: [DMID: ChannelHead] = [:]
 }
 
 struct GroupList: Sendable {
@@ -222,12 +216,16 @@ enum GroupsSort: String, CaseIterable, Sendable {
 
 struct GroupsHome: Sendable {
     var groups: [GroupSummary]
-    var dms: [DMSummary]
+    var dms: [DMSummary] = []
     var heads: GroupsHeads
     var activity: GroupsActivity
     let skippedGroups: Int
 
     init(list: GroupList, activity: GroupsActivity?, heads: GroupsHeads?, dms: [Ship]) {
+        self.init(list: list, activity: activity, heads: heads, conversations: dms.map { DMSummary(peer: .ship($0)) })
+    }
+
+    init(list: GroupList, activity: GroupsActivity?, heads: GroupsHeads?, conversations: [DMSummary]) {
         var activity = activity ?? GroupsActivity()
         let heads = heads ?? GroupsHeads()
         let groups = list.groups.map { group in
@@ -253,19 +251,10 @@ struct GroupsHome: Sendable {
             return group
         }
         self.groups = Self.ordered(groups)
-        self.dms = Self.ordered(dms.map { ship in
-            let entry = activity.dms[ship]
-            let head = heads.dms[ship]
-            return DMSummary(
-                ship: ship,
-                preview: head?.preview,
-                unread: entry?.unread ?? .zero,
-                lastActivity: Self.latest([entry?.recency, head?.recency])
-            )
-        })
         self.heads = heads
         self.activity = activity
         skippedGroups = list.skipped
+        dms = Self.ordered(conversations.map(populated))
     }
 
     var isEmpty: Bool { groups.isEmpty && dms.isEmpty }
@@ -296,7 +285,7 @@ struct GroupsHome: Sendable {
             case let (left?, right?) where left != right: return left > right
             case (.some, .none): return true
             case (.none, .some): return false
-            default: return lhs.ship.name < rhs.ship.name
+            default: return lhs.id.whom < rhs.id.whom
             }
         }
     }
@@ -307,18 +296,35 @@ struct GroupsHome: Sendable {
 }
 
 struct GroupsSelection: Hashable, Sendable {
-    var group: GroupFlag?
-    var channel: ChannelNest?
-    var thread: PostID?
-    var chats = false
+    private(set) var group: GroupFlag?
+    private(set) var channel: ChannelNest?
+    private(set) var thread: PostID?
+    private(set) var dm: DMID?
+    var chats: Bool
+
+    init(group: GroupFlag? = nil, channel: ChannelNest? = nil, thread: PostID? = nil, chats: Bool = false) {
+        self.group = group
+        self.channel = group == nil ? nil : channel
+        self.thread = self.channel == nil ? nil : thread
+        self.chats = chats
+    }
+
+    init(dm: DMID, chats: Bool = false) {
+        self.dm = dm
+        self.chats = chats
+    }
 
     mutating func open(_ flag: GroupFlag?) {
-        guard chats || group != flag else { return }
+        guard dm != nil || chats || group != flag else { return }
         self = GroupsSelection(group: flag)
     }
 
+    mutating func openDM(_ id: DMID) {
+        self = GroupsSelection(dm: id, chats: chats)
+    }
+
     mutating func select(_ nest: ChannelNest?) {
-        guard channel != nest else { return }
+        guard group != nil, channel != nest else { return }
         if chats && nest == nil { group = nil }
         channel = nest
         thread = nil
@@ -332,6 +338,8 @@ struct GroupsSelection: Hashable, Sendable {
     mutating func back() {
         if thread != nil {
             thread = nil
+        } else if dm != nil {
+            dm = nil
         } else if channel != nil {
             select(nil)
         } else {

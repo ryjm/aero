@@ -303,7 +303,7 @@ final class GroupsThreads {
             }
         case let .replies(_, nest, id):
             await loadReplies(nest: nest, id: id)
-        case .rail, .home, .chats, .group, .pickChannel:
+        case .rail, .home, .chats, .dm, .group, .pickChannel:
             break
         }
     }

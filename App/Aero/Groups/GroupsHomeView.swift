@@ -5,8 +5,10 @@ struct GroupsHomeView: View {
     let home: GroupsHomeStore
     let now: Date
     let refresh: @MainActor () async -> Void
-    let open: (GroupFlag) -> Void
-    @Environment(\.groupsNames) private var names
+    let me: Ship?
+    let selected: DMID?
+    let openDM: @MainActor (DMID) -> Void
+    let open: @MainActor (GroupFlag) -> Void
 
     var body: some View {
         List {
@@ -29,22 +31,13 @@ struct GroupsHomeView: View {
                 .accessibilityLabel(group.spoken(now: now))
                 .accessibilityIdentifier("groups-row-\(group.flag.wire)")
             }
-            if !home.dms.isEmpty {
+            if !home.messages.isEmpty {
                 Section {
-                    ForEach(home.dms) { dm in
-                        let title = names.name(dm.ship, nickname: dm.nickname)
-                        let preview = dm.preview.map { Story.plain($0, names: names) }
-                        GroupsRow(
-                            title: title, preview: preview,
-                            unread: dm.unread, lastActivity: dm.lastActivity, now: now
-                        ) {
-                            GroupsAvatar(subject: .author(Author(ship: dm.ship)))
-                        }
-                        .listRowInsets(EdgeInsets())
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(dm.spoken(title: title, preview: preview))
-                        .accessibilityIdentifier("groups-dm-\(dm.ship.name)")
-                        .modifier(MessageMenu(verses: dm.preview ?? []))
+                    ForEach(home.messages) { dm in
+                        DMButton(dm: dm, me: me, selected: selected == dm.id, now: now) { openDM(dm.id) }
+                            .buttonStyle(.plain)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(selected == dm.id ? GroupsStyle.selection : Color.clear)
                     }
                 } header: {
                     GroupsSectionHeader(title: "Messages")
@@ -59,32 +52,7 @@ struct GroupsHomeView: View {
     }
 }
 
-struct ChatInbox: View {
-    let home: GroupsHomeStore
-    let selected: ChannelNest?
-    let now: Date
-    let refresh: @MainActor () async -> Void
-    let open: @MainActor (GroupFlag, ChannelNest) -> Void
-    @State private var held: [ChannelNest]?
-
-    var body: some View {
-        let order = held ?? home.chatOrder
-        List(order, id: \.self) { nest in
-            ChatInboxButton(home: home, nest: nest, selected: selected == nest, now: now, open: open)
-                .buttonStyle(GroupPress { down in held = down ? order : nil })
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(selected == nest ? GroupsStyle.selection : Color.clear)
-        }
-        .listStyle(.plain)
-        .overlay {
-            if order.isEmpty { GroupsStateView.empty(title: "No chats") }
-        }
-        .refreshable { await refresh() }
-        .accessibilityIdentifier("groups-chats")
-    }
-}
-
-private struct ChatInboxButton: View {
+struct ChatInboxButton: View {
     let home: GroupsHomeStore
     let nest: ChannelNest
     let selected: Bool
@@ -98,7 +66,7 @@ private struct ChatInboxButton: View {
             Button { open(row.group.flag, nest) } label: {
                 GroupsRow(
                     title: row.channel.displayTitle, preview: preview, unread: row.unread,
-                    lastActivity: row.recency, now: now, restricted: !row.channel.readers.isEmpty,
+                    lastActivity: row.recency, now: now, previewLines: 1, restricted: !row.channel.readers.isEmpty,
                     groupName: row.group.displayTitle
                 ) {
                     GroupsAvatar(subject: .group(row.group))
@@ -153,15 +121,6 @@ private extension GroupSummary {
     }
 }
 
-private extension DMSummary {
-    func spoken(title: String, preview: String?) -> String {
-        var parts = [title]
-        if let preview, !preview.isEmpty { parts.append(preview) }
-        if !unread.spoken.isEmpty { parts.append(unread.spoken) }
-        return parts.joined(separator: ", ")
-    }
-}
-
 private struct GroupRows<Row: View>: View {
     let home: GroupsHomeStore
     let flags: [GroupFlag]
@@ -186,7 +145,7 @@ private struct GroupRow<Row: View>: View {
 private struct LitNow: View {
     let home: GroupsHomeStore
     let now: Date
-    let open: (GroupFlag) -> Void
+    let open: @MainActor (GroupFlag) -> Void
     @ScaledMetric(relativeTo: .footnote) private var minimumWidth: CGFloat = 110
 
     var body: some View {

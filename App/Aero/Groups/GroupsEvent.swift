@@ -3,12 +3,13 @@ import Foundation
 
 enum GroupsFeed: String, CaseIterable, Sendable {
     case channels
+    case chat
     case activity
     case groups
 
     var path: String {
         switch self {
-        case .channels: "/v4"
+        case .channels, .chat: "/v4"
         case .activity: "/v6"
         case .groups: "/v1/groups"
         }
@@ -16,6 +17,8 @@ enum GroupsFeed: String, CaseIterable, Sendable {
 
     func event(_ json: JSONValue) -> GroupsEvent? {
         switch self {
+        case .chat:
+            return DMWire.event(json).map(GroupsEvent.chat)
         case .channels:
             if let fact = GroupsChannelWire.fact(json) { return .channel(fact) }
             return GroupsChannelWire.checkpoint(json)
@@ -39,6 +42,7 @@ enum GroupsFeed: String, CaseIterable, Sendable {
 }
 
 enum GroupsEvent: Equatable, Sendable {
+    case chat(DMEvent)
     case channel(ChannelFact)
     case checkpoint(ChannelNest, [ChannelUpdate])
     case activity([ActivityChange])
@@ -55,7 +59,7 @@ enum ActivitySource: Hashable, Sendable {
     case channel(ChannelNest)
     case group(GroupFlag)
     case thread(ThreadKey)
-    case dm(Ship)
+    case dm(DMID)
 
     init?(key: String) {
         guard let slash = key.firstIndex(of: "/") else { return nil }
@@ -67,9 +71,9 @@ enum ActivitySource: Hashable, Sendable {
         case "channel":
             guard let nest = ChannelNest(rest) else { return nil }
             self = .channel(nest)
-        case "ship":
-            guard let ship = Ship(rest) else { return nil }
-            self = .dm(ship)
+        case "ship", "club":
+            guard let id = DMID(activityKey: key) else { return nil }
+            self = .dm(id)
         case "thread":
             guard let split = rest.lastIndex(of: "/"),
                   let nest = ChannelNest(String(rest[..<split])),
@@ -92,9 +96,8 @@ enum ActivitySource: Hashable, Sendable {
                   case let .string(raw) = thread["channel"], let nest = ChannelNest(raw),
                   case let .object(key) = thread["key"], let post = GroupsPostsWire.postID(key["time"]) {
             self = .thread(ThreadKey(nest: nest, post: post))
-        } else if case let .object(dm) = fields["dm"],
-                  case let .string(raw) = dm["ship"], let ship = Ship(raw) {
-            self = .dm(ship)
+        } else if let json, let id = DMID(activitySource: json) {
+            self = .dm(id)
         } else {
             return nil
         }
@@ -107,11 +110,27 @@ struct GroupsBatch {
     private(set) var activity: [ActivityChange] = []
     private(set) var groupsChanged = false
 
-    var isEmpty: Bool { posts.isEmpty && activity.isEmpty && !groupsChanged }
+    var direct: [DMUpdate] = []
+    private(set) var clubs: Set<ClubID> = []
+    private(set) var writs: [DMID: Set<WritID>] = [:]
+
+    var isEmpty: Bool {
+        posts.isEmpty && activity.isEmpty && !groupsChanged && direct.isEmpty && clubs.isEmpty && writs.isEmpty
+    }
 
     mutating func append(_ event: GroupsEvent) {
         eventCount += 1
         switch event {
+        case let .chat(.status(ship, net)):
+            if let net, net != .archived {
+                direct.append(.upsert(DMSummary(peer: .ship(ship), status: net)))
+            } else {
+                direct.append(.remove(.ship(ship)))
+            }
+        case let .chat(.club(id)):
+            clubs.insert(id)
+        case let .chat(.writ(id, target)):
+            writs[id, default: []].insert(target)
         case let .channel(fact):
             posts[fact.nest, default: []].append(fact.update)
         case let .checkpoint(nest, updates):

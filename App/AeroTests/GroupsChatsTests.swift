@@ -82,8 +82,8 @@ private func chatsHome() throws -> GroupsHome {
 @MainActor @Test func chatInboxMovesOnANewPostAndUpdatesUnreadInPlace() throws {
     let home = try chatsHome()
     let store = GroupsHomeStore(home, sort: .name)
-    let nest = try #require(store.chatOrder.last)
-    let order = GroupsChanges { _ = store.chatOrder }
+    let nest = try #require(ChannelNest("chat/~nocsyx-lassul/keepers"))
+    let order = GroupsChanges { _ = store.inboxOrder }
     let other = try #require(ChannelNest(GroupsFixture.workshop))
     let untouched = GroupsChanges { _ = store.chatRow(other) }
     let changed = GroupsChanges { _ = store.chatRow(nest) }
@@ -96,7 +96,7 @@ private func chatsHome() throws -> GroupsHome {
     let page = try GroupsPostsWire.page(GroupsThreadFixture.page([line], kind: "/chat", older: nil))
     let post = try #require(page.posts.first)
     store.apply([], posts: [nest: [.upsertPost(post)]])
-    #expect(store.chatOrder.first == nest)
+    #expect(store.inboxOrder.first == .room(nest))
     #expect(store.chatRow(nest)?.preview(names: GroupsNames()) == "~nocsyx-lassul: Hello")
     #expect(store.chatRow(nest)?.recency == GroupsFixture.now)
     #expect(order.count == 1)
@@ -104,7 +104,7 @@ private func chatsHome() throws -> GroupsHome {
     #expect(untouched.count == 0)
 
     store.apply([], posts: [nest: [.deletePost(post.id)]])
-    #expect(store.chatOrder.last == nest)
+    #expect(store.inboxOrder.last == .room(nest))
     #expect(store.chatRow(nest)?.recency == nil)
 }
 
@@ -119,7 +119,8 @@ private func chatsHome() throws -> GroupsHome {
     let store = GroupsHomeStore(home)
     let next = try #require(store.nextUnread(from: selection, sort: nil, now: GroupsFixture.now))
     var afterNext = next.selection
-    #expect(afterNext == GroupsSelection(group: flag, channel: ChannelNest(GroupsThreadFixture.screens), chats: true))
+    let dm = try #require(DMID(whom: "~sampel-palnet"))
+    #expect(afterNext == GroupsSelection(dm: dm, chats: true))
     afterNext.back()
     #expect(afterNext == GroupsSelection(chats: true))
     var rail = selection

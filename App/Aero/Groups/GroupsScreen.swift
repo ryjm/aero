@@ -33,6 +33,7 @@ enum GroupsPage: Hashable {
     case home
     case chats
     case group(GroupFlag)
+    case dm(DMID)
     case channel(GroupFlag, ChannelNest)
     case replies(GroupFlag, ChannelNest, PostID)
     case pickChannel
@@ -45,7 +46,7 @@ enum GroupsPage: Hashable {
         switch self {
         case .rail: .rail
         case .home, .chats, .group: .middle
-        case .channel, .replies, .pickChannel: .detail
+        case .dm, .channel, .replies, .pickChannel: .detail
         }
     }
 }
@@ -53,7 +54,7 @@ enum GroupsPage: Hashable {
 enum GroupsPages {
     static func visible(selection: GroupsSelection, layout: GroupsLayout, sidebarHidden: Bool = false) -> [GroupsPage] {
         let middle: GroupsPage = selection.chats ? .chats : selection.group.map { .group($0) } ?? .home
-        let detail: GroupsPage? = selection.group.flatMap { flag in
+        let detail: GroupsPage? = selection.dm.map(GroupsPage.dm) ?? selection.group.flatMap { flag in
             selection.channel.map { nest in
                 selection.thread.map { GroupsPage.replies(flag, nest, $0) } ?? GroupsPage.channel(flag, nest)
             }
@@ -188,6 +189,8 @@ struct GroupsScreen: View {
     @State private var selection: GroupsSelection
     @State private var arrival: ChannelArrival?
     @State private var showingCount = false
+    @State private var filter = ChatFilter.all
+    @State private var composing = false
     @AppStorage("ryjm.aero.groups.group-sort") private var groupSort = GroupsSort.recent
     @AppStorage("ryjm.aero.groups.channel-sort") private var channelSort: GroupsSort?
     @State private var width: CGFloat = 0
@@ -238,7 +241,7 @@ struct GroupsScreen: View {
     private var place: GroupsPlace {
         let resolved = current
         if resolved.thread != nil { return .thread }
-        if resolved.channel != nil { return .channel }
+        if resolved.channel != nil || resolved.dm != nil { return .channel }
         return resolved.group == nil ? .home : .group
     }
 
@@ -252,7 +255,14 @@ struct GroupsScreen: View {
         return state.phase.home?.group(flag)
     }
 
+    private var names: GroupsNames {
+        GroupsNames(showNicknames: showNicknames, contacts: contacts ?? [:])
+    }
+
     private var title: String {
+        if let id = current.dm {
+            return state.phase.store?.dms.first(where: { $0.id == id })?.title(names: names, me: threads.me) ?? id.whom
+        }
         if place == .channel { return "" }
         if layout == .stack, place == .thread {
             return openChannel?.nest.kind == .diary ? "Note" : "Replies"
@@ -269,7 +279,7 @@ struct GroupsScreen: View {
     }
 
     private var innerBackTitle: String? {
-        guard place != .home, layout == .stack || sidebarHidden || current.chats else { return nil }
+        guard place != .home, layout == .stack || sidebarHidden || current.chats || current.dm != nil else { return nil }
         return backTitle
     }
 
@@ -332,6 +342,7 @@ struct GroupsScreen: View {
             .onChange(of: groupSort, initial: true) { _, sort in state.groupSort = sort }
             .onChange(of: current) { old, new in
                 if let channel = old.channel, channel != new.channel { state.leave(channel) }
+                if let dm = old.dm, dm != new.dm { live.messages.leave(dm) }
                 if let arrival, arrival.selection != new {
                     self.arrival = nil
                     showingCount = false
@@ -341,7 +352,15 @@ struct GroupsScreen: View {
             .environment(quotes)
             .environment(\.openQuote, { cite in openQuote(cite) })
             .environment(state.phase.store)
-            .environment(\.groupsNames, GroupsNames(showNicknames: showNicknames, contacts: contacts ?? [:]))
+            .sheet(isPresented: $composing) {
+                if let me = threads.me {
+                    NewMessageSheet(names: names, me: me) { recipients in
+                        let id = try await live.messages.start(recipients)
+                        selection = GroupsSelection(dm: id, chats: true)
+                    }
+                }
+            }
+            .environment(\.groupsNames, names)
             .environment(\.shipProfiles, contacts ?? [:])
             .task {
                 guard contacts == nil else { return }
@@ -384,8 +403,8 @@ struct GroupsScreen: View {
         }
         if let placement = toolbar.placement(for: .nextUnread), let home = state.phase.store {
             ToolbarItem(placement: placement.value) {
-                NextUnreadButton(home: home, current: current.channel) {
-                    if let next = home.nextUnread(from: current, sort: channelSort, now: now(), after: arrival) {
+                NextUnreadButton(home: home, current: current) {
+                    if let next = home.nextUnread(from: current, sort: channelSort, now: now(), after: arrival, names: names, me: threads.me) {
                         showingCount = true
                         selection = next.selection
                         arrival = next
@@ -447,17 +466,10 @@ struct GroupsScreen: View {
         case .idle, .loading:
             GroupsStateView.loading(.groups)
                 .accessibilityIdentifier("groups-loading")
-        case .empty:
-            GroupsStateView.empty(
-                title: "No groups yet",
-                message: "Groups and messages you join will show up here.",
-                action: .init(title: "Open Groups on web", perform: openWeb)
-            )
-            .accessibilityIdentifier("groups-empty")
         case .failed:
             GroupsStateView.failed(.groups) { await state.retry() }
                 .accessibilityIdentifier("groups-failed")
-        case let .loaded(store):
+        case let .loaded(store), let .empty(store):
             let home = store.snapshot
             let pages = GroupsPages.visible(
                 selection: Self.resolved(selection, in: home), layout: layout, sidebarHidden: sidebarHidden
@@ -490,7 +502,7 @@ struct GroupsScreen: View {
                 .id(item)
                 .transition(.opacity)
         }
-        .animation(.easeInOut(duration: 0.2), value: arrival?.id)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: arrival?.id)
         .task(id: item) { await threads.show(item, latest: Self.latest(item, home: store.snapshot)) }
     }
 
@@ -507,13 +519,15 @@ struct GroupsScreen: View {
             homePage(home: store, chats: item == .chats)
         case let .group(flag):
             groupPage(flag: flag, store: store)
+        case let .dm(id):
+            directPage(id, store: store)
         case let .channel(flag, nest):
             threadPage(flag: flag, nest: nest, store: store)
         case let .replies(flag, nest, id):
             repliesPage(flag: flag, nest: nest, id: id, home: store.snapshot)
         case .pickChannel:
             if current.chats {
-                if !store.chatOrder.isEmpty {
+                if !store.inbox(filter).isEmpty {
                     GroupsStateView.empty(title: "Pick a chat")
                         .accessibilityIdentifier("groups-detail")
                 }
@@ -545,14 +559,55 @@ struct GroupsScreen: View {
             .accessibilityIdentifier("groups-home-mode")
 
             if chats {
-                ChatInbox(home: home, selected: current.channel, now: date, refresh: refresh) { flag, nest in
-                    selection = GroupsSelection(group: flag, channel: nest, chats: true)
-                }
+                ChatInbox(
+                    home: home, selected: current, me: threads.me, now: date, filter: $filter,
+                    refresh: refresh, compose: { composing = true },
+                    respond: { invite, accept in try await respond(invite, accept: accept) },
+                    open: { selection = $0 }
+                )
+            } else if home.groups.isEmpty && home.messages.isEmpty {
+                GroupsStateView.empty(title: "No groups yet", action: .init(title: "Open Groups on web", perform: openWeb))
+                    .accessibilityIdentifier("groups-empty")
             } else {
-                GroupsHomeView(home: home, now: date, refresh: refresh) { flag in selection.open(flag) }
+                GroupsHomeView(
+                    home: home, now: date, refresh: refresh, me: threads.me, selected: current.dm,
+                    openDM: { selection.openDM($0) }, open: { selection.open($0) }
+                )
             }
         }
         .background(Color(.systemBackground))
+    }
+
+    private func respond(_ invitation: DMSummary, accept: Bool) async throws {
+        try await live.messages.respond(invitation, accept: accept)
+        if accept {
+            selection = GroupsSelection(dm: invitation.id, chats: true)
+        } else if selection.dm == invitation.id {
+            selection.back()
+        }
+    }
+
+    @ViewBuilder private func directPage(_ id: DMID, store: GroupsHomeStore) -> some View {
+        let known = store.dms.first { $0.id == id }
+        if let known, known.status == .incomingInvite {
+            DMInvitation(invitation: known, me: threads.me) { invitation, accept in
+                try await respond(invitation, accept: accept)
+            }
+        } else if let summary = known ?? draftRecipient(id, in: store.snapshot) {
+            let conversation = live.messages.conversation(id)
+            DMLetters(store: conversation, summary: summary, now: now())
+                .task(id: id) { await conversation.enter() }
+                .onChange(of: known != nil) { wasKnown, exists in
+                    if wasKnown && !exists && selection.dm == id { selection.back() }
+                }
+        } else {
+            GroupsStateView.empty(title: "Conversation unavailable")
+        }
+    }
+
+    private func draftRecipient(_ id: DMID, in home: GroupsHome) -> DMSummary? {
+        guard case let .ship(ship) = id else { return nil }
+        return home.populated(DMSummary(peer: .ship(ship)))
     }
 
     @ViewBuilder private func groupPage(flag: GroupFlag, store: GroupsHomeStore) -> some View {
@@ -653,6 +708,10 @@ struct GroupsScreen: View {
     }
 
     static func resolved(_ selection: GroupsSelection, in home: GroupsHome) -> GroupsSelection {
+        if let id = selection.dm {
+            if case .club = id, home.summary(id) == nil { return GroupsSelection(chats: selection.chats) }
+            return GroupsSelection(dm: id, chats: selection.chats)
+        }
         guard let flag = selection.group, let group = home.group(flag) else { return GroupsSelection(chats: selection.chats) }
         var current = selection
         if let nest = current.channel, group.channels[nest] == nil {
@@ -682,14 +741,14 @@ struct GroupsScreen: View {
 
 private struct NextUnreadButton: View {
     let home: GroupsHomeStore
-    let current: ChannelNest?
+    let current: GroupsSelection
     let action: @MainActor () -> Void
 
     var body: some View {
-        Button("Next unread channel", systemImage: "arrow.down.to.line", action: action)
+        Button(current.chats || current.dm != nil ? "Next unread chat" : "Next unread channel", systemImage: "arrow.down.to.line", action: action)
             .labelStyle(.iconOnly)
             .tint(.primary)
-            .disabled(!home.hasUnread(excluding: current))
+            .disabled(!home.hasUnread(excluding: current.channel, dm: current.dm))
             .accessibilityIdentifier("groups-next-unread")
     }
 }
