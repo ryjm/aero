@@ -74,6 +74,7 @@ final class SeerStore {
     }
     func didPresentMutationOutcome() { mutations.outcomePresented = true }
     func enterReview() { mutations.enterReview() }
+    func showSharing(in sources: [SeerSource]) { mutations.showSharing(in: sources) }
     func showAcceptedQuestion(in questions: [SeerQuestion]) -> String? { mutations.showQuestion(in: questions) }
     /// What holds a grade of `card`: a library change (`SeerLibraryMutations.gradeHold`), or, for a plain grade, a
     /// prediction batch that can still reach the ship (`predictions`).

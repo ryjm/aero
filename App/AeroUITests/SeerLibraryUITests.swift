@@ -192,7 +192,9 @@ extension SeerUITests {
             XCTAssertTrue(pile.label.contains("0 due"))
             element("seer-start-review", in: app).tap()
             XCTAssertTrue(element("seer-review-empty", in: app).waitForExistence(timeout: 10))
+            XCTAssertFalse(app.element("seer-notice").exists)
             element("seer-open-library", in: app).tap()
+            assertSettled(pile)
             pile.tap()
             openStackActions(app)
             let removeStack = app.buttons["Delete stack"].firstMatch

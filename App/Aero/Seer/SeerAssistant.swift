@@ -432,6 +432,7 @@ struct SeerAssistantSheet: View {
                 if modelID.isEmpty || loaded.models.count == 1 {
                     modelID = loaded.models.first?.id ?? ""
                 }
+                store.showSharing(in: loaded.sources)
                 draft.observe(loaded.inputs(for: modelID))
                 guard loaded.waiting else { return }
                 try await Task.sleep(for: .seconds(2))

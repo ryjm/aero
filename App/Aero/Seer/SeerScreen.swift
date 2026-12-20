@@ -330,7 +330,7 @@ struct SeerScreen: View {
         webPageRequest?.cancel()
         webPageRequest = nil
         presentation = UUID()
-        withAnimation(motion) {
+        withAnimation(drag == nil ? .easeOut(duration: 0.16) : motion) {
             drag = nil
             change(&path)
         }

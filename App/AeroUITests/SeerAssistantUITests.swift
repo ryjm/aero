@@ -7,10 +7,10 @@ struct SeerAssistantControls {
     func element(_ id: String) -> XCUIElement { app.element(id) }
 
     @discardableResult
-    func show(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+    func show(_ target: XCUIElement, towardTop: Bool = false, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         if !target.exists { _ = target.waitForExistence(timeout: 2) }
         if !target.isHittable {
-            let downFirst = target.exists && target.frame.midY < app.frame.midY
+            let downFirst = target.exists ? target.frame.midY < app.frame.midY : towardTop
             for down in [downFirst, !downFirst] {
                 for _ in 0..<6 {
                     if target.isHittable { break }
@@ -35,7 +35,8 @@ struct SeerAssistantControls {
     }
 
     func tap(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
-        let target = show(element(id), file: file, line: line)
+        let top = id.hasPrefix("seer-assistant-model-") || id == "seer-assistant-message"
+        let target = show(element(id), towardTop: top, file: file, line: line)
         let bar = app.navigationBars["Card assistant"]
         if id != "seer-assistant-done", bar.exists, target.frame.midY <= bar.frame.maxY {
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.40))
@@ -125,6 +126,7 @@ extension SeerUITests {
             XCTAssertNil(shared.fields["claude"])
             XCTAssertEqual(saved.label, quote, "The departed source replaced this note's saved text")
             ui.tap("seer-source-done")
+            XCTAssertTrue(ui.element("seer-notice").waitForAbsence(timeout: 5))
             ui.tap("seer-assistant-model-study-model")
             let consent = ui.element("seer-assistant-consent")
             assertFace(consent, label: "Claude Code receives the card and your message. Includes excerpts from 1 source. Charges may apply.")
@@ -183,7 +185,7 @@ extension SeerUITests {
             backInSeer(app)
             ui.tap("seer-start-review")
             ui.tap("seer-review-assistant")
-            assertFace(answer, label: FakeSeerAI.answer)
+            assertFace(ui.show(answer), label: FakeSeerAI.answer)
             ui.tap("seer-learning-disclosure")
             ui.show(app.staticTexts["Earlier response unavailable for this assistant or its sources."].firstMatch)
             ui.show(app.staticTexts[quote].firstMatch)

@@ -45,6 +45,7 @@ final class SeerLibraryMutations {
 
     private enum Destination {
         case review, question(String)
+        indirect case sharing(SeerSource, Set<SeerProvider>)
     }
 
     private enum State {
@@ -234,6 +235,12 @@ final class SeerLibraryMutations {
 
     func enterReview() {
         if case .idle(_, .review) = state { state = .idle(nil) }
+    }
+
+    func showSharing(in sources: [SeerSource]) {
+        guard case let .idle(_, .sharing(original, providers)) = state,
+              sources.contains(where: { $0.sameAttachment(as: original) && $0.providers == providers }) else { return }
+        state = .idle(nil)
     }
 
     func showQuestion(in questions: [SeerQuestion]) -> String? {
@@ -541,6 +548,8 @@ final class SeerLibraryMutations {
                 contentRevision += 1
                 if let id = receipt.acceptedQuestionID {
                     state = .idle("Request accepted. Check the card for progress.", until: .question(id))
+                } else if case let .working(.assistant(.shareSource(source, providers)), _) = state {
+                    state = .idle(receipt.outcome, until: .sharing(source, providers))
                 } else {
                     state = .idle(receipt.outcome)
                 }
@@ -605,6 +614,7 @@ final class SeerLibraryMutations {
             let message = confirmedForm.map { Self.outcome(of: receipt, for: $0, readBack: library) } ?? receipt.outcome
             let destination: Destination? = switch confirmedForm {
             case .newItem where receipt.effect == "committed": .review
+            case let .deleteItem(stack, item) where receipt.effect == "committed" && library?.own[stack]?.item(named: item) == nil: .review
             case let .reviewStack(name) where library?.own[name].flatMap({ library?.reviewAdditions(in: $0) }) == 0: .review
             default: nil
             }
