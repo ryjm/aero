@@ -12,7 +12,7 @@ extension SeerUITests {
             let assistant = app.element("seer-swipe-assistant-barcen")
             XCTAssertFalse(review.exists)
             XCTAssertFalse(assistant.exists)
-            swipeForCardCommands(first, in: app)
+            swipeForCardCommands(first)
             assertSettled(review)
             XCTAssertEqual(review.label, "Review next")
             XCTAssertTrue(assistant.isHittable)
@@ -21,14 +21,14 @@ extension SeerUITests {
             XCTAssertEqual(ship.seer.queueCount, 8)
 
             let second = ui.show(app.element("seer-card-bartis"))
-            swipeForCardCommands(second, in: app)
+            swipeForCardCommands(second)
             assertSettled(app.element("seer-swipe-assistant-bartis"))
             let restored = try XCTUnwrap(first.settledFrame())
             XCTAssertEqual(restored.minX, original.minX, accuracy: 1)
             XCTAssertFalse(review.exists)
             XCTAssertFalse(assistant.exists)
             XCTAssertTrue(ship.seer.formPosts.isEmpty)
-            swipeForCardCommands(first, in: app)
+            swipeForCardCommands(first)
             assertSettled(review)
             review.tap()
             waitFor(first.label.contains("due"), "The selected card did not enter the queue")
@@ -53,7 +53,7 @@ extension SeerUITests {
             let ui = SeerAssistantControls(app: app)
             ui.tap("seer-followed-nec-shared")
             let row = ui.show(app.element("seer-card-remote"))
-            swipeForCardCommands(row, in: app)
+            swipeForCardCommands(row)
             let assistant = app.element("seer-swipe-assistant-remote")
             assertSettled(assistant)
             XCTAssertFalse(app.element("seer-swipe-raise-remote").exists)
@@ -69,11 +69,10 @@ extension SeerUITests {
         }
     }
 
-    private func swipeForCardCommands(_ row: XCUIElement, in app: XCUIApplication) {
+    private func swipeForCardCommands(_ row: XCUIElement) {
         assertSettled(row)
-        let y = row.frame.midY / app.frame.height
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: y))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: y))
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.5))
+        let end = row.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.5))
         start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
     }
 }
