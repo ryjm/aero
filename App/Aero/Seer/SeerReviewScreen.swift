@@ -36,6 +36,8 @@ struct SeerReviewScreen: View {
     @AccessibilityFocusState(for: .voiceOver) private var focus: ReadingFocus?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.seerPapers) private var papers
     @Environment(\.scenePhase) private var scenePhase
 
     private var session: SeerReviewSession { store.review }
@@ -43,6 +45,7 @@ struct SeerReviewScreen: View {
     private struct SubmittedAnswer {
         let page: SeerReviewSession.Page
         let grade: SeerGrade
+        let swipe: SeerReviewSwipe
         let done: Int
         let remaining: Int
         let tally: String
@@ -149,6 +152,7 @@ struct SeerReviewScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.easeOut(duration: 0.2), value: presented == .empty && session.done > 0)
         .animation(reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.38, dampingFraction: 0.86), value: flips)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-review")
@@ -189,15 +193,17 @@ struct SeerReviewScreen: View {
             }
         }
         let canSwipe = revealed && answer == nil && assisting == nil && scenePhase == .active && session.canGrade
-        let swipe = canSwipe ? cardSwipe : .idle
+        let swipe = answer?.swipe ?? (canSwipe ? cardSwipe : .idle)
+        let released = answer?.swipe.grade != nil
         let touch = cardTouch(from: presented, presentation: presentation, canSwipe: canSwipe)
-        let movement = reduceMotion ? 0 : swipe.offset
-        let hints = SeerSwipeHints(swipe: swipe)
+        let keepAnswerVisible = reduceMotion || typeSize.isAccessibilitySize
+        let hints = SeerSwipeHints(swipe: released && keepAnswerVisible ? .idle : swipe, released: released)
             .sensoryFeedback(.selection, trigger: swipe.grade) { _, new in new != nil }
         let actions = controls(for: face, revealed: revealed, from: presented, preview: swipe.grade)
             .id(presentation)
         if typeSize.isAccessibilitySize {
             // Nothing is pinned over the card: its problem and controls scroll after it.
+            let sheetSwipe = released || reduceMotion ? SeerReviewSwipe.idle : swipe
             VStack(spacing: 14) {
                 cardHeader
                     .padding(.horizontal, 20)
@@ -206,8 +212,8 @@ struct SeerReviewScreen: View {
                     SeerCardSheet(card: face, revealed: revealed) {
                         noteText($0, of: face, revealed: revealed, from: presented)
                     }
-                    .offset(x: movement)
-                    .animation(movement == 0 && !reduceMotion ? .snappy(duration: 0.22) : nil, value: movement)
+                    .offset(x: sheetSwipe.offset.width)
+                    .animation(sheetSwipe.lift == 0 && !reduceMotion ? .smooth(duration: 0.26) : nil, value: sheetSwipe)
                     .simultaneousGesture(touch)
                     if let problem { problemBar(problem).id(problem) }
                     actions
@@ -227,17 +233,20 @@ struct SeerReviewScreen: View {
                     SeerReviewCard(card: face, revealed: revealed, places: cardPlaces) {
                         noteText($0, of: face, revealed: revealed, from: presented)
                     }
-                    .offset(x: movement)
-                    .animation(movement == 0 && !reduceMotion ? .snappy(duration: 0.22) : nil, value: movement)
+                    .modifier(SeerPaperMotion(swipe: swipe, released: released))
                     .simultaneousGesture(touch)
                     .id(face.key)
                     .id(completed)
                     .zIndex(-Double(completed))
                     .transition(reduceMotion ? .opacity : .asymmetric(
-                        insertion: .scale(scale: 0.97),
-                        removal: .move(edge: .leading)))
+                        insertion: .scale(scale: 0.974, anchor: .bottom).combined(with: .opacity),
+                        removal: .opacity))
                 }
                 .animation(.easeOut(duration: reduceMotion ? 0.16 : 0.24), value: completed)
+                .background {
+                    let palette = papers[face.key.stackKey]
+                    SeerPileEdges(count: 2, paper: palette.backing(scheme), ink: palette.ink(scheme))
+                }
                 .overlay { hints }
                 .padding(.bottom, 10)
                 if let problem { problemBar(problem) }
@@ -260,9 +269,10 @@ struct SeerReviewScreen: View {
                 defer { cardSwipe = .idle }
                 switch result {
                 case let .first(drag):
-                    guard canSwipe, case .tracking = cardSwipe,
-                          let choice = cardSwipe.moved(drag.translation, on: presentation).grade else { return }
-                    grade(choice, from: presented)
+                    guard canSwipe, case .tracking = cardSwipe else { return }
+                    let release = cardSwipe.moved(drag.translation, on: presentation)
+                    guard let choice = release.grade else { return }
+                    grade(choice, from: presented, swipe: release)
                 case .second:
                     flip(from: presented)
                 }
@@ -496,10 +506,10 @@ struct SeerReviewScreen: View {
         if case let .card(_, after, _) = session.page, after != before { flips += 1 }
     }
 
-    private func grade(_ grade: SeerGrade, from presented: SeerReviewSession.Page) {
+    private func grade(_ grade: SeerGrade, from presented: SeerReviewSession.Page, swipe: SeerReviewSwipe = .idle) {
         guard assisting == nil, isPresented() else { return }
         guard session.grade(grade, from: presented, visit: visit) != nil else { return }
-        submitted = SubmittedAnswer(page: presented, grade: grade, done: session.done, remaining: session.remaining,
+        submitted = SubmittedAnswer(page: presented, grade: grade, swipe: swipe, done: session.done, remaining: session.remaining,
                                     tally: session.tally, progress: session.progress)
         selections += 1
     }
@@ -685,9 +695,6 @@ private struct SeerCardFace<Note: View>: View {
         .foregroundStyle(palette.ink(scheme))
         .tint(palette.ink(scheme))
         .background(palette.paper(scheme), in: RoundedRectangle(cornerRadius: 20))
-        .background {
-            SeerPileEdges(count: 2, paper: palette.backing(scheme), ink: palette.ink(scheme))
-        }
     }
 }
 

@@ -18,36 +18,91 @@ extension SeerUITests {
             let good = app.element("seer-grade-good")
             let show = app.element("seer-show-answer")
             let swipes: [(grade: String, x: CGFloat, y: CGFloat)] = [("good", 118, 0), ("hard", 112, -89), ("easy", 112, 89), ("again", -118, 0)]
-            var expected: [String] = []
             for (card, swipe) in zip(cards, swipes) {
-                assertFace(front, label: card.front)
-                if expected.isEmpty {
-                    dragPaper(front, x: 115, y: 0)
-                    assertFace(front, label: card.front)
-                    XCTAssertTrue(ship.seer.formPosts.isEmpty)
-                }
+                waitFor(front.exists && front.label == card.front, "The review did not reach \(card.front)")
                 show.tap()
-                assertFace(back, label: card.back)
-                waitFor(good.isEnabled, "The revealed answer never became gradable")
-                if expected.isEmpty {
-                    dragPaper(back, x: 34, y: 0)
-                    assertFace(back, label: card.back)
-                    dragPaper(back, x: 28, y: -110)
-                    assertFace(back, label: card.back)
-                    back.tap()
-                    assertFace(front, label: card.front)
-                    front.tap()
-                    assertFace(back, label: card.back)
-                    waitFor(good.isEnabled, "Tapping the paper did not reveal a gradable answer")
-                    XCTAssertTrue(ship.seer.formPosts.isEmpty)
-                }
+                waitFor(back.exists && back.label == card.back && good.exists && good.isEnabled, "Could not grade \(card.back)")
                 dragPaper(back, x: swipe.x, y: swipe.y)
-                expected.append(swipe.grade)
-                waitFor(ship.seer.revlog.count == expected.count, "The card swipe did not submit \(swipe.grade)")
-                XCTAssertEqual(ship.seer.revlog.map(\.answer), expected)
-                XCTAssertEqual(ship.seer.formPosts.map { $0.fields["answer"] }, expected)
-                XCTAssertEqual(ship.seer.formPosts.last?.fields["item"], card.id)
             }
+            waitFor(ship.seer.revlog.count == cards.count, "The swipes did not grade all four cards")
+            XCTAssertEqual(ship.seer.revlog.map(\.answer), swipes.map(\.grade))
+            XCTAssertEqual(ship.seer.formPosts.map { $0.fields["answer"] }, swipes.map(\.grade))
+            XCTAssertEqual(ship.seer.formPosts.map { $0.fields["item"] }, cards.map(\.id))
+        }
+    }
+
+    @objc func testCancelledCardSwipesPreserveTapToRevealAndHide() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            app.element("seer-start-review").tap()
+            let front = app.element("seer-card-front")
+            let back = app.element("seer-card-back")
+            let good = app.element("seer-grade-good")
+            assertFace(front, label: "First front")
+            dragPaper(front, x: 115, y: 0)
+            assertFace(front, label: "First front")
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+            app.element("seer-show-answer").tap()
+            assertFace(back, label: "First back")
+            waitFor(good.isEnabled, "The revealed answer never became gradable")
+            dragPaper(back, x: 34, y: 0)
+            assertFace(back, label: "First back")
+            dragPaper(back, x: 28, y: -110)
+            assertFace(back, label: "First back")
+            back.tap()
+            assertFace(front, label: "First front")
+            front.tap()
+            assertFace(back, label: "First back")
+            waitFor(good.isEnabled, "Tapping the paper did not reveal a gradable answer")
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+        }
+    }
+
+    @objc func testRefusedCardSwipeRestoresTheAnswerBeforeRetrying() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            app.element("seer-start-review").tap()
+            let front = app.element("seer-card-front")
+            let back = app.element("seer-card-back")
+            let good = app.element("seer-grade-good")
+            let tally = app.element("seer-tally")
+            assertFace(front, label: "First front")
+            app.element("seer-show-answer").tap()
+            assertFace(back, label: "First back")
+            waitFor(good.isEnabled, "The answer never became gradable")
+            let original = try XCTUnwrap(back.settledFrame())
+            let lookup = "/apps/seer/operation-result"
+            ship.seer.refuse("answer", status: "unauthorized", reason: "operator-entrypoint-required")
+            ship.setPage(lookup, .held)
+            defer { ship.setPage(lookup, nil) }
+            dragPaper(back, x: 112, y: -89)
+            waitFor(ship.isHolding(lookup), "The Hard swipe did not reach the receipt lookup")
+            let refused = try XCTUnwrap(ship.seer.formPosts.first)
+            XCTAssertEqual(refused.fields["item"], "first")
+            XCTAssertEqual(refused.fields["answer"], "hard")
+            XCTAssertEqual(tally.label, "3 to go")
+            ship.setPage(lookup, nil)
+            let problem = app.element("seer-review-problem")
+            XCTAssertTrue(problem.waitForExistence(timeout: 10))
+            assertFace(back, label: "First back")
+            XCTAssertEqual(ship.seer.formPosts, [refused])
+            XCTAssertTrue(ship.seer.revlog.isEmpty)
+            ship.seer.allow("answer")
+            app.buttons["Dismiss"].tap()
+            XCTAssertTrue(problem.waitForAbsence(timeout: 5))
+            waitFor(good.exists && good.isEnabled, "The restored answer is no longer gradable")
+            let restored = try XCTUnwrap(back.settledFrame())
+            XCTAssertEqual(restored.midX, original.midX, accuracy: 1)
+            XCTAssertEqual(restored.midY, original.midY, accuracy: 1)
+            dragPaper(back, x: 118, y: 0)
+            assertFace(front, label: "Second front")
+            waitFor(tally.label == "1 down · 2 to go", "The retry did not advance exactly once")
+            let posts = ship.seer.formPosts
+            XCTAssertEqual(posts.map { $0.fields["item"] }, ["first", "first"])
+            XCTAssertEqual(posts.map { $0.fields["answer"] }, ["hard", "good"])
+            XCTAssertNotEqual(posts.last?.fields["operation-id"], refused.fields["operation-id"])
+            XCTAssertEqual(ship.seer.revlog.map(\.key), ["~zod|practice|first"])
+            XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good"])
         }
     }
 
@@ -67,12 +122,12 @@ extension SeerUITests {
             show.tap()
             let back = app.element("seer-card-back")
             assertSettled(back)
-            let initial = back.frame.minY
+            let initial = back.frame
             let viewport = app.scrollViews.firstMatch
             let start = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
             start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: 14, dy: -150)),
                         withVelocity: .slow, thenHoldForDuration: 0.2)
-            waitFor(back.frame.minY < initial - 60, "The card did not scroll")
+            waitFor(back.frame.minY < initial.minY - 60, "The card did not scroll")
             XCTAssertTrue(ship.seer.formPosts.isEmpty)
             let lookup = "/apps/seer/operation-result"
             ship.setPage(lookup, .held)
@@ -80,6 +135,8 @@ extension SeerUITests {
             start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: 115, dy: 0)),
                         withVelocity: .slow, thenHoldForDuration: 0.2)
             waitFor(ship.isHolding(lookup), "The visible part of the answer did not accept the swipe")
+            let held = try XCTUnwrap(back.settledFrame(hittable: false))
+            XCTAssertEqual(held.midX, initial.midX, accuracy: 1)
             start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: -115, dy: 0)),
                         withVelocity: .fast, thenHoldForDuration: 0)
             ship.setPage(lookup, nil)
@@ -92,6 +149,6 @@ extension SeerUITests {
     private func dragPaper(_ text: XCUIElement, x: CGFloat, y: CGFloat) {
         assertSettled(text)
         let start = text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 0, dy: 110))
-        start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: x, dy: y)), withVelocity: .slow, thenHoldForDuration: 0.4)
+        start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: x, dy: y)), withVelocity: .slow, thenHoldForDuration: 0.2)
     }
 }
