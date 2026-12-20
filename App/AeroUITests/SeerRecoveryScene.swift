@@ -5,7 +5,10 @@ enum SeerRecoveryScene: String {
     case stack, miss, changedMiss, expiry, receiptLimit, unavailable, dangling, homeFailed, stackMissing, empty, complete
 
     var fixture: (due: Int, library: String) {
-        if self == .empty { return (0, FakeSeerShip.libraryJSON(own: [], queue: [])) }
+        if self == .empty {
+            let deck = FakeSeerDeck(owner: "~zod", name: "practice", title: "Practice", cards: [])
+            return (0, FakeSeerShip.libraryJSON(own: [deck], queue: []))
+        }
         if self == .dangling { return (1, FakeSeerShip.dangling) }
         if self == .complete { return (1, FakeSeerShip.single) }
         return (3, FakeSeerShip.stacks)
@@ -89,7 +92,7 @@ enum SeerRecoveryScene: String {
         let offline = ["Seer could not be reached.", "Check your connection, then try again."]
         switch self {
         case .stack:
-            return [text("Cards", "seer-cards-heading")]
+            return [button("Review queue", "seer-review-stack"), text("Cards", "seer-cards-heading")]
         case .homeFailed:
             return [text("Seer unavailable", "seer-home-failure")] + message(offline, "seer-home-failure-description") + [button("Try again", "seer-retry")]
         case .stackMissing:
@@ -116,7 +119,7 @@ enum SeerRecoveryScene: String {
                 + [button("Check result", "seer-check-result"), changed ? button("Leave unconfirmed", "seer-leave-unconfirmed") : button("Resend Hard", "seer-resend-original")]
         case .empty, .complete:
             return [text(self == .empty ? "Nothing to review" : "Session complete", "seer-review-empty")]
-                + message(self == .empty ? ["Cards you miss return here on their own."] : ["1 card reviewed.", "Missed cards return here in moments."],
+                + message(self == .empty ? ["Cards you miss return here on their own."] : ["1 card reviewed."],
                           "seer-review-empty-description")
                 + [button("Open library", "seer-open-library"), text("Review")]
         }

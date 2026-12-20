@@ -88,9 +88,9 @@ struct SeerSettingsScreen: View {
     var body: some View {
         Form {
             if phase == .active, let snapshot {
+                scheduling(snapshot.rwkv)
                 providers(snapshot)
                 sources(snapshot)
-                scheduling(snapshot.rwkv)
                 activity(snapshot)
             } else {
                 ProgressView("Loading settings…")
@@ -168,13 +168,23 @@ struct SeerSettingsScreen: View {
     @ViewBuilder private func providers(_ snapshot: Snapshot) -> some View {
         let data = snapshot.providers
         if let accounts = data.accounts {
-            ForEach(SeerProvider.allCases) { provider in
-                Section {
+            Section {
+                ForEach(SeerProvider.allCases) { provider in
                     let account = accounts[provider], login = data.login(provider)
-                    if login == nil || login?.status == .done { summary(provider, account) }
-                    if let row = data.choice(provider) { providerActions(provider, account: account, login: login, target: snapshot.target(.account(row))) }
-                } header: { header(provider.title) }
-            }
+                    if let row = data.choice(provider) {
+                        DisclosureGroup {
+                            if let account, login == nil || login?.status == .done {
+                                accountDetails(account)
+                            }
+                            providerActions(provider, account: account, login: login, target: snapshot.target(.account(row)))
+                        } label: {
+                            summary(provider, account: account, login: login)
+                        }
+                    } else {
+                        summary(provider, account: account, login: nil)
+                    }
+                }
+            } header: { header("Accounts on this ship") }
         }
         if SeerProvider.allCases.contains(where: { data.choice($0) == nil }) {
             Section {
@@ -222,21 +232,32 @@ struct SeerSettingsScreen: View {
         }
     }
 
-    private func summary(_ provider: SeerProvider, _ account: SeerAccount?) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private func summary(_ provider: SeerProvider, account: SeerAccount?, login: SeerLogin?) -> some View {
+        let status: String = switch login?.status {
+        case .pending, .working: "Signing in…"
+        case .challenge: "Finish signing in"
+        case .failed: "Sign-in incomplete"
+        case .done, nil:
             if let account {
-                Text("Signed in · \(account.methodTitle)")
-                if !account.account.isEmpty { Text(account.account).privacySensitive() }
-                if let date = account.expires { Text("Expires \(SeerTime.display(date))") }
-                if account.renewing { Text("Renewing…") }
-                if !account.renewalError.isEmpty { Text(SeerReceipt.problem(account.renewalError)).foregroundStyle(SeerTone.danger) }
-                if account.renewalTerminal { Text("Renewal stopped. Sign in again.").foregroundStyle(SeerTone.danger) }
-            } else {
-                Text("Not signed in on this ship.")
-            }
+                if account.renewalTerminal { "Sign in again" }
+                else if !account.renewalError.isEmpty { "Renewal failed" }
+                else if account.renewing { "Renewing…" }
+                else { "Signed in · \(account.methodTitle)" }
+            } else { "Not signed in" }
+        }
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(provider.title)
+            Text(status).font(.subheadline).foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("seer-account-summary-\(provider.rawValue)")
+    }
+
+    @ViewBuilder private func accountDetails(_ account: SeerAccount) -> some View {
+        if !account.account.isEmpty { Text(account.account).privacySensitive() }
+        if let date = account.expires { Text("Expires \(SeerTime.display(date))") }
+        if !account.renewalError.isEmpty { Text(SeerReceipt.problem(account.renewalError)).foregroundStyle(SeerTone.danger) }
+        if account.renewalTerminal { Text("Renewal stopped. Sign in again.").foregroundStyle(SeerTone.danger) }
     }
 
     @ViewBuilder private func signedInActions(_ provider: SeerProvider, target: FormTarget) -> some View {
@@ -253,7 +274,7 @@ struct SeerSettingsScreen: View {
         if let url = login.providerURL, login.provider == .claude || !login.userCode.isEmpty {
             let claude = login.provider == .claude
             Text(claude ? "Authorize on the provider’s page, then paste the code here." : "Enter this code on the provider’s page to approve access.")
-            Button("Open sign-in page") {
+            Button("Open sign-in page", systemImage: "arrow.up.right.square") {
                 guard shows(target) else { return }
                 openURL(url)
             }
@@ -279,7 +300,7 @@ struct SeerSettingsScreen: View {
     }
 
     private var webSignIn: some View {
-        Button("Continue sign-in on the web", action: openWeb)
+        Button("Continue sign-in on the web", systemImage: "arrow.up.right.square", action: openWeb)
             .accessibilityIdentifier("seer-web-settings")
     }
 
@@ -308,7 +329,7 @@ struct SeerSettingsScreen: View {
                     .disabled(writesDisabled || collection == nil)
                     .accessibilityIdentifier("seer-collect-unused")
             } label: { Text("Unused sources").accessibilityIdentifier("seer-unused-sources") }
-            Button("Choose a saved copy to delete on the web", action: openWeb)
+            Button("Delete a saved copy on the web", systemImage: "arrow.up.right.square", action: openWeb)
                 .accessibilityIdentifier("seer-web-saved-copy")
         } header: { header("Saved sources") }
     }
@@ -316,18 +337,34 @@ struct SeerSettingsScreen: View {
     private func scheduling(_ status: SeerRwkvStatus?) -> some View {
         Section {
             if let status {
-                Text(status.ordering).accessibilityIdentifier("seer-rwkv-ordering")
+                DisclosureGroup {
+                    Text(status.ordering).accessibilityIdentifier("seer-rwkv-ordering")
+                } label: {
+                    Text(status.enabled && status.fresh
+                         ? "Cards you’re likely to forget come first."
+                         : "Your grades determine when each card returns.")
+                        .accessibilityIdentifier("seer-review-order")
+                }
             } else {
                 Text("Scheduling status unavailable. Pull to refresh.")
             }
-        } header: { header("Review scheduling") }
+        } header: { header("Review order") }
     }
 
     private func activity(_ snapshot: Snapshot) -> some View {
         let target = snapshot.providers.epoch.map { snapshot.target(.history($0)) }
         return Section {
-            Button("Find an action by ID") { open(.activity) }
-                .accessibilityIdentifier("seer-activity-lookup")
+            Button { open(.activity) } label: {
+                HStack {
+                    Text("Find an action by ID")
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+            }
+            .accessibilityIdentifier("seer-activity-lookup")
             Button("Clear activity history", role: .destructive) {
                 acknowledged = false
                 retirement = target

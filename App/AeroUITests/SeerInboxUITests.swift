@@ -90,7 +90,9 @@ extension SeerUITests {
             XCTAssertTrue(ui.element("seer-inbox-empty").waitForExistence(timeout: 10))
             ui.tap("seer-draft-cards")
             let title = ui.row("seer-draft-title")
-            title.tap(); title.typeText("How cores work")
+            waitFor(title.exists && ui.app.keyboards.firstMatch.exists, "The draft did not focus Topic")
+            XCTAssertEqual(ui.element("seer-form-confirm").label, "Create draft")
+            title.typeText("How cores work")
             let goal = ui.row("seer-draft-goal")
             goal.tap(); goal.typeText("Batteries, payloads and arms.")
             let lookup = "/apps/seer/operation-result"
@@ -169,8 +171,19 @@ extension SeerUITests {
 
     @objc func testInboxApprovalsProjectReviewedEffectsIntoLibraryAndHistory() throws {
         try inboxSession { ui, ship in
+            XCTAssertTrue(ui.row("seer-capture-capture-1").label.contains("1 draft to approve"))
             ui.tap("seer-capture-capture-1")
             XCTAssertEqual(ui.row("seer-preview-proposal-1-0").label, "Add card")
+            XCTAssertEqual(ui.app.staticTexts.matching(NSPredicate(format: "label == %@", "Call a gate")).count, 1)
+            XCTAssertTrue(ui.app.staticTexts["This adds the card to the review queue."].exists)
+            XCTAssertEqual(ui.row("seer-approve-proposal-1").label, "Add to Hoon runes")
+            XCTAssertFalse(ui.element("seer-discard-capture").exists)
+            ui.tap("seer-reject-proposal-1")
+            XCTAssertTrue(ui.row("seer-confirm-consequence").label.contains("Call a gate"))
+            XCTAssertEqual(ui.row("seer-form-confirm").label, "Reject this card")
+            ui.app.buttons["Cancel"].tap()
+            waitFor(!ui.element("seer-confirm-consequence").exists, "Reject confirmation did not close")
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
             ui.tap("seer-approve-proposal-1")
             waitFor(ship.seer.formPosts.count == 1, "Suggestion was not approved")
             let proposal = try XCTUnwrap(ship.seer.formPosts.first)
@@ -321,7 +334,7 @@ extension SeerUITests {
             XCTAssertEqual(post.fields["digest"], FakeSeerInbox.proposalDigest)
             XCTAssertEqual(ship.seer.receipt(for: post)["reason"] as? String, "plan-digest-mismatch")
             ui.back()
-            XCTAssertTrue(ui.row("seer-capture-capture-1").label.contains("1 card to review"))
+            XCTAssertTrue(ui.row("seer-capture-capture-1").label.contains("1 draft to approve"))
             XCTAssertEqual(ship.seer.formPosts, [post])
         }
     }

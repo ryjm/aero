@@ -63,3 +63,16 @@ import Testing
         }
     }
 }
+
+@Test func seerApprovalShowsHiddenDestinationsAndFormattingChanges() {
+    let original = SeerNote(body: "[Study](https://old.example)")
+    let replacement = SeerNote(body: "[Study](https://new.example)")
+    #expect(original.preview().spoken == original.body)
+    #expect(String(replacement.preview(comparedTo: original).display.characters) == replacement.body)
+    let strong = SeerNote(body: "**Bold**")
+    let plain = SeerNote(body: "Bold")
+    #expect(strong.preview(comparedTo: plain).spoken == "**Bold**")
+    let code = SeerNote(body: "Use `|=` here. ;> verbatim")
+    #expect(code.preview().spoken == "Use |= here. ;> verbatim")
+    #expect(code.preview().display.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+}

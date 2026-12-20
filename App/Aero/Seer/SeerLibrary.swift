@@ -135,6 +135,17 @@ struct SeerLibrary: Equatable, Sendable {
         queue.reduce(0) { $0 + ($1.stackKey == key ? 1 : 0) }
     }
 
+    /// An ordered prediction can omit due cards or include others. Only quote a change when the queue and review slots agree.
+    func reviewAdditions(in stack: SeerStack) -> Int? {
+        let queued = Set(queue)
+        let missing = stack.cards.count { item in
+            !queued.contains(CardKey(owner: stack.key.owner, stack: stack.key.name, item: item.name))
+        }
+        if missing == 0 { return 0 }
+        guard queued.count == queue.count, queued == Set(own.values.flatMap { $0.slots.values }) else { return nil }
+        return missing
+    }
+
     /// A queue read's order over this library's stacks: no revision describes its head.
     func replacingQueue(_ queue: [CardKey]) -> SeerLibrary {
         SeerLibrary(our: our, own: own, followed: followed, queue: queue, headRevision: headRevision.checksAnswers ? .unknown : .unsupported)

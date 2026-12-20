@@ -86,6 +86,26 @@ struct SeerAssistantReadTests {
         await #expect(throws: SeerDecodeError.self) { try await client.snapshot("0x1") }
     }
 
+    @Test func acceptedQuestionReadsOnlyTheOptionalQuestionReference() throws {
+        let json = try projection("""
+        {"idempotency_epoch":"~2026.11.23","operation_id":"question-test","action":"ask-card","status":"ok","reason":"ok","effect":"none",
+         "work_ref":{"kind":"question","owner":"~zod","scope":"root","id":"q-one"}}
+        """)
+        #expect(try SeerReceipt(json).acceptedQuestionID == "q-one")
+        let retry = try seerReplacing(json, ["action"], with: .string("retry-card-question"))
+        #expect(try SeerReceipt(retry).acceptedQuestionID == "q-one")
+        let otherReferences: [([String], JSONValue?)] = [
+            (["work_ref"], nil), (["work_ref"], .null), (["work_ref", "id"], .bool(false)),
+            (["work_ref", "kind"], .string("context")), (["work_ref", "scope"], .string("capture")),
+            (["action"], .string("cancel-work")), (["status"], .string("blocked"))
+        ]
+        for (path, value) in otherReferences {
+            let receipt = try SeerReceipt(seerReplacing(json, path, with: value))
+            #expect(receipt.acceptedQuestionID == nil)
+            #expect(receipt.operation == "question-test")
+        }
+    }
+
     @Test func questionReadsPreservePacketReferenceQuotationAndWorkState() throws {
         let json = try projection("""
         {"question_id":"q","owner":"~zod","stack_id":"practice","card_id":"gate","mode":"edit","model_label":"Example","model_role":"smol",

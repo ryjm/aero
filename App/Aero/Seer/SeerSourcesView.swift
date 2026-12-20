@@ -527,7 +527,8 @@ private struct SeerAddSourceSheet: View {
     }
 
     var body: some View {
-        SeerFormSheet(store: store, title: "Add source", confirm: "Add source", action: action, dirty: dirty,
+        SeerFormSheet(store: store, title: "Add source", confirm: kind == .note ? "Save note" : "Add source",
+                      action: action, dirty: dirty, showsConfirmTitle: kind == .note,
                       sourceForm: SeerSourceForm(choice: choice, shows: { action == .assistant($0) })) {
             if store.contentRevision != choice.revision || (store.settledLibrary != nil && !choice.parentIsCurrent(in: store)) {
                 if choice.isInbox {

@@ -52,7 +52,7 @@ App/Aero/Seer/SeerRwkv.swift	SeerRwkvRunner.predict	// comment	1	predates the ru
 App/Aero/Seer/SeerScreen.swift	SeerScreen.body	// comment	1	predates the rule
 App/Aero/Seer/SeerScreen.swift	SeerScreen.page	// comment	2	predates the rule
 App/Aero/Seer/SeerStackScreen.swift	SeerStackScreen.page	// comment	2	predates the rule
-App/Aero/Seer/SeerStackScreen.swift	SeerStackScreen.row	// comment	4	predates the rule
+App/Aero/Seer/SeerStackScreen.swift	SeerStackScreen.row	// comment	2	predates the rule
 App/Aero/Seer/SeerStore.swift	SeerStore.consume	// comment	4	predates the rule
 App/Aero/Seer/SeerStore.swift	SeerStore.follow	// comment	4	predates the rule
 App/Aero/Seer/SeerStore.swift	SeerStore.mutationGradeHold	// comment	2	predates the rule

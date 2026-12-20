@@ -15,8 +15,9 @@ struct SeerAssistantControls {
                 for _ in 0..<6 {
                     if target.isHittable { break }
                     // Drag within the scroll content, not the sheet's grabber.
-                    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: down ? 0.35 : 0.78))
-                    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: down ? 0.76 : 0.35))
+                    let bottom = dragBottom
+                    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: down ? 0.30 : bottom))
+                    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: down ? bottom : 0.30))
                     start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0)
                 }
                 if target.isHittable { break }
@@ -24,6 +25,13 @@ struct SeerAssistantControls {
         }
         XCTAssertTrue(target.isHittable, "Could not reach \(target)", file: file, line: line)
         return target
+    }
+
+    private var dragBottom: CGFloat {
+        let consent = element("seer-assistant-consent")
+        let keyboard = app.keyboards.firstMatch
+        let bottom = consent.exists && consent.isHittable ? consent.frame.minY : (keyboard.exists ? keyboard.frame.minY : app.frame.maxY)
+        return min(0.76, (bottom - app.frame.minY - 20) / app.frame.height)
     }
 
     func tap(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -36,12 +44,15 @@ struct SeerAssistantControls {
         }
         // A partly visible Form row can be hittable while its center is under Send.
         let send = element("seer-assistant-send")
+        let consent = element("seer-assistant-consent")
+        let panelTop = consent.exists ? consent.frame.minY : (send.exists ? send.frame.minY : app.frame.maxY)
         if id != "seer-assistant-send", send.exists, send.isHittable,
-           target.frame.maxY > send.frame.minY, target.frame.minY < send.frame.maxY {
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.67))
-            start.press(forDuration: 0.08, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.37)),
+           target.frame.maxY > panelTop, target.frame.minY < send.frame.maxY {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: dragBottom))
+            start.press(forDuration: 0.08, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30)),
                         withVelocity: .slow, thenHoldForDuration: 0)
-            XCTAssertTrue(target.isHittable && target.frame.midY < send.frame.minY, "The row is covered by Send", file: file, line: line)
+            XCTAssertTrue(target.isHittable && target.frame.midY < (consent.exists ? consent.frame.minY : send.frame.minY),
+                          "The row is covered by Send", file: file, line: line)
         }
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in target.isEnabled }, object: nil)
         if !target.isEnabled { XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed, id, file: file, line: line) }
@@ -77,6 +88,7 @@ extension SeerUITests {
             ui.openCard("bartis")
             ui.tap("seer-add-source")
             XCTAssertTrue(app.navigationBars["Add source"].waitForExistence(timeout: 5), "Add source must open above this card")
+            XCTAssertEqual(ui.element("seer-form-confirm").label, "Save note")
             ui.type("Gate notes", into: "seer-source-label")
             let quote = "A gate takes a sample."
             ui.type(quote, into: "seer-source-note")
@@ -90,6 +102,7 @@ extension SeerUITests {
             let choice = ui.element("seer-assistant-source-" + id)
             ui.show(choice)
             XCTAssertFalse(choice.isEnabled, "A new note must be private until sharing is saved")
+            XCTAssertTrue(choice.label.contains("Not shared with"))
             let oldSnapshot = "/~/scry/seer/evidence-snapshot/0xabc/0/32.768/65.536.json"
             ship.setPage(oldSnapshot, .held)
             defer { ship.setPage(oldSnapshot, nil) }
@@ -113,15 +126,23 @@ extension SeerUITests {
             XCTAssertEqual(saved.label, quote, "The departed source replaced this note's saved text")
             ui.tap("seer-source-done")
             ui.tap("seer-assistant-model-study-model")
+            let consent = ui.element("seer-assistant-consent")
+            assertFace(consent, label: "Claude Code receives the card and your message. Includes excerpts from 1 source. Charges may apply.")
             ui.show(choice)
             XCTAssertFalse(choice.isEnabled)
             XCTAssertEqual(choice.value as? String, "0")
             ui.tap("seer-assistant-model-study-mini")
+            assertFace(consent, label: "Codex receives the card and your message. Includes excerpts from 2 sources. Charges may apply.")
             ui.show(choice)
             XCTAssertTrue(choice.isEnabled)
             XCTAssertEqual(choice.value as? String, "1")
             ui.tap("seer-assistant-source-background")
             ui.type("How does a gate receive input?", into: "seer-assistant-message")
+            assertFace(consent, label: "Codex receives the card and your message. Includes excerpts from 1 source. Charges may apply.")
+            assertSettled(consent)
+            let send = ui.element("seer-assistant-send")
+            XCTAssertLessThanOrEqual(consent.frame.maxY, send.frame.minY)
+            if app.keyboards.firstMatch.exists { XCTAssertLessThanOrEqual(send.frame.maxY, app.keyboards.firstMatch.frame.minY) }
             ui.tap("seer-assistant-send")
             waitFor(ship.seer.formPosts.count == 3, "Missing question")
             let ask = try XCTUnwrap(ship.seer.formPosts.last)
@@ -136,15 +157,17 @@ extension SeerUITests {
             XCTAssertEqual(ask.fields["excerpt-bytes"], "8192")
             XCTAssertEqual(ask.fields.filter { $0.key.hasPrefix("context-") }, ["context-" + id: "1"])
             let question = try ship.seer.acceptedWork("question", for: ask)
+            let waiting = ui.element("seer-question-waiting-" + question)
+            assertSettled(waiting)
+            XCTAssertFalse(app.keyboards.firstMatch.exists)
+            XCTAssertFalse(ui.element("seer-notice").exists)
             ui.show(ui.element("seer-question-cancel-" + question))
             let answer = ui.element("seer-question-answer")
             XCTAssertFalse(answer.exists, "An accepted request is not a provider answer")
             XCTAssertTrue(ship.seer.finishQuestion(question).published)
             assertFace(answer, label: FakeSeerAI.answer)
-            let receiptNotice = ui.element("seer-notice")
-            XCTAssertTrue(receiptNotice.exists)
-            app.buttons["Dismiss"].firstMatch.tap()
-            waitFor(!receiptNotice.exists, "The receipt notice still covers the packet disclosure")
+            XCTAssertFalse(waiting.exists)
+            XCTAssertFalse(ui.element("seer-notice").exists)
             ui.tap("seer-packet-disclosure")
             var packetRef: String?
             ship.seer.assistant { packetRef = $0.questions.first(where: { $0.id == question })?.packet }
@@ -155,6 +178,8 @@ extension SeerUITests {
             XCTAssertEqual(included.value as? String, "Included · \(quote.utf8.count) bytes")
             ui.show(app.staticTexts[quote].firstMatch)
             ui.tap("seer-assistant-done")
+            assertSettled(ui.element("seer-card-bartis"))
+            XCTAssertFalse(ui.element("seer-notice").exists)
             backInSeer(app)
             ui.tap("seer-start-review")
             ui.tap("seer-review-assistant")
@@ -163,6 +188,46 @@ extension SeerUITests {
             ui.show(app.staticTexts["Earlier response unavailable for this assistant or its sources."].firstMatch)
             ui.show(app.staticTexts[quote].firstMatch)
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["add-context-source", "set-context-egress", "ask-card"])
+        }
+    }
+
+    @objc func testAssistantConsentAndFailedQuestionStayWithTheChosenCard() throws {
+        try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
+            let ui = SeerAssistantControls(app: app)
+            ship.seer.assistant {
+                $0.models = [FakeSeerAI.studyMini]
+                $0.notes = [.init(id: "outline", label: "Outline", scope: .stack(owner: "~zod", stack: "hoon-runes", card: nil),
+                                  snapshot: "0xabc", text: "Overview of gates.", allowed: ["codex"])]
+            }
+            openSeer(app, due: 8)
+            ui.tap("seer-stack-hoon-runes")
+            ui.openCard("bartis")
+            let consent = ui.element("seer-assistant-consent")
+            assertFace(consent, label: "Codex receives the card and your message. Includes excerpts from 1 source. Charges may apply.")
+            XCTAssertFalse(ui.element("seer-assistant-model-study-mini").exists)
+            ui.tap("seer-assistant-source-outline")
+            ui.type("Explain the sample.", into: "seer-assistant-message")
+            assertFace(consent, label: "Codex receives the card and your message. No sources selected. Charges may apply.")
+            assertSettled(consent)
+            ui.tap("seer-assistant-source-outline")
+            assertFace(consent, label: "Codex receives the card and your message. Includes excerpts from 1 source. Charges may apply.")
+            ui.tap("seer-assistant-send")
+            waitFor(ship.seer.formPosts.count == 1, "The question did not reach the ship")
+            let post = try XCTUnwrap(ship.seer.formPosts.first)
+            XCTAssertEqual(post.fields["context-outline"], "1")
+            let question = try ship.seer.acceptedWork("question", for: post)
+            let waiting = ui.element("seer-question-waiting-" + question)
+            assertSettled(waiting)
+            ship.seer.assistant { $0.notes[0].allowed = [] }
+            XCTAssertFalse(ship.seer.finishQuestion(question).published)
+            let problem = ui.element("seer-question-problem-" + question)
+            assertSettled(problem)
+            XCTAssertTrue(problem.label.contains("sharing permissions"))
+            XCTAssertFalse(waiting.exists)
+            XCTAssertFalse(ui.element("seer-notice").exists)
+            ui.show(ui.element("seer-question-retry-" + question))
+            ui.show(ui.element("seer-question-dismiss-" + question))
+            XCTAssertEqual(ship.seer.formPosts.map(\.route), ["ask-card"])
         }
     }
 

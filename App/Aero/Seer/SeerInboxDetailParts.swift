@@ -141,38 +141,62 @@ struct SeerInboxEffects: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(diff.label).font(.headline).accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("seer-preview-\(id)-\(diff.id)")
-                    if let before = diff.before { face("Current", before, card: !diff.card.isEmpty) }
-                    if let after = diff.after { face("After approval", after, card: !diff.card.isEmpty) }
+                    comparison(diff)
+                    Divider()
                     switch diff.reviewEffect {
-                    case "queued": Text("Added to the review queue.")
-                    case "removed": Text("Removed from the review queue.")
+                    case "queued": Text("This adds the card to the review queue.")
+                    case "removed": Text("This removes it from the review queue.")
                     default: EmptyView()
                     }
-                    if diff.learningState == "removed-with-entity" { Text("Related review progress is removed.") }
-                    else if diff.operation == "edit-card" || diff.operation == "rename-stack" { Text("Review progress is preserved.") }
+                    if diff.learningState == "removed-with-entity" {
+                        Text("Related review progress is removed.").font(.subheadline.weight(.semibold)).foregroundStyle(SeerTone.danger)
+                    } else if diff.operation == "edit-card" || diff.operation == "rename-stack" {
+                        Text("Review progress is preserved.").font(.subheadline.weight(.semibold))
+                    }
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
             }
-            DisclosureGroup {
-                Text("Plan: \(plan.digest)").textSelection(.enabled)
-                ForEach(plan.diffs) { diff in
-                    Text(diff.card.isEmpty ? "Stack: \(diff.stack)" : "Stack: \(diff.stack) · Card: \(diff.card)")
-                        .textSelection(.enabled)
-                }
-            } label: {
-                Text("Technical details").accessibilityIdentifier("seer-plan-details-\(id)")
-            }
         }
     }
 
-    private func face(_ label: String, _ face: SeerPlanPreview.Face, card: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(.subheadline.weight(.semibold))
-            Text(verbatim: face.title)
-            if card || !face.front.isEmpty { Text("Front: \(face.front)") }
-            if card || !face.back.isEmpty { Text("Back: \(face.back)") }
+    @ViewBuilder private func comparison(_ diff: SeerPlanPreview.Diff) -> some View {
+        if let before = diff.before, let after = diff.after, before.title != after.title {
+            field("Current title", value: Text(verbatim: before.title))
+            field("Proposed title", value: Text(verbatim: after.title), proposed: true)
+        } else if let title = (diff.after ?? diff.before)?.title, !title.isEmpty {
+            Text(verbatim: title).font(.headline)
         }
+        if !diff.card.isEmpty {
+            compare("question", before: diff.before?.front, after: diff.after?.front)
+            compare("answer", before: diff.before?.back, after: diff.after?.back)
+        }
+    }
+
+    @ViewBuilder private func compare(_ name: String, before: String?, after: String?) -> some View {
+        if let before, let after, before != after {
+            let current = SeerNote(body: before)
+            let proposed = SeerNote(body: after)
+            field("Current " + name, value: note(current, comparedTo: proposed))
+            field("Proposed " + name, value: note(proposed, comparedTo: current), proposed: true)
+        } else if let text = after ?? before {
+            field(name.capitalized, value: note(SeerNote(body: text)))
+        }
+    }
+
+    private func note(_ note: SeerNote, comparedTo other: SeerNote? = nil) -> Text {
+        let preview = note.preview(comparedTo: other)
+        return Text(preview.display).accessibilityLabel(preview.spoken)
+    }
+
+    private func field(_ label: String, value: Text, proposed: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.subheadline.weight(.semibold))
+                .foregroundStyle(proposed ? SeerTone.ok : .secondary)
+            value
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
     }
 
     @ViewBuilder private func problem(_ message: String, recoverable: Bool = true) -> some View {
@@ -180,6 +204,23 @@ struct SeerInboxEffects: View {
         if recoverable {
             Button("Reload preview", action: reload)
             if let openWeb { Button("Open Inbox on the web", action: openWeb) }
+        }
+    }
+}
+
+struct SeerPlanDetails: View {
+    let id: String
+    let plan: SeerPlanPreview
+
+    var body: some View {
+        DisclosureGroup {
+            Text("Plan: \(plan.digest)").textSelection(.enabled)
+            ForEach(plan.diffs) { diff in
+                Text(diff.card.isEmpty ? "Stack: \(diff.stack)" : "Stack: \(diff.stack) · Card: \(diff.card)")
+                    .textSelection(.enabled)
+            }
+        } label: {
+            Text("Technical details").accessibilityIdentifier("seer-plan-details-\(id)")
         }
     }
 }

@@ -59,6 +59,7 @@ final class SeerStore {
     var contentRevision: Int { mutations.contentRevision }
     var mutationPending: Bool { mutations.pending }
     var mutationUnknown: Bool { mutations.unknown }
+    var unconfirmedActivity: (operation: SeerOperationID, epoch: SeerEpoch)? { mutations.unconfirmedActivity }
     var unknownAssistantOperation: SeerOperationID? { mutations.unknownAssistantOperation }
     var unknownInboxOperation: SeerOperationID? { mutations.unknownInboxOperation }
     var hasOutstandingAssistantOrInboxForm: Bool { history.forms.contains { $0.isAssistant || $0.isInbox } }
@@ -72,6 +73,8 @@ final class SeerStore {
         return mutations.message
     }
     func didPresentMutationOutcome() { mutations.outcomePresented = true }
+    func enterReview() { mutations.enterReview() }
+    func showAcceptedQuestion(in questions: [SeerQuestion]) -> String? { mutations.showQuestion(in: questions) }
     /// What holds a grade of `card`: a library change (`SeerLibraryMutations.gradeHold`), or, for a plain grade, a
     /// prediction batch that can still reach the ship (`predictions`).
     func mutationGradeHold(of card: CardKey, checked: Bool) -> SeerGradeHold? {

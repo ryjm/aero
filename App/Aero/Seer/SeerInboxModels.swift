@@ -23,6 +23,14 @@ struct SeerCapture: Equatable, Sendable, Identifiable {
     let rejected: Int
     let proposals: Int
 
+    var approvalSummary: String {
+        switch proposals {
+        case 0: "No suggestions yet"
+        case 1: "1 draft to approve"
+        default: "\(proposals) drafts to approve"
+        }
+    }
+
     init(_ row: SeerCursor) throws(SeerDecodeError) {
         projection = row.value
         id = try seerInboxID(row.field("capture_id").string())

@@ -1,11 +1,39 @@
 import XCTest
 
 extension SeerUITests {
+    @objc func testSettingsPrioritizeReviewAndKeepAdvancedDetailsOptional() throws {
+        try withShip { app, ship in
+            openProviderSettings(app)
+            let review = element("seer-review-order", in: app)
+            let codex = element("seer-account-summary-codex", in: app)
+            XCTAssertTrue(review.isHittable)
+            XCTAssertLessThan(review.frame.maxY, codex.frame.minY)
+            XCTAssertFalse(element("seer-rwkv-ordering", in: app).exists)
+            XCTAssertFalse(element("seer-sign-in-codex", in: app).exists)
+            XCTAssertFalse(element("seer-import-claude", in: app).exists)
+            review.tap()
+            XCTAssertTrue(element("seer-rwkv-ordering", in: app).waitForLabel("Ordered by SM-2", timeout: 5))
+            tapSettingsControl(element("seer-activity-lookup", in: app), in: app)
+            XCTAssertTrue(app.navigationBars["Find an action"].waitForExistence(timeout: 5))
+            XCTAssertTrue(element("seer-lookup-operation", in: app).isHittable)
+            XCTAssertFalse(element("seer-lookup-find", in: app).isEnabled)
+            XCTAssertFalse(element("seer-lookup-unconfirmed", in: app).exists)
+            XCTAssertFalse(element("seer-lookup-epoch", in: app).exists)
+            XCTAssertFalse(element("seer-lookup-digest", in: app).exists)
+            tapSettingsControl(element("seer-lookup-advanced", in: app), in: app)
+            XCTAssertTrue(element("seer-lookup-epoch", in: app).waitForExistence(timeout: 5))
+            XCTAssertTrue(element("seer-lookup-digest", in: app).exists)
+            XCTAssertTrue(element("seer-web-activity", in: app).exists)
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+        }
+    }
+
     @objc func testSettingsDeviceChallengeCanBeCancelledAndDismissed() throws {
         try withShip { app, ship in
             openProviderSettings(app)
+            tapSettingsControl(element("seer-account-summary-codex", in: app), in: app)
             let signIn = element("seer-sign-in-codex", in: app)
-            signIn.tap()
+            tapSettingsControl(signIn, in: app)
             waitFor(ship.seer.formPosts.map(\.route) == ["request-login"], "No device sign-in form")
             let start = try XCTUnwrap(ship.seer.formPosts.first)
             XCTAssertEqual(start.fields["provider"], "codex")
@@ -33,6 +61,7 @@ extension SeerUITests {
     @objc func testSettingsClaudeExchangeAndLogoutCanBeFoundByID() throws {
         try withShip { app, ship in
             openProviderSettings(app)
+            tapSettingsControl(element("seer-account-summary-claude", in: app), in: app)
             tapSettingsControl(element("seer-sign-in-claude", in: app), in: app)
             waitFor(ship.seer.formPosts.first?.route == "request-login", "No Claude sign-in form")
             ship.seer.assistant { XCTAssertTrue($0.offerChallenge("claude")) }
@@ -60,7 +89,7 @@ extension SeerUITests {
             XCTAssertFalse(element("seer-sign-out-claude", in: app).isEnabled)
             ship.seer.mismatchReceipt(false)
             check.tap()
-            waitFor(summary.exists && summary.label == "Not signed in on this ship.", "The confirmed logout did not refresh the account")
+            waitFor(summary.exists && summary.label.contains("Not signed in"), "The confirmed logout did not refresh the account")
             let post = try XCTUnwrap(ship.seer.formPosts.last)
             XCTAssertEqual(post.route, "request-logout")
             XCTAssertEqual(post.fields["provider"], "claude")
@@ -82,6 +111,7 @@ extension SeerUITests {
         try withShip { app, ship in
             ship.seer.assistant { $0.accounts["claude"] = "oauth" }
             openProviderSettings(app)
+            tapSettingsControl(element("seer-account-summary-claude", in: app), in: app)
             let logout = element("seer-sign-out-claude", in: app)
             let route = "/apps/seer/actions/request-logout"
             ship.setPage(route, .held)
@@ -133,6 +163,7 @@ extension SeerUITests {
     @objc func testSettingsInvalidImportHTMLIsNotAReceiptAndCheckNeverReposts() throws {
         try withShip { app, ship in
             openProviderSettings(app)
+            tapSettingsControl(element("seer-account-summary-codex", in: app), in: app)
             tapSettingsControl(element("seer-import-codex", in: app), in: app)
             let field = app.secureTextFields["seer-credentials-codex"]
             tapSettingsControl(field, in: app)
@@ -148,6 +179,14 @@ extension SeerUITests {
             XCTAssertFalse(post.fields.keys.contains("credentials"))
             let operation = try XCTUnwrap(post.fields["operation-id"])
             let baseline = ship.seer.lookupOperations.count
+            tapSettingsControl(element("seer-activity-lookup", in: app), in: app)
+            tapSettingsControl(element("seer-lookup-unconfirmed", in: app), in: app)
+            XCTAssertTrue(element("seer-lookup-operation", in: app).waitForValue(operation, timeout: 5))
+            let epoch = try XCTUnwrap(post.fields["idempotency-epoch"])
+            XCTAssertTrue(element("seer-lookup-epoch", in: app).waitForValue(epoch, timeout: 5))
+            XCTAssertEqual(ship.seer.lookupOperations.count, baseline)
+            element("chrome-back", in: app).tap()
+            XCTAssertTrue(check.waitForExistence(timeout: 5))
             ship.seer.mismatchReceipt(false)
             check.tap()
             let notice = element("seer-notice", in: app)
@@ -157,7 +196,7 @@ extension SeerUITests {
             XCTAssertEqual(ship.seer.formPosts.count, 1)
             XCTAssertFalse(check.exists)
             let summary = element("seer-account-summary-codex", in: app)
-            waitFor(!check.exists && summary.exists && summary.label == "Not signed in on this ship.", "An invalid import claimed to sign in")
+            waitFor(!check.exists && summary.exists && summary.label.contains("Not signed in"), "An invalid import claimed to sign in")
             XCTAssertEqual(ship.seer.formPosts.count, 1)
         }
     }
@@ -165,6 +204,7 @@ extension SeerUITests {
     @objc func testSettingsLeavingCredentialImportAtAX5DiscardsTheDraft() throws {
         try withShip(arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]) { app, ship in
             openProviderSettings(app)
+            tapSettingsControl(element("seer-account-summary-codex", in: app), in: app)
             let disclosure = element("seer-import-codex", in: app)
             tapSettingsControl(disclosure, in: app)
             let field = app.secureTextFields["seer-credentials-codex"]
@@ -177,6 +217,7 @@ extension SeerUITests {
 
             element("chrome-back", in: app).tap()
             tapSettingsControl(element("seer-open-settings", in: app), in: app)
+            tapSettingsControl(element("seer-account-summary-codex", in: app), in: app)
             XCTAssertTrue(disclosure.waitForExistence(timeout: 10))
             if !field.exists { tapSettingsControl(disclosure, in: app) }
             revealSettingsControl(field, in: app)
@@ -239,6 +280,7 @@ extension SeerUITests {
             }
             ship.seer.assistant { startChallenge(&$0) }
             openProviderSettings(app)
+            tapSettingsControl(element("seer-account-summary-codex", in: app), in: app)
             tapSettingsControl(element("seer-import-codex", in: app), in: app)
             let credentials = app.secureTextFields["seer-credentials-codex"]
             let save = app.buttons["seer-save-credentials-codex"]
@@ -251,6 +293,7 @@ extension SeerUITests {
             waitFor(summary.label.contains("API key") && save.exists && !save.isEnabled,
                     "A credential draft survived the change of account")
 
+            tapSettingsControl(element("seer-account-summary-claude", in: app), in: app)
             let code = app.secureTextFields["seer-login-code-claude"]
             let complete = app.buttons["seer-submit-login-code"]
             tapSettingsControl(code, in: app)
@@ -274,7 +317,7 @@ extension SeerUITests {
         tapSettingsControl(element("seer-open-settings", in: app), in: app)
         let summary = element("seer-account-summary-codex", in: app)
         XCTAssertTrue(summary.waitForExistence(timeout: 10))
-        XCTAssertEqual(summary.label, "Not signed in on this ship.")
+        XCTAssertTrue(summary.label.contains("Not signed in"))
     }
 
     private func lookupSettingsOperation(_ id: String, epoch: String? = nil, in app: XCUIApplication) {
@@ -285,6 +328,7 @@ extension SeerUITests {
         field.typeText(id)
         finishEditing(field, in: app)
         if let epoch {
+            tapSettingsControl(element("seer-lookup-advanced", in: app), in: app)
             let date = element("seer-lookup-epoch", in: app)
             tapSettingsControl(date, in: app)
             date.typeText(epoch)

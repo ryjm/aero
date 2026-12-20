@@ -95,11 +95,6 @@ struct SeerQuestion: Equatable, Sendable, Identifiable {
 
     var active: Bool { status == "pending" || status == "working" }
 
-    var pill: String {
-        if status == "answered" { return "Response ready" }
-        return active ? "In progress" : "Needs attention"
-    }
-
     var meta: String {
         let speed = switch modelRole {
         case "smol": "Fast"

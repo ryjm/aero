@@ -5,6 +5,7 @@ struct SeerActivityLookup: View {
     let isPresented: SeerPresentationCheck
     let openWeb: () -> Void
     @State private var fields = Fields()
+    @State private var advanced = false
     @State private var search: Search?
     @State private var result: SeerLoad<SeerActivityRecord>?
     @FocusState private var editing: String?
@@ -26,11 +27,27 @@ struct SeerActivityLookup: View {
         Form {
             Section {
                 field("Operation ID", text: $fields.operation, id: "seer-lookup-operation")
-                field("History date (optional)", text: $fields.historyDate, id: "seer-lookup-epoch")
-                field("Request fingerprint (optional)", text: $fields.fingerprint, id: "seer-lookup-digest")
+                if fields == Fields(), let pending = store.unconfirmedActivity {
+                    Button("Use unconfirmed action") {
+                        editing = nil
+                        fields = Fields(operation: pending.operation.rawValue, historyDate: pending.epoch.rawValue)
+                        advanced = true
+                    }
+                    .accessibilityIdentifier("seer-lookup-unconfirmed")
+                }
+                DisclosureGroup(isExpanded: $advanced) {
+                    field("History date (optional)", text: $fields.historyDate, id: "seer-lookup-epoch")
+                    field("Request fingerprint (optional)", text: $fields.fingerprint, id: "seer-lookup-digest")
+                } label: {
+                    Text(!advanced && (!fields.historyDate.isEmpty || !fields.fingerprint.isEmpty)
+                         ? "Advanced · Filters on" : "Advanced")
+                        .accessibilityIdentifier("seer-lookup-advanced")
+                }
                 Button("Find action", action: find)
                     .disabled(search != nil || fields.operation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("seer-lookup-find")
+            } footer: {
+                Text("Copy the operation ID from the action’s receipt in Activity.")
             }
             switch result {
             case .loaded(let record): SeerReceiptRow(record: record)
@@ -41,7 +58,7 @@ struct SeerActivityLookup: View {
             case .loading: ProgressView("Finding action…")
             case nil: EmptyView()
             }
-            Button("Open full Activity on the web", action: openWeb)
+            Button("Open full Activity on the web", systemImage: "arrow.up.right.square", action: openWeb)
                 .accessibilityIdentifier("seer-web-activity")
         }
         .lineLimit(nil)
@@ -89,11 +106,13 @@ struct SeerActivityLookup: View {
         let date = fields.historyDate.trimmingCharacters(in: .whitespacesAndNewlines)
         let epoch = SeerEpoch(date)
         guard date.isEmpty || epoch != nil else {
+            advanced = true
             result = .failed("Copy the history date from Activity, or leave it blank for current history.")
             return
         }
         let digest = fields.fingerprint.trimmingCharacters(in: .whitespacesAndNewlines)
         guard digest.isEmpty || digest.wholeMatch(of: #/0x(0|[1-9a-f][0-9a-f]{0,3}(\.[0-9a-f]{4})*)/#) != nil else {
+            advanced = true
             result = .failed("Copy the request fingerprint from Activity, or leave it blank.")
             return
         }

@@ -7,6 +7,8 @@ struct SeerReviewFace: Equatable {
     let item: SeerItem
     let stackTitle: String
     let followedOwner: Ship?
+    var origin: String { followedOwner.map { "\(stackTitle) · \($0.name)" } ?? stackTitle }
+
     /// Part of the face proof: on a plain desk a slot taken since the render invalidates both admission and replay.
     fileprivate let gradeIsAddressed: Bool
 
@@ -721,7 +723,8 @@ final class SeerReviewSession {
             rwkv?.request(in: store)
             await finish(store)
         case let .refused(receipt):
-            await finish(store, message: receipt.outcome, revealing: (admittedProof(submission), submission.proof))
+            let reason = receipt.status == "unauthorized" ? "Grade not saved. This session lacks permission." : receipt.outcome
+            await finish(store, message: reason, revealing: (admittedProof(submission), submission.proof))
         case .cardChanged:
             // Nothing was recorded and the operation stays refused: show the ship's current card. The back is not
             // reopened, since the revision it was shown with is stale.
@@ -785,6 +788,6 @@ final class SeerReviewSession {
     }
 
     var completion: String {
-        "\(done) \(done == 1 ? "card" : "cards") reviewed. Missed cards return here in moments."
+        "\(done) \(done == 1 ? "card" : "cards") reviewed."
     }
 }

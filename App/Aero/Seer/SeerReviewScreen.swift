@@ -233,15 +233,14 @@ struct SeerReviewScreen: View {
     }
 
     private func noteText(_ note: SeerNote, of face: SeerReviewFace, revealed: Bool, from presented: SeerReviewSession.Page) -> some View {
-        let origin = face.followedOwner.map { "\(face.stackTitle) · \($0.name)" } ?? face.stackTitle
         let done = pending?.done ?? session.done
         let remaining = pending?.remaining ?? session.remaining
-        return SeerNoteText(note: note)
+        return SeerNoteText(note: note, font: .title2.weight(.medium))
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(note.plainText)
-            .accessibilityValue("\(revealed ? "Answer" : "Question"), \(face.item.content.title), \(origin), Box \(face.item.learn.box), card \(done + 1) of \(done + remaining)")
+            .accessibilityValue("\(revealed ? "Answer" : "Question"), \(face.origin), card \(done + 1) of \(done + remaining)")
             .accessibilityAddTraits(.isButton)
             .accessibilityHint(revealed ? "Double tap to show the question." : "Double tap to show the answer.")
             .accessibilityIdentifier(revealed ? "seer-card-back" : "seer-card-front")
@@ -257,10 +256,10 @@ struct SeerReviewScreen: View {
     }
 
     @ViewBuilder private var header: some View {
-        let tally = pending?.tally ?? session.tally
+        let remaining = pending?.remaining ?? session.remaining
         if let progress = pending?.progress ?? session.progress {
             ProgressView(value: progress) {
-                Text(tally)
+                Text("\(remaining) to go")
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(Color(uiColor: .label))
@@ -268,7 +267,7 @@ struct SeerReviewScreen: View {
             }
             .progressViewStyle(.linear)
             .tint(.primary)
-            .accessibilityLabel(tally)
+            .accessibilityLabel(pending?.tally ?? session.tally)
             .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
             .accessibilityIdentifier("seer-tally")
         }
@@ -621,6 +620,7 @@ private struct SeerCardFace<Note: View>: View {
     let places: SeerReadingPlaces
     @ViewBuilder let note: (SeerNote) -> Note
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.seerPapers) private var papers
 
     func showing(back: Bool) -> SeerCardFace {
         var face = self
@@ -629,7 +629,7 @@ private struct SeerCardFace<Note: View>: View {
     }
 
     var body: some View {
-        let palette = SeerPalette(name: card.key.stack.rawValue)
+        let palette = papers[card.key.stackKey]
         ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -655,80 +655,49 @@ private struct SeerCardFace<Note: View>: View {
     }
 }
 
-/// A card's text in reading order, one view per section. At accessibility sizes the note leads.
+/// The prompt or answer leads both the visual and the spoken reading order.
 private struct SeerCardSections<Note: View>: View {
     let card: SeerReviewFace
     let back: Bool
     @ViewBuilder let note: (SeerNote) -> Note
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let question = SeerNote(card.item.content.front)
-        if !typeSize.isAccessibilitySize { heading; source }
         note(back ? SeerNote(card.item.content.back) : question)
             .seerReadingSection("note")
-        if typeSize.isAccessibilitySize { source; heading }
         if back {
             Rectangle()
-                .fill(SeerPalette(name: card.key.stack.rawValue).ink(scheme).opacity(0.18))
+                .fill(.primary.opacity(0.18))
                 .frame(height: 1)
                 .accessibilityHidden(true)
             Text(question.markdown)
                 .font(.subheadline)
-                .lineLimit(typeSize.isAccessibilitySize ? nil : 4)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(question.plainText)
                 .accessibilityIdentifier("seer-card-question")
                 .seerReadingSection("question", order: 1)
         }
-    }
-
-    private var heading: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
-            layout {
-                Text(back ? "Answer" : "Question")
-                    .font(.subheadline.weight(.semibold))
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                SeerChip(text: "Box \(card.item.learn.box)")
-            }
-            Text(card.item.content.title)
-                .font(.title2.weight(.semibold))
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("seer-card-title")
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var source: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(card.stackTitle)
-                .accessibilityIdentifier("seer-card-origin")
-            if let owner = card.followedOwner {
-                Text("by \(owner.name)")
-                    .accessibilityIdentifier("seer-card-owner")
-            }
-        }
-        .font(.footnote.weight(.medium))
-        .fixedSize(horizontal: false, vertical: true)
+        Text(card.origin)
+            .font(.footnote.weight(.medium))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("seer-card-origin")
+            .seerReadingSection("origin", order: 2)
     }
 }
 
-/// The card at accessibility sizes: its sections laid out one by one over a sheet of paper, so the
-/// page can open room between them.
+/// The card and its sections share one scrolling column with the grades at accessibility sizes.
 private struct SeerCardSheet<Note: View>: View {
     let card: SeerReviewFace
     let revealed: Bool
     let flip: () -> Void
     @ViewBuilder let note: (SeerNote) -> Note
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.seerPapers) private var papers
 
     var body: some View {
-        let palette = SeerPalette(name: card.key.stack.rawValue)
+        let palette = papers[card.key.stackKey]
         RoundedRectangle(cornerRadius: 20)
             .fill(palette.paper(scheme))
             .background {
@@ -767,18 +736,16 @@ private struct SeerCardScroll<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        GeometryReader { viewport in
-            ScrollViewReader { reader in
-                ScrollView {
-                    SeerCardPageLayout(viewport: viewport.size.height) {
-                        Group(content: content).modifier(SeerOffTheWindowWhenHidden())
-                    }
-                    .padding(.horizontal, 20)
-                    .modifier(SeerKeepsReadingPlace(places, page: side, lead: problem, reader: reader))
+        ScrollViewReader { reader in
+            ScrollView {
+                SeerCardPageLayout(viewport: nil) {
+                    Group(content: content).modifier(SeerOffTheWindowWhenHidden())
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .scrollIndicatorsFlash(onAppear: true)
+                .padding(.horizontal, 20)
+                .modifier(SeerKeepsReadingPlace(places, page: side, lead: problem, reader: reader))
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicatorsFlash(onAppear: true)
         }
     }
 }
@@ -793,15 +760,15 @@ struct SeerCardPageRole: LayoutValueKey {
 /// Stacks a scrolling page of blocks and sections: blocks such as a stack's header, the sections
 /// inset on one sheet of paper (a card's text, or a stack's cards), then the blocks after them.
 ///
-/// The system audit measures an element by its whole frame, including any part a scroll edge cuts
-/// off. So when the page scrolls, room opens to keep both edges between elements, unless that would
+/// The library supplies a viewport to keep whole rows visible. Review keeps its controls a fixed
+/// distance from the paper. With a viewport, room opens between elements unless that would
 /// leave more than half the screen blank: the first screen ends above an element it would cut, and
 /// once the page reaches its end, its top edge falls just above the element after the one it would
 /// cut. Room inside the paper is blank paper; room after it is page, before the blocks that follow
 /// the paper or, when none does, at the page's end. An element scrolled wholly out of the page moves
 /// just past the window's edge (`SeerOffTheWindowWhenHidden`).
 struct SeerCardPageLayout: Layout {
-    let viewport: CGFloat
+    let viewport: CGFloat?
     private let spacing: CGFloat = 14
     private let inset: CGFloat = 20
     private let sectionSpacing: CGFloat = 16
@@ -830,7 +797,8 @@ struct SeerCardPageLayout: Layout {
             switch (inCard[k - 1], inCard[k]) {
             case (true, true): return sectionSpacing
             case (false, false): return spacing
-            default: return inset + spacing
+            case (false, true): return inset + spacing
+            case (true, false): return inset + 2 * margin
             }
         }
         var room = Array(repeating: CGFloat(0), count: items.count)
@@ -849,6 +817,7 @@ struct SeerCardPageLayout: Layout {
             tops[items.count - 1] + heights[items.count - 1] + (inCard[items.count - 1] ? inset : 0) + margin + tail
         }
         for _ in 0..<6 {
+            guard let viewport else { break }
             let top = tops()
             let bottom = items.indices.map { top[$0] + heights[$0] }
             func cut(at edge: CGFloat) -> Int? { items.indices.first { top[$0] < edge && bottom[$0] > edge } }

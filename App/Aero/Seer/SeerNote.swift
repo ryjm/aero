@@ -16,7 +16,11 @@ struct SeerNote: Equatable {
     )
 
     init(_ text: String) {
-        body = SeerBody.text(text)
+        self.init(body: SeerBody.text(text))
+    }
+
+    init(body: String) {
+        self.body = body
         let parsed = (try? AttributedString(
             markdown: Self.stylingHoonTokens(in: body),
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
@@ -39,6 +43,15 @@ struct SeerNote: Equatable {
         }
         display.append(parsed[start...])
         markdown = display
+    }
+
+    /// Approval must expose link destinations and changes that disappear when Markdown is rendered.
+    func preview(comparedTo other: SeerNote? = nil) -> (display: AttributedString, spoken: String) {
+        if markdown.runs.contains(where: { $0.link != nil || $0.imageURL != nil }) ||
+            (other?.plainText == plainText && other?.body != body) {
+            return (AttributedString(body), body)
+        }
+        return (markdown, plainText)
     }
 
     private static func stylingHoonTokens(in text: String) -> String {

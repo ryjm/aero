@@ -1,13 +1,32 @@
 import SwiftUI
 import UIKit
 
-/// Each stack keeps one hue, hashed from its name, across the home piles, the stack page and the review card.
-struct SeerPalette {
+extension EnvironmentValues {
+    @Entry var seerPapers = SeerPapers()
+}
+
+struct SeerPapers: Equatable {
+    private var palettes: [StackKey: SeerPalette] = [:]
+
+    init(keys: [StackKey] = []) {
+        var previous: SeerPalette?
+        for key in keys {
+            let paper = SeerPalette(key: key, avoiding: previous)
+            palettes[key] = paper
+            previous = paper
+        }
+    }
+
+    subscript(_ key: StackKey) -> SeerPalette { palettes[key] ?? SeerPalette(key: key) }
+}
+
+struct SeerPalette: Equatable {
     let hue: Double
 
-    init(name: String) {
-        let hash = name.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
-        hue = Double(hash % 360) / 360
+    init(key: StackKey, avoiding previous: SeerPalette? = nil) {
+        let hash = key.address.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
+        let band = hash % 9
+        hue = previous?.hue == Double(band) / 9 ? Double((band + 4) % 9) / 9 : Double(band) / 9
     }
 
     func paper(_ scheme: ColorScheme) -> Color {
@@ -62,16 +81,18 @@ struct SeerPileEdges: View {
 
 /// A stack drawn as a pile of cards: its title, and facts such as card and due counts.
 struct SeerStackPile: View {
-    let name: String
+    let key: StackKey
     let title: String
     let facts: [String]
     let depth: Int
+    let due: Int
+    @Environment(\.seerPapers) private var papers
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let palette = SeerPalette(name: name)
-        VStack(alignment: .leading, spacing: 14) {
+        let palette = papers[key]
+        VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.title3.weight(.semibold))
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
@@ -79,30 +100,15 @@ struct SeerStackPile: View {
             SeerReadingLabel(text: facts.joined(separator: " · "), textStyle: .subheadline, alignment: .left)
         }
         .foregroundStyle(palette.ink(scheme))
-        .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
-        .padding(24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 18)
+        .padding(.vertical, due > 0 ? 20 : 14)
         .background(palette.paper(scheme), in: RoundedRectangle(cornerRadius: 20))
         .background {
             SeerPileEdges(count: depth, paper: palette.backing(scheme), ink: palette.ink(scheme))
         }
-        .padding(.bottom, 18)
+        .padding(.bottom, CGFloat(min(3, depth)) * 6)
         .contentShape(Rectangle())
-    }
-}
-
-struct SeerChip: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.caption.weight(.medium))
-            .monospacedDigit()
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .overlay {
-                RoundedRectangle(cornerRadius: 10).strokeBorder(lineWidth: 1)
-            }
     }
 }
 

@@ -5,6 +5,17 @@ import Testing
 
 private let zod = Ship("~zod")!
 
+@Test func seerFollowAddressRequiresOneValidPublisherAndStack() throws {
+    let key = try #require(StackKey(followAddress: "  ~nec/night-sky\n"))
+    #expect(key.owner.name == "~nec")
+    #expect(key.name.rawValue == "night-sky")
+    #expect(StackKey(followAddress: "~NEC/night-sky") == key)
+    for input in ["", "~nec", "nec/night-sky", "~invalid/night-sky", "~nec/", "~nec//night-sky",
+                  "~nec/night-sky/", "~nec/night-sky/card", "~nec/Night-sky", "~nec/0sky", "~nec/night sky"] {
+        #expect(StackKey(followAddress: input) == nil)
+    }
+}
+
 @Test func seerMasterLibraryResolvesQueueCardsAndTitles() throws {
     let master = try #require(Ship("~master-littel-wolfur"))
     let library = try SeerLibrary(seerFixture("stacks-master.json"), our: master)
@@ -58,6 +69,19 @@ private let zod = Ship("~zod")!
     #expect(reviewed.learn.box == 3)
     #expect(reviewed.lastReview == Date(timeIntervalSince1970: 1_700_000_000.123))
     #expect(library.ownStacks.map(\.title) == ["broken", "Practice", "Remote"])
+}
+
+@Test func stackReviewCountsOnlyMatchingKeysAndFallsBackForPredictions() throws {
+    let library = try SeerLibrary(seerFixture("stacks-synthetic.json"), our: zod)
+    let stack = try #require(library.own[try StackName("practice")])
+    let first = try seerCard("~zod", "practice", "new-card")
+    let second = try seerCard("~zod", "practice", "reviewed")
+    let other = try seerCard("~nec", "practice", "reviewed")
+    let all = SeerLibrary(our: zod, own: [stack.key.name: stack], queue: [first, second])
+    #expect(all.reviewAdditions(in: stack) == 0)
+    #expect(all.replacingQueue([first]).reviewAdditions(in: stack) == nil)
+    #expect(all.replacingQueue([first, other]).reviewAdditions(in: stack) == nil)
+    #expect(all.replacingQueue([first, first]).reviewAdditions(in: stack) == nil)
 }
 
 @Test func seerPrimaryDeltasUseSiggedOwnerAndPreserveOrderedQueue() throws {

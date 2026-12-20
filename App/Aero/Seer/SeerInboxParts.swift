@@ -6,6 +6,7 @@ struct SeerDraftCardsSheet: View {
     let isPresented: SeerPresentationCheck
     let done: (SeerReceipt, Bool) -> Void
     @Environment(\.scenePhase) private var phase
+    @FocusState private var topicFocused: Bool
     @State private var title = ""
     @State private var goal = ""
     @State private var source = ""
@@ -27,13 +28,15 @@ struct SeerDraftCardsSheet: View {
     var body: some View {
         SeerFormSheet(store: store, title: "Draft new cards", confirm: "Create draft", action: action,
                       dirty: !title.isEmpty || !goal.isEmpty || !source.isEmpty,
-                      canSubmit: { isPresented() && phase == .active },
+                      showsConfirmTitle: true, canSubmit: { isPresented() && phase == .active },
                       inboxForm: origin.form(.capture, consent: consent) {
                           isPresented() && phase == .active ? action : nil
                       }, done: done) {
             Section {
                 SeerField(label: "Topic") {
                     TextField("", text: $title, axis: .vertical)
+                        .focused($topicFocused)
+                        .onAppear { if title.isEmpty && goal.isEmpty && source.isEmpty { topicFocused = true } }
                         .accessibilityIdentifier("seer-draft-title")
                 }
                 SeerField(label: "What do you want to learn?") {
@@ -51,6 +54,9 @@ struct SeerDraftCardsSheet: View {
                 } else if consent.consumed && !store.mutationPending {
                     Text("To create another draft, close this one and start a new draft.")
                 }
+            } footer: {
+                Text("Creating a draft does not contact your assistant. Sending it later may incur provider charges.")
+                    .foregroundStyle(Color(uiColor: .label))
             }
         }
     }

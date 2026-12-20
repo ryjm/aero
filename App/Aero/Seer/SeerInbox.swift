@@ -137,7 +137,7 @@ struct SeerInboxScreen: View {
         if !data.openDrafts.isEmpty {
             Section {
                 ForEach(data.openDrafts) { capture in
-                    captureLink(capture, detail: "\(Self.cards(capture.proposals)) to review")
+                    captureLink(capture, detail: capture.approvalSummary)
                 }
             } header: { heading("Card drafts") }
         }
@@ -147,10 +147,8 @@ struct SeerInboxScreen: View {
             } header: { heading("Proposed changes") }
         }
         Section {
-            Button("Draft new cards") { present(.create(.capture), from: data.origin) }
-                .accessibilityIdentifier("seer-draft-cards")
-            Button("Request a change") { present(.create(.change), from: data.origin) }
-                .accessibilityIdentifier("seer-request-change")
+            disclosure("Draft new cards", identifier: "seer-draft-cards") { present(.create(.capture), from: data.origin) }
+            disclosure("Request a change", identifier: "seer-request-change") { present(.create(.change), from: data.origin) }
         }
         .disabled(!fresh || store.inboxActionsDisabled)
         if store.inboxWaitsForPreviousForm && !store.hasOutstandingAssistantOrInboxForm {
@@ -191,11 +189,17 @@ struct SeerInboxScreen: View {
     }
 
     private func link(_ title: String, detail: String, identifier: String, route: SeerRoute, current: @escaping () -> Bool) -> some View {
-        Button { if fresh, sheet == nil, current() { open(route) } } label: {
+        disclosure(title, detail: detail, identifier: identifier) {
+            if fresh, sheet == nil, current() { open(route) }
+        }
+    }
+
+    private func disclosure(_ title: String, detail: String? = nil, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.headline)
-                    Text(detail).font(.subheadline)
+                    Text(title).font(detail == nil ? .body : .headline)
+                    if let detail { Text(detail).font(.subheadline) }
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
@@ -240,8 +244,6 @@ struct SeerInboxScreen: View {
             .seerSheetMutationStatus(store)
         }
     }
-
-    static func cards(_ count: Int) -> String { SeerHome.cards(count) }
 
     static func history(_ capture: SeerCapture) -> String {
         let outcome = "\(capture.approved) approved · \(capture.rejected) rejected"

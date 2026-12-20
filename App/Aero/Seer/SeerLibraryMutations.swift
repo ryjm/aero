@@ -43,8 +43,12 @@ enum SeerGradeHold: Equatable, Sendable {
 final class SeerLibraryMutations {
     private typealias Submission = SeerSubmittedForm
 
+    private enum Destination {
+        case review, question(String)
+    }
+
     private enum State {
-        case idle(String?), awaitingReload(String), receiptLimit(String)
+        case idle(String?, until: Destination? = nil), awaitingReload(String), receiptLimit(String)
         case working(SeerAction, String), checking(Submission), unknown(Submission, String), ended
     }
 
@@ -64,6 +68,9 @@ final class SeerLibraryMutations {
     }
 
     var unknown: Bool { if case .unknown = state { true } else { false } }
+    var unconfirmedActivity: (operation: SeerOperationID, epoch: SeerEpoch)? {
+        if case let .unknown(form, _) = state { (form.operation, form.epoch) } else { nil }
+    }
     var unknownAssistantOperation: SeerOperationID? {
         if case let .unknown(form, _) = state, form.isAssistant { form.operation } else { nil }
     }
@@ -78,7 +85,7 @@ final class SeerLibraryMutations {
 
     var outcomeMessage: String? {
         switch state {
-        case let .idle(text): text
+        case let .idle(text, _): text
         case let .unknown(_, text), let .awaitingReload(text), let .receiptLimit(text): text
         case .working, .checking, .ended: nil
         }
@@ -225,6 +232,16 @@ final class SeerLibraryMutations {
         return true
     }
 
+    func enterReview() {
+        if case .idle(_, .review) = state { state = .idle(nil) }
+    }
+
+    func showQuestion(in questions: [SeerQuestion]) -> String? {
+        guard case let .idle(_, .question(id)) = state, questions.contains(where: { $0.id == id }) else { return nil }
+        state = .idle(nil)
+        return id
+    }
+
     func libraryReloaded() {
         if case let .awaitingReload(message) = state { state = .idle(message) }
     }
@@ -269,14 +286,14 @@ final class SeerLibraryMutations {
             guard let stack = library.own[name] else { return "This stack is no longer in your library." }
             for (id, slot) in stack.slots.sorted(by: { $0.key < $1.key }) {
                 if slot != CardKey(owner: library.our, stack: name, item: id) {
-                    return "\(slot.address) is due in this stack. Start review would take it out of your review queue."
+                    return "\(slot.address) is due in this stack. Adding this stack would remove it from your review queue."
                 }
                 if stack.item(named: id) == nil {
-                    return "\(slot.address) is due, but this stack has no card \(id.rawValue). Start review would take it out of your review queue."
+                    return "\(slot.address) is due, but this stack has no card \(id.rawValue). Adding this stack would remove it from your review queue."
                 }
             }
             for row in stack.cards where stack.queueKey(of: row) != CardKey(owner: library.our, stack: name, item: row.name) {
-                return "Start review would queue \(stack.queueKey(of: row).address) for card \(row.name.rawValue)."
+                return "Adding this stack would queue \(stack.queueKey(of: row).address) for card \(row.name.rawValue)."
             }
             return nil
         case let .newItem(name, id, _, _, _):
@@ -519,11 +536,14 @@ final class SeerLibraryMutations {
                 }
                 state = .working(form, "Confirmed. Reloading the library…")
                 let refreshed = await store.refreshLibrary()
-                let message = Self.outcome(of: receipt, for: form, readBack: refreshed ? store.library.value : nil)
-                return await finish(.confirmed(receipt, refreshed: refreshed), confirmation: message, in: store)
+                return await finish(.confirmed(receipt, refreshed: refreshed), confirmedForm: form, in: store)
             } else {
                 contentRevision += 1
-                state = .idle(receipt.outcome)
+                if let id = receipt.acceptedQuestionID {
+                    state = .idle("Request accepted. Check the card for progress.", until: .question(id))
+                } else {
+                    state = .idle(receipt.outcome)
+                }
                 outcomePresented = false
                 worker = nil
                 await store.finishDeferredHandoff()
@@ -576,13 +596,19 @@ final class SeerLibraryMutations {
         return .unknown
     }
 
-    private func finish(_ outcome: SeerMutationOutcome, confirmation: String? = nil, in store: SeerStore,
+    private func finish(_ outcome: SeerMutationOutcome, confirmedForm: SeerAction? = nil, in store: SeerStore,
                         needsSettings: Bool = false) async -> SeerMutationOutcome {
         if case .ended = state { return outcome }
         switch outcome {
         case let .confirmed(receipt, refreshed):
-            let message = confirmation ?? receipt.outcome
-            state = refreshed ? .idle(message) : .awaitingReload(message)
+            let library = refreshed ? store.library.value : nil
+            let message = confirmedForm.map { Self.outcome(of: receipt, for: $0, readBack: library) } ?? receipt.outcome
+            let destination: Destination? = switch confirmedForm {
+            case .newItem where receipt.effect == "committed": .review
+            case let .reviewStack(name) where library?.own[name].flatMap({ library?.reviewAdditions(in: $0) }) == 0: .review
+            default: nil
+            }
+            state = refreshed ? .idle(message, until: destination) : .awaitingReload(message)
         case let .refused(message), let .notSent(message): state = needsSettings ? .receiptLimit(message) : .idle(message)
         case .unknown: preconditionFailure("An unconfirmed write must retain its envelope")
         }

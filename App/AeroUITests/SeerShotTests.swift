@@ -25,7 +25,9 @@ final class SeerShotTests: XCTestCase {
             try session(scheme, large: large, reviewCount: 0, stacksJSON: deck) { app, ship in
                 @MainActor func show(_ id: String) -> XCUIElement {
                     let target = element(id, app)
-                    for _ in 0..<8 where !target.isHittable { app.swipeUp() }
+                    for _ in 0..<8 where !target.isHittable {
+                        if target.exists, target.frame.midY < app.frame.midY { app.swipeDown() } else { app.swipeUp() }
+                    }
                     XCTAssertTrue(target.isHittable, "Cannot reach \(id) at \(suffix)")
                     return target
                 }
@@ -53,9 +55,9 @@ final class SeerShotTests: XCTestCase {
                     // A swipe to reveal the next field could dismiss the keyboard itself.
                     waitForKeyboard(false, at: "seer-form-confirm")
                 }
-                @MainActor func audit(_ scene: String, visible target: XCUIElement, value: String? = nil) throws {
+                @MainActor func audit(_ scene: String, visible target: XCUIElement, value: String? = nil, keyboard: Bool = false) throws {
                     XCTAssertTrue(target.isHittable, "\(scene) must be on screen")
-                    waitForKeyboard(false, at: target.identifier, value: value)
+                    waitForKeyboard(keyboard, at: target.identifier, value: value)
                     settle(target)
                     findings += try SeerAuditEvidence.audit(app, scene: "\(scene)-\(suffix)", test: self)
                 }
@@ -75,9 +77,14 @@ final class SeerShotTests: XCTestCase {
                 }
                 @MainActor func discardDraft(auditing: Bool = false) throws {
                     app.buttons["Cancel"].tap()
-                    let discard = element("seer-discard-draft", app)
+                    let discard = app.buttons["Discard draft"]
                     XCTAssertTrue(discard.waitForExistence(timeout: 5))
-                    if auditing { try confirmation("library-discard-warning", button: "seer-discard-draft") }
+                    if auditing {
+                        settle(discard)
+                        XCTAssertTrue(discard.isHittable && app.buttons["Keep editing"].isHittable)
+                        findings += try SeerAuditEvidence.audit(app, scene: "library-discard-warning-\(suffix)", test: self)
+                        shot("library-discard-warning-\(suffix)")
+                    }
                     discard.tap()
                 }
                 show("seer-new-stack").tap()
@@ -146,7 +153,7 @@ final class SeerShotTests: XCTestCase {
                 show("seer-follow").tap()
                 let owner = element("seer-follow-ship", app)
                 XCTAssertTrue(owner.waitForExistence(timeout: 5))
-                try audit("library-follow-empty", visible: owner)
+                try audit("library-follow-empty", visible: owner, keyboard: true)
                 shot("library-follow-empty-\(suffix)")
                 owner.tap()
                 owner.typeText("invalid")
@@ -242,11 +249,11 @@ final class SeerShotTests: XCTestCase {
                 card.tap()
                 waitFor(card.value as? String == "Expanded", "The moon card never expanded")
                 _ = reach("seer-raise-moon")
-                _ = reach("seer-delete-moon")
+                _ = reach("seer-card-actions-moon")
                 // Each command speaks what it shows; their group names the card they act on.
                 XCTAssertEqual(element("seer-card-commands-moon", app).label, "Moon")
                 try inspect("expanded-commands", [
-                    action("Review next", "seer-raise-moon"), action("Delete", "seer-delete-moon")
+                    action("Review next", "seer-raise-moon"), action("Card actions", "seer-card-actions-moon")
                 ])
                 ship.seer.mismatchReceipt(true)
                 reach("seer-raise-moon", up: false).tap()
@@ -328,13 +335,21 @@ final class SeerShotTests: XCTestCase {
         try appearances { scheme, large, suffix in
             try session(scheme, large: large, reviewCount: 0, stacksJSON: library) { app, ship in
                 let settings = app.buttons.matching(identifier: "seer-open-settings").firstMatch
-                XCTAssertTrue(app.buttons["seer-start-review"].waitForExistence(timeout: 10))
+                XCTAssertTrue(app.buttons["seer-new-stack"].waitForExistence(timeout: 10))
                 for _ in 0..<10 {
                     if settings.isHittable { break }
                     app.swipeUp()
                 }
                 XCTAssertTrue(settings.isHittable)
                 settings.tap()
+                let provider = app.element("seer-account-summary-codex")
+                XCTAssertTrue(provider.waitForExistence(timeout: 10))
+                for _ in 0..<8 {
+                    if provider.isHittable { break }
+                    app.swipeUp()
+                }
+                XCTAssertTrue(provider.isHittable)
+                provider.tap()
                 let buttonID = "seer-sign-in-codex"
                 let signIn = app.buttons.matching(identifier: buttonID).firstMatch
                 XCTAssertTrue(signIn.waitForExistence(timeout: 10))

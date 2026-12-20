@@ -88,15 +88,22 @@ struct SeerCaptureScreen: View {
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("seer-capture-detail")
                 if !capture.goal.isEmpty { Text(verbatim: capture.goal) }
-                if capture.open { Text(capture.proposals == 1 ? "1 card to review" : "\(capture.proposals) cards to review") }
+                if capture.open && capture.proposals > 0 { Text(capture.approvalSummary) }
                 if capture.approved > 0 || capture.rejected > 0 || !capture.open {
                     Text("\(capture.approved) approved · \(capture.rejected) rejected")
                 }
-                DisclosureGroup("Draft details") {
+                DisclosureGroup {
                     Text("Draft ID: \(capture.id)").textSelection(.enabled)
                     if !capture.source.isEmpty { Text("From: \(capture.source)") }
                     if !capture.createdBy.isEmpty { Text("Created by: \(capture.createdBy)") }
                     if let date = capture.created { Text("Created: \(SeerTime.display(date))") }
+                    if capture.open {
+                        Button("Discard entire draft", role: .destructive) { confirmRemoval(data) }
+                            .disabled(!current(data) || store.inboxActionsDisabled)
+                            .accessibilityIdentifier("seer-discard-capture")
+                    }
+                } label: {
+                    Text("Draft details").accessibilityIdentifier("seer-draft-details")
                 }
             }
             if capture.open, data.suggestions.isEmpty {
@@ -114,11 +121,12 @@ struct SeerCaptureScreen: View {
                 }
             }
             ForEach(data.suggestions) { suggestion in suggestionSection(suggestion, data: data) }
-            Section {
-                let title = capture.open ? "Discard draft" : "Remove from history"
-                Button(title, role: .destructive) { confirmRemoval(data) }
-                    .disabled(!current(data) || store.inboxActionsDisabled)
-                    .accessibilityIdentifier(capture.open ? "seer-discard-capture" : "seer-delete-capture")
+            if !capture.open {
+                Section {
+                    Button("Remove from history", role: .destructive) { confirmRemoval(data) }
+                        .disabled(!current(data) || store.inboxActionsDisabled)
+                        .accessibilityIdentifier("seer-delete-capture")
+                }
             }
         }
         .accessibilityElement(children: .contain)
@@ -211,10 +219,38 @@ struct SeerCaptureScreen: View {
 
     private func suggestionSection(_ row: CaptureDetail.Suggestion, data: CaptureDetail) -> some View {
         let proposal = row.proposal
+        let matches = row.preview.plan?.matches(proposal) == true
         return Section {
+            if !matches { Text(verbatim: row.title).font(.headline).accessibilityAddTraits(.isHeader) }
             if !proposal.createdBy.isEmpty { Text("Suggested by \(proposal.createdBy)") }
-            SeerInboxEffects(id: proposal.id, preview: row.preview, mismatch: row.preview.plan?.matches(proposal) == false ? .proposal : nil,
+            SeerInboxEffects(id: proposal.id, preview: row.preview, mismatch: matches ? nil : .proposal,
                              reload: read.refresh, openWeb: web)
+            if let plan = row.preview.plan, matches {
+                let name = try? StackName(proposal.stack)
+                let destination = name.flatMap { store.library.value?.own[$0]?.title } ?? proposal.stack
+                Button("Add to \(destination)") {
+                    guard current(data), consent == nil else { return }
+                    let choice = SeerInboxChoice.proposal(row, in: data.capture, approving: true, stamp: data.stamp)
+                    store.submitInbox(.inbox(.approveProposal(capture: id, proposal: proposal.id, digest: plan.digest)), for: choice,
+                                      while: { current(data) && consent == nil })
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .tint(.primary)
+                .foregroundStyle(Color(uiColor: .systemBackground))
+                .disabled(!current(data) || store.inboxActionsDisabled)
+                .accessibilityIdentifier("seer-approve-\(proposal.id)")
+            }
+            Button("Reject this card", role: .destructive) {
+                guard current(data), consent == nil, !store.inboxActionsDisabled else { return }
+                consent = SeerInboxDecision(title: "Reject this card?", confirm: "Reject this card",
+                    message: "“\(row.title)” will not be added to your library.", allowsReason: true,
+                    choice: .proposal(row, in: data.capture, approving: false, stamp: data.stamp),
+                    action: { .inbox(.rejectProposal(capture: id, proposal: proposal.id, reason: $0)) },
+                    current: { current(data) })
+            }
+            .disabled(!current(data) || store.inboxActionsDisabled)
+            .accessibilityIdentifier("seer-reject-\(proposal.id)")
             DisclosureGroup("Why this card?") {
                 if !proposal.objective.isEmpty { Text("Objective: \(proposal.objective)") }
                 if !proposal.rationale.isEmpty { Text(verbatim: proposal.rationale) }
@@ -224,28 +260,7 @@ struct SeerCaptureScreen: View {
                 if !proposal.claim.isEmpty { Text("Claim: \(proposal.claim)") }
             }
             SeerPacketSection(client: store.client, reference: proposal.packet, citations: proposal.citations, openWeb: web)
-            if let plan = row.preview.plan, plan.matches(proposal) {
-                Button("Add card to library") {
-                    guard current(data), consent == nil else { return }
-                    let choice = SeerInboxChoice.proposal(row, in: data.capture, approving: true, stamp: data.stamp)
-                    store.submitInbox(.inbox(.approveProposal(capture: id, proposal: proposal.id, digest: plan.digest)), for: choice,
-                                      while: { current(data) && consent == nil })
-                }
-                    .disabled(!current(data) || store.inboxActionsDisabled)
-                    .accessibilityIdentifier("seer-approve-\(proposal.id)")
-            }
-            Button("Reject suggestion", role: .destructive) {
-                guard current(data), consent == nil, !store.inboxActionsDisabled else { return }
-                consent = SeerInboxDecision(title: "Reject suggestion?", confirm: "Reject suggestion",
-                    message: "“\(row.title)” will not be added to your library.", allowsReason: true,
-                    choice: .proposal(row, in: data.capture, approving: false, stamp: data.stamp),
-                    action: { .inbox(.rejectProposal(capture: id, proposal: proposal.id, reason: $0)) },
-                    current: { current(data) })
-            }
-            .disabled(!current(data) || store.inboxActionsDisabled)
-            .accessibilityIdentifier("seer-reject-\(proposal.id)")
-        } header: {
-            Text(verbatim: row.title).textCase(nil).foregroundStyle(Color(uiColor: .label))
+            if let plan = row.preview.plan { SeerPlanDetails(id: proposal.id, plan: plan) }
         }
     }
 
@@ -253,7 +268,7 @@ struct SeerCaptureScreen: View {
         guard current(data), consent == nil, !store.inboxActionsDisabled else { return }
         let capture = data.capture
         consent = SeerInboxDecision(title: capture.open ? "Discard draft?" : "Remove draft?",
-            confirm: capture.open ? "Discard draft" : "Remove from history",
+            confirm: capture.open ? "Discard entire draft" : "Remove from history",
             message: capture.open ? "Discard “\(data.title)” and all remaining suggestions? Approved cards stay in your library."
                                   : "Remove “\(data.title)” from history? Approved cards stay in your library.",
             choice: capture.open ? .discard(capture, suggestions: data.suggestions, stamp: data.stamp)
@@ -448,6 +463,7 @@ struct SeerChangeScreen: View {
             } else if let preview = data.preview {
                 let matches = preview.plan?.matches(change) == true
                 SeerInboxEffects(id: id, preview: preview, mismatch: matches ? nil : .change, reload: read.refresh, openWeb: web)
+                if let plan = preview.plan { SeerPlanDetails(id: id, plan: plan) }
                 if let plan = preview.plan, matches {
                     Button("Apply these changes") {
                         let action = SeerInboxAction.applyChange(id, digest: plan.digest)
@@ -465,6 +481,10 @@ struct SeerChangeScreen: View {
                                    action: action)
                         } else { send(action, data) }
                     }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .tint(.primary)
+                    .foregroundStyle(Color(uiColor: .systemBackground))
                     .disabled(!current(data) || store.inboxActionsDisabled)
                     .accessibilityIdentifier("seer-apply-change")
                 }

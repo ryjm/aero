@@ -18,6 +18,8 @@ extension SeerUITests {
             ui.back()
             XCTAssertTrue(app.staticTexts["Lesson draft"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.navigationBars["Card draft"].exists)
+            ui.tap("seer-draft-details")
+            XCTAssertEqual(ui.row("seer-discard-capture").label, "Discard entire draft")
             ui.tap("seer-discard-capture")
             XCTAssertTrue(ui.element("seer-confirm-consequence").label.contains("Lesson draft"))
             ui.confirm()

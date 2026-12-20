@@ -82,6 +82,40 @@ final class SeerUITests: XCTestCase {
         }
     }
 
+    func testReviewHidesTheAnswerTitleUntilReveal() throws {
+        let moon = FakeSeerCard(id: "moon", title: "Full moon", front: "Which phase is opposite the Sun?", back: "Full moon")
+        let library = FakeSeerShip.libraryJSON(
+            own: [FakeSeerDeck(owner: "~zod", name: "sky", title: "Astronomy", cards: [moon])],
+            queue: [("~zod", "sky", "moon")]
+        )
+        try withShip(reviewCount: 1, stacksJSON: library) { app, ship in
+            openSeer(app, due: 1)
+            element("seer-start-review", in: app).tap()
+            let front = element("seer-card-front", in: app)
+            assertFace(front, label: "Which phase is opposite the Sun?")
+            XCTAssertEqual(front.value as? String, "Question, Astronomy, card 1 of 1")
+            let leak = NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", "Full moon", "Full moon")
+            XCTAssertFalse(app.descendants(matching: .any).matching(leak).firstMatch.exists)
+            XCTAssertFalse(try screenContains("Full moon"))
+            let grades = ["again", "hard", "good", "easy"].map { element("seer-grade-\($0)", in: app) }
+            for grade in grades { XCTAssertFalse(grade.exists) }
+            element("seer-show-answer", in: app).tap()
+            let back = element("seer-card-back", in: app)
+            assertFace(back, label: "Full moon")
+            let question = element("seer-card-question", in: app)
+            XCTAssertEqual(question.label, "Which phase is opposite the Sun?")
+            XCTAssertLessThan(back.frame.maxY, question.frame.minY)
+            XCTAssertFalse(element("seer-card-title", in: app).exists)
+            XCTAssertTrue(try screenContains("Full moon"))
+            for grade in grades { waitFor(grade.isEnabled, "A grade stayed disabled") }
+            element("seer-grade-good", in: app).tap()
+            XCTAssertTrue(app.staticTexts["1 card reviewed."].waitForExistence(timeout: 10))
+            XCTAssertFalse(app.staticTexts["Missed cards return here in moments."].exists)
+            XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good"])
+            returnToApps(app)
+        }
+    }
+
     func testReviewGradesThroughTheBrowserFormAndFollowsTheShipsQueue() throws {
         try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
             openSeer(app, due: 8)
@@ -91,7 +125,7 @@ final class SeerUITests: XCTestCase {
             review.tap()
             let front = element("seer-card-front", in: app)
             assertFace(front, label: "What does |= produce?")
-            XCTAssertEqual(front.value as? String, "Question, Gate, Hoon runes, Box 1, card 1 of 8")
+            XCTAssertEqual(front.value as? String, "Question, Hoon runes, card 1 of 8")
             let firstKey = "~zod|hoon-runes|bartis"
             waitFor(ship.seer.shownAt(firstKey) != nil, "The ship never stamped the first card")
             let shown = try XCTUnwrap(ship.seer.shownAt(firstKey))
@@ -270,7 +304,7 @@ final class SeerUITests: XCTestCase {
             hard.tap()
             let problem = element("seer-review-problem", in: app)
             XCTAssertTrue(problem.waitForExistence(timeout: 10))
-            XCTAssertTrue(app.staticTexts["This request does not have the required permission. Use Seer for manual actions."].exists)
+            XCTAssertTrue(app.staticTexts["Grade not saved. This session lacks permission."].exists)
             let back = element("seer-card-back", in: app)
             XCTAssertTrue(back.waitForExistence(timeout: 5), "The refused card left the table")
             XCTAssertEqual(element("seer-tally", in: app).label, "8 to go")
@@ -319,7 +353,7 @@ final class SeerUITests: XCTestCase {
             waitFor(good.exists && good.isEnabled, "Good never became ready")
             if large { scroll(app, toReach: good) }
             good.tap()
-            let message = app.staticTexts["This request does not have the required permission. Use Seer for manual actions."]
+            let message = app.staticTexts["Grade not saved. This session lacks permission."]
             XCTAssertTrue(message.waitForExistence(timeout: 10))
             let refused = try XCTUnwrap(ship.seer.formPosts.first)
             XCTAssertEqual(ship.seer.formPosts, [refused])
@@ -526,7 +560,7 @@ final class SeerUITests: XCTestCase {
             waitFor(good.exists && good.isEnabled, "Long answer controls did not appear")
             XCTAssertFalse(good.isHittable, "The grade must be sent from the top of the answer")
             app.typeKey("3", modifierFlags: [])
-            let message = app.staticTexts["This request does not have the required permission. Use Seer for manual actions."]
+            let message = app.staticTexts["Grade not saved. This session lacks permission."]
             XCTAssertTrue(message.waitForExistence(timeout: 10))
             waitFor(message.isHittable, "The refusal was out of view when the card returned")
             XCTAssertTrue(app.buttons["Dismiss"].isHittable, "Dismiss was out of view when the card returned")
@@ -575,7 +609,7 @@ final class SeerUITests: XCTestCase {
             ship.setPage(lookup, nil)
             XCTAssertTrue(app.staticTexts["Session complete"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.staticTexts["1 card reviewed."].exists)
-            XCTAssertTrue(app.staticTexts["Missed cards return here in moments."].exists)
+            XCTAssertFalse(app.staticTexts["Missed cards return here in moments."].exists)
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["answer"])
             XCTAssertEqual(ship.seer.formPosts, [envelope])
             XCTAssertEqual(ship.seer.revlog.map(\.key), ["~zod|practice|only"])
@@ -602,11 +636,11 @@ final class SeerUITests: XCTestCase {
             element("seer-start-review", in: app).tap()
             let front = element("seer-card-front", in: app)
             assertFace(front, label: "Remote prompt")
-            XCTAssertEqual(front.value as? String, "Question, Remote card, Remote stack · ~nec, Box 4, card 1 of 1")
+            XCTAssertEqual(front.value as? String, "Question, Remote stack · ~nec, card 1 of 1")
             app.buttons["Show answer"].tap()
             let back = element("seer-card-back", in: app)
             assertFace(back, label: "Remote answer")
-            XCTAssertEqual(back.value as? String, "Answer, Remote card, Remote stack · ~nec, Box 4, card 1 of 1")
+            XCTAssertEqual(back.value as? String, "Answer, Remote stack · ~nec, card 1 of 1")
             let good = element("seer-grade-good", in: app)
             waitFor(good.isEnabled, "Remote grade disabled")
             good.tap()
@@ -614,7 +648,7 @@ final class SeerUITests: XCTestCase {
             // review and leaves our own copy due: the reread head is the same followed card.
             let tally = element("seer-tally", in: app)
             waitFor(tally.label == "1 down · 1 to go", "The followed grade was not counted once: \(tally.label)")
-            let reread = "Question, Remote card, Remote stack · ~nec, Box 4, card 2 of 2"
+            let reread = "Question, Remote stack · ~nec, card 2 of 2"
             waitFor(front.exists && front.value as? String == reread, "The reread head is not the followed card again")
             assertFace(front, label: "Remote prompt")
             XCTAssertTrue(element("seer-show-answer", in: app).exists)
@@ -941,7 +975,7 @@ final class SeerUITests: XCTestCase {
         let answer = String(repeating: "One row of the long answer.\n\n", count: 9) + "Amber finch"
         let cards = FakeSeerShip.libraryJSON(
             own: [FakeSeerDeck(owner: "~zod", name: "practice", title: "Practice", cards: [
-                FakeSeerCard(id: "short", title: "Short card", front: "Which bird?", back: "Silver swan"),
+                FakeSeerCard(id: "short", title: "Silver swan", front: "Which bird?", back: "Silver swan"),
                 FakeSeerCard(id: "long", title: "Long card", front: "Long front", back: answer),
             ])],
             queue: [("~zod", "practice", "short"), ("~zod", "practice", "long")]
@@ -951,7 +985,12 @@ final class SeerUITests: XCTestCase {
             let start = element("seer-start-review", in: app)
             for _ in 0..<4 where !start.isHittable { app.swipeUp() }
             start.tap()
-            assertFace(element("seer-card-front", in: app), label: "Which bird?")
+            let front = element("seer-card-front", in: app)
+            assertFace(front, label: "Which bird?")
+            XCTAssertEqual(front.value as? String, "Question, Practice, card 1 of 2")
+            XCTAssertFalse(try screenContains("Silver swan"))
+            let tally = element("seer-tally", in: app)
+            let initialHeight = tally.frame.height
             let show = element("seer-show-answer", in: app)
             scroll(app, toReach: show)
             show.tap()
@@ -959,8 +998,14 @@ final class SeerUITests: XCTestCase {
             waitFor(good.exists && good.isEnabled, "Short answer controls did not appear")
             XCTAssertTrue(try screenContains("Silver swan"), "No short answer visible before scrolling at AX5")
             scroll(app, toReach: good)
+            let origin = element("seer-card-origin", in: app)
+            let again = element("seer-grade-again", in: app)
+            let gap = again.frame.minY - origin.frame.maxY
+            XCTAssertTrue((32...60).contains(gap), "The paper and grades are separated by \(gap) pt from the last line.")
+            XCTAssertLessThan(again.frame.maxY, good.frame.minY)
             good.tap()
-            assertFace(element("seer-card-front", in: app), label: "Long front")
+            assertFace(front, label: "Long front")
+            XCTAssertEqual(tally.frame.height, initialHeight, accuracy: 1)
             scroll(app, toReach: show)
             show.tap()
             let back = element("seer-card-back", in: app)
@@ -1124,8 +1169,7 @@ final class SeerUITests: XCTestCase {
                         var labels = [SeerRecoveryAudit.Text(label: "1 to go", element: element("seer-tally", in: app))]
                         if large {
                             labels += [.init(label: side == "back" ? "Remote answer" : "Remote prompt", element: card),
-                                       .init(label: "Remote stack", element: app.staticTexts["seer-card-origin"]),
-                                       .init(label: "by ~nec", element: app.staticTexts["seer-card-owner"])]
+                                       .init(label: "Remote stack · ~nec", element: app.staticTexts["seer-card-origin"])]
                         }
                         for label in side == "back" ? ["Again", "Hard", "Good", "Easy"] : ["Show answer"] {
                             labels.append(.init(label: label, element: app.buttons[label], action: true))
@@ -1139,7 +1183,7 @@ final class SeerUITests: XCTestCase {
                     try face("back")
                     ship.seer.refuse("answer", status: "unauthorized", reason: "operator-entrypoint-required")
                     good.tap()
-                    let problem = "This request does not have the required permission. Use Seer for manual actions."
+                    let problem = "Grade not saved. This session lacks permission."
                     let message = app.staticTexts[problem]
                     XCTAssertTrue(message.waitForExistence(timeout: 10))
                     let audit = SeerRecoveryAudit(app: app, test: self, scene: "refused-\(suffix)")
@@ -1176,10 +1220,17 @@ final class SeerUITests: XCTestCase {
     }
 
 
-    func openSeer(_ app: XCUIApplication, due: Int) {
+    func openSeer(_ app: XCUIApplication, due: Int?) {
         connectToFakeShip(app, to: currentShip!)
         app.buttons["Seer"].tap()
         XCTAssertTrue(element("seer-screen", in: app).waitForExistence(timeout: 10))
+        guard let due else {
+            XCTAssertTrue(element("seer-new-stack", in: app).waitForExistence(timeout: 10))
+            XCTAssertTrue(element("seer-follow", in: app).exists)
+            XCTAssertFalse(element("seer-due", in: app).exists)
+            XCTAssertFalse(element("seer-start-review", in: app).exists)
+            return
+        }
         let count = element("seer-due", in: app)
         XCTAssertTrue(count.waitForExistence(timeout: 10))
         waitFor(count.label == "\(due) due", "The due count never reached \(due): \(count.label)")

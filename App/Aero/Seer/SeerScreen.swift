@@ -144,9 +144,9 @@ struct SeerScreen: View {
     @Environment(\.layoutDirection) private var direction
     @Environment(AppChrome.self) private var chrome: AppChrome?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var typeSize
     /// The window's bottom edge, past which a page moves a child scrolled wholly below it.
     @State private var windowBottom: CGFloat?
+    @State private var papers = SeerPapers()
 
     init(context: NativeContext, store: SeerStore) {
         self.context = context
@@ -160,14 +160,6 @@ struct SeerScreen: View {
 
     private var title: String { name(path.last) }
     private var backTitle: String { name(path.dropLast().last) }
-
-    private var titleMode: NavigationBarItem.TitleDisplayMode {
-        switch path.last {
-        case .review, .capture, .change: .inline
-        case nil: .large
-        default: typeSize.isAccessibilitySize ? .inline : .large
-        }
-    }
 
     private func name(_ route: SeerRoute?) -> String {
         switch route {
@@ -187,9 +179,14 @@ struct SeerScreen: View {
         let back: @MainActor @Sendable () -> Void = {
             if presentation == instance, context.webPage.isCurrent() { pop() }
         }
-        page(for: instance)
+        navigationPage(for: instance)
+            .environment(\.seerPapers, papers)
+            .onChange(of: store.library, initial: true) {
+                guard let library = store.library.value else { return }
+                papers = SeerPapers(keys: (library.ownStacks + library.followedStacks).map(\.key))
+            }
             .navigationTitle(title)
-            .navigationBarTitleDisplayMode(titleMode)
+            .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(chrome != nil || !path.isEmpty)
             .toolbar {
                 if chrome == nil, !path.isEmpty {
@@ -228,6 +225,18 @@ struct SeerScreen: View {
                 store.endScope()
             }
             .task(id: store.retryID) { await store.run() }
+    }
+
+    @ViewBuilder private func navigationPage(for instance: UUID) -> some View {
+        #if compiler(>=6.4)
+        if #available(iOS 27, *) {
+            page(for: instance).toolbarMinimizationBehavior(.never, for: .navigationBar)
+        } else {
+            page(for: instance)
+        }
+        #else
+        page(for: instance)
+        #endif
     }
 
     private func page(for instance: UUID) -> some View {
@@ -336,6 +345,7 @@ struct SeerScreen: View {
     }
 
     private func push(_ route: SeerRoute) {
+        if route == .review { store.enterReview() }
         navigate { $0.append(route) }
     }
 

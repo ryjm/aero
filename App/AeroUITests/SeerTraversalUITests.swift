@@ -35,7 +35,7 @@ final class SeerTraversalUITests: XCTestCase {
 
     /// On a long answer scrolled to its middle and to its end, the page's elements are exposed in the
     /// order they are displayed, none at a frame displaced far outside the window, none twice: the
-    /// answer, its stack, its title, the question, then the grades.
+    /// answer, the question, its stack, then the grades.
     func testLongAnswerExposesItsElementsInDisplayOrderAtLargestText() throws {
         try withShip(reviewCount: 1, stacksJSON: Self.longAnswer, arguments: Self.largest) { app, _ in
             openSeer(app, due: 1)
@@ -47,7 +47,7 @@ final class SeerTraversalUITests: XCTestCase {
             waitFor(good.exists && good.isEnabled, "The long answer's grades never became ready")
             let viewport = page(containing: "seer-card-back", in: app)
             XCTAssertTrue(viewport.exists)
-            let order = ["seer-card-back", "seer-card-origin", "seer-card-title", "seer-card-question",
+            let order = ["seer-card-back", "seer-card-question", "seer-card-origin",
                          "seer-grade-again", "seer-grade-hard", "seer-grade-good", "seer-grade-easy"]
             // Leave content wholly above and wholly below the viewport.
             drag(viewport)

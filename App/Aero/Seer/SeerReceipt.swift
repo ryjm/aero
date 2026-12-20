@@ -81,6 +81,7 @@ struct SeerReceipt: Equatable, Sendable {
     let revision: Int?
     let observedAt: String?
     let plan: String?
+    let acceptedQuestionID: String?
 
     init(epoch: String, operation: String, action: String, status: String, reason: String, effect: String,
          authority: String? = nil, revision: Int? = nil, observedAt: String? = nil, plan: String? = nil) {
@@ -94,6 +95,7 @@ struct SeerReceipt: Equatable, Sendable {
         self.revision = revision
         self.observedAt = observedAt
         self.plan = plan
+        acceptedQuestionID = nil
     }
 
     init(_ json: JSONValue) throws(SeerDecodeError) {
@@ -114,6 +116,13 @@ struct SeerReceipt: Equatable, Sendable {
             revision = nil
         }
         observedAt = try root.optional("observed_at")?.string()
+        if status == "ok", action == "ask-card" || action == "retry-card-question",
+           let work = try? root.field("work_ref"), (try? work.field("kind").string()) == "question",
+           (try? work.field("scope").string()) == "root" {
+            acceptedQuestionID = try? work.field("id").string()
+        } else {
+            acceptedQuestionID = nil
+        }
         // Only an approval uses the plan as receipt evidence. Other writes don't depend on Activity metadata.
         plan = action == "approve-proposal" || action == "apply-change" ? try root.optional("plan_digest")?.string() : nil
     }
