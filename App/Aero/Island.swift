@@ -3,8 +3,22 @@ import Observation
 import SwiftUI
 
 struct InnerBack {
+    static let reach: CGFloat = 96
     let title: String
     let action: @MainActor () -> Void
+    let drag: (@MainActor (CGFloat?) -> Void)?
+
+    init(title: String, drag: (@MainActor (CGFloat?) -> Void)? = nil, action: @escaping @MainActor () -> Void) {
+        self.title = title
+        self.drag = drag
+        self.action = action
+    }
+
+    func commits(distance: CGFloat, velocity: CGFloat, furthest: CGFloat) -> Bool {
+        if velocity > 700 && distance > 24 { return true }
+        guard distance >= Self.reach else { return false }
+        return drag == nil || (velocity > -80 && furthest - distance < 32)
+    }
 }
 
 @Observable
@@ -79,6 +93,7 @@ struct AppToolbar: ViewModifier {
     let chrome: AppChrome
     let actions: IslandActions
     @State private var pull: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
@@ -117,11 +132,11 @@ struct AppToolbar: ViewModifier {
             }
             .background { EdgeSwipeBack(chrome: chrome) { pull = $0 }.accessibilityHidden(true) }
             .overlay(alignment: .leading) {
-                if let pull { EdgePull(distance: pull) }
+                if let pull, chrome.inner?.drag == nil || reduceMotion { EdgePull(distance: pull) }
             }
             .environment(chrome)
             .accessibilityAction(.escape) { chrome.goBack(toApps: actions.apps) }
-            .sensoryFeedback(.impact(weight: .light), trigger: (pull ?? 0) >= EdgeSwipeBack.reach) { _, reached in reached }
+            .sensoryFeedback(.impact(weight: .light), trigger: (pull ?? 0) >= InnerBack.reach) { _, reached in reached }
     }
 }
 
@@ -148,7 +163,7 @@ private struct EdgePull: View {
     let distance: CGFloat
 
     var body: some View {
-        let progress = min(distance / EdgeSwipeBack.reach, 1)
+        let progress = min(distance / InnerBack.reach, 1)
         Image(systemName: "chevron.backward")
             .font(.body.weight(.semibold))
             .frame(width: 44, height: 44)
@@ -163,7 +178,6 @@ private struct EdgePull: View {
 }
 
 private struct EdgeSwipeBack: UIViewControllerRepresentable {
-    static let reach: CGFloat = 96
     let chrome: AppChrome
     let pull: (CGFloat?) -> Void
 
@@ -177,6 +191,8 @@ private struct EdgeSwipeBack: UIViewControllerRepresentable {
     final class Probe: UIViewController, UIGestureRecognizerDelegate {
         weak var chrome: AppChrome?
         var pull: (CGFloat?) -> Void = { _ in }
+        private var target: InnerBack?
+        private var furthest: CGFloat = 0
         private weak var original: UIGestureRecognizerDelegate?
         private lazy var edge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(edgePanned))
 
@@ -195,6 +211,7 @@ private struct EdgeSwipeBack: UIViewControllerRepresentable {
 
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
+            if target != nil { cancelPull() }
             edge.view?.removeGestureRecognizer(edge)
             guard let pop = navigationController?.interactivePopGestureRecognizer, pop.delegate === self else { return }
             pop.delegate = original
@@ -210,19 +227,36 @@ private struct EdgeSwipeBack: UIViewControllerRepresentable {
             gestureRecognizer === edge && otherGestureRecognizer.view is UIScrollView
         }
 
+        private func cancelPull() {
+            target?.drag?(nil)
+            target = nil
+            pull(nil)
+        }
+
         @objc private func edgePanned(_ recognizer: UIScreenEdgePanGestureRecognizer) {
             guard let host = recognizer.view else { return }
             let sign: CGFloat = recognizer.edges == .right ? -1 : 1
             let distance = max(recognizer.translation(in: host).x * sign, 0)
             switch recognizer.state {
-            case .began, .changed:
+            case .began:
+                target = chrome?.inner
+                furthest = 0
+                fallthrough
+            case .changed:
+                furthest = max(furthest, distance)
                 pull(distance)
+                target?.drag?(distance)
             case .ended:
-                let flung = recognizer.velocity(in: host).x * sign > 700 && distance > 24
+                let velocity = recognizer.velocity(in: host).x * sign
+                guard let back = target, back.commits(distance: distance, velocity: velocity, furthest: furthest) else {
+                    cancelPull()
+                    return
+                }
                 pull(nil)
-                if distance >= EdgeSwipeBack.reach || flung { chrome?.inner?.action() }
+                target = nil
+                if back.drag != nil { back.action() } else { chrome?.inner?.action() }
             default:
-                pull(nil)
+                cancelPull()
             }
         }
     }

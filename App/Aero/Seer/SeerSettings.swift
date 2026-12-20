@@ -74,13 +74,13 @@ struct SeerSettingsScreen: View {
         let revision: Int
     }
 
-    private var readKey: ReadKey { ReadKey(active: phase == .active, revision: store.contentRevision) }
+    private var readKey: ReadKey { ReadKey(active: phase == .active && isPresented(), revision: store.contentRevision) }
     private var fresh: Bool {
         phase == .active && snapshot?.generation == generation && snapshot?.revision == store.contentRevision
     }
     private var writesDisabled: Bool { !fresh || store.mutationPending || !store.acceptsLibraryWrites || store.hasOutstandingAssistantOrInboxForm }
     private var pollGeneration: Int? {
-        guard fresh, let providers = snapshot?.providers,
+        guard isPresented(), fresh, let providers = snapshot?.providers,
               SeerProvider.allCases.contains(where: { providers.login($0)?.inFlight == true }) else { return nil }
         return generation
     }

@@ -72,7 +72,7 @@ struct SeerInboxScreen: View {
         }
     }
 
-    private var readKey: ReadKey { ReadKey(active: phase == .active, revision: store.contentRevision, retry: retry) }
+    private var readKey: ReadKey { ReadKey(active: phase == .active && isPresented(), revision: store.contentRevision, retry: retry) }
     private var fresh: Bool { foreground && isPresented() && readKey.active && snapshot?.key == readKey && problem == nil }
     private var pollKey: ReadKey? {
         guard fresh, sheet == nil, snapshot?.waiting == true else { return nil }

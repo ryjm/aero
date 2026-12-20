@@ -18,7 +18,7 @@ struct SeerHome: View {
     }
 
     private var countRequest: CountRequest {
-        CountRequest(active: phase == .active && sheet == nil && store.library.value != nil,
+        CountRequest(active: phase == .active && isPresented() && sheet == nil && store.library.value != nil,
                      revision: store.contentRevision, refresh: inboxRefresh)
     }
 
@@ -81,7 +81,7 @@ struct SeerHome: View {
             inboxCount = count
         }
         .onChange(of: phase) { _, phase in
-            if phase == .active { Task { await store.refreshLibrary() } }
+            if phase == .active, isPresented() { Task { await store.refreshLibrary() } }
         }
         .sheet(item: $sheet) { selected in
             switch selected {

@@ -46,6 +46,18 @@ import Testing
     #expect(steps == ["inner", "apps"])
 }
 
+@Test @MainActor func interactiveBackCancelsWhenTheReaderChangesDirection() {
+    let back = InnerBack(title: "Seer", drag: { _ in }) {}
+    #expect(!back.commits(distance: 55, velocity: 0, furthest: 55))
+    #expect(!back.commits(distance: 160, velocity: -220, furthest: 168))
+    #expect(!back.commits(distance: 140, velocity: 0, furthest: 210))
+    #expect(back.commits(distance: 130, velocity: 0, furthest: 135))
+    #expect(back.commits(distance: 45, velocity: 920, furthest: 45))
+    #expect(!back.commits(distance: 12, velocity: 920, furthest: 12))
+    let ordinary = InnerBack(title: "Page") {}
+    #expect(ordinary.commits(distance: 140, velocity: 0, furthest: 210))
+}
+
 @Test @MainActor func switchingAppsDropsTheOldAppsInnerBack() {
     let chrome = AppChrome()
     chrome.inner = InnerBack(title: "Seer") {}

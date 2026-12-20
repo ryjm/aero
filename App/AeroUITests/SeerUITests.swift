@@ -41,6 +41,47 @@ final class SeerUITests: XCTestCase {
         }
     }
 
+    func testSlidingOffCancelsAndSlidingAcrossGradesOnlyTheReleaseChoice() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            element("seer-start-review", in: app).tap()
+            let front = element("seer-card-front", in: app)
+            assertFace(front, label: "First front")
+            element("seer-show-answer", in: app).tap()
+            let back = element("seer-card-back", in: app)
+            assertFace(back, label: "First back")
+            let again = element("seer-grade-again", in: app)
+            let good = element("seer-grade-good", in: app)
+            waitFor(again.isEnabled && good.isEnabled, "The grade row did not enable")
+            let center = CGVector(dx: 0.5, dy: 0.5)
+            let start = again.coordinate(withNormalizedOffset: center)
+            let end = good.coordinate(withNormalizedOffset: center)
+            start.press(forDuration: 0.1, thenDragTo: end.withOffset(CGVector(dx: 0, dy: -90)),
+                        withVelocity: .slow, thenHoldForDuration: 0)
+            assertFace(back, label: "First back")
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+            XCTAssertTrue(ship.seer.revlog.isEmpty)
+            let lookup = "/apps/seer/operation-result"
+            ship.setPage(lookup, .held)
+            defer { ship.setPage(lookup, nil) }
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+            waitFor(ship.isHolding(lookup), "Releasing on Good did not submit the answer")
+            assertFace(back, label: "First back")
+            XCTAssertTrue(good.isSelected)
+            XCTAssertEqual(element("seer-tally", in: app).label, "3 to go")
+            assertPending(app)
+            XCTAssertTrue(element("seer-review-saving", in: app).waitForExistence(timeout: 5))
+            XCTAssertFalse(element("seer-review-assistant", in: app).exists)
+            app.typeKey("4", modifierFlags: [])
+            ship.setPage(lookup, nil)
+            assertFace(front, label: "Second front")
+            XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good"])
+            XCTAssertEqual(ship.seer.formPosts.count, 1)
+            XCTAssertEqual(element("seer-tally", in: app).label, "1 down · 2 to go")
+            returnToApps(app)
+        }
+    }
+
     func testReviewGradesThroughTheBrowserFormAndFollowsTheShipsQueue() throws {
         try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
             openSeer(app, due: 8)
@@ -519,6 +560,8 @@ final class SeerUITests: XCTestCase {
             waitFor(ship.isHolding(lookup), "Expected a lookup after the ship applied the last grade")
             let saving = element("seer-review-saving", in: app)
             XCTAssertTrue(saving.waitForExistence(timeout: 5))
+            assertFace(element("seer-card-back", in: app), label: "Only back")
+            XCTAssertTrue(easy.isSelected)
             assertPending(app)
             backInSeer(app)
             element("seer-start-review", in: app).tap()

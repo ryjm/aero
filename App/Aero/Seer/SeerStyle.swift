@@ -110,6 +110,7 @@ struct SeerChip: View {
 struct SeerCapsuleStyle: ButtonStyle {
     var prominent = false
     var tone: Color = .primary
+    var dimWhenDisabled = true
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
@@ -130,7 +131,7 @@ struct SeerCapsuleStyle: ButtonStyle {
                     Capsule().strokeBorder(Color.primary.opacity(contrast == .increased ? 0.6 : 0.14), lineWidth: 1)
                 }
             }
-            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
+            .opacity(enabled || !dimWhenDisabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
             .contentShape(Capsule())

@@ -121,8 +121,6 @@ struct SeerCaptureScreen: View {
                     .accessibilityIdentifier(capture.open ? "seer-discard-capture" : "seer-delete-capture")
             }
         }
-        .navigationTitle("Card draft")
-        .navigationBarTitleDisplayMode(.inline)
         .accessibilityElement(children: .contain)
         .sheet(item: $consent) { decision in
             SeerInboxDecisionSheet(store: store, decision: decision, isPresented: { consent?.id == decision.id && isPresented() })
@@ -412,8 +410,6 @@ struct SeerChangeScreen: View {
                 Section { SeerPacketSection(client: store.client, reference: change.packet, citations: change.citations, openWeb: web) }
             }
         }
-        .navigationTitle("Change request")
-        .navigationBarTitleDisplayMode(.inline)
         .accessibilityElement(children: .contain)
         .sheet(item: $consent) { decision in
             SeerInboxDecisionSheet(store: store, decision: decision, isPresented: { consent?.id == decision.id && isPresented() })

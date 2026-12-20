@@ -10,6 +10,7 @@ struct SeerStackScreen: View {
     let close: () -> Void
     @Environment(\.scenePhase) private var phase
     @State private var query = ""
+    @State private var swipedCard: SeerChoice.ID?
     @FocusState private var searchFocused: Bool
     @State private var adding: SeerChoice?
     @State private var assisting = SeerSheetSelection<SeerAssistantVisit>()
@@ -66,9 +67,17 @@ struct SeerStackScreen: View {
                 SeerStateScroll { ProgressView() }
             }
         }
-        .task(id: phase) {
-            if !owned, phase == .active { await store.refreshLibrary() }
+        .task(id: phase == .active && isPresented()) {
+            if !owned, phase == .active, isPresented() { await store.refreshLibrary() }
         }
+        .onChange(of: isPresented()) { _, visible in
+            if !visible {
+                swipedCard = nil
+                searchFocused = false
+            }
+        }
+        .onChange(of: query) { swipedCard = nil }
+        .onChange(of: expanded) { swipedCard = nil }
         .sheet(item: $adding) { chosen in SeerAddCardSheet(store: store, chosen: chosen) }
         .sheet(item: assisting.binding) { selection in
             SeerAssistantSheet(store: store, selection: selection,
@@ -404,7 +413,10 @@ struct SeerStackScreen: View {
                 .accessibilityIdentifier("seer-card-assistant-\(item.name.rawValue)")
             }
         }
-            .layoutValue(key: SeerCardPageRole.self, value: .section)
+        .modifier(SeerCardSwipe(choice: chosen.id, item: item, swipedCard: $swipedCard,
+                                review: unlocked ? raise : nil, assist: assist))
+        .id(chosen.id)
+        .layoutValue(key: SeerCardPageRole.self, value: .section)
         if owned, key.name.isFormAddressable, !item.name.isFormAddressable {
             Text("This imported ID cannot be used to queue or delete this card.")
                 .font(.footnote)
@@ -468,6 +480,80 @@ struct SeerStackScreen: View {
             case .unknown: errors += 1
             }
         }
+    }
+}
+
+private struct SeerCardSwipe: ViewModifier {
+    let choice: SeerChoice.ID
+    let item: SeerItem
+    @Binding var swipedCard: SeerChoice.ID?
+    let review: (() -> Void)?
+    let assist: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var side: Side? = .card
+
+    private enum Side: Hashable { case card, commands }
+
+    func body(content: Content) -> some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 0) {
+                content
+                    .containerRelativeFrame(.horizontal)
+                    .id(Side.card)
+                HStack(spacing: 8) {
+                    Text(item.content.title.isEmpty ? item.name.rawValue : item.content.title)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityHidden(true)
+                    if let review {
+                        command("Review next", icon: "arrow.uturn.up", id: "raise", action: review)
+                    }
+                    command("Card assistant", compact: "Assistant", icon: "text.bubble", id: "assistant", action: assist)
+                }
+                .containerRelativeFrame(.horizontal)
+                .accessibilityHidden(swipedCard != choice)
+                .id(Side.commands)
+            }
+            .scrollTargetLayout()
+        }
+        .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: $side)
+        .onChange(of: side) { _, side in
+            if side == .commands {
+                swipedCard = choice
+            } else if swipedCard == choice {
+                swipedCard = nil
+            }
+        }
+        .onChange(of: swipedCard) { old, current in
+            if old == choice, current != choice {
+                withAnimation(reduceMotion ? nil : .snappy) { side = .card }
+            }
+        }
+    }
+
+    private func command(_ title: String, compact: String? = nil, icon: String, id: String, action: @escaping () -> Void) -> some View {
+        Button {
+            guard swipedCard == choice else { return }
+            swipedCard = nil
+            action()
+        } label: {
+            ViewThatFits {
+                Text(title).font(.subheadline.weight(.medium)).fixedSize()
+                if let compact { Text(compact).font(.subheadline.weight(.medium)).fixedSize() }
+                Image(systemName: icon).font(.headline)
+            }
+            .padding(.horizontal, 6)
+            .containerRelativeFrame(.horizontal) { width, _ in min(116, width * 0.34) }
+            .frame(height: 44)
+            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityShowsLargeContentViewer { Text(title) }
+        .accessibilityIdentifier("seer-swipe-\(id)-\(item.name.rawValue)")
     }
 }
 

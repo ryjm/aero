@@ -265,6 +265,34 @@ final class AeroUITests: XCTestCase {
         }
     }
 
+    func testSeerEdgeDragCancelsAndReturnsToScrolledLibrary() throws {
+        let stacks = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet"].map {
+            FakeSeerDeck(owner: "~zod", name: $0, title: $0.capitalized, cards: [])
+        }
+        try withShip(reviewCount: 0, stacksJSON: FakeSeerShip.libraryJSON(own: stacks, queue: [])) { app, ship in
+            connect(app, to: ship)
+            app.buttons["Seer"].tap()
+            let pile = element("seer-stack-juliet", in: app)
+            XCTAssertTrue(pile.waitForExistence(timeout: 10))
+            for _ in 0..<6 where !pile.isHittable { app.swipeUp() }
+            let original = try XCTUnwrap(pile.settledFrame())
+            pile.tap()
+            let title = element("seer-stack-header", in: app)
+            let shown = try XCTUnwrap(title.settledFrame(hittable: false))
+            let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.55))
+            edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: 55, dy: 0)),
+                       withVelocity: .slow, thenHoldForDuration: 0.2)
+            let restored = try XCTUnwrap(title.settledFrame(hittable: false))
+            XCTAssertEqual(restored.minX, shown.minX, accuracy: 1)
+            XCTAssertFalse(pile.exists)
+            edgeSwipe(app)
+            XCTAssertTrue(title.waitForAbsence(timeout: 5))
+            let returned = try XCTUnwrap(pile.settledFrame())
+            XCTAssertEqual(returned.minY, original.minY, accuracy: 2)
+            XCTAssertFalse(element("ship-switcher", in: app).exists)
+        }
+    }
+
     func testConnectHomeAndOpenedAppsPassTheAuditInLightDarkAndLargestText() throws {
         let largest = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         for (appearance, arguments) in [(XCUIDevice.Appearance.light, []), (.dark, []), (.light, largest)] {

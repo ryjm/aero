@@ -139,6 +139,9 @@ struct SeerScreen: View {
     @State private var settings: SeerSettingsRequest
     @State private var webPageRequest: Task<Void, Never>?
     @State private var presentation = UUID()
+    @State private var drag: CGFloat?
+    @State private var width: CGFloat = 0
+    @Environment(\.layoutDirection) private var direction
     @Environment(AppChrome.self) private var chrome: AppChrome?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -158,6 +161,14 @@ struct SeerScreen: View {
     private var title: String { name(path.last) }
     private var backTitle: String { name(path.dropLast().last) }
 
+    private var titleMode: NavigationBarItem.TitleDisplayMode {
+        switch path.last {
+        case .review, .capture, .change: .inline
+        case nil: .large
+        default: typeSize.isAccessibilitySize ? .inline : .large
+        }
+    }
+
     private func name(_ route: SeerRoute?) -> String {
         switch route {
         case nil: "Seer"
@@ -173,10 +184,12 @@ struct SeerScreen: View {
 
     var body: some View {
         let instance = presentation
-        let back: @MainActor @Sendable () -> Void = { if presentation == instance { pop() } }
+        let back: @MainActor @Sendable () -> Void = {
+            if presentation == instance, context.webPage.isCurrent() { pop() }
+        }
         page(for: instance)
             .navigationTitle(title)
-            .navigationBarTitleDisplayMode(path.last == .review || (!path.isEmpty && typeSize.isAccessibilitySize) ? .inline : .large)
+            .navigationBarTitleDisplayMode(titleMode)
             .navigationBarBackButtonHidden(chrome != nil || !path.isEmpty)
             .toolbar {
                 if chrome == nil, !path.isEmpty {
@@ -194,8 +207,16 @@ struct SeerScreen: View {
                     }
                 }
             }
-            .onChange(of: path, initial: true) {
-                chrome?.inner = path.isEmpty ? nil : InnerBack(title: backTitle, action: back)
+            .onChange(of: presentation, initial: true) {
+                guard context.webPage.isCurrent() else { return }
+                chrome?.inner = path.isEmpty ? nil : InnerBack(title: backTitle, drag: { distance in
+                    guard presentation == instance, context.webPage.isCurrent() else { return }
+                    if let distance {
+                        drag = distance
+                    } else {
+                        withAnimation(motion) { drag = nil }
+                    }
+                }, action: back)
             }
             .onDisappear {
                 settings.withdraw()
@@ -210,10 +231,25 @@ struct SeerScreen: View {
     }
 
     private func page(for instance: UUID) -> some View {
-        ZStack {
-            level
+        let levels: [SeerRoute?] = [nil] + path.map { $0 }
+        let distance = reduceMotion ? 0 : min(drag ?? 0, width)
+        let sign: CGFloat = direction == .rightToLeft ? -1 : 1
+        let removal: AnyTransition = distance > 0 ? .offset(x: sign * (width - distance)) : .opacity
+        return ZStack {
+            ForEach(levels.indices, id: \.self) { index in
+                let active = index == levels.count - 1
+                level(levels[index], active: active, instance: instance)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(uiColor: .systemGroupedBackground))
+                    .allowsHitTesting(active && drag == nil)
+                    .accessibilityHidden(!active)
+                    .opacity(index >= levels.count - 2 ? 1 : 0)
+                    .offset(x: active ? sign * distance : 0)
+                    .zIndex(Double(index))
+                    .transition(.asymmetric(insertion: .opacity, removal: removal))
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         // A library request's notice takes its own room above the page; with none, the page has all of it.
         .safeAreaInset(edge: .top, spacing: 0) {
             SeerMutationStatus(store: store, openReview: path.last == .review ? nil : {
@@ -240,53 +276,39 @@ struct SeerScreen: View {
         .accessibilityIdentifier("seer-screen")
     }
 
-    @ViewBuilder private var level: some View {
-        let instance = presentation
-        let isPresented: SeerPresentationCheck = { presentation == instance && context.webPage.isCurrent() }
+    @ViewBuilder private func level(_ route: SeerRoute?, active: Bool, instance: UUID) -> some View {
+        let isPresented: SeerPresentationCheck = { active && presentation == instance && context.webPage.isCurrent() }
         let close = { if isPresented() { pop() } }
         let open: (SeerRoute) -> Void = { route in
             if isPresented() { push(route) }
         }
-        switch path.last {
+        switch route {
         case nil:
             SeerHome(store: store, isPresented: isPresented, open: open)
-                .id(instance)
-                .transition(.opacity)
         case .review:
-            SeerReviewScreen(store: store, isPresented: { presentation == instance }, openLibrary: {
-                if presentation == instance { navigate { $0.removeAll() } }
-            }, settings: settings, openAssistantSettings: { open(.settings) })
-                .transition(.opacity)
+            if active {
+                SeerReviewScreen(store: store, isPresented: isPresented, openLibrary: {
+                    if isPresented() { navigate { $0.removeAll() } }
+                }, settings: settings, openAssistantSettings: { open(.settings) })
+            } else {
+                SeerStateScroll { ProgressView("Loading review") }
+            }
         case let .stack(key):
-            SeerStackScreen(store: store, key: key, isPresented: { presentation == instance }, open: open, close: {
-                if presentation == instance { pop() }
-            })
-                .id(instance)
-                .transition(.opacity)
+            SeerStackScreen(store: store, key: key, isPresented: isPresented, open: open, close: close)
         case .settings:
-            SeerSettingsScreen(store: store, isPresented: { presentation == instance }, open: open) {
-                requestWeb(.settings, from: instance)
+            SeerSettingsScreen(store: store, isPresented: isPresented, open: open) {
+                if isPresented() { requestWeb(.settings, from: instance) }
             }
-            .id(instance)
-            .transition(.opacity)
         case .activity:
-            SeerActivityLookup(store: store, isPresented: { presentation == instance }) {
-                requestWeb(.activity, from: instance)
+            SeerActivityLookup(store: store, isPresented: isPresented) {
+                if isPresented() { requestWeb(.activity, from: instance) }
             }
-            .id(instance)
-            .transition(.opacity)
         case .inbox:
             SeerInboxScreen(store: store, isPresented: isPresented, open: open)
-                .id(instance)
-                .transition(.opacity)
         case let .capture(id):
             SeerCaptureScreen(store: store, id: id, isPresented: isPresented, openSettings: { open(.settings) }, close: close)
-                .id(instance)
-                .transition(.opacity)
         case let .change(id):
             SeerChangeScreen(store: store, id: id, isPresented: isPresented, close: close)
-                .id(instance)
-                .transition(.opacity)
         }
     }
 
@@ -299,7 +321,10 @@ struct SeerScreen: View {
         webPageRequest?.cancel()
         webPageRequest = nil
         presentation = UUID()
-        withAnimation(motion) { change(&path) }
+        withAnimation(motion) {
+            drag = nil
+            change(&path)
+        }
     }
 
     private func requestWeb(_ destination: SeerWebDestination, from instance: UUID) {
