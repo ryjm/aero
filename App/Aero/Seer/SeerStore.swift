@@ -509,9 +509,7 @@ final class SeerStore {
     }
 
     private func receivedPrimary(_ delta: JSONValue) {
-        // A full GET in flight may have captured the state before this fact.
-        // Don't patch an older base and then overwrite it with that response.
-        guard activeRead != .library, pending != .library, !needsFullRetry, var next = staged ?? library.value else {
+        guard !needsFullRetry, var next = staged ?? library.value else {
             lineage.hear(delta)
             review.primaryChanged(nil)
             enqueue(.library)
@@ -519,6 +517,12 @@ final class SeerStore {
         }
         do {
             let members = try next.apply(delta)
+            if activeRead == .library || pending == .library {
+                lineage.hear(delta)
+                review.primaryChanged(next, review: members)
+                enqueue(.library)
+                return
+            }
             staged = next
             lineage.observe(next)
             review.primaryChanged(next, review: members)

@@ -57,7 +57,6 @@ App/Aero/Seer/SeerStore.swift	SeerStore.consume	// comment	4	predates the rule
 App/Aero/Seer/SeerStore.swift	SeerStore.follow	// comment	4	predates the rule
 App/Aero/Seer/SeerStore.swift	SeerStore.mutationGradeHold	// comment	2	predates the rule
 App/Aero/Seer/SeerStore.swift	SeerStore.readSnapshot	// comment	8	predates the rule
-App/Aero/Seer/SeerStore.swift	SeerStore.receivedPrimary	// comment	2	predates the rule
 App/Aero/Seer/SeerStore.swift	SeerStore.run	// comment	4	predates the rule
 App/Aero/Seer/SeerStore.swift	SeerStore.settle	// comment	2	predates the rule
 App/Aero/Seer/SeerStore.swift	SeerStore.submit	// comment	1	predates the rule

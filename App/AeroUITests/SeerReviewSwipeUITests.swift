@@ -31,6 +31,50 @@ extension SeerUITests {
         }
     }
 
+    @objc func testNewlyDueCardsWaitForTheCurrentSwipe() throws {
+        let cards = [
+            FakeSeerCard(id: "year", title: "Mercury", front: "Which planet has the shortest year?", back: "Mercury"),
+            FakeSeerCard(id: "moon", title: "Titan", front: "What is Saturn’s largest moon?", back: "Titan"),
+            FakeSeerCard(id: "star", title: "Sirius", front: "Which star is brightest in the night sky?", back: "Sirius"),
+        ].sorted { FakeSeerAgent.listsFirst($1.id, $0.id) }
+        let (current, duringQuestion, duringAnswer) = (cards[0], cards[1], cards[2])
+        let deck = FakeSeerDeck(owner: "~zod", name: "sky", title: "Astronomy", cards: cards)
+        let library = FakeSeerShip.libraryJSON(own: [deck], queue: [(deck.owner, deck.name, current.id)])
+        try withShip(reviewCount: 1, stacksJSON: library) { app, ship in
+            openSeer(app, due: 1)
+            app.element("seer-start-review").tap()
+            let front = app.element("seer-card-front")
+            let back = app.element("seer-card-back")
+            let tally = app.element("seer-tally")
+            let good = app.element("seer-grade-good")
+            assertFace(front, label: current.front)
+            let key = "\(deck.owner)|\(deck.name)|\(current.id)"
+            let shown = try XCTUnwrap(ship.seer.shownAt(key))
+            let reads = ship.seer.reviewPageReadsSinceLastPost
+
+            ship.makeDue(stack: deck.name, item: duringQuestion.id)
+            waitFor(tally.label == "2 to go", "The first arrival did not update the remaining count")
+            assertFace(front, label: current.front)
+            app.element("seer-show-answer").tap()
+            assertFace(back, label: current.back)
+            ship.makeDue(stack: deck.name, item: duringAnswer.id)
+            waitFor(tally.label == "3 to go", "The second arrival did not update the remaining count")
+            assertFace(back, label: current.back)
+            waitFor(good.exists && good.isEnabled, "The original answer did not remain gradable")
+            XCTAssertEqual(ship.seer.reviewPageReadsSinceLastPost, reads)
+            XCTAssertTrue(ship.seer.formPosts.isEmpty)
+
+            dragPaper(back, x: 118, y: 0)
+            assertFace(front, label: duringAnswer.front)
+            waitFor(tally.label == "1 down · 2 to go", "The swipe did not advance exactly once")
+            XCTAssertEqual(ship.seer.formPosts.map(\.route), ["answer"])
+            XCTAssertEqual(ship.seer.formPosts.map { $0.fields["item"] }, [current.id])
+            XCTAssertEqual(ship.seer.revlog.map(\.key), [key])
+            XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good"])
+            XCTAssertEqual(ship.seer.revlog.first?.shownAt, shown)
+        }
+    }
+
     @objc func testCancelledCardSwipesPreserveTapToRevealAndHide() throws {
         try withShip { app, ship in
             openSeer(app, due: 3)

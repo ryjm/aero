@@ -332,6 +332,18 @@ final class FakeSeerAgent: @unchecked Sendable {
         locked { lookup(post.fields.filter { $0.key == "idempotency-epoch" || $0.key == "operation-id" }) }
     }
 
+    func makeDue(stack name: String, item id: String) -> [String] {
+        locked {
+            let key = ["who": our, "stack": name, "item": id]
+            guard owns(key), !ordered.contains(key) else {
+                XCTFail("Expected an owned card outside the queue: \(name)/\(id)"); return []
+            }
+            requeue(key)
+            guard let stack = deck(owner: our, name: name) else { return [] }
+            return [stackFact(owner: our, name: name, stack: stack), reviewFact()]
+        }
+    }
+
     /// The next ordered read fails; by the one after, this owned card is due again, with no fact pushed.
     func returnAfterFailedPoll(owner: String, stack: String, item: String) {
         locked {

@@ -189,6 +189,10 @@ final class FakeSeerShip: @unchecked Sendable {
         publish(seer.editBack(stack: stack, item: item, back: back))
     }
 
+    func makeDue(stack: String, item: String) {
+        publish(seer.makeDue(stack: stack, item: item))
+    }
+
     /// Applies and publishes another device's delete of one of our cards and a new card made under its ID; see
     /// `FakeSeerAgent.replaceCard`.
     func replaceCard(stack: String, with card: FakeSeerCard) {

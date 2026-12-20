@@ -110,6 +110,7 @@ final class SeerReviewSession {
     @ObservationIgnored private var ended = false
     private var ordered = false
     private var head = Head.empty
+    @ObservationIgnored private var lastOrder: [CardKey] = []
     /// A replay check found the head under this answer's key showing other text: the original answer is not
     /// resent here, so the page offers to leave it unconfirmed even once the order is uncertain again.
     private var replayMismatch = false
@@ -334,12 +335,32 @@ final class SeerReviewSession {
         }
     }
 
+    /// Older ships grade by key and can put a newly due card ahead of the one on screen.
+    /// Keep that presentation through insertions, including the grade's final read. A ship
+    /// that checks revisions only accepts its own head and keeps shown cards first itself.
+    private func reviewHead(in library: SeerLibrary) -> Head {
+        let first = Head(library)
+        guard first != head, library.headRevision == .unsupported,
+              let proved, proved.revision == nil, proved != notGradable, head == .face(proved.face),
+              library.queue.count >= lastOrder.count,
+              SeerReviewFace(proved.face.key, in: library) == proved.face else { return first }
+        switch page {
+        case .card, .preparing:
+            let previous = Set(lastOrder)
+            guard previous.contains(proved.face.key), library.queue.filter(previous.contains) == lastOrder else { return first }
+            return head
+        default:
+            return first
+        }
+    }
+
     func libraryChanged(_ library: SeerLibrary) {
         guard !ended else { return }
         noteCheck(library)
         remaining = library.queue.count
         ordered = true
-        let next = Head(library)
+        let next = reviewHead(in: library)
+        lastOrder = library.queue
         if head != next {
             head = next
             proved = nil
@@ -352,13 +373,11 @@ final class SeerReviewSession {
         readHead(refreshQueue: false)
     }
 
-    /// An ordered reply that a later fact superseded never becomes the head, but it is evidence about the
-    /// head while it was read: if it shows another card, or the proved card changed, the render no longer
-    /// proves the face, even when the next reply restores the same order. Nor may a pending render reopen
-    /// a back it shows changed or gone.
+    /// A superseded reply cannot publish, but a change to the presented card or its eligibility
+    /// still invalidates the render, even if the next reply restores the same order.
     func orderedReplySuperseded(_ library: SeerLibrary) {
         noteCheck(library)
-        let shown = Head(library)
+        let shown = reviewHead(in: library)
         if let reopening, shown != .face(reopening.proof.face) { self.reopening = nil }
         guard let proved, shown != .face(proved.face) else { return }
         self.proved = nil
