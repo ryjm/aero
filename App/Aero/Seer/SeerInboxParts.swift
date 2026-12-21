@@ -161,7 +161,9 @@ struct SeerRequestChangeSheet: View {
             guard !Task.isCancelled, key == readKey else { return }
             guard key.active else { loaded = nil; return }
             do {
-                let options = try await store.client.models()
+                async let catalog = store.client.models()
+                let accounts = try? await store.client.accountSlots()
+                let options = try await SeerModel.ordered(catalog, codexSignedIn: accounts?[.codex] != nil)
                 guard !Task.isCancelled, readKey == key else { return }
                 selection.read(options, hasPrompt: !prompt.isEmpty)
                 if models == nil { initialModelID = selection.selected?.id }

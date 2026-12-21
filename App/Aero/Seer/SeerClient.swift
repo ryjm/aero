@@ -103,7 +103,7 @@ struct SeerClient: Sendable {
     }
 
     func models() async throws -> [SeerModel] {
-        SeerModel.ordered(try await read(SeerReadQuery(kind: .model)).map(SeerModel.init))
+        try await read(SeerReadQuery(kind: .model)).map(SeerModel.init)
     }
 
     func lookup(operation: String, epoch: SeerEpoch, digest: String?) async throws -> SeerActivityRecord {

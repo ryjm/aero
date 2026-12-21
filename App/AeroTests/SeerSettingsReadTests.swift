@@ -47,11 +47,40 @@ private func login(_ id: String, _ provider: String, _ status: String, url: Stri
     #expect(codex.expires.map(SeerTime.display) == "23 Dec 2026, 21:00 UTC")
 }
 
+@Test func seerAssistantPrefersTheExactCodexAstraProfile() throws {
+    func profile(_ id: String, _ slug: String, provider: String = "codex", role: String = "default") throws -> SeerModel {
+        try SeerModel(SeerCursor(.object([
+            "model_id": .string(id), "provider": .string(provider), "role": .string(role),
+            "label": .string("GPT-6.3-Astra"), "model": .string(slug),
+        ])))
+    }
+
+    let mini = try profile("mini", "gpt-5-mini", role: "smol")
+    let older = try profile("codex-gpt-6-3-astra", "gpt-6.2-astra")
+    let other = try profile("other", "gpt-6.3-astra", provider: "claude")
+    let preview = try profile("preview", "gpt-6.3-astra-preview")
+    let astra = try profile("ship-astra", "gpt-6.3-astra")
+    let alternatives = [other, older, preview, mini]
+    let fallback = SeerModel.ordered(alternatives, codexSignedIn: true)
+    #expect(fallback.first == mini)
+    let profiles = SeerModel.ordered(alternatives + [astra], codexSignedIn: true)
+    #expect(SeerModel.ordered(profiles, codexSignedIn: false).first == mini)
+    #expect(profiles == [astra] + fallback)
+    var selection = SeerInboxModelSelection()
+    selection.read(profiles, hasPrompt: false)
+    #expect(selection.selected == astra)
+    selection.choose(older, hasPrompt: false)
+    selection.read(profiles, hasPrompt: true)
+    #expect(selection.selected == older)
+    selection.read([astra], hasPrompt: true)
+    #expect(selection.selected == nil && selection.replaced)
+}
+
 @Test func modelsSortByRoleThenByIdAsTheShipComparesAtoms() throws {
     func model(_ id: String, _ role: String) throws -> SeerModel {
         try SeerModel(SeerCursor(JSONValue.parse(Data(#"{"model_id":"\#(id)","provider":"codex","role":"\#(role)","label":"\#(id)"}"#.utf8))))
     }
-    let ordered = SeerModel.ordered([try model("gpt-5", "default"), try model("opus", "default"), try model("mini", "smol"), try model("deep", "slow")])
+    let ordered = SeerModel.ordered([try model("gpt-5", "default"), try model("opus", "default"), try model("mini", "smol"), try model("deep", "slow")], codexSignedIn: true)
     #expect(ordered.map(\.id) == ["mini", "opus", "gpt-5", "deep"])
     #expect(ordered[0].optionLabel == "Fast · mini · Codex")
 }

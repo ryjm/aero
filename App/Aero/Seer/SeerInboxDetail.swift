@@ -32,8 +32,9 @@ struct CaptureDetail: SeerInboxDetailSnapshot {
         if capture.open, suggestions.isEmpty {
             async let sources = client.sources(in: .capture(id))
             async let models = client.models()
-            async let accounts = try? client.accountSlots()
-            return try await Self(capture: capture, suggestions: [], sources: sources, models: models, accounts: accounts, stamp: stamp)
+            let accounts = try? await client.accountSlots()
+            let options = try await SeerModel.ordered(models, codexSignedIn: accounts?[.codex] != nil)
+            return try await Self(capture: capture, suggestions: [], sources: sources, models: options, accounts: accounts, stamp: stamp)
         }
         return Self(capture: capture, suggestions: suggestions, sources: [], models: [], accounts: nil, stamp: stamp)
     }

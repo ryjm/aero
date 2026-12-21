@@ -242,6 +242,12 @@ struct SeerAssistantSheet: View {
                         .accessibilityIdentifier("seer-assistant-model-\(option.id)")
                     }
                 } header: { heading("Assistant") }
+            } else if let option = data.models.first {
+                LabeledContent("Assistant", value: option.label)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Assistant")
+                    .accessibilityValue(option.label)
+                    .accessibilityIdentifier("seer-assistant-only-model")
             }
             Section {
                 ForEach(data.sources) { source in sourceChoice(source) }
@@ -425,7 +431,9 @@ struct SeerAssistantSheet: View {
                 async let accounts = client.accountSlots()
                 let subject = try await client.assistantSubject(for: selection.chosen)
                 guard !Task.isCancelled, currentVisit, key == readKey, subjectPin.accept(subject) else { return }
-                let loaded = try await Snapshot(key: key, subject: subject, questions: questions, models: models, sources: sources, accounts: accounts)
+                let slots = try await accounts
+                let options = try await SeerModel.ordered(models, codexSignedIn: slots[.codex] != nil)
+                let loaded = try await Snapshot(key: key, subject: subject, questions: questions, models: options, sources: sources, accounts: slots)
                 guard !Task.isCancelled, currentVisit, key == readKey else { return }
                 snapshot = loaded
                 problem = nil

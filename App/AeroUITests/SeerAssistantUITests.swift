@@ -76,6 +76,32 @@ struct SeerAssistantControls {
 }
 
 extension SeerUITests {
+    @objc func testAssistantSendsTheAstraProfileWithoutChangingThePicker() throws {
+        try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
+            let ui = SeerAssistantControls(app: app)
+            ship.seer.assistant { ai in
+                ai.install("oauth", for: "codex")
+                var astra = FakeSeerAI.model("codex-gpt-6-3-astra", label: "GPT-6.3-Astra")
+                astra["model"] = "gpt-6.3-astra"
+                astra["selector"] = "openai-codex/gpt-6.3-astra"
+                ai.models = [FakeSeerAI.studyMini, astra]
+            }
+            openSeer(app, due: 8)
+            ui.tap("seer-stack-hoon-runes")
+            ui.openCard("bartis")
+            let astra = ui.show(ui.element("seer-assistant-model-codex-gpt-6-3-astra"))
+            XCTAssertTrue(astra.isSelected)
+            XCTAssertFalse(ui.element("seer-assistant-model-study-mini").isSelected)
+            ui.type("Explain the sample.", into: "seer-assistant-message")
+            ui.tap("seer-assistant-send")
+            waitFor(ship.seer.formPosts.count == 1, "The question did not reach the ship")
+            let post = try XCTUnwrap(ship.seer.formPosts.first)
+            XCTAssertEqual(post.route, "ask-card")
+            XCTAssertEqual(post.fields["model"], "codex-gpt-6-3-astra")
+            _ = try ship.seer.acceptedWork("question", for: post)
+        }
+    }
+
     @objc func testAssistantCardNotePermissionSelectionAndAnswerFromStackAndReview() throws {
         try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
             let ui = SeerAssistantControls(app: app)
@@ -207,6 +233,7 @@ extension SeerUITests {
             let consent = ui.element("seer-assistant-consent")
             assertFace(consent, label: "Codex receives the card and your message. Includes excerpts from 1 source. Charges may apply.")
             XCTAssertFalse(ui.element("seer-assistant-model-study-mini").exists)
+            XCTAssertEqual(ui.element("seer-assistant-only-model").value as? String, "Study mini")
             ui.tap("seer-assistant-source-outline")
             ui.type("Explain the sample.", into: "seer-assistant-message")
             assertFace(consent, label: "Codex receives the card and your message. No sources selected. Charges may apply.")

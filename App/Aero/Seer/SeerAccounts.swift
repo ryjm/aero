@@ -155,6 +155,7 @@ struct SeerModel: Equatable, Sendable, Identifiable {
     let id: String
     let provider: SeerProvider
     let role: String
+    private let isAstra: Bool
     let label: String
     /// Includes the selector, exact registration time and versioned entity reference. A replacement can keep its ID and label.
     let projection: JSONValue
@@ -164,6 +165,8 @@ struct SeerModel: Equatable, Sendable, Identifiable {
         id = try row.field("model_id").string()
         guard let provider = SeerProvider(rawValue: try row.field("provider").string()) else { throw row.error("unknown provider") }
         self.provider = provider
+        let model = try row.optional("model")?.string()
+        isAstra = provider == .codex && model == "gpt-6.3-astra"
         role = try row.field("role").string()
         guard ["smol", "default", "slow"].contains(role), !id.isEmpty else { throw row.error("invalid model") }
         label = try row.field("label").string()
@@ -187,9 +190,12 @@ struct SeerModel: Equatable, Sendable, Identifiable {
         return "\(speed) · \(label) · \(provider.title)"
     }
 
-    /// `ordered-assistant-models`: by role, then by id as the ship compares atoms.
-    static func ordered(_ models: [SeerModel]) -> [SeerModel] {
-        models.sorted { $0.rank == $1.rank ? SeerAtomOrder.less($0.id, $1.id) : $0.rank < $1.rank }
+    /// The ship keeps its catalog after sign-out. Only a connected Codex account gets the Astra default.
+    static func ordered(_ models: [SeerModel], codexSignedIn: Bool) -> [SeerModel] {
+        models.sorted {
+            if codexSignedIn && $0.isAstra != $1.isAstra { return $0.isAstra }
+            return $0.rank == $1.rank ? SeerAtomOrder.less($0.id, $1.id) : $0.rank < $1.rank
+        }
     }
 }
 
