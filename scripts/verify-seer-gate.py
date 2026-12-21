@@ -25,7 +25,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # Opt-in unit tests in AeroTests that legitimately skip in the offline Seer gate:
-# - LiveWorkbenchTests: requires AERO_SHIP_URL + AERO_SHIP_CODE (explicitly unset by the gate).
+# - LiveWorkbenchTests: the gate removes the live ship settings.
 # - OceanTests Metal checks: require MTLCreateSystemDefaultDevice() != nil.
 ALLOWED_UNIT_SKIP_EXACT = frozenset(
     {

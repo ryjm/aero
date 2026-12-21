@@ -9,9 +9,10 @@ mkdir "$2"
 root=$(cd "$2" && pwd)
 mkdir "$root/shots"
 export TEST_RUNNER_SEER_SHOT_DIR="$root/shots"
-unset AERO_SHIP_URL AERO_SHIP_CODE TEST_RUNNER_AERO_SHIP_URL TEST_RUNNER_AERO_SHIP_CODE AERO_PERF
+unset AERO_PERF
 # The live Groups checks sign in to a real ship and post, react and mark a real channel read. This gate never runs them.
-for name in LIVE_GROUPS_URL LIVE_CODE_FILE LIVE_GROUPS_NEST LIVE_GROUPS_FLAG LIVE_QUOTE_POST; do
+for name in AERO_SHIP_URL AERO_SHIP_CODE AERO_SHIP_NAME AERO_TALLY_PORT AERO_TALLY_CODE AERO_TALLY_CODE_FILE \
+            LIVE_GROUPS_URL LIVE_CODE_FILE LIVE_GROUPS_NEST LIVE_GROUPS_FLAG LIVE_QUOTE_POST; do
     unset "$name" "TEST_RUNNER_$name" "SIMCTL_CHILD_$name"
 done
 live_args=$(python3 scripts/verify-seer-gate.py --skip-live-args)

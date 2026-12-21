@@ -1,0 +1,8 @@
+:~  title+'Tally'
+    info+'A counter shared by Aero and your browser'
+    color+0x14.5aca
+    version+[1 0 0]
+    website+'https://github.com/ryjm/aero'
+    license+'MIT'
+    site+/apps/tally
+==

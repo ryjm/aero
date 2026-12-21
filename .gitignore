@@ -6,6 +6,12 @@ Package.resolved
 !App/Aero.xcodeproj/**
 xcuserdata/
 DerivedData/
+*.xcresult/
+*.xcarchive/
+*.xctestrun
+*.ipa
+/.aero-results/
 /.aero-ship.env
+/.aero-ship.env.*
 /Tests/AeroKitTests/.aero-perf
 __pycache__/

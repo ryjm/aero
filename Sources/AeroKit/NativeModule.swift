@@ -13,24 +13,22 @@ public struct ModuleID: Hashable, Sendable {
     }
 }
 
-public struct ModuleVersion: Equatable, Sendable {
-    let major: Int
-    let minor: Int
-    let patch: Int
+public struct ModuleVersion: Equatable, Sendable, CustomStringConvertible {
+    private let triple: VersionTriple
 
     public init(_ raw: String) throws {
         guard let triple = VersionTriple.parse(raw) else {
             throw NativeModuleError.invalidVersion(raw)
         }
-        major = triple.major
-        minor = triple.minor
-        patch = triple.patch
+        self.triple = triple
     }
 
-    func isAtLeast(_ minimum: ModuleVersion) -> Bool {
-        if major != minimum.major { return major > minimum.major }
-        if minor != minimum.minor { return minor > minimum.minor }
-        return patch >= minimum.patch
+    public var description: String {
+        "\(triple.major).\(triple.minor).\(triple.patch)"
+    }
+
+    package func isAtLeast(_ minimum: ModuleVersion) -> Bool {
+        triple.isAtLeast(minimum.triple)
     }
 }
 
@@ -39,15 +37,21 @@ public struct NativeManifest: Equatable, Sendable {
     public let minVersion: ModuleVersion
 
     static func interpret(contentType: String?, body: Data) -> NativeManifest? {
-        if Self.isHTML(contentType) { return nil }
-        guard let json = try? JSONValue.parse(body),
-              case let .object(fields) = json,
-              case let .string(name) = fields["module"],
-              case let .string(rawVersion) = fields["minVersion"],
-              let module = try? ModuleID(name),
-              let minVersion = try? ModuleVersion(rawVersion)
-        else { return nil }
-        return NativeManifest(module: module, minVersion: minVersion)
+        if isHTML(contentType) { return nil }
+        return try? parse(body)
+    }
+
+    package static func parse(_ body: Data) throws -> NativeManifest {
+        guard case let .object(fields) = try JSONValue.parse(body) else {
+            throw AeroError.invalidJSON("expected a manifest object")
+        }
+        guard case let .string(name) = fields["module"] else {
+            throw AeroError.invalidJSON("module must be a string")
+        }
+        guard case let .string(version) = fields["minVersion"] else {
+            throw AeroError.invalidJSON("minVersion must be a string")
+        }
+        return try NativeManifest(module: ModuleID(name), minVersion: ModuleVersion(version))
     }
 
     private static func isHTML(_ contentType: String?) -> Bool {

@@ -2,10 +2,18 @@ import AeroKit
 import SwiftUI
 
 func aeroRegistry() throws -> NativeRegistry {
-    try NativeRegistry(
-        [try SeerModule(), try ObeliskModule(), try GraphVizModule(), try HeathcliffModule(), try ForgeModule(), try GroupsModule()],
-        builtIns: [try GroupsModule.binding()]
-    )
+    var modules: [any NativeModule] = try [
+        SeerModule(),
+        ObeliskModule(),
+        GraphVizModule(),
+        HeathcliffModule(),
+        ForgeModule(),
+        GroupsModule(),
+    ]
+    #if DEBUG
+    modules.append(try TallyModule())
+    #endif
+    return try NativeRegistry(modules, builtIns: [GroupsModule.binding()])
 }
 
 @main

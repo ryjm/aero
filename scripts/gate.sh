@@ -13,8 +13,9 @@ root=$(cd "$1" && pwd)
 shift
 mkdir "$root/shots"
 export TEST_RUNNER_SEER_SHOT_DIR="$root/shots"
-unset AERO_SHIP_URL AERO_SHIP_CODE TEST_RUNNER_AERO_SHIP_URL TEST_RUNNER_AERO_SHIP_CODE AERO_PERF
-for name in LIVE_GROUPS_URL LIVE_CODE_FILE LIVE_GROUPS_NEST LIVE_GROUPS_FLAG LIVE_QUOTE_POST; do
+unset AERO_PERF
+for name in AERO_SHIP_URL AERO_SHIP_CODE AERO_SHIP_NAME AERO_TALLY_PORT AERO_TALLY_CODE AERO_TALLY_CODE_FILE \
+            LIVE_GROUPS_URL LIVE_CODE_FILE LIVE_GROUPS_NEST LIVE_GROUPS_FLAG LIVE_QUOTE_POST; do
     unset "$name" "TEST_RUNNER_$name" "SIMCTL_CHILD_$name"
 done
 [[ ! -e .aero-ship.env && ! -e Tests/AeroKitTests/.aero-perf && ! -e App/AeroUITests/.aero-perf ]] || { echo 'Remove live-test settings before running this gate.' >&2; exit 1; }
