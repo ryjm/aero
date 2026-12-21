@@ -10,7 +10,7 @@ private let liveShipConfig = LiveShipConfig.load()
     .serialized,
     .enabled(
         if: liveShipConfig != nil,
-        "Set AERO_SHIP_URL and AERO_SHIP_CODE (TEST_RUNNER_ prefixed for xcodebuild) or create .aero-ship.env at the repo root to run the live workbench check."
+        "Set AERO_SHIP_URL, AERO_SHIP_CODE and AERO_SHIP_NAME in .aero-ship.env or export all three with the TEST_RUNNER_ prefix for xcodebuild."
     )
 )
 struct LiveWorkbenchTests {
@@ -25,8 +25,8 @@ struct LiveWorkbenchTests {
         }
         let scope = ModuleScope(session)
         do {
-            let ship = await session.ship?.name
-            try #require(ship == "~master-littel-wolfur")
+            let identityMatches = await session.ship == config.expectedShip
+            try #require(identityMatches, "The signed-in ship does not match AERO_SHIP_NAME.")
             let adapter = try await openAdapter(id, session: session, scope: scope)
             switch id {
             case .obelisk: try await readObelisk(adapter)
