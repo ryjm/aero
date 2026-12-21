@@ -37,6 +37,34 @@ import Testing
     #expect(scries.allSatisfy { $0.headers["cookie"] == cookie })
 }
 
+@Test func loginDoesNotForwardTheCodeOnRedirect() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    fake.failNextLogin(307, location: "/other")
+    let session = AeroSession(shipURL: fake.url)
+    do {
+        try await fake.login(session)
+        Issue.record("Expected a redirect error")
+    } catch AeroError.http(let status, _) {
+        #expect(status == 307)
+    }
+    #expect(fake.requests().map(\.path) == ["/~/login"])
+    #expect(await session.ship == nil)
+}
+
+@Test func invalidLoginCookieDoesNotExposeTheSessionToken() async throws {
+    let fake = FakeEyre(shipName: "~invalid")
+    defer { fake.stop() }
+    let session = AeroSession(shipURL: fake.url)
+    do {
+        try await fake.login(session)
+        Issue.record("Expected an invalid ship error")
+    } catch AeroError.invalidShip(let message) {
+        #expect(!message.contains("0vsession"))
+    }
+    #expect(await session.urbauth() == nil)
+}
+
 @Test func serverErrorDuringLoginIsNotARejectedCode() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }

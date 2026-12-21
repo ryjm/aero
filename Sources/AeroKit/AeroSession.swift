@@ -481,7 +481,8 @@ public actor AeroSession {
             method: "POST",
             cookie: nil,
             body: Data("password=\(encoded)".utf8),
-            contentType: "application/x-www-form-urlencoded"
+            contentType: "application/x-www-form-urlencoded",
+            redirects: false
         )
         guard (200..<300).contains(response.status) else {
             let rejected = AeroError.loginRejected(status: response.status)
@@ -491,7 +492,7 @@ public actor AeroSession {
             throw AeroError.http(status: response.status, body: Self.snippet(response.body))
         }
         guard let header = response.header("set-cookie"), let cookie = SessionCookie(setCookie: header) else {
-            throw AeroError.invalidShip(response.header("set-cookie") ?? "")
+            throw AeroError.invalidShip("missing or invalid urbauth cookie")
         }
         if case .closed = phase { throw AeroError.closed }
         if case .closing = phase { throw AeroError.closed }

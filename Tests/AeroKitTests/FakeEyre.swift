@@ -60,7 +60,7 @@ final class FakeEyre: @unchecked Sendable {
     private var heldSubscribeResponses: Set<Int32> = []
     private var subscribeErrors = 0
     private var holdLogin = false
-    private var loginFailures: [Int] = []
+    private var loginFailures: [FakeResponse] = []
     private var putsToHold = 0
     private var deletesToHold = 0
     private var acceptPutsBeforeHold = 0
@@ -399,9 +399,10 @@ final class FakeEyre: @unchecked Sendable {
         lock.unlock()
     }
 
-    func failNextLogin(_ status: Int) {
+    func failNextLogin(_ status: Int, location: String? = nil) {
         lock.lock()
-        loginFailures.append(status)
+        let headers = location.map { [("Location", $0)] } ?? []
+        loginFailures.append(FakeResponse(status: status, headers: headers, body: "no"))
         lock.unlock()
     }
 
@@ -804,8 +805,7 @@ final class FakeEyre: @unchecked Sendable {
                 return .http(FakeResponse(status: 400, headers: [], body: "no"))
             }
             if !loginFailures.isEmpty {
-                let status = loginFailures.removeFirst()
-                return .http(FakeResponse(status: status, headers: [], body: "no"))
+                return .http(loginFailures.removeFirst())
             }
             token = "0vsession.\(serial)"
             validSessions[token] = identity
