@@ -1,5 +1,7 @@
 # First native module
 
+> This proposal predates writes, HTTP requests, and the current `NativeContext`. Use [Build a native module](../native-modules.md) for new screens.
+
 ## Problem
 
 Aero can decide to open a charge natively. A native screen can't do anything useful once it is open.
@@ -353,52 +355,3 @@ Grading a card is a write. The web form POSTs `/apps/seer/actions/answer` with o
 - We accept reading Seer's card list over its HTTP route instead of a scry, in exchange for JSON today without changing Seer's marks.
 - We accept a silent fall to the web view when Seer's JSON does not decode, in exchange for no error screen the user can do nothing about.
 - We accept that Linux cannot run the shell and screen tests, in exchange for keeping those types in the app target where SwiftUI lives.
-
-## Delivery
-
-Each PR is small, written tests first, and authored only as Jake Miller.
-
-1. **AeroKit adds `fetchJSON(path:)`, `ShipAccess`, and `ModuleScope`.**
-   Proof is FakeEyre tests. A fetch sends the cookie and re-logs in once on 401 or 403. `end()` unsubscribes every live watch on the fake ship. Calls after `end()` throw `AeroError.closed`. `end()` during an in-flight subscribe unsubscribes when the subscribe lands. `end()` twice sends one unsubscribe per watch. A new test covers the stream-drop unsubscribe.
-   Verified with Linux and macOS `swift test`. Then live and read-only on ~master. Fetch `/seer/stacks.json` and check for 10 stacks. Subscribe `/seertile` through a scope and receive a `{"review": N}` fact. This is the first real Eyre fact the SDK parses. Call `end()` and confirm Eyre drops the watch. Delete the test channel after.
-
-2. **The app adds `NativeContext` and the shell scope lifecycle.**
-   Adds `makeView(_:)` and `Opened.native(screen, context)`. The shell ends the scope on replace, on close, and on disconnect. `disconnect()` closes the session. `ProbeScreen` takes the context.
-   Proof is shell tests with a fake `ShipAccess` that counts unsubscribes.
-   Verified in the macOS CI `ios` job. Linux cannot run these.
-
-3. **The app adds Seer decoding.**
-   Pure parsers for `/seer/stacks.json` and the `/seertile` fact. Fixtures are captured read-only from ~master and committed after removing anything private. A decode failure is a value, not a crash.
-   Verified in the macOS CI `ios` job only.
-
-4. **The app adds the Seer screen.**
-   Due count from `/seertile`, review queue from `/seer/stacks.json`, card flip front and back, read-only. `Open on web` calls `openWeb`. Registers `SeerModule` at 1.0.0 in `AeroApp`.
-   Proof is a UI test with a fake session whose fake ship serves `aero.json`, and a second one with `minVersion` 2.0.0 that opens the web view.
-   Verified in the macOS CI `ios` job. Then live with a simulator pass on a Mac that can reach ~master. Until the ship serves `aero.json`, the shipping app still opens Seer on the web, which is correct.
-
-5. **Seer serves `/apps/seer/aero.json`. This is ship-side and gated.**
-   See the next section.
-   Verified live with a pass that shows Seer open natively on ~master and on ~dister.
-
-6. **Grading comes later and is gated.**
-   Adds `poke` to `ShipAccess` with the attempt-state rules from #9.
-   Needs the yes in the next section before any live test.
-
-## Ship-side work that needs Jake
-
-Each item changes a ship. Each needs Jake's yes. Each goes through the ship bots, never through Aero agents directly, and never on ~littel-wolfur.
-
-- **Seer `aero.json` route.** Add a `web-get` route in the seer agent in ryjm/srrs. It answers `/apps/seer/aero.json` with `application/json` and this body.
-
-      {"module":"seer","minVersion":"1.0.0"}
-
-  Seer is a site app, so the file cannot be a static glob file. This is a commit to the srrs repo, then a commit and a revive on the seer desk of ~master and ~dister.
-- **Grading tests.** Any grading test on ~master writes card state. It needs a yes and should use a throwaway stack.
-- **Optional test desk.** If Jake prefers not to touch Seer, a test-only desk on ~master could serve `aero.json` for a fake module. We do not recommend this. It proves the contract against an app nobody uses.
-
-## Open questions
-
-1. Is Seer the right first module, given it is Jake's own app and needs a small Seer change to serve `aero.json`?
-2. May the ship bots add the `aero.json` route to Seer in ryjm/srrs and install it on the seer desk of ~master and ~dister when PR 4 is green?
-3. Is grading, a write to Seer state, in scope for the first module? May tests grade a throwaway stack on ~master?
-4. Should Seer's `aero.json` `minVersion` move with Seer's JSON format? That way a Seer change that breaks the native parser bumps it, and old Aero builds fall back to the web view.

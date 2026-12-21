@@ -1,5 +1,7 @@
 # Native modules
 
+> Historical design. See [Build a native module](../native-modules.md) for the current manifest rules, including built-in bindings.
+
 ## Problem
 
 Aero is a web-first shell. An installed docket app stays in the web view unless that app names a native module the binary already contains. Docket has no field for this. `desk/mar/docket-0.hoon` rejects an unknown clause, so a new clause would break desks on ships that have not updated. The hint has to live at the app's own web path.
@@ -127,7 +129,3 @@ Putting `prefer_related_applications` in the manifest was rejected. That flag as
 - The file name is `aero.json`.
 - A 500 throws. The example catches that error per charge.
 - Module ids stay within the characters `Term` already accepts.
-
-## Remaining work
-
-The iOS shell that opens a charge is a later change.

@@ -1,79 +1,69 @@
-# AeroKit
+# Aero
 
-AeroKit is a Swift client for one Urbit ship. It logs in, scries, runs threads, and uses the Eyre channel.
+Aero is an iPhone client for Urbit. Sign in to a ship, choose an installed app, and open it in SwiftUI or in its existing web interface. Both use the same Gall agent and the same data.
 
-The session keeps the login cookie and ignores per-response cookie refreshes. Eyre sends a `Set-Cookie` on every response. Ignoring those refreshes is deliberate. A request with no cookie gets a guest cookie of the same name, and storing that value would replace the login.
+- **[Build a native module for Aero](docs/native-modules.md)** if you want Aero to handle sign-in, app discovery, navigation, and web fallback.
+- **[Use AeroKit in your own iOS app](docs/aerokit.md)** if you want to ship a separate binary. The Swift package has no third-party dependencies.
 
-## Charges and native modules
+<p>
+  <img src="docs/images/apps.webp" width="31%" alt="Aero's dock on the local Tally ship">
+  <img src="docs/images/groups.webp" width="31%" alt="Groups showing sample communities and unread counts">
+  <img src="docs/images/forge.webp" width="31%" alt="Forge browsing a sample Urgit repository in dark mode">
+</p>
 
-`charges()` reads the docket scry and returns one `Charge` per desk it can read. A glob app and a site app are different `ChargeHref` cases. A desk with a new chad tag stays in the list. A desk name that is not a term is skipped.
+## Run a working example
 
-A served app can publish `aero.json` at its web path. A glob app uses `/apps/<base>/aero.json`. A site app uses `<site path>/aero.json`. The file names a module id and a minimum version. `nativeManifest(for:)` returns nil when that file is missing, HTML, a redirect, or not that JSON. A 500 throws. Catch that error per charge so one app does not stop the loop. `resolve` returns the compiled module when its version is at least the minimum, and nil for the web view.
+[Tally](Examples/Tally/README.md) is a counter you can change from an iPhone simulator and a browser. The example runs a real Gall agent on a disposable local `~zod`. You don't need an Urbit identity, a signing team, or a production ship.
 
-```swift
-let charges = try await session.charges()
-let registry = try NativeRegistry([try SeerModule()])
-for charge in charges {
-    do {
-        let manifest = try await session.nativeManifest(for: charge)
-        if let module = registry.resolve(charge: charge, manifest: manifest) {
-            showNative(module)
-        } else {
-            showWeb(charge)
-        }
-    } catch {
-        showWeb(charge)
-    }
-}
+On a Mac with Xcode 26.6 or later, an iPhone simulator, Python 3.9+, and `curl`:
 
-struct SeerModule: NativeModule {
-    let id: ModuleID
-    let version: ModuleVersion
-
-    init() throws {
-        id = try ModuleID("seer")
-        version = try ModuleVersion("1.2.0")
-    }
-}
+```sh
+git clone https://github.com/ryjm/aero.git
+cd aero
+open App/Aero.xcodeproj
+python3 Examples/Tally/run.py --download
 ```
 
-`AeroSession.fetchJSON(path:)` reads an authenticated ship HTTP route as `JSONValue`; an empty successful body is `.null`. It never follows redirects. A redirect to the same ship's `/~/login`, or a 401/403, permits one re-login and retry. Other redirects throw `http(status:body:)`. `ShipPath` requires slash-separated lowercase ASCII knots using letters, digits, `-`, `.`, `_`, or `~`; queries, percent escapes, spaces, uppercase, Unicode, and empty knots are rejected.
+The script downloads and verifies [Vere 4.6](https://github.com/urbit/vere/releases/tag/vere-v4.6), boots the ship in a temporary directory, and prints its local URL and access code. Leave it running. If you already have Vere, replace `--download` with `--urbit /path/to/urbit`.
 
-`ShipAccess` exposes only scry, JSON fetch, subscribe, and unsubscribe. `ModuleScope` implements it without retaining the caller's subscription stream. Stream drop, reader cancellation, and stream termination prune its watch records. `end()` rejects new calls and attempts each owned unsubscribe without closing the session or touching other scopes. Cleanup is best effort, not a barrier: pending operations may finish later, and failed watch cleanup relies on session close. Unsubscribing a watch the scope does not own is a no-op while open.
+1. In Xcode, select **Aero** and an iPhone simulator. Press **Run** using the default Debug configuration.
+2. Enter the script's **Ship URL** and **Access code**. Tap **Connect**, then the blue **T** in the dock. You can also tap the grid and choose **Tally**. Tap **Add 1**.
+3. Open the printed browser URL on the Mac and sign in with the same code. The count is `1`. Click **Add 1**. The phone updates to `2` without a refresh.
+4. On the phone, choose **More > Open on web**. The web form shows the same count. Press **Ctrl-C** in the terminal when you're done. The script stops the ship and deletes its data.
 
-Events already buffered in a scope's wrapper stream survive teardown and may still be yielded after `unsubscribe` or `end`. Cancel the reading task as well when delivery must stop with the screen's lifetime.
+To try just the UI, open [TallyModule.swift](App/Aero/Tally/TallyModule.swift) in Xcode and resume the preview. To test the ship without Xcode, use Swift 6 on Linux and run `python3 Examples/Tally/run.py --download --check`.
 
-## App
+## How a desk opens natively
 
-`App/` is the iPhone shell. It stores the +code in the Keychain, lists charges, and opens a native screen or a web view. `docs/design/0003-app-shell.md` is the shape. The iOS job in CI builds it for the simulator.
+A web app opts in by serving `aero.json` at its web root. For Tally, that's `/apps/tally/aero.json`:
 
-## Tests
-
-Run the tests with Swift 6.
-
-```
-swift test
-```
-
-## Live ship
-
-The live test logs in, lists charges, fetches each `aero.json`, and subscribes once. It runs only when both variables are set. It does not print the code.
-
-```
-AERO_SHIP_URL=http://127.0.0.1:8080 AERO_SHIP_CODE=your-code swift test --filter liveShipRoundTrip
+```json
+{"module":"tally","minVersion":"1.0.0"}
 ```
 
-The workbench check reads obelisk, graph-viz and heathcliff on `~master-littel-wolfur` from the iOS simulator. It resolves each `aero.json` with the app's registry, browses and loads files, reads the obelisk schema, lists heathcliff desks and trees, and renders a small DOT graph and a short markdown sample. It never saves, runs obelisk scripts, pokes or subscribes. It fails if the code logs in to any other ship.
+Aero matches the ID and minimum version against [screens compiled into the app](App/Aero/AeroApp.swift). A manifest can't install code. Tally is registered only in Debug builds. A missing or incompatible module normally opens the web app instead. [Groups has a built-in binding](docs/native-modules.md#5-verify-the-web-path).
 
-Put the URL and code in `.aero-ship.env` at the repo root. Git ignores it.
+Check a manifest without a ship or Xcode:
 
-```
-AERO_SHIP_URL=https://your-moon-url
-AERO_SHIP_CODE=your-code
-```
-
-```
-xcodebuild test -project App/Aero.xcodeproj -scheme Aero -destination 'platform=iOS Simulator,name=iPhone 16' -only-testing:AeroTests/LiveWorkbenchTests
+```sh
+swift run aero-check tally 1.0.0 Examples/Tally/desk/aero.json
 ```
 
-Exported `TEST_RUNNER_AERO_SHIP_URL` and `TEST_RUNNER_AERO_SHIP_CODE` work too and win over the file. Export them; do not pass them as xcodebuild arguments, which xcodebuild prints. Without either, the check is skipped.
+## Read the code
+
+| Start here | What to look for |
+| --- | --- |
+| [Tally screen](App/Aero/Tally/TallyModule.swift) and [Gall agent](Examples/Tally/desk/app/tally.hoon) | A complete native module, including live updates and a web fallback. |
+| [Forge](App/Aero/Forge/ForgeModule.swift) and [UrgitKit](Sources/UrgitKit) | A separate Swift client library for `%urgit`, plus a native repository browser. |
+| [Seer](App/Aero/Seer/SeerScreen.swift) | Review sessions, forms, and handoff to the web app. |
+| [Workbench](App/Aero/Workbench/WorkbenchModule.swift) | Related screens for Obelisk, Graph Viz, and Heathcliff. |
+| [Groups](App/Aero/Groups/GroupsModule.swift) | Channels, threads, and direct messages. |
+| [AeroKit](Sources/AeroKit) | Authentication, scries, pokes, subscriptions, HTTP requests, and module resolution. |
+
+The app targets iOS 17 and later. The package also targets macOS 14 and later. For a real ship, use its HTTPS origin and the result of `+code` in the dojo. Aero stores the code in the iOS Keychain. Treat it like a password.
+
+See [Contributing](CONTRIBUTING.md) for checks and pull requests, [Security](SECURITY.md) for reporting sensitive issues, and [design notes](docs/design) for historical decisions.
+
+## License
+
+[MIT](LICENSE). The [sigil geometry](App/Aero/Sigils/NOTICE.txt) carries Tlon's MIT notice.

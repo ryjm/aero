@@ -1,5 +1,7 @@
 # App shell
 
+> Historical design. For current build instructions, see the [README](../../README.md).
+
 ## Problem
 
 Aero is an iPhone app that logs into one Urbit ship and opens that ship's docket apps. AeroKit already logs in, lists charges, and resolves a native module or nil. The app draws the screen. This document is that app.

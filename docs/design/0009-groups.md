@@ -2,7 +2,7 @@
 
 Status: accepted Nov 24, 2026. Visual direction: Lantern Rooms (native lists, unread as warm light, author runs on lit surfaces) with Harbour Commons' channel sectioning (Entrance, Commons, Quiet Rooms). Built as a stack of read-only PRs first.
 
-Goal (Jake, Nov 24, relayed word for word): "the urbit groups app is unusable on duo. use ambitious mode and fix it! make it look aesthetic and beautiful. as if christopher alexander himself built it. deploy it on aero as a native swift app."
+The native Groups module must work on both the folded and open iPhone Duo.
 
 ## 1. What the ships run (read-only scries, Nov 24)
 
@@ -95,13 +95,11 @@ Read-only first. Posting is PR 4 and pokes only test moons and a test channel.
 - Notebook posting: "New note" (`square.and.pencil`) sits in the toolbar when standalone and in the shell menu when hosted, so a folded screen keeps three icons. The editor is a sheet with its own stack: icon-only Cancel and Post, a Write / Preview segmented picker, a title field, an "Add cover" row that expands to a link field with a 16:9 thumbnail, and a body in light markdown with a formatting strip above the keyboard (iOS 18 wraps the selection, iOS 17 appends). `GroupsNoteMarkdown.story` turns the body into a `Story`; Preview renders that same story through the reader's views, so what is previewed is what is sent. The post is `channel-action-2` `add` with `kind: "/diary"` and `meta {title, description: "", image: <cover or "">, cover: ""}`. A draft needs a title, a body and an empty or http(s) cover, and the reason shows under the toolbar. Posting locks the fields; failure keeps the draft and offers Retry; success dismisses, refreshes the notebook and announces "Note posted". Drafts live per notebook for the screen's life; Cancel on a non-empty draft asks Discard or Keep Editing, and a swipe down keeps it.
 - Composer: in `safeAreaInset(edge: .bottom)` on a `.bar` background, so it stays above the keyboard and the folded toolbar column; a vertical text field (1 to 5 lines, Return inserts a newline) and an icon-only send button clamped at xxxLarge type. Context menus on posts and replies react with 👍 ❤️ 😂 🔥 👀 🙏; our own reaction pills are lit.
 
-## 6. Proposed PR stack (after Jake picks a direction)
-
-Each PR: tests committed before the feature, a gate on a Mac (build, unit, UI, shots on the Duo folded and open plus iPhone 17 Pro, light, dark, ax5), shots in the PR body, no merge without Jake's yes.
+## 6. Original implementation plan
 
 1. Shell and groups list, read-only. Types, parsers tested on captured fixtures, `GroupsClient`, the built-in %groups binding in `NativeRegistry` with the 12.2.0 floor, `GroupsSelection`, the stack/split container, and the home screen (groups by recency plus DMs, unreads from `%activity /v6/activity`), with a fixture stage for shots.
 2. Channels. Group screen in the picked direction: sections in `section-order`, channel kinds, reader-restricted marker, member count, `%groups-ui /v4/heads` previews, `%groups /v3/groups` subscription for live changes.
 3. Chat thread, read-only. Posts paging (`newest`, `older` with the cursor), verse and inline rendering with `.unsupported` fallback, author runs, day dividers, reactions, reply summaries, reply thread view, `%channels /v4` subscription for live posts. Fold and unfold keep the open thread (UI test).
-4. Posting and replies. Composer (`safeAreaInset`), `channel-action-2` post, reply, react, mark read (`activity-action-2`). Live tests only on a test moon and a test channel created for it with Jake's yes; never ~littel-wolfur.
+4. Posting and replies. Composer (`safeAreaInset`), `channel-action-2` post, reply, react, mark read (`activity-action-2`). Run live tests only on a dedicated test ship and channel.
 5. DMs. List, DM thread, send (`chat-dm-action-2`), unreads.
 6. Notebook and gallery. `diary` reading view with titles and covers, `heap` grid; everything else links to the web app.

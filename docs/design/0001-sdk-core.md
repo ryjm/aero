@@ -1,5 +1,7 @@
 # AeroKit session and channel
 
+> Historical design. For the current client API, see [Use AeroKit in your iOS app](../aerokit.md).
+
 ## Problem
 
 AeroKit is the Swift client for one Urbit ship. A later iPhone app is the caller. This package is the HTTP client only. Tests run on Linux, so the code uses Foundation and leaves Keychain and WKWebView out.
