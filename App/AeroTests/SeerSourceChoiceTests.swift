@@ -245,14 +245,18 @@ struct SeerSourceChoiceTests {
     @Test(arguments: [false, true]) @MainActor func discardedOrEditedSourceDraftCannotFinishSending(_ edited: Bool) async throws {
         let rig = try await SourceRig(), store = rig.store
         let target = try await rig.choice(source: nil)
-        var presented = true
+        store.mutationFormPresented = true
         var draft = SeerAssistantAction.addSource(target.scope, .localFile(name: "notes.txt", text: "Original"), label: "File")
         let form = SeerSourceForm(choice: .assistant(target), shows: { draft == $0 })
         await rig.ship.holdNext(.epoch)
-        let pending = form.submit(draft, in: store, while: { presented })
+        let pending = form.submit(draft, in: store, while: { store.mutationFormPresented })
         let command = try #require(pending)
         await rig.ship.waitUntilHeld(.epoch)
-        if edited { draft = .addSource(target.scope, .note("Replacement"), label: "Note") } else { presented = false }
+        if edited {
+            draft = .addSource(target.scope, .note("Replacement"), label: "Note")
+        } else {
+            store.mutationFormPresented = false
+        }
         await rig.ship.release(.epoch)
         if case .notSent = await command.value {} else { Issue.record("The previous sheet sent its file") }
         #expect(await rig.ship.posts.isEmpty)

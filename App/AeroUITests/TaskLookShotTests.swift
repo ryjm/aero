@@ -20,7 +20,7 @@ final class TaskLookShotTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         XCUIDevice.shared.appearance = .light
     }
 

@@ -837,7 +837,7 @@ final class SeerUITests: XCTestCase {
             XCTAssertFalse(app.staticTexts["Session complete"].exists)
             let notice = "The original answer may still be recorded. It was not counted here."
             let problem = element("seer-review-problem", in: app)
-            func noticeShown() -> Bool {
+            @MainActor func noticeShown() -> Bool {
                 problem.exists && (problem.label == notice || problem.staticTexts[notice].exists)
             }
             waitFor(noticeShown(), "The empty page dropped the unconfirmed answer's status")

@@ -6,7 +6,7 @@ import XCTest
 @MainActor
 func holdSpace(for duration: TimeInterval) throws {
     let device = XCUIDevice.shared
-    let factory = try XCTUnwrap(NSClassFromString("XCDeviceEvent"))
+    let factory: AnyClass = try XCTUnwrap(NSClassFromString("XCDeviceEvent"))
     let makeEvent = NSSelectorFromString("deviceEventWithPage:usage:duration:")
     let sendEvent = NSSelectorFromString("performDeviceEvent:error:")
     let make = try XCTUnwrap(class_getClassMethod(factory, makeEvent))

@@ -4,7 +4,7 @@ import XCTest
 final class LargeTextUITests: XCTestCase {
     private var app: XCUIApplication!
 
-    override func setUp() {
+    override func setUp() async throws {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchArguments = [
@@ -14,9 +14,8 @@ final class LargeTextUITests: XCTestCase {
         app.launch()
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         app?.terminate()
-        super.tearDown()
     }
 
     func testEditingKeepsLinesOfTheScriptAndRevertInView() {

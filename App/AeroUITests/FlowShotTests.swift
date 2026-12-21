@@ -7,7 +7,7 @@ final class FlowShotTests: XCTestCase {
         var arguments: [String] {
             large ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : []
         }
-        var name: String {
+        @MainActor var name: String {
             (XCUIDevice.shared.appearance == .dark ? "dark" : "light") + (large ? "-ax5" : "")
         }
     }

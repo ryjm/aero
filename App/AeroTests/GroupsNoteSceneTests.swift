@@ -17,7 +17,7 @@ import Testing
     }
 }
 
-@Test func onlyASignedInNotebookThresholdOffersANewNote() {
+@Test @MainActor func onlyASignedInNotebookThresholdOffersANewNote() {
     #expect(ChannelThreshold.offersNewNote(.diary, signedIn: true))
     #expect(!ChannelThreshold.offersNewNote(.diary, signedIn: false))
     for kind in [ChannelKind.chat, .heap] {

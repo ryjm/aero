@@ -621,7 +621,7 @@ func homeSeerScopeEndsWhenLeavingHome(path: String) async throws {
     let address = try shipAddress()
     let otherAddress = try #require(ShipAddress("https://other.example"))
     let otherShip = ScriptedShip()
-    otherShip.shipValue = try #require(Ship("~zod"))
+    otherShip.shipValue = Ship("~zod")
     let codes = MemoryCodes()
     codes.seed(otherAddress.url.absoluteString, "other-code")
     let fleet = MemoryFleet()
@@ -706,8 +706,8 @@ private func fleetShell(web: any WebStoring = WebSpace()) throws -> FleetHarness
     let second = try #require(ShipAddress("https://second.example"))
     let firstShip = ScriptedShip()
     let secondShip = ScriptedShip()
-    firstShip.shipValue = try #require(Ship("~zod"))
-    secondShip.shipValue = try #require(Ship("~nec"))
+    firstShip.shipValue = Ship("~zod")
+    secondShip.shipValue = Ship("~nec")
     firstShip.rows = [try charge("groups")]
     secondShip.rows = [try charge("pals"), try charge("terminal")]
     let events = ShipEvents()

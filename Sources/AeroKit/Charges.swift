@@ -58,24 +58,22 @@ public struct Charge: Equatable, Sendable {
         return titled
     }
 
-    var manifestPath: String? {
-        served?.manifest
+    /// The ship-relative location of `aero.json`, or nil if Docket isn't serving this app.
+    public var manifestPath: String? {
+        guard let pagePath else { return nil }
+        return pagePath + (pagePath.hasSuffix("/") ? "aero.json" : "/aero.json")
     }
 
     public func pageURL(on ship: URL) -> URL? {
-        guard let page = served?.page else { return nil }
-        return shipRequestURL(ship, target: page)
+        guard let pagePath else { return nil }
+        return shipRequestURL(ship, target: pagePath)
     }
 
-    private var served: (manifest: String, page: String)? {
+    private var pagePath: String? {
         switch (href, chad) {
-        case let (.glob(base), .glob):
-            let root = "/apps/\(base.value)/"
-            return (root + "aero.json", root)
-        case let (.site(path), .site):
-            return ("/" + (path.knots + ["aero.json"]).joined(separator: "/"), path.wire)
-        default:
-            return nil
+        case let (.glob(base), .glob): "/apps/\(base.value)/"
+        case let (.site(path), .site): path.wire
+        default: nil
         }
     }
 }

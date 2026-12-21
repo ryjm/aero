@@ -51,7 +51,7 @@ private func page(_ posts: [Post], older: PostID?) -> ThreadPage {
 }
 
 @Test func theOldestDayWaitsForItsStartWhileOlderPagesRemain() throws {
-    let thread = ChannelThread(posts: [try post("~zod", minute: -50, id: 20)], older: try #require(PostID("19")), total: 2)
+    let thread = ChannelThread(posts: [try post("~zod", minute: -50, id: 20)], older: PostID("19"), total: 2)
     let items = ThreadLayout.items(thread: thread, now: historyNow, calendar: utc())
     #expect(items.map(\.id) == ["run-20"])
 }

@@ -1738,7 +1738,7 @@ final class ForgeUITests: XCTestCase {
             var identifiers = Set<String>()
             var labels = Set<String>()
 
-            mutating func insert(_ snapshot: XCUIElementSnapshot) {
+            @MainActor mutating func insert(_ snapshot: XCUIElementSnapshot) {
                 if !snapshot.identifier.isEmpty { identifiers.insert(snapshot.identifier) }
                 if !snapshot.label.isEmpty { labels.insert(snapshot.label) }
             }
@@ -1769,11 +1769,11 @@ final class ForgeUITests: XCTestCase {
         private var presentCounts: [Key: Int] = [:]
         private var shownFrames: [Key: [CGRect]] = [:]
 
-        init(snapshot: XCUIElementSnapshot, visible: CGRect) {
+        @MainActor init(snapshot: XCUIElementSnapshot, visible: CGRect) {
             collect(snapshot, visible: visible)
         }
 
-        private mutating func collect(_ snapshot: XCUIElementSnapshot, visible: CGRect) {
+        @MainActor private mutating func collect(_ snapshot: XCUIElementSnapshot, visible: CGRect) {
             present.insert(snapshot)
             let key = Key(identifier: snapshot.identifier, label: snapshot.label)
             if let key { presentCounts[key, default: 0] += 1 }

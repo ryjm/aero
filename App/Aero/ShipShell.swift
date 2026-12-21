@@ -26,9 +26,8 @@ final class NativeSiblings {
 }
 
 func resolveNativeSiblings(rows: [Charge], excluding opened: Charge, session: any ShipSession, registry: NativeRegistry) async -> [NativeSibling] {
-    guard let base = URL(string: "https://localhost") else { return [] }
     var seen: Set<Term> = [opened.desk]
-    let candidates = rows.filter { seen.insert($0.desk).inserted && $0.pageURL(on: base) != nil }
+    let candidates = rows.filter { seen.insert($0.desk).inserted && $0.manifestPath != nil }
     return await withTaskGroup(of: NativeSibling?.self) { group in
         var next = candidates.makeIterator()
         func enqueue(_ charge: Charge) {
@@ -177,40 +176,8 @@ protocol ShipSession: AnyObject, Sendable {
     func close() async throws
 }
 
-private final class LiveShip: ShipSession, Sendable {
-    private let session: AeroSession
-
-    init(_ session: AeroSession) {
-        self.session = session
-    }
-
-    func login(code: String) async throws {
-        try await session.login(code: code)
-    }
-
-    var ship: Ship? {
-        get async { await session.ship }
-    }
-
-    func charges() async throws -> [Charge] {
-        try await session.charges()
-    }
-
-    func nativeManifest(for charge: Charge) async throws -> NativeManifest? {
-        try await session.nativeManifest(for: charge)
-    }
-
-    func urbauth() async -> Urbauth? {
-        await session.urbauth()
-    }
-
-    func access() -> any ShipAccess {
-        session
-    }
-
-    func close() async throws {
-        try await session.close()
-    }
+extension AeroSession: ShipSession {
+    nonisolated func access() -> any ShipAccess { self }
 }
 
 protocol CodeStoring: Sendable {
@@ -250,7 +217,7 @@ final class ShipShell {
         fleet: any FleetStoring,
         web: any WebStoring = WebSpace(),
         now: @escaping () -> Date = Date.init,
-        makeSession: @escaping @Sendable (URL) -> any ShipSession = { LiveShip(AeroSession(shipURL: $0)) }
+        makeSession: @escaping @Sendable (URL) -> any ShipSession = { AeroSession(shipURL: $0) }
     ) {
         self.registry = registry
         self.codes = codes
@@ -362,9 +329,8 @@ final class ShipShell {
             resumeHomeScope()
             Trace.signposter.endInterval("Open", trace)
         }
-        let fetched: NativeManifest?? = await Trace.span("Manifest") { try? await session.nativeManifest(for: charge) }
+        let manifest = await Trace.span("Manifest") { try? await session.nativeManifest(for: charge) }
         guard openToken == token, self.session === session, case let .ready(address, ship, _) = connection else { return }
-        let manifest: NativeManifest? = fetched ?? nil
         let module = registry.resolve(charge: charge, manifest: manifest)
         switch Destination.choose(charge: charge, module: module, ship: address.url) {
         case let .native(screen):
@@ -645,9 +611,8 @@ final class ShipShell {
         guard self.session === session, opened == nil, openToken == nil, homeScope == nil,
               case let .ready(_, _, .loaded(rows)) = connection,
               let charge = rows.first(where: { $0.desk.value == "seer" }) else { return }
-        let fetched: NativeManifest?? = try? await session.nativeManifest(for: charge)
-        guard self.session === session, opened == nil, openToken == nil, homeScope == nil,
-              let manifest = fetched ?? nil,
+        guard let manifest = try? await session.nativeManifest(for: charge),
+              self.session === session, opened == nil, openToken == nil, homeScope == nil,
               let module = registry.resolve(charge: charge, manifest: manifest),
               module.id.value == "seer" else { return }
         let scope = ModuleScope(session.access())

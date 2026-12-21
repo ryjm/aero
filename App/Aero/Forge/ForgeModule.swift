@@ -480,7 +480,7 @@ struct ForgeScreen: View {
 
     private func chooseRef(_ ref: RefName) {
         guard let name = state.stack.repository else { return }
-        withAnimation(motion) {
+        withAnimation(motion) { () -> Void in
             state.stack.update(route: .repo(name)) { level in
                 level.repo?.switchRef(ref)
             }

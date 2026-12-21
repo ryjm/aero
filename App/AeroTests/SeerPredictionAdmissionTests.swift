@@ -143,12 +143,13 @@ func seerPredictionChecksAdmissionAfterTheFinalConfigRead(_ state: String) async
     } else {
         await desk.ship.drop(.delayed)
         await desk.ship.holdNext(.receipt)
-        answer = try #require(desk.grade(.good))
+        let grade = try #require(desk.grade(.good))
+        answer = grade
         await desk.ship.waitUntilHeld(.receipt)
         if state == "left" {
             await desk.ship.setQueue([desk.next, desk.first])
             await desk.ship.release(.receipt)
-            await answer?.value
+            await grade.value
             try #require(desk.review.canLeaveUnconfirmed)
             desk.leaveUnconfirmed()
             try await desk.waitForFace(desk.next)

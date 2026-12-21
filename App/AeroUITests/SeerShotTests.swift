@@ -5,7 +5,7 @@ import XCTest
 final class SeerShotTests: XCTestCase {
     private var directory = ""
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         guard let directory = ProcessInfo.processInfo.environment["SEER_SHOT_DIR"], !directory.isEmpty else {
             throw XCTSkip("SEER_SHOT_DIR is not set")
         }
@@ -37,7 +37,7 @@ final class SeerShotTests: XCTestCase {
                     let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                         guard let tree = try? app.snapshot() else { return false }
                         var hasKeyboard = false, hasAnchor = false
-                        func visit(_ node: XCUIElementSnapshot) {
+                        @MainActor func visit(_ node: XCUIElementSnapshot) {
                             if node.elementType == .keyboard { hasKeyboard = true }
                             if node.identifier == id, !node.frame.isEmpty,
                                value == nil || node.value as? String == value { hasAnchor = true }
@@ -363,7 +363,7 @@ final class SeerShotTests: XCTestCase {
                 XCTAssertTrue(signIn.isHittable)
                 // Sample each fresh tree directly. A live element query can retry its
                 // lookup inside a single poll when Form recycles a row.
-                func buttonFrame(in node: XCUIElementSnapshot) -> CGRect? {
+                @MainActor func buttonFrame(in node: XCUIElementSnapshot) -> CGRect? {
                     if node.elementType == .button && node.identifier == buttonID { return node.frame }
                     for child in node.children {
                         if let frame = buttonFrame(in: child) { return frame }

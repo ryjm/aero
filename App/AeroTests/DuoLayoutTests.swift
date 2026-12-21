@@ -4,7 +4,7 @@ import UIKit
 import Testing
 @testable import Aero
 
-@Test func shipRailNeedsRegularWidthAndMoreThanOneShip() {
+@Test @MainActor func shipRailNeedsRegularWidthAndMoreThanOneShip() {
     #expect(ShipRail.shows(sizeClass: .regular, ships: 3))
     #expect(ShipRail.shows(sizeClass: .regular, ships: 2))
     #expect(!ShipRail.shows(sizeClass: .regular, ships: 1))
@@ -12,7 +12,7 @@ import Testing
     #expect(!ShipRail.shows(sizeClass: nil, ships: 3))
 }
 
-@Test func diffSplitsByAvailableWidth() {
+@Test @MainActor func diffSplitsByAvailableWidth() {
     #expect(!ForgeDiffView.splits(width: 466, accessibilitySize: false))
     #expect(!ForgeDiffView.splits(width: 669, accessibilitySize: false))
     #expect(ForgeDiffView.splits(width: 951, accessibilitySize: false))

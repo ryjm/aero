@@ -10,7 +10,7 @@ final class WebPageUITests: XCTestCase {
     private var ship: FakeSeerShip!
     private var app: XCUIApplication!
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         continueAfterFailure = false
         ship = try FakeSeerShip(chargesJSON: Self.deck)
         app = XCUIApplication()
@@ -19,10 +19,9 @@ final class WebPageUITests: XCTestCase {
         connectToFakeShip(app, to: ship, expectedApp: "Weather")
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         app?.terminate()
         ship?.stop()
-        super.tearDown()
     }
 
     func testASlowPageShowsProgressUntilItArrives() {

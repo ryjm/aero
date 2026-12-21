@@ -21,7 +21,7 @@ struct ForgeHistoryView: View {
 
     static let pageCap = 10_000
     private static let lazyAbove = 1_000
-    private static let space = "forge-history-scroll"
+    nonisolated private static let space = "forge-history-scroll"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -206,11 +206,12 @@ struct ForgeHistoryView: View {
         }
     }
 
-    static func grouped(_ count: Int) -> String {
-        let digits = Array(String(count))
+    nonisolated static func grouped(_ count: Int) -> String {
+        let digits = String(count)
+        let length = digits.utf8.count
         var text = ""
         for (index, digit) in digits.enumerated() {
-            if index > 0, (digits.count - index).isMultiple(of: 3) {
+            if index > 0, (length - index).isMultiple(of: 3) {
                 text.append("\u{202F}")
             }
             text.append(digit)

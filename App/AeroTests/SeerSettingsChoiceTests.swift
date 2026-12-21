@@ -169,12 +169,12 @@ private enum ProviderForm: CaseIterable, Sendable {
     let (store, _, ship) = try settingsRig()
     let page = await SeerSettingsProviders.read(store.client)
     let choice = try #require(page.choice(.codex))
-    var shown = true
+    store.mutationFormPresented = true
     await ship.holdNext(.epoch)
-    let submission = store.submit(.requestLogin(.codex), for: .account(choice), while: { shown })
+    let submission = store.submit(.requestLogin(.codex), for: .account(choice), while: { store.mutationFormPresented })
     let start = try #require(submission)
     await ship.waitUntilHeld(.epoch)
-    shown = false
+    store.mutationFormPresented = false
     await ship.release(.epoch)
     if case .notSent = await start.value {} else { Issue.record("A departed Settings page started a sign-in") }
     #expect(await ship.posts.isEmpty)

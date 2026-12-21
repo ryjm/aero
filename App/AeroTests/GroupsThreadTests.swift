@@ -345,19 +345,20 @@ private struct RecordingAccess: ShipAccess {
         Post(message: try message("~zod", Double(id), id: id), kind: .chat, title: nil, cover: nil, replies: .empty, thread: [])
     }
     let cursor = try #require(PostID("10"))
-    var thread = ChannelThread(posts: [try post(20), try post(21)], older: try #require(PostID("19")), total: 5)
-    thread.prepend(ThreadPage(posts: [try post(18), try post(19), try post(20)], older: cursor, newer: nil, total: 5, deleted: [], skipped: 0), cursor: try #require(PostID("19")))
+    let previous = try #require(PostID("19"))
+    var thread = ChannelThread(posts: [try post(20), try post(21)], older: previous, total: 5)
+    thread.prepend(ThreadPage(posts: [try post(18), try post(19), try post(20)], older: cursor, newer: nil, total: 5, deleted: [], skipped: 0), cursor: previous)
     #expect(thread.posts.map(\.id.digits) == ["18", "19", "20", "21"])
     #expect(thread.older == cursor)
     thread.prepend(ThreadPage(posts: [], older: cursor, newer: nil, total: 5, deleted: [], skipped: 0), cursor: cursor)
     #expect(thread.older == nil)
     let refreshed = ChannelThread.merged(
-        ThreadPage(posts: [try post(21), try post(22)], older: try #require(PostID("20")), newer: nil, total: 6, deleted: [], skipped: 0),
+        ThreadPage(posts: [try post(21), try post(22)], older: PostID("20"), newer: nil, total: 6, deleted: [], skipped: 0),
         previous: thread
     )
     #expect(refreshed.posts.map(\.id.digits) == ["18", "19", "20", "21", "22"])
     let gap = ChannelThread.merged(
-        ThreadPage(posts: [try post(40)], older: try #require(PostID("39")), newer: nil, total: 40, deleted: [], skipped: 0),
+        ThreadPage(posts: [try post(40)], older: PostID("39"), newer: nil, total: 40, deleted: [], skipped: 0),
         previous: thread
     )
     #expect(gap.posts.map(\.id.digits) == ["18", "19", "20", "21", "40"])
@@ -379,11 +380,12 @@ private struct RecordingAccess: ShipAccess {
     selection.back()
     #expect(selection == GroupsSelection(group: flag, channel: nest, thread: nil))
     selection.openThread(id)
-    selection.select(try #require(ChannelNest("chat/~zod/tea")))
+    let other = try #require(ChannelNest("chat/~zod/tea"))
+    selection.select(other)
     #expect(selection.thread == nil)
 }
 
-@Test func theOpenReplyThreadIsTheDeepestPageFoldedAndTheDetailOpen() throws {
+@Test @MainActor func theOpenReplyThreadIsTheDeepestPageFoldedAndTheDetailOpen() throws {
     let flag = try #require(GroupFlag("~zod/plaza"))
     let nest = try #require(ChannelNest("chat/~zod/porch"))
     let id = try #require(PostID("170141184508151640521238865797726601216"))

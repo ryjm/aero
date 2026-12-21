@@ -26,7 +26,7 @@ struct ForgeDiffView: View {
     private static let lazyAbove = 1_000
     private static let reachSlack: CGFloat = 28
     private static let estimatedHeader: CGFloat = 110
-    private static let contentSpace = "forge-diff-content"
+    nonisolated private static let contentSpace = "forge-diff-content"
 
     private var row: FileChangeRow? {
         guard let opened else { return nil }

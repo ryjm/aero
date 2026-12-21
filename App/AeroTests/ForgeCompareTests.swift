@@ -66,7 +66,7 @@ private func divergence(ahead: Divergence<CommitID>.Count, behind: Divergence<Co
             return ShipResponse(status: 200, contentType: "application/json", body: Data(before.utf8))
         }
         let stale = [ForgeFixtures.wakeBranch: "refs/heads/docs", ForgeFixtures.wakeTipOID: ForgeFixtures.wireClientOID]
-        var rewritten = try ShipRoute(try ShipPath("/" + route.segments.joined(separator: "/")))
+        var rewritten = ShipRoute(try ShipPath("/" + route.segments.joined(separator: "/")))
         for item in route.query {
             rewritten = try rewritten.adding(query: item.name, stale[item.value] ?? item.value)
         }
