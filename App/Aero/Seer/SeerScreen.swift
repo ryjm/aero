@@ -29,7 +29,6 @@ final class SeerModule: NativeScreen {
     }
 }
 
-/// A level inside Seer, pushed on its own stack so the app's back control walks it before leaving the app.
 enum SeerRoute: Hashable {
     case review
     case stack(StackKey)
@@ -40,13 +39,8 @@ enum SeerRoute: Hashable {
     case change(String)
 }
 
-/// The Settings page a receipt-limit page asked for. It belongs to that page in that visit: a later
-/// action on the page, the page changing, the route changing or Seer disappearing withdraws it, and a
-/// withdrawn request never replaces the screen the learner stayed on. The library's receipt-limit notice
-/// is not a review page; its request is withdrawn the same ways and by any later request.
 @MainActor
 final class SeerSettingsRequest {
-    /// The page the review shows now, and the visit of the review screen showing it (nil when none is).
     typealias Shown = (page: SeerReviewSession.Page, visit: UUID?)
 
     private static let section = try! ShipPath("/settings")
@@ -54,8 +48,6 @@ final class SeerSettingsRequest {
     private let shown: @MainActor () -> Shown
     private var owner: (page: SeerReviewSession.Page, visit: UUID, token: UUID, task: Task<Void, Never>)?
     private var library: (token: UUID, task: Task<Void, Never>)?
-    /// Visits shown when the route changed. Their screen is on its way out but can still deliver a press with its
-    /// page and visit before it disappears; such a press has no authority. A new review screen has a new visit.
     private var retired: Set<UUID> = []
 
     init(context: NativeContext, shown: @escaping @MainActor () -> Shown) {
@@ -63,10 +55,6 @@ final class SeerSettingsRequest {
         self.shown = shown
     }
 
-    /// Asks for Settings on behalf of `presented` in `visit`, replacing any earlier request. A press from a page or
-    /// visit no longer on screen has no authority: it opens nothing and leaves the shown page's request alone. The
-    /// turn that would publish Settings checks again that the page and visit are shown and that this request is
-    /// still the one asked for.
     @discardableResult func open(from presented: SeerReviewSession.Page, visit: UUID) -> Task<Void, Never>? {
         guard !retired.contains(visit), Self.shows(shown(), presented, visit) else { return nil }
         withdraw()
@@ -82,8 +70,6 @@ final class SeerSettingsRequest {
         return task
     }
 
-    /// Asks for Settings on behalf of the library's receipt-limit notice, replacing any earlier request. The turn
-    /// that would publish Settings checks that this request is still the one asked for.
     @discardableResult func openForLibrary() -> Task<Void, Never> {
         withdraw()
         let context = context
@@ -99,20 +85,16 @@ final class SeerSettingsRequest {
         live.page == presented && live.visit == visit
     }
 
-    /// A later action on the page that asked for Settings, such as Review current queue, supersedes it.
-    /// A stale press from another page or visit leaves the current request alone.
     func withdraw(from presented: SeerReviewSession.Page, visit: UUID) {
         guard let owner, owner.page == presented, owner.visit == visit else { return }
         withdraw()
     }
 
-    /// The route changed: withdraws the request and retires the visit shown now, in the same turn as the change.
     func leaveRoute() {
         if let visit = shown().visit { retired.insert(visit) }
         withdraw()
     }
 
-    /// Seer is going away.
     func withdraw() {
         owner?.task.cancel()
         owner = nil
@@ -144,9 +126,7 @@ struct SeerScreen: View {
     @Environment(\.layoutDirection) private var direction
     @Environment(AppChrome.self) private var chrome: AppChrome?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The window's bottom edge, past which a page moves a child scrolled wholly below it.
     @State private var windowBottom: CGFloat?
-    @State private var papers = SeerPapers()
 
     init(context: NativeContext, store: SeerStore) {
         self.context = context
@@ -180,11 +160,6 @@ struct SeerScreen: View {
             if presentation == instance, context.webPage.isCurrent() { pop() }
         }
         navigationPage(for: instance)
-            .environment(\.seerPapers, papers)
-            .onChange(of: store.library, initial: true) {
-                guard let library = store.library.value else { return }
-                papers = SeerPapers(keys: (library.ownStacks + library.followedStacks).map(\.key))
-            }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(chrome != nil || !path.isEmpty)
@@ -218,7 +193,6 @@ struct SeerScreen: View {
             .onDisappear {
                 settings.withdraw()
                 webPageRequest?.cancel()
-                // Another sheet can cover the whole native surface without ending its module.
                 guard !context.webPage.isCurrent() else { return }
                 presentation = UUID()
                 chrome?.inner = nil
@@ -249,7 +223,7 @@ struct SeerScreen: View {
                 let active = index == levels.count - 1
                 level(levels[index], active: active, instance: instance)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(uiColor: .systemGroupedBackground))
+                    .background(SeerInk.desk)
                     .allowsHitTesting(active && drag == nil)
                     .accessibilityHidden(!active)
                     .opacity(index >= levels.count - 2 ? 1 : 0)
@@ -259,7 +233,6 @@ struct SeerScreen: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        // A library request's notice takes its own room above the page; with none, the page has all of it.
         .safeAreaInset(edge: .top, spacing: 0) {
             SeerMutationStatus(store: store, openReview: path.last == .review ? nil : {
                 guard presentation == instance else { return }
@@ -267,10 +240,9 @@ struct SeerScreen: View {
             })
         }
         .environment(\.seerWindowBottom, windowBottom)
-        .tint(.primary)
-        .background(Color(uiColor: .systemGroupedBackground))
+        .tint(SeerInk.accent)
+        .background(SeerInk.desk)
         .background {
-            // The first value on appear, then each change, such as a rotation.
             GeometryReader { proxy in
                 let bottom = proxy.frame(in: .global).maxY
                 Color.clear
@@ -321,9 +293,6 @@ struct SeerScreen: View {
         }
     }
 
-    /// Every route change goes through here, so a Settings page asked for on the old route is withdrawn
-    /// in the same turn as the change, before any late result can publish it, and a library result that
-    /// arrives for the old presentation can no longer open or close a route.
     private func navigate(_ change: (inout [SeerRoute]) -> Void) {
         settings.leaveRoute()
         store.review.leaveRoute()

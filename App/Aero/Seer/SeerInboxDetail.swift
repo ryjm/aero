@@ -235,10 +235,7 @@ struct SeerCaptureScreen: View {
                     store.submitInbox(.inbox(.approveProposal(capture: id, proposal: proposal.id, digest: plan.digest)), for: choice,
                                       while: { current(data) && consent == nil })
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .tint(.primary)
-                .foregroundStyle(Color(uiColor: .systemBackground))
+                .buttonStyle(SeerButtonStyle(.primary))
                 .disabled(!current(data) || store.inboxActionsDisabled)
                 .accessibilityIdentifier("seer-approve-\(proposal.id)")
             }
@@ -321,7 +318,6 @@ struct ChangeDetail: SeerInboxDetailSnapshot {
     }
 }
 
-/// A refusal or a recovered receipt is not fresh consent for another paid attempt.
 @MainActor @Observable final class SeerInboxPaidRequest {
     private(set) var sent: SeerChange?
 
@@ -482,10 +478,7 @@ struct SeerChangeScreen: View {
                                    action: action)
                         } else { send(action, data) }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .tint(.primary)
-                    .foregroundStyle(Color(uiColor: .systemBackground))
+                    .buttonStyle(SeerButtonStyle(.primary))
                     .disabled(!current(data) || store.inboxActionsDisabled)
                     .accessibilityIdentifier("seer-apply-change")
                 }

@@ -172,7 +172,7 @@ struct SeerInboxScreen: View {
     }
 
     private func heading(_ text: String) -> some View {
-        Text(text).font(AeroTypography.sectionTitle).foregroundStyle(Color(uiColor: .label)).textCase(nil)
+        Text(text).seerSectionHeading()
     }
 
     private func captureLink(_ capture: SeerCapture, detail: String) -> some View {
