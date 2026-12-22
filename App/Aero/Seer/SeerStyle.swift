@@ -96,10 +96,10 @@ enum SeerTone {
 
 struct SeerPileEdges: View {
     let count: Int
-    let key: StackKey
+    let key: StackKey?
 
     var body: some View {
-        let color = SeerEdgeInk(key).color
+        let color = key.map { SeerEdgeInk($0).color } ?? SeerInk.line
         let edge = RoundedRectangle(cornerRadius: SeerRadius.card)
         ZStack {
             ForEach((0..<min(3, max(0, count))).reversed(), id: \.self) { layer in
@@ -115,11 +115,10 @@ struct SeerPileEdges: View {
 }
 
 struct SeerStackPile: View {
-    let key: StackKey
+    let key: StackKey?
     let title: String
-    let facts: [String]
+    let facts: Text
     let depth: Int
-    let due: Int
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -128,12 +127,16 @@ struct SeerStackPile: View {
                 .font(SeerType.title)
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                 .fixedSize(horizontal: false, vertical: true)
-            SeerReadingLabel(text: facts.joined(separator: " · "), textStyle: .subheadline, alignment: .left, ink: UIColor(SeerInk.muted))
+            facts
+                .font(.subheadline)
+                .monospacedDigit()
+                .foregroundStyle(SeerInk.muted)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(SeerInk.ink)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 18)
-        .padding(.vertical, due > 0 ? 20 : 14)
+        .padding(.vertical, 20)
         .background(SeerInk.card, in: RoundedRectangle(cornerRadius: SeerRadius.card))
         .background { SeerPileEdges(count: depth, key: key) }
         .padding(.bottom, CGFloat(min(3, depth)) * 6)

@@ -33,6 +33,10 @@ enum SeerRecoveryScene: String {
             XCTAssertTrue(target("seer-stack-header").waitForExistence(timeout: 10))
             if self == .stackMissing { ship.deleteStack(named: "practice") }
         default:
+            if self == .empty {
+                ship.emitReview(1)
+                XCTAssertTrue(target("seer-start-review").waitForExistence(timeout: 10))
+            }
             if self == .unavailable { ship.setPage("/apps/seer/review", .serverError) }
             tap("seer-start-review")
             if [.empty, .unavailable, .dangling].contains(self) { break }
@@ -58,9 +62,9 @@ enum SeerRecoveryScene: String {
 
     private var combined: [SeerRecoveryAudit.Combined] {
         guard self == .stack else { return [] }
-        return [.init(id: "seer-stack-header", parts: ["2 cards · owned by ~zod", "~zod/practice"]),
-                .init(id: "seer-card-first", parts: ["First card", "first · due"]),
-                .init(id: "seer-card-second", parts: ["Second card", "second · due"])]
+        return [.init(id: "seer-stack-header", parts: ["Practice", "2 cards"]),
+                .init(id: "seer-card-first", parts: ["First card", "First front"]),
+                .init(id: "seer-card-second", parts: ["Second card", "Second front"])]
     }
 
     private var symbols: Set<String> {

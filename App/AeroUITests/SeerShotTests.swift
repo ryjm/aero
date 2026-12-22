@@ -1,6 +1,5 @@
 import XCTest
 
-/// Captures Seer's screens in light and dark against the fake ship. Set `SEER_SHOT_DIR` in the runner environment (`TEST_RUNNER_SEER_SHOT_DIR` for xcodebuild); a host-side watcher answers each `<name>.ready` with `xcrun simctl io <device> screenshot <name>.png` and `<name>.done`.
 @MainActor
 final class SeerShotTests: XCTestCase {
     private var directory = ""
@@ -31,8 +30,6 @@ final class SeerShotTests: XCTestCase {
                     XCTAssertTrue(target.isHittable, "Cannot reach \(id) at \(suffix)")
                     return target
                 }
-                // A live query for an absent keyboard can retry inside one poll.
-                // Read the keyboard and its sheet anchor from one hierarchy instead.
                 @MainActor func waitForKeyboard(_ shown: Bool, at id: String, value: String? = nil) {
                     let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                         guard let tree = try? app.snapshot() else { return false }
@@ -52,7 +49,6 @@ final class SeerShotTests: XCTestCase {
                 @MainActor func finishEditing(_ field: XCUIElement, value: String) {
                     waitForKeyboard(true, at: field.identifier, value: value)
                     field.typeText("\n")
-                    // A swipe to reveal the next field could dismiss the keyboard itself.
                     waitForKeyboard(false, at: "seer-form-confirm")
                 }
                 @MainActor func audit(_ scene: String, visible target: XCUIElement, value: String? = nil, keyboard: Bool = false) throws {
@@ -132,8 +128,7 @@ final class SeerShotTests: XCTestCase {
                 try confirmation("library-delete-card-warning", button: "seer-confirm-delete-card")
                 app.buttons["Cancel"].tap()
                 show("seer-card-waning").tap()
-                let answer = app.descendants(matching: .any)
-                    .matching(NSPredicate(format: "label CONTAINS %@", "western edge")).firstMatch
+                let answer = app.element("seer-card-answer-waning")
                 var readToEnd = false
                 for _ in 0..<8 {
                     if answer.exists {
@@ -194,8 +189,6 @@ final class SeerShotTests: XCTestCase {
             guard large else { return }
             try session(scheme, large: true, reviewCount: 0, stacksJSON: deck) { app, ship in
                 typealias Reading = SeerRecoveryAudit.Text
-                // Scrolls toward `id` the way given first and then the other way, as a reader looks for a command:
-                // where it lies depends on how far an audit scrolled the page.
                 @MainActor func reach(_ id: String, up: Bool = true) -> XCUIElement {
                     let target = element(id, app)
                     for toward in [up, !up] {
@@ -215,9 +208,6 @@ final class SeerShotTests: XCTestCase {
                     findings += try journey.inspect(inventory).findings
                     shot(name)
                 }
-                // The notice takes its room from the page and leaves the page where it was scrolled, which can cut a
-                // line at the page's top edge. A reader who keeps reading comes to rest on the page's last screen,
-                // which cuts none (`SeerCardPageLayout`), and the notice is audited there.
                 @MainActor func restAtEnd() {
                     let header = element("seer-stack-header", app)
                     for _ in 0..<8 where header.exists {
@@ -250,7 +240,6 @@ final class SeerShotTests: XCTestCase {
                 waitFor(card.value as? String == "Expanded", "The moon card never expanded")
                 _ = reach("seer-raise-moon")
                 _ = reach("seer-card-actions-moon")
-                // Each command speaks what it shows; their group names the card they act on.
                 XCTAssertEqual(element("seer-card-commands-moon", app).label, "Moon")
                 try inspect("expanded-commands", [
                     action("Review next", "seer-raise-moon"), action("Card actions", "seer-card-actions-moon")
@@ -334,13 +323,8 @@ final class SeerShotTests: XCTestCase {
         let library = FakeSeerShip.libraryJSON(own: [], queue: [])
         try appearances { scheme, large, suffix in
             try session(scheme, large: large, reviewCount: 0, stacksJSON: library) { app, ship in
-                let settings = app.buttons.matching(identifier: "seer-open-settings").firstMatch
-                XCTAssertTrue(app.buttons["seer-new-stack"].waitForExistence(timeout: 10))
-                for _ in 0..<10 {
-                    if settings.isHittable { break }
-                    app.swipeUp()
-                }
-                XCTAssertTrue(settings.isHittable)
+                let settings = app.navigationBars.buttons.matching(identifier: "seer-open-settings").firstMatch
+                assertSettled(settings)
                 settings.tap()
                 let provider = app.element("seer-account-summary-codex")
                 XCTAssertTrue(provider.waitForExistence(timeout: 10))
@@ -361,8 +345,6 @@ final class SeerShotTests: XCTestCase {
                     SeerRecoveryAudit.drag(viewport, up: frame.isEmpty || frame.midY >= visible.midY)
                 }
                 XCTAssertTrue(signIn.isHittable)
-                // Sample each fresh tree directly. A live element query can retry its
-                // lookup inside a single poll when Form recycles a row.
                 @MainActor func buttonFrame(in node: XCUIElementSnapshot) -> CGRect? {
                     if node.elementType == .button && node.identifier == buttonID { return node.frame }
                     for child in node.children {
@@ -413,8 +395,6 @@ final class SeerShotTests: XCTestCase {
                     $0.notes = [.init(id: "gate-notes", label: "Gate notes", scope: .stack(owner: "~zod", stack: "hoon-runes", card: nil),
                                       snapshot: "0xabcd", text: saved, allowed: ["codex"])]
                 }
-                // Set up settled ship history before presenting the screen. The receipt alone
-                // only queues it; the independent provider event publishes the answer.
                 let form = "idempotency-epoch=\(ship.seer.epoch)&operation-id=shot-ask&owner=~zod&stack=hoon-runes&item=bartis" +
                     "&return=stack&mode=ask&model=study-mini&question=How+does+a+gate+receive+input%3F" +
                     "&context-gate-notes=1&max-bytes=32768&excerpt-bytes=8192"
@@ -436,14 +416,11 @@ final class SeerShotTests: XCTestCase {
         }
     }
 
-    /// Locate the rendered label by identity, within its own scroll ancestors. Compare
-    /// geometry on the screenshot's pixel grid; only OCR and ink from the entire label count.
     private func captureReading(_ id: String, text: String, name: String, ui: SeerAssistantControls) throws {
         let app = ui.app, label = ui.app.staticTexts[id].firstMatch
         ui.show(label)
         XCTAssertEqual(label.label, text)
         let bounds = app.frame
-        // Center the text before measuring, including when only its first line was hittable.
         let distance = min(bounds.height * 0.32, max(-bounds.height * 0.32, label.frame.midY - bounds.midY))
         if abs(distance) > bounds.height * 0.12 {
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: distance > 0 ? 0.75 : 0.30))
@@ -506,7 +483,7 @@ final class SeerShotTests: XCTestCase {
         try session(appearance, large: large, reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
             let start = element("seer-start-review", app)
             XCTAssertTrue(start.waitForExistence(timeout: 10))
-            settle(element("seer-due", app))
+            settle(start)
             shot("seer-home-\(suffix)")
             if !large {
                 app.swipeUp()
@@ -595,11 +572,15 @@ final class SeerShotTests: XCTestCase {
             ])],
             queue: []
         )
-        try session(appearance, large: false, reviewCount: 0, stacksJSON: json) { app, _ in
+        try session(appearance, large: false, reviewCount: 0, stacksJSON: json) { app, ship in
+            let caughtUp = element("seer-due", app)
+            XCTAssertTrue(caughtUp.waitForLabel("All caught up", timeout: 10))
+            settle(caughtUp)
             let start = element("seer-start-review", app)
-            XCTAssertTrue(start.waitForExistence(timeout: 10))
-            settle(start)
+            XCTAssertFalse(start.exists)
             shot("seer-home-empty-\(appearance)")
+            ship.emitReview(1)
+            assertSettled(start)
             start.tap()
             let empty = element("seer-review-empty", app)
             XCTAssertTrue(empty.waitForExistence(timeout: 10))
@@ -631,15 +612,8 @@ final class SeerShotTests: XCTestCase {
     }
 
     private func settle(_ target: XCUIElement) {
-        // System uptime is monotonic: a wall clock change cannot shorten or stretch the quiet span.
-        let uptime = { ProcessInfo.processInfo.systemUptime }
-        let settled = FrameStillness.wait(
-            until: uptime() + 20,
-            now: uptime,
-            sleep: { Thread.sleep(forTimeInterval: max(0, $0 - uptime())) }, // uitest-wait: the shots need three quiet seconds on a monotonic clock; SeerShotSettleTests pins the rule on a virtual one
-            read: { target.frame }
-        )
-        XCTAssertTrue(settled, "\(target) did not read one frame across \(FrameStillness.quiet) s within 20 s")
+        let frames = FrameStillness()
+        waitFor(frames.settled { target.frame }, "\(target) did not settle across \(FrameStillness.quiet) s", timeout: 20)
     }
 
     private func shot(_ name: String) {
@@ -655,46 +629,36 @@ final class SeerShotTests: XCTestCase {
     }
 }
 
-/// Decides when an element's frame has stopped moving, from reads that can each take seconds on a loaded host.
-///
-/// The frame counts as settled once reads at least `quiet` seconds apart, from the end of the first read that saw it to the
-/// start of the read that confirms it, saw the same frame, with every read between them seeing it too. Motion between two
-/// reads is not observed: this is matching observations, not proof that the frame never moved. Any differing read restarts
-/// the span. Stillness is measured in time, not in a count of reads: while reads are cheap they run every `gap` seconds; a
-/// read expected to end after the span closes is put off until it closes, so slow reads cost two per span instead of
-/// starving a fixed count. Times are seconds on a monotonic clock.
 @MainActor
-private enum FrameStillness {
+private final class FrameStillness {
     static let quiet: TimeInterval = 3
-    static let gap: TimeInterval = 0.5
+    private let now: () -> TimeInterval
+    private var frame: CGRect?
+    private var since: TimeInterval = 0
+    private(set) var nextRead: TimeInterval = 0
 
-    /// True once reads `quiet` apart have matched, confirmed by a read that ends no later than `deadline`.
-    static func wait(until deadline: TimeInterval, now: () -> TimeInterval, sleep: (TimeInterval) -> Void, read: () -> CGRect) -> Bool {
-        let first = now()
-        var frame = read()
-        var since = now()
-        var cost = since - first
-        while true {
-            let soon = now() + gap
-            let closes = since + quiet
-            let start = soon + cost < closes ? soon : max(soon, closes)
-            guard start < deadline else { return false }
-            sleep(start) // uitest-wait: the quiet span is measured in time; the caller injects the clock and the sleep
-            let began = now()
-            let next = read()
-            let ended = now()
-            cost = ended - began
-            if next != frame {
-                frame = next
-                since = ended
-            } else if began >= closes {
-                return ended <= deadline
-            }
+    init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.now = now
+    }
+
+    func settled(read: () -> CGRect) -> Bool {
+        let began = now()
+        guard began >= nextRead else { return false }
+        let next = read()
+        let ended = now()
+        if frame != next {
+            frame = next
+            since = ended
+        } else if began >= since + Self.quiet {
+            return true
         }
+        let soon = ended + 0.5
+        let closes = since + Self.quiet
+        nextRead = soon + (ended - began) < closes ? soon : max(soon, closes)
+        return false
     }
 }
 
-/// The settle rule on a virtual clock, against reads as slow as a loaded host makes them and frames that keep moving.
 @MainActor
 final class SeerShotSettleTests: XCTestCase {
     func testStillFrameSettlesWhenEachReadTakesSeconds() {
@@ -709,7 +673,6 @@ final class SeerShotSettleTests: XCTestCase {
         }
     }
 
-    /// The shots need three quiet seconds; this pins that requirement apart from the constant the rule uses.
     func testFrameSettlesOnlyAQuietSpanAfterItStops() throws {
         for cost in [0.05, 1.0, 4.0] {
             let settled = try XCTUnwrap(settle(cost: cost) { CGRect(x: 20, y: 300 - 10 * min($0, 5), width: 362, height: 160) })
@@ -726,20 +689,18 @@ final class SeerShotSettleTests: XCTestCase {
         XCTAssertNil(settle(cost: 11) { _ in CGRect(x: 20, y: 300, width: 362, height: 160) })
     }
 
-    /// Runs the rule with a 20 s deadline, each read taking `cost` seconds and seeing the frame halfway through.
-    /// Returns the virtual time it settled at, or nil.
     private func settle(cost: TimeInterval, frame: (TimeInterval) -> CGRect) -> TimeInterval? {
         var clock: TimeInterval = 0
-        let settled = FrameStillness.wait(
-            until: 20,
-            now: { clock },
-            sleep: { clock = max(clock, $0) },
-            read: {
+        let frames = FrameStillness(now: { clock })
+        while frames.nextRead < 20 {
+            clock = frames.nextRead
+            let settled = frames.settled {
                 let seen = frame(clock + cost / 2)
                 clock += cost
                 return seen
             }
-        )
-        return settled ? clock : nil
+            if settled { return clock <= 20 ? clock : nil }
+        }
+        return nil
     }
 }

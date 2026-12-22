@@ -28,13 +28,19 @@ extension SeerRwkvStatus {
     var usesPredictions: Bool { enabled && fresh }
 }
 
+extension SeerItem {
+    var nextReview: Date? {
+        guard let lastReview, learn.intervalSeconds > 0 else { return nil }
+        return lastReview.addingTimeInterval(learn.intervalSeconds)
+    }
+}
+
 extension SeerLibrary {
     func nextReview(after now: Date) -> Date? {
         var next: Date?
         for stack in own.values {
             for card in stack.cards {
-                guard let last = card.lastReview, card.learn.intervalSeconds > 0 else { continue }
-                let due = last.addingTimeInterval(card.learn.intervalSeconds)
+                guard let due = card.nextReview else { continue }
                 if due > now, due < (next ?? .distantFuture) { next = due }
             }
         }

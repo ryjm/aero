@@ -5,10 +5,14 @@ extension SeerUITests {
         try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
             let ui = SeerAssistantControls(app: app)
             ship.seer.assistant {
-                $0.notes = [.init(id: "reference", label: "Stack reference", scope: .stack(owner: "~zod", stack: "hoon-runes", card: nil))]
+                $0.notes = [
+                    .init(id: "reference", label: "Stack reference", scope: .stack(owner: "~zod", stack: "hoon-runes", card: nil)),
+                    .init(id: "card", label: "Card note", scope: .stack(owner: "~zod", stack: "hoon-runes", card: "bartis"))
+                ]
             }
             openSeer(app, due: 8)
             ui.tap("seer-stack-hoon-runes")
+            XCTAssertTrue(ui.element("seer-stack-sources").waitForValue("1", timeout: 10))
             ui.type("no-matching-card\n", into: "seer-search-cards")
             XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "No cards match")).firstMatch.waitForExistence(timeout: 5))
             ui.tap("seer-stack-sources")

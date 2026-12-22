@@ -31,7 +31,7 @@ extension SeerUITests {
             swipeForCardCommands(first)
             assertSettled(review)
             review.tap()
-            waitFor(first.label.contains("due"), "The selected card did not enter the queue")
+            waitFor(first.value as? String == "Collapsed, due", "The selected card did not enter the queue")
             XCTAssertEqual(ship.seer.queueCount, 9)
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["raise-item"])
             let request = try XCTUnwrap(ship.seer.formPosts.first)

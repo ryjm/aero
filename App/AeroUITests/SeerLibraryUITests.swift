@@ -3,7 +3,7 @@ import XCTest
 extension SeerUITests {
     @objc func testFirstCardCanBeAddedAndReviewedWithoutOpeningAMenu() throws {
         try withShip(reviewCount: 0, stacksJSON: FakeSeerShip.libraryJSON(own: [], queue: [])) { app, ship in
-            openSeer(app, due: nil)
+            openSeer(app, due: 0)
             app.element("seer-new-stack").tap()
             let title = app.element("seer-new-stack-title")
             waitFor(title.exists && app.keyboards.firstMatch.exists, "New stack did not focus the name")
@@ -42,6 +42,7 @@ extension SeerUITests {
             confirm.tap()
             let review = app.element("seer-review-stack")
             waitFor(review.exists && review.isEnabled, "Adding the first card did not expose Review")
+            XCTAssertEqual(app.element("seer-card-earth").label, "Earth, Our home planet?")
             XCTAssertEqual(review.label, "Review queue")
             review.tap()
             assertFace(app.element("seer-card-front"), label: prompt)
@@ -57,7 +58,7 @@ extension SeerUITests {
         }
     }
 
-    @objc func testFilteredStackExplainsWholeQueueAndKeepsTheSelectedCardOnReturn() throws {
+    @objc func testFilteredStackExplainsWholeStackAndKeepsTheSelectedCardOnReturn() throws {
         try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
             openSeer(app, due: 8)
             openPile("seer-stack-hoon-runes", app: app)
@@ -67,11 +68,11 @@ extension SeerUITests {
             let row = app.element("seer-card-bartis")
             reveal(row, in: app)
             row.tap()
-            waitFor(row.value as? String == "Expanded", "Gate did not open")
+            waitFor(row.value as? String == "Expanded, due", "Gate did not open")
             let review = app.element("seer-review-stack")
             for _ in 0..<5 where !review.isHittable { app.swipeDown() }
             XCTAssertEqual(review.label, "Add 3 more to review")
-            XCTAssertEqual(app.element("seer-review-scope").label, "Applies to the whole stack. Review includes all stacks.")
+            XCTAssertEqual(app.element("seer-review-scope").label, "Adds cards from the whole stack.")
             XCTAssertTrue(ship.seer.formPosts.isEmpty)
             review.tap()
             let tally = app.element("seer-tally")
@@ -82,9 +83,10 @@ extension SeerUITests {
             app.element("chrome-back").tap()
             waitFor(heading.exists && heading.label == "1 of 6 cards", "Returning cleared the filter")
             XCTAssertEqual(app.element("seer-search-cards").value as? String, "gate")
-            XCTAssertEqual(row.value as? String, "Expanded")
+            XCTAssertEqual(row.value as? String, "Expanded, due")
             XCTAssertFalse(app.element("seer-card-barcen").exists)
             XCTAssertEqual(review.label, "Review queue")
+            XCTAssertFalse(app.element("seer-review-scope").exists)
             review.tap()
             waitFor(tally.exists && tally.label == "11 to go", "Review queue did not reopen")
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["review-stack"])
@@ -96,6 +98,7 @@ extension SeerUITests {
             openSeer(app, due: 1)
             openPile("seer-stack-practice", app: app)
             let row = app.element("seer-card-only")
+            XCTAssertTrue(app.element("seer-stack-sources").waitForValue("0", timeout: 10))
             row.tap()
             let assistant = app.element("seer-card-assistant-only")
             assertSettled(assistant)
@@ -108,7 +111,7 @@ extension SeerUITests {
             assertSettled(assistant)
             assistant.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
                 .withOffset(CGVector(dx: -36, dy: 0)).tap()
-            waitFor(row.value as? String == "Collapsed", "Tapping the chevron should close the row")
+            waitFor(row.value as? String == "Collapsed, due", "Tapping the chevron should close the row")
             XCTAssertFalse(done.exists)
             XCTAssertTrue(ship.seer.formPosts.isEmpty)
         }
@@ -135,7 +138,8 @@ extension SeerUITests {
             confirm.tap()
             let header = element("seer-stack-header", in: app)
             XCTAssertTrue(header.waitForExistence(timeout: 10))
-            XCTAssertTrue(header.label.contains("~zod/verbs"), header.label)
+            XCTAssertEqual(header.label, "Practice, 0 cards")
+            XCTAssertEqual(app.element("seer-stack-address").label, "~zod/verbs")
             XCTAssertFalse(app.element("seer-review-stack").exists)
             try assertLastPost(ship, "new-stack", ["name": "verbs", "title": "Practice"])
             app.element("seer-stack-empty").tap()
@@ -165,16 +169,15 @@ extension SeerUITests {
             backInSeer(app)
             let pile = element("seer-stack-verbs", in: app)
             waitFor(pile.label.contains("1 due"), "New card did not enter the queue")
-            XCTAssertTrue(pile.label.contains("~zod/verbs"))
-            XCTAssertTrue(element("seer-stack-practice", in: app).label.contains("~zod/practice"))
+            XCTAssertEqual(pile.label, "Practice, 1 card · 1 due")
+            XCTAssertEqual(element("seer-stack-practice", in: app).label, "Practice, 0 cards")
             pile.tap()
             let removeCard = element("seer-confirm-delete-card", in: app)
             reveal(row, in: app)
-            // The stack page is one scrolling column, not a list: a long press offers the card's commands.
             row.press(forDuration: 1)
             app.buttons["Delete card"].firstMatch.tap()
             XCTAssertTrue(removeCard.waitForExistence(timeout: 5))
-            XCTAssertTrue(labelContaining("~zod/verbs/ser", app: app).exists)
+            XCTAssertEqual(app.element("seer-confirm-consequence").label, "Delete “Ser”?")
             app.buttons["Cancel"].tap()
             XCTAssertTrue(row.waitForExistence(timeout: 5), "Cancel must restore the same card row")
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["new-stack", "new-stack", "new-item"])
@@ -187,19 +190,16 @@ extension SeerUITests {
             try assertLastPost(ship, "delete-item", ["stack": "verbs", "item": "ser"])
             backInSeer(app)
             let due = element("seer-due", in: app)
-            waitFor(due.label == "0 due", "Delete-item sends no tile; use the refreshed queue")
-            XCTAssertTrue(pile.label.contains("0 cards"))
-            XCTAssertTrue(pile.label.contains("0 due"))
-            element("seer-start-review", in: app).tap()
-            XCTAssertTrue(element("seer-review-empty", in: app).waitForExistence(timeout: 10))
+            waitFor(due.exists && due.label == "All caught up", "Delete-item sends no tile. Use the refreshed queue")
+            XCTAssertEqual(pile.label, "Practice, 0 cards")
+            XCTAssertFalse(app.element("seer-start-review").exists)
             XCTAssertFalse(app.element("seer-notice").exists)
-            element("seer-open-library", in: app).tap()
             assertSettled(pile)
             pile.tap()
             openStackActions(app)
             let removeStack = app.buttons["Delete stack"].firstMatch
             removeStack.tap()
-            XCTAssertTrue(element("seer-confirm-consequence", in: app).label.contains("~zod/verbs"))
+            XCTAssertEqual(app.element("seer-confirm-consequence").label, "Delete “Practice” and its 0 cards?")
             app.buttons["Cancel"].tap()
             XCTAssertTrue(header.exists)
             XCTAssertFalse(ship.seer.formPosts.contains { $0.route == "delete-stack" })
@@ -235,7 +235,7 @@ extension SeerUITests {
             element("seer-open-local-stack", in: app).tap()
             XCTAssertTrue(element("seer-card-mine", in: app).waitForExistence(timeout: 5))
             XCTAssertFalse(remote.exists)
-            XCTAssertTrue(element("seer-stack-header", in: app).label.contains("~zod/shared"))
+            XCTAssertTrue(element("seer-stack-address", in: app).label.contains("~zod/shared"))
             XCTAssertTrue(ship.seer.formPosts.isEmpty)
         }
     }
@@ -251,9 +251,7 @@ extension SeerUITests {
             XCTAssertTrue(confirm.waitForExistence(timeout: 5))
             XCTAssertTrue(confirm.label.contains("~zod/shared"))
             let warning = element("seer-confirm-consequence", in: app)
-            for fact in ["~nec/shared", "~zod/shared", "created", "before", "replace", "cards"] {
-                XCTAssertTrue(warning.label.localizedCaseInsensitiveContains(fact), warning.label)
-            }
+            XCTAssertEqual(warning.label, "Copy ~nec/shared to ~zod/shared? If a stack appears there first, the copy replaces it.")
             app.buttons["Cancel"].tap()
             XCTAssertTrue(ship.seer.formPosts.isEmpty)
             copy.tap()
@@ -273,11 +271,14 @@ extension SeerUITests {
             let row = element("seer-card-remote", in: app)
             XCTAssertTrue(row.waitForExistence(timeout: 5))
             XCTAssertFalse(element("seer-card-mine", in: app).exists, "The desk replaces the destination; it does not merge local-only cards")
-            XCTAssertTrue(element("seer-stack-header", in: app).label.contains("~zod/shared"))
+            XCTAssertTrue(element("seer-stack-address", in: app).label.contains("~zod/shared"))
             row.tap()
-            for text in ["Published question", "Published answer", "Box 4"] {
-                XCTAssertTrue(labelContaining(text, app: app).waitForExistence(timeout: 5), text)
-            }
+            let next = Date(timeIntervalSince1970: 1_763_000_000 + 9 * 86_400)
+            let schedule = app.element("seer-card-schedule-remote")
+            XCTAssertTrue(schedule.waitForExistence(timeout: 5))
+            XCTAssertEqual(schedule.label, "Next review " + next.formatted(date: .abbreviated, time: .shortened))
+            XCTAssertEqual(app.element("seer-card-prompt-remote").label, "Published question")
+            XCTAssertEqual(app.element("seer-card-answer-remote").label, "Published answer")
             try assertLastPost(ship, "copy-stack", ["owner": "~nec", "stack": "shared"])
             XCTAssertEqual(ship.seer.formPosts.count, 1)
             let stacks = try snapshot(ship.seer)
@@ -307,7 +308,6 @@ extension SeerUITests {
         }
     }
 
-    // Checks the fake only. desk/app/seer.hoon:852–864,2826–2839,2888–2892 is the source for this behavior.
     @objc func testFakeSeerAgentKeepsPublisherQueueIdentityAfterCopyAndGrade() throws {
         var followed = Self.publication
         followed.queuedIDs = ["remote"]
@@ -362,7 +362,7 @@ extension SeerUITests {
 
     @objc func testFollowAddressKeepsConflictsAndRestoresInvalidDraft() throws {
         try withShip(reviewCount: 0, stacksJSON: FakeSeerShip.libraryJSON(own: [], queue: [])) { app, ship in
-            openSeer(app, due: nil)
+            openSeer(app, due: 0)
             app.element("seer-follow").tap()
             let owner = app.element("seer-follow-ship")
             let stack = app.element("seer-follow-stack")
@@ -440,7 +440,7 @@ extension SeerUITests {
             search.tap()
             search.typeText("q3les")
             XCTAssertTrue(element("seer-card-\(hash)", in: app).waitForExistence(timeout: 5))
-            XCTAssertEqual(element("seer-cards-heading", in: app).label, "1 of 1 cards")
+            XCTAssertEqual(element("seer-cards-heading", in: app).label, "1 of 1 card")
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["import"])
             search.typeText("\n")
             let copy = element("seer-copy-stack", in: app)
@@ -453,8 +453,8 @@ extension SeerUITests {
             XCTAssertTrue(openLocal.waitForExistence(timeout: 10))
             openLocal.tap()
             XCTAssertTrue(element("seer-card-\(hash)", in: app).waitForExistence(timeout: 5))
-            XCTAssertTrue(element("seer-stack-header", in: app).label.contains("~zod/spanish"))
-            XCTAssertTrue(labelContaining("This imported ID cannot be used", app: app).exists)
+            XCTAssertTrue(element("seer-stack-address", in: app).label.contains("~zod/spanish"))
+            XCTAssertTrue(labelContaining("Read-only card.", app: app).exists)
             element("seer-card-\(hash)", in: app).tap()
             XCTAssertTrue(labelContaining("One imported answer", app: app).waitForExistence(timeout: 5))
             XCTAssertFalse(app.element("seer-review-stack").exists, "No card in this stack can be graded")
@@ -471,8 +471,7 @@ extension SeerUITests {
         try withShip(reviewCount: 0, stacksJSON: FakeSeerShip.libraryJSON(own: [stack], queue: [])) { app, _ in
             openSeer(app, due: 0)
             let pile = element("seer-stack-words", in: app)
-            XCTAssertTrue(pile.label.contains("2 cards"))
-            XCTAssertTrue(pile.label.contains("0 due"))
+            XCTAssertEqual(pile.label, "Words, 2 cards")
             pile.tap()
             let row = element("seer-card-raven", in: app)
             let other = element("seer-card-mine", in: app)
@@ -516,8 +515,6 @@ extension SeerUITests {
             review.tap()
             assertFace(element("seer-card-front", in: app), label: "Ship-selected head")
             try assertLastPost(ship, "review-stack", ["stack": "words"])
-            // The desk keeps no queue position: `review` lists our stacks, then each stack's review items, in map order
-            // (`sm2-reviews`), so `head` stays first and the stack's `mine` comes before the raised `raven`.
             XCTAssertEqual(try queue(ship), ["~zod/head/first", "~zod/words/mine", "~zod/words/raven"])
             XCTAssertEqual(element("seer-tally", in: app).label, "3 to go")
         }
@@ -530,6 +527,7 @@ extension SeerUITests {
             let row = element("seer-card-raven", in: app)
             reveal(row, in: app)
             row.tap()
+            XCTAssertTrue(app.element("seer-card-schedule-raven").waitForLabel("New", timeout: 5))
             let raise = app.buttons["seer-raise-raven"]
             let menu = app.element("seer-card-actions-raven")
             reveal(raise, in: app)
@@ -540,7 +538,6 @@ extension SeerUITests {
             defer { ship.setPage(lookup, nil) }
             raise.tap()
             waitFor(ship.isHolding(lookup), "The raise must be waiting for its receipt")
-            // Each command speaks what it shows; their group names the card they act on.
             XCTAssertEqual(element("seer-card-commands-raven", in: app).label, "Bird")
             for (button, action) in [(raise, "Review next"), (menu, "Card actions")] {
                 XCTAssertTrue(button.exists, "The expanded \(action) command disappeared")
@@ -628,7 +625,7 @@ extension SeerUITests {
             let review = app.element("seer-review-stack")
             waitFor(review.exists && review.isEnabled, "Review must be available")
             XCTAssertEqual(review.label, "Add all 2 cards to review")
-            XCTAssertEqual(app.element("seer-review-scope").label, "Review includes cards from all stacks.")
+            XCTAssertFalse(app.element("seer-review-scope").exists)
             review.tap()
             waitFor(ship.isHolding(lookup), "Receipt was not held after the POST")
             backInSeer(app)
@@ -643,7 +640,7 @@ extension SeerUITests {
             XCTAssertFalse(app.buttons["Review next"].exists)
             ship.setPage(lookup, nil)
             waitFor(actions.exists && actions.isEnabled, "Should remain on the second stack with controls unlocked")
-            XCTAssertTrue(element("seer-stack-header", in: app).label.contains("~zod/head"))
+            XCTAssertTrue(element("seer-stack-address", in: app).label.contains("~zod/head"))
             XCTAssertFalse(element("seer-card-front", in: app).exists)
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["review-stack"])
             backInSeer(app)
@@ -674,7 +671,7 @@ extension SeerUITests {
             XCTAssertGreaterThan(ship.seer.lookupOperations.count, baseline)
             XCTAssertEqual(Set(ship.seer.lookupOperations), [operation])
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["review-stack"])
-            XCTAssertTrue(element("seer-stack-header", in: app).label.contains("~zod/head"))
+            XCTAssertTrue(element("seer-stack-address", in: app).label.contains("~zod/head"))
         }
     }
 
@@ -696,7 +693,7 @@ extension SeerUITests {
             reload.tap()
             waitFor(ship.stacksRequestCount > reads && !reload.exists, "Reload did not restore the snapshot")
             openPile("seer-stack-flowers", app: app)
-            XCTAssertTrue(element("seer-stack-header", in: app).label.contains("~zod/flowers"))
+            XCTAssertTrue(element("seer-stack-address", in: app).label.contains("~zod/flowers"))
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["new-stack"])
         }
     }
@@ -735,7 +732,7 @@ extension SeerUITests {
             XCTAssertFalse(actions.isEnabled)
             ship.setPage(lookup, nil)
             waitFor(actions.exists && actions.isEnabled, "The confirmed delete popped a later stack")
-            XCTAssertTrue(element("seer-stack-header", in: app).label.contains("~zod/secondary"))
+            XCTAssertTrue(element("seer-stack-address", in: app).label.contains("~zod/secondary"))
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["delete-stack"])
         }
     }
@@ -768,8 +765,6 @@ extension SeerUITests {
         }
     }
 
-    /// The delete a learner confirms is for the card they chose. When another device deletes it and makes a new card
-    /// under its ID while the confirmation is open, Confirm stops and says why, and nothing is sent.
     @objc func testLibraryDeleteConfirmationDeletesNothingOnceTheCardIsMadeAgain() throws {
         try withShip(reviewCount: 1, stacksJSON: Self.queueLibrary) { app, ship in
             openSeer(app, due: 1)
@@ -796,8 +791,6 @@ extension SeerUITests {
         }
     }
 
-    /// A card seen gone is gone for the confirmation that named it, even once another device brings an equal card back
-    /// under its ID, as copying the same publication again does: Confirm stops, says why, and nothing is sent.
     @objc func testLibraryDeleteConfirmationDeletesNothingOnceTheCardWasGoneThoughAnEqualOneIsBack() throws {
         try withShip(reviewCount: 1, stacksJSON: Self.queueLibrary) { app, ship in
             openSeer(app, due: 1)
@@ -824,8 +817,6 @@ extension SeerUITests {
         }
     }
 
-    /// Delete stack is for the stack it was opened on. When another device deletes that stack and makes another under its
-    /// name while the confirmation is open, Confirm stops, says why, and nothing is sent: the new stack keeps its card.
     @objc func testLibraryDeleteStackConfirmationDeletesNothingOnceTheStackIsMadeAgain() throws {
         try withShip(reviewCount: 1, stacksJSON: Self.queueLibrary) { app, ship in
             openSeer(app, due: 1)
@@ -835,6 +826,7 @@ extension SeerUITests {
             let confirm = element("seer-confirm-delete-stack", in: app)
             XCTAssertTrue(confirm.waitForExistence(timeout: 5))
             waitFor(confirm.isEnabled, "The confirmation must start enabled")
+            XCTAssertEqual(app.element("seer-confirm-consequence").label, "Delete “Words” and its 2 cards?")
             ship.remakeStack(FakeSeerDeck(owner: "~zod", name: "words", title: "Other words", cards: [
                 FakeSeerCard(id: "crow", title: "Crow", front: "Grey bird", back: "Crow"),
             ]))
@@ -852,10 +844,6 @@ extension SeerUITests {
         }
     }
 
-    /// The stack page's commands stand for the stack it shows. Another device deletes the stack and makes another under
-    /// its name, and the read that would show the new one is held: the page still shows the old stack, so Delete stack
-    /// opened there stops and says why, and Start review taken there sends nothing. Once the page shows the new stack,
-    /// Delete stack deletes it.
     @objc func testLibraryCommandsOnAPageStillShowingAStackMadeAgainSendNothing() throws {
         try withShip(reviewCount: 1, stacksJSON: Self.queueLibrary) { app, ship in
             openSeer(app, due: 1)
@@ -897,8 +885,6 @@ extension SeerUITests {
         }
     }
 
-    /// Our copy of ~nec's stack keeps ~nec's due card in the review slot under our card's ID. Queueing or deleting our
-    /// card, or Start review, would take ~nec's card out of the queue: none is offered there, and the page says why.
     @objc func testLibraryCommandsStayOffAPublishersDueCardInACopiedStack() throws {
         try withShip(reviewCount: 1, stacksJSON: FakeSeerShip.sameNamedStacks) { app, ship in
             openSeer(app, due: 1)
@@ -923,7 +909,6 @@ extension SeerUITests {
             shot.name = "library-publisher-slot-card"
             shot.lifetime = .keepAlways
             add(shot)
-            // Our own card in the same stack keeps both commands.
             let local = element("seer-card-local", in: app)
             reveal(local, in: app)
             local.tap()
@@ -936,9 +921,6 @@ extension SeerUITests {
         }
     }
 
-    /// An older ship grades the card a plain answer names whatever the head is when it arrives, and a library change whose
-    /// outcome is unknown can still arrive and move the head. The review keeps the grades off, says why, and offers to
-    /// check the change's result; once that result is in, the card grades.
     @objc func testReviewExplainsGradesHeldByAnUnconfirmedLibraryChangeUntilItsResult() throws {
         try withShip { app, ship in
             openSeer(app, due: 3)
