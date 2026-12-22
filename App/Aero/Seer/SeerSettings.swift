@@ -120,7 +120,7 @@ struct SeerSettingsScreen: View {
                     Button("Clear activity history", role: .destructive) {
                         if acknowledged, send(.retireOperationEpoch, for: target) { retirement = nil }
                     }
-                    .buttonStyle(SeerDestructiveButtonStyle())
+                    .buttonStyle(SeerButtonStyle(.destructive))
                     .accessibilityIdentifier("seer-confirm-clear-history")
                     .disabled(!acknowledged || writesDisabled || !shows(target))
                 }
@@ -265,7 +265,7 @@ struct SeerSettingsScreen: View {
             .disabled(writesDisabled)
             .accessibilityIdentifier("seer-refresh-catalog-\(provider.rawValue)")
         Button("Sign out on this ship", role: .destructive) { send(.requestLogout(provider), for: target) }
-            .tint(SeerTone.danger)
+            .tint(SeerInk.danger)
             .disabled(writesDisabled)
             .accessibilityIdentifier("seer-sign-out-\(provider.rawValue)")
     }
@@ -325,7 +325,7 @@ struct SeerSettingsScreen: View {
                 Button("Remove unused copies", role: .destructive) {
                     if let collection { send(.collectRetained, for: collection) }
                 }
-                    .tint(SeerTone.danger)
+                    .tint(SeerInk.danger)
                     .disabled(writesDisabled || collection == nil)
                     .accessibilityIdentifier("seer-collect-unused")
             } label: { Text("Unused sources").accessibilityIdentifier("seer-unused-sources") }
@@ -369,13 +369,13 @@ struct SeerSettingsScreen: View {
                 acknowledged = false
                 retirement = target
             }
-            .tint(SeerTone.danger)
+            .tint(SeerInk.danger)
             .disabled(writesDisabled || target == nil)
             .accessibilityIdentifier("seer-clear-history")
         } header: { header("Activity") }
     }
 
-    private func header(_ text: String) -> some View { Text(text).foregroundStyle(Color(uiColor: .label)) }
+    private func header(_ text: String) -> some View { Text(text).seerSectionHeading() }
 }
 
 private struct SeerSecretForm: View {
@@ -402,7 +402,7 @@ private struct SeerSecretForm: View {
             Button(button) {
                 if submit(text) { text = ""; editing = false }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(SeerButtonStyle(.quiet))
             .fixedSize(horizontal: false, vertical: true)
             .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityIdentifier(buttonID)
@@ -412,7 +412,6 @@ private struct SeerSecretForm: View {
 }
 
 private extension SeerLogin {
-    /// Provider verification links never receive the ship's session. Match the desk's provider origins.
     var providerURL: URL? {
         guard authURL.utf8.count <= 512, let url = URLComponents(string: authURL), url.scheme == "https",
               url.user == nil, url.password == nil, url.port == nil, let host = url.host else { return nil }

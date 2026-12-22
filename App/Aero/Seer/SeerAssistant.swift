@@ -1,7 +1,6 @@
 import AeroKit
 import SwiftUI
 
-/// A new visit to the same card must not accept the previous sheet's completions.
 struct SeerAssistantVisit: Identifiable {
     let id = UUID()
     let chosen: SeerChoice
@@ -284,7 +283,7 @@ struct SeerAssistantSheet: View {
                 guard let request else { return }
                 submit(request, from: data.key, generation: generation)
             }
-            .buttonStyle(SeerFormSubmitStyle())
+            .buttonStyle(SeerButtonStyle(.primary))
             .disabled(!canWrite || request == nil || draft.submitted)
             .accessibilityHint(consent ?? "")
             .accessibilityIdentifier("seer-assistant-send")
@@ -337,7 +336,7 @@ struct SeerAssistantSheet: View {
     }
 
     private func heading(_ title: String) -> some View {
-        Text(title).foregroundStyle(Color(uiColor: .label)).textCase(nil).accessibilityAddTraits(.isHeader)
+        Text(title).seerSectionHeading()
     }
 
     private func choice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -413,7 +412,7 @@ struct SeerAssistantSheet: View {
             guard currentVisit else { return }
             if let generation { draft.finished(result, generation: generation) }
             switch result {
-            case .refused, .notSent: reload() // A blocked packet can leave a failed question on the ship.
+            case .refused, .notSent: reload()
             case .confirmed, .unknown: break
             }
         }

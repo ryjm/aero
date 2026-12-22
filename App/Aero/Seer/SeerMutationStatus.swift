@@ -17,7 +17,7 @@ struct SeerLibraryReload: View {
         VStack(alignment: .leading, spacing: 8) {
             if let problem { Text(problem).fixedSize(horizontal: false, vertical: true) }
             Button("Reload") { Task { await store.refreshLibrary() } }
-                .buttonStyle(.bordered)
+                .buttonStyle(SeerButtonStyle(.quiet))
                 .accessibilityIdentifier("seer-reload-library")
         }
     }
@@ -41,7 +41,6 @@ extension View {
     }
 }
 
-/// The receipt belongs to the module, not to the screen that sent the form.
 struct SeerMutationStatus: View {
     let store: SeerStore
     var openReview: (() -> Void)?
@@ -64,7 +63,7 @@ struct SeerMutationStatus: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("seer-grade-lock-reason")
                     Button("Open Review", action: openReview)
-                        .buttonStyle(SeerSecondaryButtonStyle())
+                        .buttonStyle(SeerButtonStyle(.quiet))
                         .accessibilityIdentifier("seer-grade-lock-review")
                 }
                 .padding(.horizontal, 16)
@@ -72,7 +71,7 @@ struct SeerMutationStatus: View {
             }
             if visible, store.assistantWaitsForPreviousForm, owner != nil || store.hasOutstandingAssistantOrInboxForm {
                 Button("Check previous request") { _ = store.checkAssistantRequest() }
-                    .buttonStyle(SeerSecondaryButtonStyle())
+                    .buttonStyle(SeerButtonStyle(.quiet))
                     .accessibilityHint("Reads the original result without sending another request.")
                     .padding(.horizontal, 16)
                     .padding(.vertical, 4)
@@ -80,7 +79,7 @@ struct SeerMutationStatus: View {
             if visible && (store.mutationPending || (!hidden && store.mutationMessage != nil)) {
                 if typeSize.isAccessibilitySize {
                     Button(detailTitle) { showingDetails = true }
-                        .buttonStyle(SeerSecondaryButtonStyle())
+                        .buttonStyle(SeerButtonStyle(.quiet))
                         .accessibilityHint("Opens the request details and available actions.")
                         .accessibilityIdentifier("seer-library-status-details")
                         .padding(.horizontal, 16)
@@ -91,7 +90,7 @@ struct SeerMutationStatus: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .background(SeerInk.card)
         .sheet(isPresented: $showingDetails, onDismiss: {
             if settingsAfterDismissal {
                 settingsAfterDismissal = false
@@ -151,7 +150,7 @@ struct SeerMutationStatus: View {
             }
         }
         .font(.subheadline)
-        .foregroundStyle(Color(uiColor: .label))
+        .foregroundStyle(SeerInk.ink)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -163,7 +162,7 @@ struct SeerMutationStatus: View {
                 HStack { recoveryButtons }.fixedSize()
                 VStack(alignment: .leading) { recoveryButtons }
             }
-            .buttonStyle(SeerSecondaryButtonStyle())
+            .buttonStyle(SeerButtonStyle(.quiet))
         } else if store.mutationPending {
             ProgressView(store.mutationMessage ?? "Waiting for your ship")
         } else {
@@ -176,14 +175,14 @@ struct SeerMutationStatus: View {
                         openSettings()
                     }
                 }
-                .buttonStyle(SeerSecondaryButtonStyle())
+                .buttonStyle(SeerButtonStyle(.quiet))
                 .accessibilityIdentifier("seer-library-settings")
             }
             Button("Dismiss") {
                 showingDetails = false
                 hidden = true
             }
-            .buttonStyle(SeerSecondaryButtonStyle())
+            .buttonStyle(SeerButtonStyle(.quiet))
             .accessibilityIdentifier("seer-library-dismiss")
         }
     }

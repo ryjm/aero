@@ -75,12 +75,6 @@ struct SeerPaperMotion: ViewModifier {
         let offset = drag.offset
         let angle = drag.rotation * (released ? 1.65 : 1)
         content
-            .background {
-                RoundedRectangle(cornerRadius: 20)
-                    .fill(.black)
-                    .shadow(color: .black.opacity(0.22), radius: 12, y: 7)
-                    .opacity(lift)
-            }
             .visualEffect { sheet, proxy in
                 let travel = proxy.size.width + 0.25 * proxy.size.height + 36
                 let tilt = angle * min(1, 350 / max(1, proxy.size.width))
@@ -136,9 +130,9 @@ struct SeerSwipeHints: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 13)
         .padding(.vertical, 9)
-        .foregroundStyle(active ? Color(uiColor: .systemBackground) : Color.primary)
-        .background(active ? Color.primary : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-        .overlay { Capsule().strokeBorder(.primary.opacity(0.13), lineWidth: 1) }
+        .foregroundStyle(active ? SeerInk.card : SeerInk.ink)
+        .background(active ? SeerInk.ink : SeerInk.card, in: Capsule())
+        .overlay { Capsule().strokeBorder(SeerInk.line, lineWidth: 1) }
         .shadow(color: .black.opacity(active ? 0.14 : 0.06), radius: 4, y: 2)
         .transaction { $0.animation = nil }
         .scaleEffect(reduceMotion ? 1 : (active ? 1.04 : 0.91))

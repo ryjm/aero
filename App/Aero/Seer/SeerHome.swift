@@ -1,7 +1,6 @@
 import AeroKit
 import SwiftUI
 
-/// The first level: what is due, then the library and the stacks followed from other ships.
 struct SeerHome: View {
     let store: SeerStore
     let isPresented: SeerPresentationCheck
@@ -49,10 +48,10 @@ struct SeerHome: View {
                         if firstVisit {
                             VStack(spacing: 12) {
                                 Button("New stack") { sheet = .newStack }
-                                    .buttonStyle(SeerCapsuleStyle(prominent: true))
+                                    .buttonStyle(SeerButtonStyle(.primary))
                                     .accessibilityIdentifier("seer-new-stack")
                                 Button("Follow a stack") { sheet = .follow }
-                                    .buttonStyle(SeerCapsuleStyle())
+                                    .buttonStyle(SeerButtonStyle(.quiet))
                                     .accessibilityIdentifier("seer-follow")
                             }
                             .disabled(store.libraryActionsDisabled)
@@ -64,7 +63,7 @@ struct SeerHome: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(problem).font(.subheadline)
                                 Button("Try again", action: store.retry)
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(SeerButtonStyle(.quiet))
                                     .accessibilityIdentifier("seer-retry")
                             }
                         }
@@ -148,6 +147,7 @@ struct SeerHome: View {
                 Text("\(numeral) \(Text("due").font(.title2.weight(.semibold)))")
                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     .minimumScaleFactor(0.5)
+                    .foregroundStyle(SeerInk.accent)
                     .contentTransition(.numericText(value: Double(due)))
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: due)
                     .accessibilityLabel("\(due) due")
@@ -163,7 +163,7 @@ struct SeerHome: View {
         Button { open(.review) } label: {
             Label("Review", systemImage: "rectangle.stack")
         }
-        .buttonStyle(SeerCapsuleStyle(prominent: due > 0))
+        .buttonStyle(SeerButtonStyle(due > 0 ? .primary : .quiet))
         .accessibilityIdentifier("seer-start-review")
     }
 
@@ -193,12 +193,10 @@ struct SeerHome: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
         return layout {
-            Text(title)
-                .font(.system(.title2, design: .serif).weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
+            Text(title).seerSectionHeading()
             if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
             Button(button) { sheet = destination }
-                .buttonStyle(.bordered)
+                .buttonStyle(SeerButtonStyle(.quiet))
                 .disabled(store.libraryActionsDisabled)
                 .accessibilityIdentifier(id)
         }
@@ -226,12 +224,12 @@ struct SeerHome: View {
             Text("12 due").font(.largeTitle.weight(.bold))
             ForEach(0..<3) { _ in
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Your stack of questions").font(.title3.weight(.semibold))
+                    Text("Your stack of questions").font(SeerType.title)
                     Text("Cards due").font(.subheadline)
                 }
                 .frame(maxWidth: .infinity, minHeight: 100, alignment: .leading)
                 .padding(24)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+                .background(SeerInk.card, in: RoundedRectangle(cornerRadius: SeerRadius.card))
             }
         }
         .redacted(reason: .placeholder)

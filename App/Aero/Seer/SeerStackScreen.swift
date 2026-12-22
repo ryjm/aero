@@ -1,7 +1,6 @@
 import AeroKit
 import SwiftUI
 
-/// The stack page: who owns it, how many cards, and each card's front and back, sorted by card id as the web lists them.
 struct SeerStackScreen: View {
     let store: SeerStore
     let key: StackKey
@@ -21,7 +20,6 @@ struct SeerStackScreen: View {
     @State private var removals = 0
     @State private var errors = 0
 
-    /// Each decision holds the stack, or card, it was opened on (`SeerChoice`), as this page showed it.
     private enum Confirmation: Identifiable {
         case deleteStack(SeerChoice)
         case deleteCard(SeerChoice)
@@ -131,16 +129,12 @@ struct SeerStackScreen: View {
         owned && key.name.isFormAddressable ? libraryLockReason : "This stack is read-only."
     }
 
-    /// The confirmation stands for the stack it was opened on. Once the library no longer holds that stack, or holds one
-    /// made again under its name, it deletes nothing.
     private func deleteStackProblem(_ chosen: SeerChoice) -> String? {
         if let problem = stackEditProblem { return problem }
         guard let library = store.library.value else { return "Reload the library before deleting." }
         return store.refusal(of: .deleteStack(key.name), chosen: chosen, in: library)
     }
 
-    /// The confirmation stands for the card it names. Once the library holds another card under that ID, or none, or was
-    /// seen without it since, or the delete would also take another card out of the review queue, it deletes nothing.
     private func deleteProblem(_ chosen: SeerChoice, item: SeerItem) -> String? {
         guard item.name.isFormAddressable else { return "This card is read-only." }
         if let problem = stackEditProblem { return problem }
@@ -157,8 +151,6 @@ struct SeerStackScreen: View {
         return "Library changes are unavailable in this session."
     }
 
-    /// The confirmation stands for the publication it was opened on. Once the library no longer holds it, or holds one
-    /// published again under its name, it copies nothing.
     private func copyConfirmationProblem(_ chosen: SeerChoice) -> String? {
         if let problem = libraryLockReason { return problem }
         guard !owned, let library = store.library.value, let source = library.followed[key] else {
@@ -178,11 +170,6 @@ struct SeerStackScreen: View {
         return nil
     }
 
-    /// One scrolling column laid out like the review's card page: the header and the library's commands, the Cards
-    /// heading, then the cards on one sheet of paper. It stops short of the navigation bar and the home indicator.
-    /// Neither resting screen cuts a row (`SeerCardPageLayout`), and a row scrolled wholly out of the page moves just
-    /// past the window's edge instead of keeping a frame under the bar or over the home indicator
-    /// (`SeerOffTheWindowWhenHidden`).
     private func content(_ stack: SeerStack, library: SeerLibrary) -> some View {
         GeometryReader { viewport in
             ScrollView {
@@ -205,8 +192,6 @@ struct SeerStackScreen: View {
         if let problem = store.readProblem { SeerLibraryReload(store: store, problem: problem) }
         HStack(alignment: .top, spacing: 4) {
             VStack(alignment: .leading, spacing: 6) {
-                // An en space before the owner: text recognition read `by ~zod` as one word at the largest size with a
-                // plain space. The spoken label keeps the plain space.
                 Text("\(SeerHome.cards(stack.cards.count)) · owned by\u{2002}\(stack.key.owner.name)")
                     .font(.subheadline)
                     .monospacedDigit()
@@ -227,7 +212,7 @@ struct SeerStackScreen: View {
             if owned { ownerActions }
         }
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .seerPanel()
         if owned, !key.name.isFormAddressable {
             Text("This imported stack ID is read-only.")
                 .font(.footnote)
@@ -265,22 +250,20 @@ struct SeerStackScreen: View {
             cardSearch
             if !cards.isEmpty {
                 Text(needle.isEmpty ? "Cards" : "\(cards.count) of \(stack.cards.count) cards")
-                    .font(.headline)
-                    .foregroundStyle(Color(uiColor: .label))
+                    .seerSectionHeading()
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("seer-cards-heading")
             }
         }
-        RoundedRectangle(cornerRadius: 14)
-            .fill(Color(uiColor: .secondarySystemGroupedBackground))
+        Color.clear
+            .seerPanel()
             .accessibilityHidden(true)
             .layoutValue(key: SeerCardPageRole.self, value: .paper)
         if stack.cards.isEmpty {
             if owned, key.name.isFormAddressable {
                 Button("Add a card") { adding = shown }
-                    .buttonStyle(SeerFormSubmitStyle())
+                    .buttonStyle(SeerButtonStyle(.primary))
                     .disabled(store.libraryActionsDisabled)
                     .accessibilityIdentifier("seer-stack-empty")
                     .layoutValue(key: SeerCardPageRole.self, value: .section)
@@ -328,9 +311,6 @@ struct SeerStackScreen: View {
         }
     }
 
-    /// The commands stand for the stack as this page shows it: the choice is taken when the page is given the stack, not
-    /// when a command is tapped, so a stack the store has heard was deleted and made again, which the page doesn't show
-    /// yet, can't take it (`SeerStore.choice`).
     private var ownerActions: some View {
         let chosen = store.choice(of: key)
         return Menu {
@@ -369,7 +349,7 @@ struct SeerStackScreen: View {
                     run(.reviewStack(key.name), chosen: chosen) { open(.review) }
                 }
             }
-            .buttonStyle(SeerSecondaryButtonStyle())
+            .buttonStyle(SeerButtonStyle(.quiet))
             .disabled(store.libraryActionsDisabled)
             .accessibilityHint(additions == 0 ? "Opens the review queue across all stacks." : scope)
             .accessibilityIdentifier("seer-review-stack")
@@ -386,7 +366,7 @@ struct SeerStackScreen: View {
     @ViewBuilder private func followedActions(_ stack: SeerStack, library: SeerLibrary) -> some View {
         if library.stack(local) != nil {
             Button("Open local stack") { open(.stack(local)) }
-                .buttonStyle(SeerSecondaryButtonStyle())
+                .buttonStyle(SeerButtonStyle(.quiet))
                 .accessibilityHint(local.address)
                 .accessibilityIdentifier("seer-open-local-stack")
         } else if let problem = copyProblem(stack) {
@@ -399,12 +379,11 @@ struct SeerStackScreen: View {
         }
     }
 
-    /// Copy stands for the publication this page shows, as the owner's commands stand for the stack.
     private func copyControl(explanation: String, available: Bool) -> some View {
         let chosen = store.choice(of: key)
         return VStack(alignment: .leading, spacing: 8) {
             Button("Copy to my library") { confirmation = .copy(chosen) }
-                .buttonStyle(SeerSecondaryButtonStyle())
+                .buttonStyle(SeerButtonStyle(.quiet))
                 .disabled(store.libraryActionsDisabled || !available)
                 .accessibilityIdentifier("seer-copy-stack")
             SeerReadingLabel(text: explanation, id: "seer-copy-explanation", textStyle: .footnote, alignment: .left)
@@ -412,15 +391,11 @@ struct SeerStackScreen: View {
         }
     }
 
-    /// A card's parts, each its own section on the paper so that neither resting screen cuts one: the row, any note
-    /// on its ID and, while it is open, its front, back and schedule, then a writable card's commands.
     @ViewBuilder private func row(_ item: SeerItem, library: SeerLibrary) -> some View {
         let card = CardKey(owner: key.owner, stack: key.name, item: item.name)
         let writableID = owned && key.name.isFormAddressable && item.name.isFormAddressable
-        // A command that would queue, overwrite or remove another card is not offered; the note below the row says why.
         let raiseProblem = writableID ? SeerLibraryMutations.refusal(of: .raiseItem(stack: key.name, item: item.name), shown: nil, in: library) : nil
         let deleteProblem = writableID ? SeerLibraryMutations.refusal(of: .deleteItem(stack: key.name, item: item.name), shown: nil, in: library) : nil
-        // The card as this page shows it (`ownerActions`).
         let chosen = store.choice(of: key, row: item)
         let assist = {
             guard isPresented(), assisting.item == nil else { return }
@@ -499,7 +474,7 @@ struct SeerStackScreen: View {
                     .accessibilityIdentifier("seer-card-actions-\(item.name.rawValue)")
                 }
             }
-            .buttonStyle(SeerSecondaryButtonStyle())
+            .buttonStyle(SeerButtonStyle(.quiet))
             .disabled(store.libraryActionsDisabled)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(title)
@@ -508,7 +483,6 @@ struct SeerStackScreen: View {
         }
     }
 
-    /// `chosen` is the stack, or card, the learner chose the command on.
     private func run(_ action: SeerAction, chosen: SeerChoice? = nil, then: @escaping () -> Void = {}) {
         guard isPresented(), let task = store.submit(action, chosen: chosen) else { return }
         if case .deleteStack = action { requestedDeletion = true }
@@ -597,20 +571,14 @@ private struct SeerCardSwipe: ViewModifier {
             }
             .padding(.horizontal, 6)
             .containerRelativeFrame(.horizontal) { width, _ in min(116, width * 0.34) }
-            .frame(height: 44)
-            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SeerButtonStyle(.quiet))
         .accessibilityLabel(title)
         .accessibilityShowsLargeContentViewer { Text(title) }
         .accessibilityIdentifier("seer-swipe-\(id)-\(item.name.rawValue)")
     }
 }
 
-/// A card on the stack page: its title over its id (with `· due` when queued), a button that shows or hides the card's
-/// front, back and schedule (`SeerCardFaces`) below it. The button carries the row's identifier, speaks the two lines as
-/// one label and spans only them; the chevron beside it is decoration, and a tap anywhere on the row toggles too. A
-/// writable card's `actions` are offered on that button to assistive technologies.
 struct SeerCardRow: View {
     let item: SeerItem
     let stackName: String
@@ -619,8 +587,6 @@ struct SeerCardRow: View {
     var actions: [(name: String, run: () -> Void)] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// The web prefixes the id with a slash (`/name`, `W:5690`). Here it is the bare name: text recognition read the
-    /// slash before `second` as an `i` in both a monospaced and a proportional face.
     private var path: String { queued ? "\(item.name.rawValue) · due" : item.name.rawValue }
 
     private func toggle() {
@@ -632,7 +598,8 @@ struct SeerCardRow: View {
             Button(action: toggle) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.content.title)
-                        .font(.body.weight(.semibold))
+                        .font(SeerType.title)
+                        .foregroundStyle(SeerInk.ink)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(path)
                         .font(.footnote.monospaced())
@@ -660,7 +627,6 @@ struct SeerCardRow: View {
     }
 }
 
-/// An open card's front, back and schedule, each a section of the stack page's paper.
 struct SeerCardFaces: View {
     let item: SeerItem
 

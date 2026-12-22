@@ -10,7 +10,6 @@ struct SeerSourceForm {
         choice.submit(action, in: store, while: { presented() && shows(action) })
     }
 
-    /// Check result is always read-only. Only the draft waiting for this operation can use it to finish editing.
     @MainActor static func checkResult(for operation: SeerOperationID?, in store: SeerStore) -> Task<SeerMutationOutcome, Never>? {
         let own = operation != nil && operation == store.unknownAssistantOperation
         let check = store.checkMutation()
@@ -39,14 +38,12 @@ struct SeerInboxForm {
     }
 }
 
-/// Takes a typed intent, not an async write closure: both submit and receipt recovery go through the store's admission gate.
 struct SeerFormSheet<Fields: View>: View {
     let store: SeerStore
     let title: String
     let confirm: String
     let action: SeerAction?
     let dirty: Bool
-    /// The stack the draft was started on: the form goes only to that stack, as the learner chose it.
     var chosen: SeerChoice? = nil
     var keyboardAction: (title: String, perform: () -> Void)? = nil
     var showsConfirmTitle = false
@@ -161,7 +158,7 @@ struct SeerFormSheet<Fields: View>: View {
             fields.disabled(observing || store.libraryActionsDisabled)
             if destructive && !observing && !store.mutationPending {
                 submitButton
-                    .buttonStyle(SeerDestructiveButtonStyle())
+                    .buttonStyle(SeerButtonStyle(.destructive))
             }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -224,7 +221,6 @@ struct SeerFormSheet<Fields: View>: View {
             discardEdits = true
             return
         }
-        // Returning from the decision must not restore a keyboard over the draft actions.
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         discard = destination
     }
@@ -253,7 +249,6 @@ struct SeerFormSheet<Fields: View>: View {
             switch outcome {
             case let .confirmed(receipt, refreshed):
                 if inboxForm?.creation != nil {
-                    // Navigation belongs to the confirmed composer, not to the next sheet or a dismissed one.
                     guard discard == nil else { return }
                     done(receipt, refreshed)
                     leave()
@@ -273,20 +268,6 @@ struct SeerFormSheet<Fields: View>: View {
     private func report(_ message: String) {
         problem = message
         errors += 1
-    }
-}
-
-struct SeerFormSubmitStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body.weight(.semibold))
-            .foregroundStyle(Color(uiColor: enabled ? .systemBackground : .label))
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(Color(uiColor: enabled ? .label : .tertiarySystemFill), in: Capsule())
-            .opacity(configuration.isPressed ? 0.8 : 1)
     }
 }
 
@@ -469,7 +450,6 @@ struct SeerFollowSheet: View {
     }
 }
 
-/// A draft on the stack it was started on (`chosen`).
 struct SeerAddCardSheet: View {
     let store: SeerStore
     let chosen: SeerChoice
