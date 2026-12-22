@@ -5,6 +5,7 @@ enum SeerReviewSwipe: Equatable {
     case tracking(presentation: Int, translation: CGSize)
 
     static let threshold: CGFloat = 64
+    private static let goodSlope: CGFloat = 0.8
 
     func moved(_ translation: CGSize, on presentation: Int) -> Self {
         switch self {
@@ -23,6 +24,8 @@ enum SeerReviewSwipe: Equatable {
     }
 
     var distance: CGFloat { translation.width }
+
+    var reachedThreshold: Bool { abs(distance) >= Self.threshold }
 
     var lift: CGFloat { min(1, abs(distance) / Self.threshold) }
 
@@ -44,12 +47,19 @@ enum SeerReviewSwipe: Equatable {
     }
 
     var grade: SeerGrade? {
-        guard case let .tracking(_, translation) = self, abs(distance) >= Self.threshold else { return nil }
+        guard reachedThreshold else { return nil }
         if distance < 0 { return .again }
-        let center = distance * 0.42
+        let center = distance * Self.goodSlope
         if translation.height < -center { return .hard }
         if translation.height > center { return .easy }
         return .good
+    }
+
+    func gradeOnRelease(_ translation: CGSize, on presentation: Int) -> SeerGrade? {
+        guard let grade else { return nil }
+        let end = moved(translation, on: presentation)
+        guard end.reachedThreshold, end.distance.sign == distance.sign else { return nil }
+        return grade
     }
 }
 

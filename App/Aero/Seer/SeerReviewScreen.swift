@@ -166,9 +166,8 @@ struct SeerReviewScreen: View {
                                })
         }
         .sensoryFeedback(.selection, trigger: selections)
-        .sensoryFeedback(.success, trigger: session.done) { old, new in new > old }
+        .sensoryFeedback(.success, trigger: session.remaining == 0 && session.done > 0) { _, complete in complete }
         .sensoryFeedback(.error, trigger: session.message) { _, new in new != nil }
-        .sensoryFeedback(.impact(weight: .light), trigger: flips)
     }
 
     @ViewBuilder private func card(_ face: SeerReviewFace, revealed: Bool, from presented: SeerReviewSession.Page,
@@ -198,7 +197,7 @@ struct SeerReviewScreen: View {
         let touch = cardTouch(from: presented, presentation: presentation, canSwipe: canSwipe)
         let keepAnswerVisible = reduceMotion || typeSize.isAccessibilitySize
         let hints = SeerSwipeHints(swipe: released && keepAnswerVisible ? .idle : swipe, released: released)
-            .sensoryFeedback(.selection, trigger: swipe.grade) { _, new in new != nil }
+            .sensoryFeedback(.selection, trigger: swipe.reachedThreshold) { _, reached in reached }
         let actions = controls(for: face, revealed: revealed, from: presented, preview: swipe.grade)
             .id(presentation)
         if typeSize.isAccessibilitySize {
@@ -269,10 +268,8 @@ struct SeerReviewScreen: View {
                 defer { cardSwipe = .idle }
                 switch result {
                 case let .first(drag):
-                    guard canSwipe, case .tracking = cardSwipe else { return }
-                    let release = cardSwipe.moved(drag.translation, on: presentation)
-                    guard let choice = release.grade else { return }
-                    grade(choice, from: presented, swipe: release)
+                    guard canSwipe, let choice = cardSwipe.gradeOnRelease(drag.translation, on: presentation) else { return }
+                    grade(choice, from: presented, swipe: cardSwipe)
                 case .second:
                     flip(from: presented)
                 }
@@ -330,12 +327,12 @@ struct SeerReviewScreen: View {
                 .accessibilityIdentifier("seer-grade-unavailable")
         } else if revealed, let hold = session.libraryHold {
             VStack(spacing: 12) {
-                SeerGradeRow { grade($0, from: presented) }
+                SeerGradeRow { grade($0, from: presented, slideTicked: $1) }
                     .disabled(!session.canGrade)
                 libraryHold(hold, card: face.key)
             }
         } else if revealed {
-            SeerGradeRow(selected: pending?.grade, cardPreview: preview) { grade($0, from: presented) }
+            SeerGradeRow(selected: pending?.grade, cardPreview: preview) { grade($0, from: presented, slideTicked: $1) }
                 .disabled(!session.canGrade)
         } else {
             Button("Show answer") { flip(from: presented) }
@@ -506,12 +503,13 @@ struct SeerReviewScreen: View {
         if case let .card(_, after, _) = session.page, after != before { flips += 1 }
     }
 
-    private func grade(_ grade: SeerGrade, from presented: SeerReviewSession.Page, swipe: SeerReviewSwipe = .idle) {
+    private func grade(_ grade: SeerGrade, from presented: SeerReviewSession.Page,
+                       swipe: SeerReviewSwipe = .idle, slideTicked: Bool = false) {
         guard assisting == nil, isPresented() else { return }
         guard session.grade(grade, from: presented, visit: visit) != nil else { return }
         submitted = SubmittedAnswer(page: presented, grade: grade, swipe: swipe, done: session.done, remaining: session.remaining,
                                     tally: session.tally, progress: session.progress)
-        selections += 1
+        if !swipe.reachedThreshold && !slideTicked { selections += 1 }
     }
 }
 
@@ -540,15 +538,20 @@ private struct SeerAnswerProgress: View {
 struct SeerGradeRow: View {
     var selected: SeerGrade? = nil
     var cardPreview: SeerGrade? = nil
-    let grade: (SeerGrade) -> Void
+    let grade: (_ choice: SeerGrade, _ slideTicked: Bool) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSize
     @Environment(\.isEnabled) private var enabled
     @Environment(\.scenePhase) private var scenePhase
     @Namespace private var row
     @State private var frames: [SeerGrade: CGRect] = [:]
-    @GestureState private var preview: SeerGrade?
+    @GestureState private var preview: SlidePreview?
+    @State private var slideTicks = 0
     private let spacing: CGFloat = 10
+
+    private struct SlidePreview: Equatable {
+        let target: SeerGrade?
+    }
 
     var body: some View {
         let needsGrid = typeSize.isAccessibilitySize && verticalSize != .compact
@@ -569,7 +572,11 @@ struct SeerGradeRow: View {
         .coordinateSpace(.named(row))
         .contentShape(Rectangle())
         .highPriorityGesture(slide, including: typeSize.isAccessibilitySize ? .subviews : (canSlide ? .gesture : .none))
-        .sensoryFeedback(.selection, trigger: preview) { old, new in old != nil && new != nil }
+        .onChange(of: preview) { old, new in
+            if new == nil { slideTicks = 0 }
+            else if old?.target != nil && new?.target != nil { slideTicks += 1 }
+        }
+        .sensoryFeedback(.selection, trigger: slideTicks) { _, ticks in ticks > 0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Grade")
     }
@@ -578,9 +585,9 @@ struct SeerGradeRow: View {
 
     private var slide: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(row))
-            .updating($preview) { drag, state, _ in state = target(for: drag) }
+            .updating($preview) { drag, state, _ in state = SlidePreview(target: target(for: drag)) }
             .onEnded { drag in
-                if let target = target(for: drag) { grade(target) }
+                if let target = target(for: drag) { grade(target, slideTicks > 0) }
             }
     }
 
@@ -592,8 +599,8 @@ struct SeerGradeRow: View {
     }
 
     private func button(_ value: SeerGrade) -> some View {
-        let highlighted = (selected ?? cardPreview ?? preview) == value
-        return Button(value.title) { grade(value) }
+        let highlighted = (selected ?? cardPreview ?? preview?.target) == value
+        return Button(value.title) { grade(value, false) }
             .buttonStyle(SeerCapsuleStyle(prominent: highlighted, tone: tone(value), dimWhenDisabled: selected != value))
             .accessibilityAddTraits(highlighted ? .isSelected : [])
             .accessibilityHint("Grades this card.")
