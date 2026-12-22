@@ -147,6 +147,33 @@ private actor InboxDetailPages: ShipAccess {
     try await rig.send(.discardCapture("draft"), .discard(page.capture, suggestions: page.suggestions, stamp: page.stamp))
 }
 
+@Test @MainActor func seerInboxResolvesProposalsInPlaceOnlyForUnambiguousDecisionsOnTheSameDraft() async throws {
+    let rig = try await InboxDetailRig()
+    let page = try await rig.capture()
+    let first = try #require(page.suggestions.first)
+    let secondJSON = try seerReplacing(first.proposal.projection, ["proposal_id"], with: .string("two"))
+    let second = try CaptureDetail.Suggestion(proposal: SeerProposal(SeerCursor(secondJSON)), preview: first.preview)
+    func draft(_ suggestions: [CaptureDetail.Suggestion], approved: Int, rejected: Int, incarnation: Int = 1) throws -> CaptureDetail {
+        var json = try seerReplacing(page.capture.projection, ["proposal_count"], with: .int(Int64(suggestions.count)))
+        json = try seerReplacing(json, ["approved_count"], with: .int(Int64(approved)))
+        json = try seerReplacing(json, ["rejected_count"], with: .int(Int64(rejected)))
+        json = try seerReplacing(json, ["ref", "incarnation"], with: .int(Int64(incarnation)))
+        return try CaptureDetail(capture: SeerCapture(SeerCursor(json)), suggestions: suggestions, sources: [], models: [],
+                                 accounts: nil, stamp: page.stamp)
+    }
+    let open = try draft([first, second], approved: 0, rejected: 0)
+    let partial = try draft([first], approved: 1, rejected: 0)
+    let added = partial.resolutions(since: open, keeping: [])
+    #expect(added.map(\.id) == ["two"])
+    #expect(partial.rows(keeping: added).map(\.id) == ["one", "two"])
+    let complete = try draft([], approved: 1, rejected: 1)
+    let results = complete.resolutions(since: partial, keeping: added)
+    #expect(results.map(\.message) == ["Rejected “Study”", "Added “Study”"])
+    #expect(complete.resolutions(since: open, keeping: []).isEmpty)
+    let replacement = try draft([], approved: 1, rejected: 1, incarnation: 2)
+    #expect(replacement.resolutions(since: partial, keeping: added).isEmpty)
+}
+
 @Test @MainActor func seerInboxSuggestionRefusalAndDiscardBindHeadingAndIncarnation() async throws {
     for discard in [false, true] {
         let rig = try await InboxDetailRig()

@@ -86,7 +86,6 @@ struct SeerPacket: Equatable, Sendable {
     }
 }
 
-/// Learning is an explicit lookup, not part of the current request transcript.
 struct SeerLearningSection: View {
     let client: SeerClient
     let card: CardKey
@@ -162,38 +161,46 @@ private struct SeerProviderHistory: View {
     }
 }
 
-/// Also accepts citations from other detail projections; nil is not an empty citation list.
 struct SeerPacketSection: View {
     let client: SeerClient
     let reference: String?
     let citations: [SeerCitation]?
     let openWeb: (() -> Void)?
+    var inline = false
     @State private var expanded = false
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            if expanded {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let reference {
-                        SeerPacketEntries(client: client, reference: reference).id(reference)
-                    } else {
-                        Text("No packet reference is available for this request.")
-                    }
-                    if let citations {
-                        if citations.isEmpty { Text("No source quotations were returned.") }
-                        else { SeerQuotations(citations: citations) }
-                    } else {
-                        Text("Source quotations are unavailable in this read.")
-                    }
-                    if let openWeb { Button("View request sources on the web", action: openWeb) }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-            }
-        } label: {
-            Text("Prepared sources")
-                .accessibilityIdentifier("seer-packet-disclosure")
+        if inline {
+            label.font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            details
+        } else {
+            DisclosureGroup(isExpanded: $expanded) {
+                if expanded { details }
+            } label: { label }
+            .foregroundStyle(Color(uiColor: .label))
         }
-        .foregroundStyle(Color(uiColor: .label))
+    }
+
+    private var label: some View {
+        Text("Prepared sources").accessibilityIdentifier("seer-packet-disclosure")
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let reference {
+                SeerPacketEntries(client: client, reference: reference).id(reference)
+            } else {
+                Text("No packet reference is available for this request.")
+            }
+            if let citations {
+                if citations.isEmpty { Text("No source quotations were returned.") }
+                else { SeerQuotations(citations: citations) }
+            } else {
+                Text("Source quotations are unavailable in this read.")
+            }
+            if let openWeb { Button("View request sources on the web", action: openWeb) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

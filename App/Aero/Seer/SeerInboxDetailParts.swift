@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct SeerInboxStamp: Sendable {
+struct SeerInboxStamp: Equatable, Sendable {
     let epoch: SeerEpoch
     let revision: Int
     let generation = UUID()
@@ -23,7 +23,7 @@ final class SeerInboxDetailRead<Value: SeerInboxDetailSnapshot> {
 
     func publish(_ next: Value?, revision: Int) {
         if let value, let next, self.revision == revision, value.stamp.epoch == next.stamp.epoch, value.sameContent(as: next) {
-            return // An unchanged poll does not invalidate an open confirmation.
+            return
         }
         value = next
         self.revision = revision
@@ -40,7 +40,6 @@ final class SeerInboxDetailRead<Value: SeerInboxDetailSnapshot> {
     }
 }
 
-/// Publish a complete read, never intermediate rows from a cancelled poll or an earlier visit.
 struct SeerInboxDetailForm<Value: SeerInboxDetailSnapshot, Fields: View>: View {
     let store: SeerStore
     let id: String
@@ -103,6 +102,21 @@ struct SeerInboxDetailForm<Value: SeerInboxDetailSnapshot, Fields: View>: View {
     }
 }
 
+struct SeerResolvedRow: View {
+    let message: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var visible = false
+
+    var body: some View {
+        Text(verbatim: message)
+            .fixedSize(horizontal: false, vertical: true)
+            .opacity(reduceMotion || visible ? 1 : 0)
+            .onAppear {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { visible = true }
+            }
+    }
+}
+
 enum SeerInboxPreview: Equatable, Sendable {
     case loaded(SeerPlanPreview), unavailable(String)
 
@@ -142,11 +156,10 @@ struct SeerInboxEffects: View {
                     Text(diff.label).font(.headline).accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("seer-preview-\(id)-\(diff.id)")
                     comparison(diff)
-                    Divider()
-                    switch diff.reviewEffect {
-                    case "queued": Text("This adds the card to the review queue.")
-                    case "removed": Text("This removes it from the review queue.")
-                    default: EmptyView()
+                    if diff.reviewEffect == "queued", diff.operation == "create-card" {
+                        Text("Also queues it for review.").font(.subheadline)
+                    } else if diff.reviewEffect == "removed" {
+                        Text("This removes it from the review queue.")
                     }
                     if diff.learningState == "removed-with-entity" {
                         Text("Related review progress is removed.").font(.subheadline.weight(.semibold)).foregroundStyle(SeerTone.danger)
@@ -213,14 +226,12 @@ struct SeerPlanDetails: View {
     let plan: SeerPlanPreview
 
     var body: some View {
-        DisclosureGroup {
-            Text("Plan: \(plan.digest)").textSelection(.enabled)
-            ForEach(plan.diffs) { diff in
-                Text(diff.card.isEmpty ? "Stack: \(diff.stack)" : "Stack: \(diff.stack) · Card: \(diff.card)")
-                    .textSelection(.enabled)
-            }
-        } label: {
-            Text("Technical details").accessibilityIdentifier("seer-plan-details-\(id)")
+        Text("Plan: \(plan.digest)").textSelection(.enabled)
+            .accessibilityIdentifier("seer-plan-details-\(id)")
+        ForEach(plan.diffs) { diff in
+            Text(diff.card.isEmpty ? "Stack: \(diff.stack)" : "Stack: \(diff.stack) · Card: \(diff.card)")
+                .textSelection(.enabled)
+                .accessibilityIdentifier("seer-plan-target-\(id)-\(diff.id)")
         }
     }
 }

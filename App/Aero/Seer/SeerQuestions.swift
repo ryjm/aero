@@ -65,7 +65,6 @@ struct SeerQuestion: Equatable, Sendable, Identifiable {
     let packetRef: String?
     let citations: [SeerCitation]?
     let modelID: String
-    /// The exact detail row, including the entity version, attempt, work record and desk timestamps.
     let projection: JSONValue
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -94,16 +93,6 @@ struct SeerQuestion: Equatable, Sendable, Identifiable {
     }
 
     var active: Bool { status == "pending" || status == "working" }
-
-    var meta: String {
-        let speed = switch modelRole {
-        case "smol": "Fast"
-        case "default": "Balanced"
-        case "slow": "Deep"
-        default: modelRole
-        }
-        return [mode, speed, modelLabel].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
 
     var waiting: String? {
         switch status {

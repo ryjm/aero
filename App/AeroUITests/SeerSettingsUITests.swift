@@ -7,13 +7,17 @@ extension SeerUITests {
             let review = element("seer-review-order", in: app)
             let codex = element("seer-account-summary-codex", in: app)
             XCTAssertTrue(review.isHittable)
+            XCTAssertEqual(review.label, "Review order")
+            XCTAssertEqual(review.value as? String, "By your grades")
             XCTAssertLessThan(review.frame.maxY, codex.frame.minY)
             XCTAssertFalse(element("seer-rwkv-ordering", in: app).exists)
+            XCTAssertFalse(element("seer-activity-lookup", in: app).exists)
+            XCTAssertFalse(element("seer-web-saved-copy", in: app).exists)
             XCTAssertFalse(element("seer-sign-in-codex", in: app).exists)
             XCTAssertFalse(element("seer-import-claude", in: app).exists)
             review.tap()
             XCTAssertTrue(element("seer-rwkv-ordering", in: app).waitForLabel("Ordered by SM-2", timeout: 5))
-            tapSettingsControl(element("seer-activity-lookup", in: app), in: app)
+            tapAdvancedSetting("seer-activity-lookup", in: app)
             XCTAssertTrue(app.navigationBars["Find an action"].waitForExistence(timeout: 5))
             XCTAssertTrue(element("seer-lookup-operation", in: app).isHittable)
             XCTAssertFalse(element("seer-lookup-find", in: app).isEnabled)
@@ -178,7 +182,7 @@ extension SeerUITests {
             XCTAssertFalse(post.fields.keys.contains("credentials"))
             let operation = try XCTUnwrap(post.fields["operation-id"])
             let baseline = ship.seer.lookupOperations.count
-            tapSettingsControl(element("seer-activity-lookup", in: app), in: app)
+            tapAdvancedSetting("seer-activity-lookup", in: app)
             tapSettingsControl(element("seer-lookup-unconfirmed", in: app), in: app)
             XCTAssertTrue(element("seer-lookup-operation", in: app).waitForValue(operation, timeout: 5))
             let epoch = try XCTUnwrap(post.fields["idempotency-epoch"])
@@ -248,7 +252,7 @@ extension SeerUITests {
             tapSettingsControl(element("seer-collect-unused", in: app), in: app)
             waitFor(notice.label == "Unused source copies were removed.", "No collection confirmation")
             ship.seer.assistant { XCTAssertEqual($0.oldSnapshots, ["0x2"], "The linked snapshot must survive collection") }
-            tapSettingsControl(element("seer-web-saved-copy", in: app), in: app)
+            tapAdvancedSetting("seer-web-saved-copy", in: app)
             XCTAssertTrue(app.webViews.staticTexts["Seer settings"].waitForExistence(timeout: 10))
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["archive-orphan-contexts", "collect-retained"])
         }
@@ -325,8 +329,18 @@ extension SeerUITests {
         XCTAssertTrue(summary.label.contains("Not signed in"))
     }
 
+    private func tapAdvancedSetting(_ id: String, in app: XCUIApplication) {
+        let action = element(id, in: app)
+        let advanced = element("seer-settings-advanced", in: app)
+        revealSettingsControl(advanced, in: app)
+        if !action.exists { tapSettingsControl(advanced, in: app) }
+        tapSettingsControl(action, in: app) {
+            XCTAssertEqual(action.label, id == "seer-web-saved-copy" ? "Saved copies (web)" : "Look up an action")
+        }
+    }
+
     private func lookupSettingsOperation(_ id: String, epoch: String? = nil, in app: XCUIApplication) {
-        tapSettingsControl(element("seer-activity-lookup", in: app), in: app)
+        tapAdvancedSetting("seer-activity-lookup", in: app)
         let field = element("seer-lookup-operation", in: app)
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()

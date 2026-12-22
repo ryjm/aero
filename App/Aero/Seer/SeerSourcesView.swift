@@ -202,31 +202,39 @@ struct SeerSourcesSection: View {
     }
 
     var body: some View {
-        Section {
-            let rows = sources.filter { $0.active && $0.scope == scope }
-            if rows.isEmpty { Text("No sources attached.") }
-            ForEach(rows) { source in
-                Button { open(.detail(source), source: source) } label: {
-                    SeerSourceRow(source: source)
+        switch scope {
+        case .stack(_, _, .some), .capture:
+            Text(scope.heading).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            attachments
+        case .stack(_, _, nil), .change:
+            Section {
+                attachments
+            } header: {
+                Text(scope.heading).foregroundStyle(Color(uiColor: .label))
+            } footer: {
+                if case .stack = scope {
+                    Text("References for any card in this stack.").foregroundStyle(Color(uiColor: .label))
                 }
-                .accessibilityIdentifier("seer-source-\(source.id)")
-                .swipeActions(allowsFullSwipe: false) {
-                    Button("Remove", role: .destructive) { open(.remove(source), source: source) }
-                        .disabled(!isCurrent() || !source.hasDetailVersion(ownedBy: store.our) || choice.actionsDisabled(in: store))
-                }
-            }
-            Button("Add source", systemImage: "plus") { open(.add) }
-                .disabled(!isCurrent() || choice.actionsDisabled(in: store))
-                .accessibilityIdentifier("seer-add-source")
-        } header: {
-            Text(scope.heading).foregroundStyle(Color(uiColor: .label))
-        } footer: {
-            switch scope {
-            case .stack(_, _, nil): Text("References for any card in this stack.").foregroundStyle(Color(uiColor: .label))
-            case .stack: Text("References for questions about this card.").foregroundStyle(Color(uiColor: .label))
-            case .capture, .change: EmptyView()
             }
         }
+    }
+
+    @ViewBuilder private var attachments: some View {
+        let rows = sources.filter { $0.active && $0.scope == scope }
+        if rows.isEmpty { Text("No sources attached.") }
+        ForEach(rows) { source in
+            Button { open(.detail(source), source: source) } label: {
+                SeerSourceRow(source: source)
+            }
+            .accessibilityIdentifier("seer-source-\(source.id)")
+            .swipeActions(allowsFullSwipe: false) {
+                Button("Remove", role: .destructive) { open(.remove(source), source: source) }
+                    .disabled(!isCurrent() || !source.hasDetailVersion(ownedBy: store.our) || choice.actionsDisabled(in: store))
+            }
+        }
+        Button("Add source", systemImage: "plus") { open(.add) }
+            .disabled(!isCurrent() || choice.actionsDisabled(in: store))
+            .accessibilityIdentifier("seer-add-source")
     }
 }
 

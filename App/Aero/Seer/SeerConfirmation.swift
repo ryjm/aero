@@ -44,6 +44,7 @@ struct SeerConfirmation: View {
             .padding(20)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .presentationDetents([.medium])
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
