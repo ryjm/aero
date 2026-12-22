@@ -26,13 +26,16 @@ struct SeerReviewScreen: View {
     @State private var visit = UUID()
     @State private var selections = 0
     @State private var submitted: SubmittedAnswer?
-    @State private var flips = 0
+    @State private var tapReveals = 0
+    @State private var codeFrames: [CGRect] = []
+    @State private var schedule: (request: ScheduleRequest, status: SeerRwkvStatus)?
     @GestureState private var draggingCard = false
     @State private var cardSwipe = SeerReviewSwipe.idle
     @State private var cardPlaces = SeerReadingPlaces()
     @FocusState private var keyboardFocus: Bool
     @AccessibilityFocusState(for: .voiceOver) private var focus: ReadingFocus?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
 
@@ -53,6 +56,23 @@ struct SeerReviewScreen: View {
         case .preparing, .saving, .loading, .reconciling: submitted
         default: nil
         }
+    }
+
+    private enum ScheduleRequest: Equatable {
+        case answer(presentation: Int, predicting: Bool)
+        case empty(predicting: Bool)
+    }
+
+    private var scheduleRequest: ScheduleRequest? {
+        switch pending?.page ?? session.page {
+        case let .card(_, true, presentation): .answer(presentation: presentation, predicting: store.predictionOutstanding)
+        case .empty where session.done == 0: .empty(predicting: store.predictionOutstanding)
+        default: nil
+        }
+    }
+
+    private var rwkv: SeerRwkvStatus? {
+        schedule?.request == scheduleRequest ? schedule?.status : nil
     }
 
     private enum ReadingFocus: Hashable { case card(CardKey, revealed: Bool), problem, empty, notice }
@@ -87,6 +107,13 @@ struct SeerReviewScreen: View {
         keyboardReview(presented, chosen: chosen)
             .onAppear { session.enter(store, visit: visit) }
             .onDisappear(perform: leaveReview)
+            .onPreferenceChange(SeerCodeFrames.self) { codeFrames = $0 }
+            .task(id: scheduleRequest) { [request = scheduleRequest] in
+                schedule = nil
+                guard let request, let status = try? await store.client.rwkv(),
+                      !Task.isCancelled, request == scheduleRequest else { return }
+                schedule = (request, status)
+            }
             .onChange(of: draggingCard) { if !draggingCard { cardSwipe = .idle } }
             .onChange(of: session.page) { if pending == nil { submitted = nil } }
             .onChange(of: readingFocus, initial: true) { _, destination in focus = destination }
@@ -116,7 +143,8 @@ struct SeerReviewScreen: View {
     }
 
     private func reviewPage(_ presented: SeerReviewSession.Page, chosen: SeerChoice?) -> some View {
-        VStack(spacing: 14) {
+        let complete = presented == .empty && session.done > 0
+        return ZStack {
             switch pending?.page ?? presented {
             case .loading, .reconciling:
                 SeerStateScroll { ProgressView("Loading review") }
@@ -140,14 +168,16 @@ struct SeerReviewScreen: View {
                 unavailable("Review unavailable", message: reason, id: "seer-review-unavailable")
             case .empty:
                 empty
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: -8)))
             case let .card(face, revealed, presentation):
                 card(face, revealed: revealed, from: presented, chosen: chosen, presentation: presentation)
                     .disabled(pending != nil)
+                    .transition(reduceMotion ? .identity : .asymmetric(
+                        insertion: .identity, removal: .opacity.combined(with: .offset(y: 8))))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.easeOut(duration: 0.2), value: presented == .empty && session.done > 0)
-        .animation(reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.38, dampingFraction: 0.86), value: flips)
+        .animation(reduceMotion || !complete ? nil : .easeOut(duration: 0.24), value: complete)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-review")
         .disabled(assisting != nil)
@@ -194,27 +224,44 @@ struct SeerReviewScreen: View {
             .sensoryFeedback(.selection, trigger: swipe.reachedThreshold) { _, reached in reached }
         let actions = controls(for: face, revealed: revealed, from: presented, preview: swipe.grade)
             .id(presentation)
+        let side = SeerCardSide(card: face.key, back: revealed)
+        let sections = SeerCardSections(card: face, revealed: revealed, tapReveals: tapReveals) { note, answer in
+            noteText(note, of: face, answer: answer, revealed: revealed, from: presented)
+        }
         if typeSize.isAccessibilitySize {
             let sheetSwipe = released || reduceMotion ? SeerReviewSwipe.idle : swipe
             VStack(spacing: 14) {
                 cardHeader
                     .padding(.horizontal, 20)
-                let reading = ReadingFocus.card(face.key, revealed: revealed)
-                SeerCardScroll(places: cardPlaces, side: SeerCardSide(card: face.key, back: revealed), problem: problem) {
-                    SeerCardSheet(card: face, revealed: revealed) {
-                        noteText($0, of: face, revealed: revealed, from: presented)
+                ZStack {
+                    SeerCardScroll(places: cardPlaces, side: side, problem: problem) {
+                        SeerReviewPaper()
+                            .background { SeerPileEdges(count: 2, key: face.key.stackKey) }
+                            .contentShape(RoundedRectangle(cornerRadius: SeerRadius.card))
+                            .accessibilityHidden(true)
+                            .layoutValue(key: SeerCardPageRole.self, value: .paper)
+                            .offset(x: sheetSwipe.offset.width)
+                            .simultaneousGesture(touch)
+                        sections
+                            .layoutValue(key: SeerCardPageRole.self, value: .section)
+                            .offset(x: sheetSwipe.offset.width)
+                            .simultaneousGesture(touch)
+                        if let problem {
+                            Color.clear
+                                .allowsHitTesting(false)
+                                .overlay(alignment: .bottom) { cardProblem(problem).id(problem) }
+                                .layoutValue(key: SeerCardPageRole.self, value: .paper)
+                        }
+                        actions
+                            .seerReadingSection("controls", order: 3)
                     }
-                    .offset(x: sheetSwipe.offset.width)
                     .animation(sheetSwipe.lift == 0 && !reduceMotion ? .smooth(duration: 0.26) : nil, value: sheetSwipe)
-                    .simultaneousGesture(touch)
-                    if let problem { problemBar(problem).id(problem) }
-                    actions
-                        .seerReadingSection("controls", order: 3)
+                    .id(face.key)
+                    .id(completed)
+                    .transition(.opacity)
                 }
-                .overlay { hints.padding(.horizontal, 20) }
-                .id(reading)
-                .transition(.opacity)
                 .animation(.easeOut(duration: 0.16), value: completed)
+                .overlay { hints.padding(.horizontal, 20) }
             }
             .padding(.top, 8)
             .padding(.bottom, 12)
@@ -222,24 +269,22 @@ struct SeerReviewScreen: View {
             VStack(spacing: 14) {
                 cardHeader
                 ZStack {
-                    SeerReviewCard(card: face, revealed: revealed, places: cardPlaces) {
-                        noteText($0, of: face, revealed: revealed, from: presented)
-                    }
-                    .modifier(SeerPaperMotion(swipe: swipe, released: released))
-                    .simultaneousGesture(touch)
-                    .id(face.key)
-                    .id(completed)
-                    .zIndex(-Double(completed))
-                    .transition(reduceMotion ? .opacity : .asymmetric(
-                        insertion: .scale(scale: 0.974, anchor: .bottom).combined(with: .opacity),
-                        removal: .opacity))
+                    SeerReviewCard(places: cardPlaces, side: side) { sections }
+                        .modifier(SeerPaperMotion(swipe: swipe, released: released))
+                        .simultaneousGesture(touch)
+                        .id(face.key)
+                        .id(completed)
+                        .zIndex(-Double(completed))
+                        .transition(.opacity)
                 }
-                .animation(.easeOut(duration: reduceMotion ? 0.16 : 0.24), value: completed)
+                .animation(.easeOut(duration: 0.16), value: completed)
                 .background(SeerInk.card, in: RoundedRectangle(cornerRadius: SeerRadius.card))
                 .background { SeerPileEdges(count: 2, key: face.key.stackKey) }
                 .overlay { hints }
+                .overlay(alignment: .bottom) {
+                    if let problem { cardProblem(problem) }
+                }
                 .padding(.bottom, 10)
-                if let problem { problemBar(problem) }
                 actions
             }
             .padding(.horizontal, 20)
@@ -248,11 +293,20 @@ struct SeerReviewScreen: View {
         }
     }
 
+    private func cardProblem(_ message: String) -> some View {
+        ViewThatFits(in: .vertical) {
+            problemBar(message)
+            ScrollView { problemBar(message) }
+        }
+    }
+
     private func cardTouch(from presented: SeerReviewSession.Page, presentation: Int, canSwipe: Bool) -> some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .updating($draggingCard) { _, active, _ in active = true }
             .onChanged { drag in
-                cardSwipe = canSwipe && drag.startLocation.x >= 28 ? cardSwipe.moved(drag.translation, on: presentation) : .cancelled
+                let scrollingCode = cardSwipe == .idle && codeFrames.contains { $0.contains(drag.startLocation) }
+                cardSwipe = canSwipe && !scrollingCode && drag.startLocation.x >= 28
+                    ? cardSwipe.moved(drag.translation, on: presentation) : .cancelled
             }
             .exclusively(before: TapGesture())
             .onEnded { result in
@@ -262,32 +316,38 @@ struct SeerReviewScreen: View {
                     guard canSwipe, let choice = cardSwipe.gradeOnRelease(drag.translation, on: presentation) else { return }
                     grade(choice, from: presented, swipe: cardSwipe)
                 case .second:
-                    flip(from: presented)
+                    flip(from: presented, tapped: true)
                 }
             }
     }
 
-    private func noteText(_ note: SeerNote, of face: SeerReviewFace, revealed: Bool, from presented: SeerReviewSession.Page) -> some View {
+    @ViewBuilder private func noteText(_ note: SeerNote, of face: SeerReviewFace, answer: Bool, revealed: Bool,
+                                       from presented: SeerReviewSession.Page) -> some View {
         let done = pending?.done ?? session.done
         let remaining = pending?.remaining ?? session.remaining
-        return SeerNoteText(note: note, font: .title2.weight(.medium))
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        let text = SeerNoteText(note: note, font: answer ? SeerType.answer : SeerType.prompt)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
             .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(note.plainText)
-            .accessibilityValue("\(revealed ? "Answer" : "Question"), \(face.origin), card \(done + 1) of \(done + remaining)")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityHint(revealed ? "Double tap to show the question." : "Double tap to show the answer.")
-            .accessibilityIdentifier(revealed ? "seer-card-back" : "seer-card-front")
-            .accessibilityFocused($focus, equals: .card(face.key, revealed: revealed))
-            .accessibilityAction { flip(from: presented) }
-            .accessibilityActions {
-                if revealed, session.canGrade {
-                    ForEach(SeerGrade.allCases, id: \.self) { value in
-                        Button(value.title) { grade(value, from: presented) }
+        if revealed && !answer {
+            text.accessibilityIdentifier("seer-card-question")
+        } else {
+            text
+                .accessibilityValue("\(answer ? "Answer" : "Question"), \(face.origin), card \(done + 1) of \(done + remaining)")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint(answer ? "Double tap to hide the answer." : "Double tap to show the answer.")
+                .accessibilityIdentifier(answer ? "seer-card-back" : "seer-card-front")
+                .accessibilityFocused($focus, equals: .card(face.key, revealed: answer))
+                .accessibilityAction { flip(from: presented) }
+                .accessibilityActions {
+                    if answer, session.canGrade {
+                        ForEach(SeerGrade.allCases, id: \.self) { value in
+                            Button(value.title) { grade(value, from: presented) }
+                        }
                     }
                 }
-            }
+        }
     }
 
     @ViewBuilder private var header: some View {
@@ -316,19 +376,29 @@ struct SeerReviewScreen: View {
                 .font(.subheadline)
                 .foregroundStyle(SeerInk.ink)
                 .accessibilityIdentifier("seer-grade-unavailable")
-        } else if revealed, let hold = session.libraryHold {
-            VStack(spacing: 12) {
-                SeerGradeRow { grade($0, from: presented, slideTicked: $1) }
-                    .disabled(!session.canGrade)
-                libraryHold(hold, card: face.key)
-            }
-        } else if revealed {
-            SeerGradeRow(selected: pending?.grade, cardPreview: preview) { grade($0, from: presented, slideTicked: $1) }
-                .disabled(!session.canGrade)
         } else {
-            Button("Show answer") { flip(from: presented) }
-                .buttonStyle(SeerButtonStyle(.primary))
-                .accessibilityIdentifier("seer-show-answer")
+            let keys = SeerGradeRow(learn: face.item.learn, rwkv: rwkv, selected: pending?.grade, cardPreview: preview) {
+                grade($0, from: presented, slideTicked: $1)
+            }
+            .disabled(!session.canGrade)
+            if revealed {
+                VStack(spacing: 12) {
+                    keys
+                    if let hold = session.libraryHold { libraryHold(hold, card: face.key) }
+                }
+            } else {
+                ZStack(alignment: .top) {
+                    keys.hidden().accessibilityHidden(true)
+                    Button {
+                        flip(from: presented, tapped: true)
+                    } label: {
+                        SeerReviewKeyLabel(title: "Show answer")
+                    }
+                    .buttonStyle(SeerButtonStyle(.primary))
+                    .accessibilityLabel("Show answer")
+                    .accessibilityIdentifier("seer-show-answer")
+                }
+            }
         }
     }
 
@@ -458,14 +528,23 @@ struct SeerReviewScreen: View {
         }
     }
 
+    private var emptyDescription: String? {
+        if session.emptyReadFailed { return "Could not refresh. Checking again shortly." }
+        if session.done > 0 { return session.completion }
+        guard rwkv?.usesPredictions == false, let due = store.library.value?.nextReview(after: .now) else { return nil }
+        return "Next review \(due.formatted(date: .abbreviated, time: .shortened))"
+    }
+
     private var empty: some View {
-        let title = session.done > 0 ? "Session complete" : "Nothing to review"
+        let title = session.done > 0 ? "Session complete" : "All caught up"
         return SeerStateScroll {
             notice
             SeerStateHeading(title: title, id: "seer-review-empty")
                 .accessibilityFocused($focus, equals: .empty)
-            SeerStateDescription(text: session.emptyReadFailed ? "Could not refresh. Checking again shortly." :
-                (session.done > 0 ? session.completion : "Cards you miss return here on their own."), id: "seer-review-empty-description")
+            if let emptyDescription {
+                SeerStateDescription(text: emptyDescription, id: "seer-review-empty-description")
+                    .monospacedDigit()
+            }
             SeerStateButton(title: "Open library", action: openLibrary)
                 .accessibilityIdentifier("seer-open-library")
         }
@@ -478,10 +557,10 @@ struct SeerReviewScreen: View {
         assisting = selection
     }
 
-    private func flip(from presented: SeerReviewSession.Page) {
+    private func flip(from presented: SeerReviewSession.Page, tapped: Bool = false) {
         guard assisting == nil, isPresented(), case let .card(_, before, _) = session.page else { return }
         session.flip(from: presented, visit: visit)
-        if case let .card(_, after, _) = session.page, after != before { flips += 1 }
+        if tapped, !voiceOver, !before, case .card(_, true, _) = session.page { tapReveals += 1 }
     }
 
     private func grade(_ grade: SeerGrade, from presented: SeerReviewSession.Page,
@@ -515,7 +594,27 @@ private struct SeerAnswerProgress: View {
     }
 }
 
+private struct SeerReviewKeyLabel: View {
+    let title: String
+    var interval: String? = nil
+    var primary = false
+
+    var body: some View {
+        let label = Text(title).font(.headline)
+        VStack(spacing: 2) {
+            label
+            Text(verbatim: interval ?? " ")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(primary ? SeerInk.onAccent.opacity(0.85) : SeerInk.muted)
+        }
+        .opacity(interval == nil ? 0 : 1)
+        .overlay { if interval == nil { label } }
+    }
+}
+
 struct SeerGradeRow: View {
+    let learn: SeerLearn
+    let rwkv: SeerRwkvStatus?
     var selected: SeerGrade? = nil
     var cardPreview: SeerGrade? = nil
     let grade: (_ choice: SeerGrade, _ slideTicked: Bool) -> Void
@@ -580,50 +679,17 @@ struct SeerGradeRow: View {
 
     private func button(_ value: SeerGrade) -> some View {
         let highlighted = (selected ?? cardPreview ?? preview?.target) == value
-        return Button(value.title) { grade(value, false) }
-            .buttonStyle(SeerGradeKeyStyle(grade: value, highlighted: highlighted))
-            .accessibilityAddTraits(highlighted ? .isSelected : [])
-            .accessibilityHint("Grades this card.")
-            .accessibilityIdentifier("seer-grade-\(value.rawValue)")
-    }
-}
-
-private struct SeerReviewCard<Note: View>: View {
-    let card: SeerReviewFace
-    let revealed: Bool
-    let places: SeerReadingPlaces
-    @ViewBuilder let note: (SeerNote) -> Note
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let face = SeerCardFace(card: card, back: revealed, places: places, note: note)
-        Group {
-            if reduceMotion {
-                face.id(revealed).transition(.opacity)
-            } else {
-                SeerCardFlip(face: face, angle: revealed ? 180 : 0)
-            }
+        let interval = rwkv.flatMap { SeerGradePreview.preview(value, learn, rwkv: $0) }
+        return Button {
+            grade(value, false)
+        } label: {
+            SeerReviewKeyLabel(title: value.title, interval: interval?.interval, primary: value == .good)
         }
-        .contentShape(RoundedRectangle(cornerRadius: SeerRadius.card))
-        .accessibilityElement(children: .contain)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-private struct SeerCardFlip<Note: View>: View, Animatable {
-    let face: SeerCardFace<Note>
-    var angle: Double
-
-    nonisolated var animatableData: Double {
-        get { angle }
-        set { angle = newValue }
-    }
-
-    var body: some View {
-        let isBack = angle >= 90
-        face.showing(back: isBack)
-            .compositingGroup()
-            .rotation3DEffect(.degrees(angle - (isBack ? 180 : 0)), axis: (x: 0, y: 1, z: 0), perspective: 0.35)
+        .buttonStyle(SeerGradeKeyStyle(grade: value, highlighted: highlighted))
+        .accessibilityLabel(interval.map { "\(value.title), \($0.spoken)" } ?? value.title)
+        .accessibilityAddTraits(highlighted ? .isSelected : [])
+        .accessibilityHint("Grades this card.")
+        .accessibilityIdentifier("seer-grade-\(value.rawValue)")
     }
 }
 
@@ -645,89 +711,68 @@ private struct SeerReviewPaper: View {
     }
 }
 
-private struct SeerCardFace<Note: View>: View {
-    let card: SeerReviewFace
-    var back: Bool
+private struct SeerReviewCard<Content: View>: View {
     let places: SeerReadingPlaces
-    @ViewBuilder let note: (SeerNote) -> Note
-
-    func showing(back: Bool) -> SeerCardFace {
-        var face = self
-        face.back = back
-        return face
-    }
+    let side: SeerCardSide
+    @ViewBuilder let content: () -> Content
 
     var body: some View {
         ScrollViewReader { reader in
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    SeerCardSections(card: card, back: back, note: note)
-                }
-                .modifier(SeerKeepsReadingPlace(places, page: SeerCardSide(card: card.key, back: back), reader: reader))
+                content()
+                    .modifier(SeerKeepsReadingPlace(places, page: side, reader: reader))
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollIndicators(.visible)
             .modifier(SeerPaperScrollEdge())
             .scrollIndicatorsFlash(onAppear: true)
-            .id(back)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(20)
-        .foregroundStyle(SeerInk.ink)
-        .tint(SeerInk.ink)
+        .padding(24)
         .background { SeerReviewPaper() }
+        .contentShape(RoundedRectangle(cornerRadius: SeerRadius.card))
+        .accessibilityElement(children: .contain)
     }
 }
 
 private struct SeerCardSections<Note: View>: View {
     let card: SeerReviewFace
-    let back: Bool
-    @ViewBuilder let note: (SeerNote) -> Note
+    let revealed: Bool
+    let tapReveals: Int
+    @ViewBuilder let note: (SeerNote, Bool) -> Note
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let question = SeerNote(card.item.content.front)
-        note(back ? SeerNote(card.item.content.back) : question)
-            .seerReadingSection("note")
-        if back {
-            Rectangle()
-                .fill(SeerInk.line)
-                .frame(height: 1)
-                .accessibilityHidden(true)
-            Text(question.markdown)
-                .font(.subheadline)
+        VStack(alignment: .leading, spacing: 16) {
+            Text(card.origin)
+                .font(.footnote)
+                .foregroundStyle(SeerInk.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityLabel(question.plainText)
-                .accessibilityIdentifier("seer-card-question")
+                .accessibilityIdentifier("seer-card-origin")
+                .accessibilitySortPriority(1)
+                .seerReadingSection("origin", order: 2)
+            note(SeerNote(card.item.content.front), false)
+                .accessibilitySortPriority(2)
                 .seerReadingSection("question", order: 1)
+                .transaction { $0.animation = nil }
+            if revealed {
+                VStack(alignment: .leading, spacing: 16) {
+                    Rectangle()
+                        .fill(SeerInk.line)
+                        .frame(height: 1)
+                        .accessibilityHidden(true)
+                    note(SeerNote(card.item.content.back), true)
+                        .accessibilitySortPriority(3)
+                        .seerReadingSection("note")
+                }
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 4)))
+            }
         }
-        Text(card.origin)
-            .font(.footnote.weight(.medium))
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityIdentifier("seer-card-origin")
-            .seerReadingSection("origin", order: 2)
-    }
-}
-
-private struct SeerCardSheet<Note: View>: View {
-    let card: SeerReviewFace
-    let revealed: Bool
-    @ViewBuilder let note: (SeerNote) -> Note
-
-    var body: some View {
-        SeerReviewPaper()
-            .background { SeerPileEdges(count: 2, key: card.key.stackKey) }
-            .contentShape(RoundedRectangle(cornerRadius: SeerRadius.card))
-            .accessibilityHidden(true)
-            .layoutValue(key: SeerCardPageRole.self, value: .paper)
-        Group {
-            SeerCardSections(card: card, back: revealed, note: note)
-        }
+        .animation(.easeOut(duration: 0.16), value: tapReveals)
         .foregroundStyle(SeerInk.ink)
         .tint(SeerInk.ink)
         .contentShape(Rectangle())
-        .layoutValue(key: SeerCardPageRole.self, value: .section)
     }
 }
 
@@ -743,16 +788,18 @@ private struct SeerCardScroll<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        ScrollViewReader { reader in
-            ScrollView {
-                SeerCardPageLayout(viewport: nil) {
-                    Group(content: content).modifier(SeerOffTheWindowWhenHidden())
+        GeometryReader { viewport in
+            ScrollViewReader { reader in
+                ScrollView {
+                    SeerCardPageLayout(viewport: nil, inset: 24, minimumHeight: viewport.size.height) {
+                        Group(content: content).modifier(SeerOffTheWindowWhenHidden())
+                    }
+                    .padding(.horizontal, 20)
+                    .modifier(SeerKeepsReadingPlace(places, page: side, lead: problem, reader: reader))
                 }
-                .padding(.horizontal, 20)
-                .modifier(SeerKeepsReadingPlace(places, page: side, lead: problem, reader: reader))
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicatorsFlash(onAppear: true)
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollIndicatorsFlash(onAppear: true)
         }
     }
 }
@@ -765,7 +812,8 @@ struct SeerCardPageRole: LayoutValueKey {
 struct SeerCardPageLayout: Layout {
     let viewport: CGFloat?
     private let spacing: CGFloat = 14
-    private let inset: CGFloat = 20
+    var inset: CGFloat = 20
+    var minimumHeight: CGFloat = 0
     private let sectionSpacing: CGFloat = 16
     private let margin: CGFloat = 12
 
@@ -825,12 +873,14 @@ struct SeerCardPageLayout: Layout {
             guard target - edge <= viewport / 2 else { break }
             if let after { room[after] += target - edge } else { tail += target - edge }
         }
+        let extra = minimumHeight > 0 ? max(0, minimumHeight - end(tops())) : 0
+        if let last = inCard.lastIndex(of: true), last + 1 < items.count { room[last + 1] += extra }
         let top = tops()
         for k in items.indices {
             frames[items[k]] = CGRect(x: inCard[k] ? inset : 0, y: top[k], width: widths[k], height: heights[k])
         }
         if let first = inCard.firstIndex(of: true), let last = inCard.lastIndex(of: true) {
-            let paper = CGRect(x: 0, y: top[first] - inset, width: width, height: top[last] + heights[last] + inset - (top[first] - inset))
+            let paper = CGRect(x: 0, y: top[first] - inset, width: width, height: top[last] + heights[last] + inset + extra - (top[first] - inset))
             for i in subviews.indices where subviews[i][SeerCardPageRole.self] == .paper { frames[i] = paper }
         }
         return (frames, end(top))

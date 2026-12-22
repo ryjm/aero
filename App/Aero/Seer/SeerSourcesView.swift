@@ -134,7 +134,6 @@ private extension EnvironmentValues {
 }
 
 extension View {
-    /// Install once on the presenting screen, outside its Form's lazy sections.
     func seerSourceSheets(store: SeerStore, isPresented: @escaping @MainActor () -> Bool) -> some View {
         modifier(SeerSourceSheets(store: store, isPresented: isPresented))
     }
@@ -369,7 +368,7 @@ private struct SeerSourceDetail: View {
                 .disabled(!writable || providers == source.providers)
                 .accessibilityIdentifier("seer-save-sharing")
         } header: { heading("Allow this source to be sent to") } footer: {
-            Text("Turn both off to keep this source on your ship. Changes apply to future requests. Text already sent cannot be recalled.")
+            Text("Text already sent cannot be recalled.")
                 .foregroundStyle(Color(uiColor: .label))
         }
         Section {

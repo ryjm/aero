@@ -76,3 +76,18 @@ import Testing
     #expect(code.preview().spoken == "Use |= here. ;> verbatim")
     #expect(code.preview().display.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
 }
+
+@Test func seerNoteParsesOnlyTheProseAroundVerbatimCode() throws {
+    let code = "|=  a=@ud  (add a 1)\n  **literal**  %foo"
+    let note = SeerNote("Use `add`\n```hoon\n\(code)\n```\n**Done**")
+    try #require(note.blocks.count == 3)
+    guard case let .prose(intro) = note.blocks[0], case let .prose(end) = note.blocks[2] else {
+        Issue.record("Expected prose around the code")
+        return
+    }
+    #expect(intro.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+    #expect(note.blocks[1] == .code(code))
+    #expect(end.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+    #expect(note.plainText == "Use add\n\(code)\nDone")
+    #expect(!note.hasJoinedRunes)
+}

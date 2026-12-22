@@ -14,7 +14,6 @@ enum SeerRecoveryScene: String {
         return (3, FakeSeerShip.stacks)
     }
 
-    /// Enter each state through the UI or a ship event, never via launch state.
     func open(in app: XCUIApplication, ship: FakeSeerShip) {
         func target(_ id: String) -> XCUIElement { app.element(id) }
         func tap(_ id: String) {
@@ -43,7 +42,6 @@ enum SeerRecoveryScene: String {
             if self == .changedMiss { ship.seer.missNextCommandChangingHead() }
             if self == .expiry { ship.seer.expireNextCommand() }
             if self == .receiptLimit { ship.seer.exhaustNextCommand() }
-            // At accessibility sizes the grades scroll after the card.
             let hard = target("seer-grade-hard")
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == YES AND enabled == YES"), object: hard)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
@@ -52,19 +50,12 @@ enum SeerRecoveryScene: String {
         XCTAssertTrue(expected(in: app)[0].element.waitForExistence(timeout: 10), rawValue)
     }
 
-    /// The fixed inventory and the page in which every other text and button is
-    /// discovered as it appears: an unexpected string is read and measured too,
-    /// never skipped. Only a stack row, whose identifier and displayed parts the
-    /// fixture fixes, is read as its parts, and each such row must be shown;
-    /// every other node is spelled exactly.
     func inventory(in app: XCUIApplication) -> SeerRecoveryAudit.Inventory {
         let page = app.element("seer-screen")
         XCTAssertTrue(page.exists, "\(rawValue): no page to discover text in")
         return SeerRecoveryAudit.Inventory(expected: expected(in: app), page: "seer-screen", combined: combined, symbols: symbols)
     }
 
-    /// The practice stack's header, its count and owner over its address, and the card rows of
-    /// `FakeSeerShip.stacks`' practice stack, both queued: a title over `name · due`.
     private var combined: [SeerRecoveryAudit.Combined] {
         guard self == .stack else { return [] }
         return [.init(id: "seer-stack-header", parts: ["2 cards · owned by ~zod", "~zod/practice"]),
@@ -84,8 +75,6 @@ enum SeerRecoveryScene: String {
             return Text(label: label, element: match)
         }
         func button(_ label: String, _ id: String) -> Text { Text(label: label, element: app.buttons[id].firstMatch, action: true) }
-        // Spell the expected complete message independently of the app. A
-        // missing sentence is a missing reading, even when its cell is lazy.
         func message(_ sentences: [String], _ id: String) -> [Text] {
             sentences.enumerated().map { i, sentence in text(sentence, i == 0 ? id : "\(id)-\(i + 1)") }
         }
@@ -118,9 +107,8 @@ enum SeerRecoveryScene: String {
                                              "Check the related item before submitting it again."], "seer-review-problem")
                 + [button("Check result", "seer-check-result"), changed ? button("Leave unconfirmed", "seer-leave-unconfirmed") : button("Resend Hard", "seer-resend-original")]
         case .empty, .complete:
-            return [text(self == .empty ? "Nothing to review" : "Session complete", "seer-review-empty")]
-                + message(self == .empty ? ["Cards you miss return here on their own."] : ["1 card reviewed."],
-                          "seer-review-empty-description")
+            return [text(self == .empty ? "All caught up" : "Session complete", "seer-review-empty")]
+                + (self == .empty ? [] : [text("1 card reviewed.", "seer-review-empty-description")])
                 + [button("Open library", "seer-open-library"), text("Review")]
         }
     }

@@ -372,7 +372,7 @@ private struct SeerReadingGeometry: Equatable {
     }
 
     @ObservationIgnored private let places: SeerReadingPlaces
-    @ObservationIgnored private let page: AnyHashable
+    @ObservationIgnored private var page: AnyHashable
     @ObservationIgnored private var sections: [String: Section] = [:]
     @ObservationIgnored private var layout: (typeSize: DynamicTypeSize, width: CGFloat)?
     @ObservationIgnored private var lead: String?
@@ -385,6 +385,20 @@ private struct SeerReadingGeometry: Equatable {
         self.places = places
         self.page = page
         if case let .section(id, _, fraction) = places[page] { mark = (id, fraction) }
+    }
+
+    func changePage(to page: AnyHashable) {
+        guard self.page != page else { return }
+        let current = places[self.page] ?? .top
+        places[self.page] = current
+        self.page = page
+        guard let saved = places[page] else {
+            places[page] = current
+            return
+        }
+        if case let .section(id, _, fraction) = saved { mark = (id, fraction) } else { mark = nil }
+        restoring = true
+        Task { [weak self] in self?.restore() }
     }
 
     func fraction(of id: String) -> CGFloat {
@@ -482,12 +496,14 @@ extension EnvironmentValues {
 }
 
 struct SeerKeepsReadingPlace: ViewModifier {
+    let page: AnyHashable
     let lead: String?
     let reader: ScrollViewProxy
     @State private var scroll: SeerReadingScroll
     @Environment(\.dynamicTypeSize) private var typeSize
 
     init(_ places: SeerReadingPlaces, page: some Hashable, lead: String? = nil, reader: ScrollViewProxy) {
+        self.page = AnyHashable(page)
         self.lead = lead
         self.reader = reader
         _scroll = State(initialValue: SeerReadingScroll(places: places, page: AnyHashable(page)))
@@ -500,6 +516,7 @@ struct SeerKeepsReadingPlace: ViewModifier {
             .background(alignment: .bottom) { Color.clear.frame(height: 1).id(SeerReadingMarker.end) }
             .coordinateSpace(.named(SeerReadingSpace.name))
             .environment(\.seerReading, scroll)
+            .onChange(of: page) { _, page in scroll.changePage(to: page) }
             .onGeometryChange(for: SeerReadingGeometry.self) { proxy in
                 SeerReadingGeometry(typeSize: typeSize, lead: lead, visible: proxy.bounds(of: .scrollView) ?? .zero,
                                     height: proxy.size.height)
@@ -648,17 +665,47 @@ struct SeerStateButton: View {
     }
 }
 
+struct SeerCodeFrames: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
 struct SeerNoteText: View {
     let note: SeerNote
     var font: Font = .title3
 
     var body: some View {
-        let text = Text(note.markdown)
-            .font(font)
-            .lineSpacing(6)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel(note.plainText)
+        let text = VStack(alignment: .leading, spacing: 12) {
+            ForEach(note.blocks.indices, id: \.self) { index in
+                switch note.blocks[index] {
+                case let .prose(prose):
+                    Text(prose)
+                        .font(font)
+                        .lineSpacing(6)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                case let .code(code):
+                    ScrollView(.horizontal) {
+                        Text(verbatim: code)
+                            .font(.body.monospaced())
+                            .fixedSize()
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .padding(12)
+                    .background(SeerInk.recess, in: RoundedRectangle(cornerRadius: SeerRadius.panel))
+                    .background {
+                        GeometryReader { proxy in
+                            Color.clear.preference(key: SeerCodeFrames.self, value: [proxy.frame(in: .global)])
+                        }
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(note.plainText)
         if note.hasJoinedRunes {
             text.contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = note.plainText }
