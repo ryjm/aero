@@ -686,8 +686,10 @@ struct SeerGradeRow: View {
             SeerReviewKeyLabel(title: value.title, interval: interval?.interval, primary: value == .good)
         }
         .buttonStyle(SeerGradeKeyStyle(grade: value, highlighted: highlighted))
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(highlighted ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { grade(value, false) }
         .accessibilityLabel(interval.map { "\(value.title), \($0.spoken)" } ?? value.title)
-        .accessibilityAddTraits(highlighted ? .isSelected : [])
         .accessibilityHint("Grades this card.")
         .accessibilityIdentifier("seer-grade-\(value.rawValue)")
     }
