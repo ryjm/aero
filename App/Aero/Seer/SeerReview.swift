@@ -116,8 +116,8 @@ final class SeerReviewSession {
     @ObservationIgnored private var ended = false
     private var ordered = false
     private var head = Head.empty
-    @ObservationIgnored private var queuedAtPresentation: Set<CardKey> = []
-    @ObservationIgnored private var arrivalPending = false
+    @ObservationIgnored private var queueAtPresentation: [CardKey] = []
+    @ObservationIgnored private var possibleArrival = false
     private var replayMismatch = false
     private(set) var shipLostCheck = false
     private(set) var shipGainedCheck = false
@@ -154,7 +154,7 @@ final class SeerReviewSession {
         guard self.visit == visit, page == presented, ordered, store?.primaryAuthority != nil,
               case let .card(face, _, _) = presented, let proved, proved.face == face, head == .face(face) else { return false }
         guard let library = store?.library.value else { return false }
-        if library.queue.first != face.key || (library.headRevision == .unknown && hasArrival(in: library)) { return true }
+        if library.queue.first != face.key || (library.headRevision == .unknown && hasArrivalWithoutReordering(in: library)) { return true }
         if let revision = proved.revision { return library.headRevision == .read(revision) }
         return library.headRevision == .unsupported
     }
@@ -295,7 +295,7 @@ final class SeerReviewSession {
             self.proved = nil
             faceGeneration += 1
         }
-        arrivalPending = members?.isSubset(of: queuedAtPresentation) != true
+        possibleArrival = members?.isSubset(of: queueAtPresentation) != true
         snapshotRevision += 1
         ordered = false
         guard visible, !ended, !hasPendingIntent else { return }
@@ -335,14 +335,17 @@ final class SeerReviewSession {
         }
     }
 
-    private func hasArrival(in library: SeerLibrary) -> Bool {
-        library.queue.contains { !queuedAtPresentation.contains($0) }
+    private func hasArrivalWithoutReordering(in library: SeerLibrary) -> Bool {
+        let previous = Set(queueAtPresentation)
+        let current = Set(library.queue)
+        guard !current.isSubset(of: previous) else { return false }
+        return library.queue.filter(previous.contains) == queueAtPresentation.filter(current.contains)
     }
 
     private func reviewHead(in library: SeerLibrary) -> Head {
         guard let proved, proved != notGradable, proved.face.key.isFormAddressable, library.queue.first != proved.face.key,
               library.headRevision.checksAnswers == (proved.revision != nil),
-              library.queue.contains(proved.face.key), hasArrival(in: library),
+              library.queue.contains(proved.face.key), hasArrivalWithoutReordering(in: library),
               SeerReviewFace(proved.face.key, in: library) == proved.face,
               proved.face.permitsPlainGrade(in: library) else { return Head(library) }
         return .face(proved.face)
@@ -353,7 +356,7 @@ final class SeerReviewSession {
         noteCheck(library)
         remaining = library.queue.count
         ordered = true
-        arrivalPending = false
+        possibleArrival = false
         let next = reviewHead(in: library)
         if head != next {
             head = next
@@ -500,7 +503,7 @@ final class SeerReviewSession {
 
     private func present(_ proof: Proof, generation: Int, chosen: SeerChoice) {
         assistantRow = chosen
-        queuedAtPresentation = Set(store?.library.value?.queue ?? [])
+        queueAtPresentation = store?.library.value?.queue ?? []
         proved = proof
         presentations += 1
         // An answer admitted under another revision of this face was to another card, as far as the ship is concerned.
@@ -559,7 +562,7 @@ final class SeerReviewSession {
                 try Task.checkCancellation()
                 let epoch = try await store.client.currentEpoch()
                 guard !Task.isCancelled else { return }
-                let orderPending = ordered ? store.settledLibrary == nil : arrivalPending
+                let orderPending = ordered ? store.settledLibrary == nil : possibleArrival
                 let needsLibrary = shown.revision == nil || (proved == shown && (orderPending || !shown.canCiteRevision(in: store)))
                 if needsLibrary {
                     // Read the whole library again, even with a live watch: the ship orders the queue when it is read,
