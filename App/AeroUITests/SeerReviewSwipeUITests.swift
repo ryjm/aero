@@ -17,7 +17,7 @@ extension SeerUITests {
             let back = app.element("seer-card-back")
             let good = app.element("seer-grade-good")
             let show = app.element("seer-show-answer")
-            let swipes: [(grade: String, x: CGFloat, y: CGFloat)] = [("good", 118, 0), ("hard", 112, -89), ("easy", 112, 89), ("again", -118, 0)]
+            let swipes: [(grade: String, x: CGFloat, y: CGFloat)] = [("good", 118, 0), ("hard", 100, -100), ("easy", 100, 100), ("again", -118, 0)]
             for (card, swipe) in zip(cards, swipes) {
                 waitFor(front.exists && front.label == card.front, "The review did not reach \(card.front)")
                 show.tap()
@@ -28,6 +28,30 @@ extension SeerUITests {
             XCTAssertEqual(ship.seer.revlog.map(\.answer), swipes.map(\.grade))
             XCTAssertEqual(ship.seer.formPosts.map { $0.fields["answer"] }, swipes.map(\.grade))
             XCTAssertEqual(ship.seer.formPosts.map { $0.fields["item"] }, cards.map(\.id))
+        }
+    }
+
+    @objc func testShallowRightDiagonalSelectsAndSubmitsGood() throws {
+        try withShip { app, ship in
+            openSeer(app, due: 3)
+            app.element("seer-start-review").tap()
+            let front = app.element("seer-card-front")
+            let back = app.element("seer-card-back")
+            let good = app.element("seer-grade-good")
+            assertFace(front, label: "First front")
+            app.element("seer-show-answer").tap()
+            assertFace(back, label: "First back")
+            waitFor(good.exists && good.isEnabled, "The answer never became gradable")
+            let lookup = "/apps/seer/operation-result"
+            ship.setPage(lookup, .held)
+            defer { ship.setPage(lookup, nil) }
+            dragPaper(back, x: 112, y: -56)
+            waitFor(ship.isHolding(lookup), "The diagonal swipe did not reach the receipt lookup")
+            XCTAssertTrue(good.isSelected)
+            XCTAssertEqual(ship.seer.formPosts.map { $0.fields["answer"] }, ["good"])
+            ship.setPage(lookup, nil)
+            assertFace(front, label: "Second front")
+            XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good"])
         }
     }
 
@@ -129,8 +153,9 @@ extension SeerUITests {
             ship.seer.refuse("answer", status: "unauthorized", reason: "operator-entrypoint-required")
             ship.setPage(lookup, .held)
             defer { ship.setPage(lookup, nil) }
-            dragPaper(back, x: 112, y: -89)
+            dragPaper(back, x: 100, y: -100)
             waitFor(ship.isHolding(lookup), "The Hard swipe did not reach the receipt lookup")
+            XCTAssertTrue(app.element("seer-grade-hard").isSelected)
             let refused = try XCTUnwrap(ship.seer.formPosts.first)
             XCTAssertEqual(refused.fields["item"], "first")
             XCTAssertEqual(refused.fields["answer"], "hard")

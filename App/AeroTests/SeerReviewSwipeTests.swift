@@ -7,7 +7,7 @@ import Testing
     #expect(start.grade == nil)
     let ready = start.moved(CGSize(width: 64, height: 0), on: 1)
     #expect(ready.grade == .good)
-    let up = ready.moved(CGSize(width: 108, height: -79), on: 1)
+    let up = ready.moved(CGSize(width: 108, height: -108), on: 1)
     #expect(up.grade == .hard)
     let center = up.moved(CGSize(width: 110, height: -15), on: 1)
     #expect(center.grade == .good)
@@ -17,6 +17,64 @@ import Testing
     #expect(ready.moved(CGSize(width: 63, height: 0), on: 1).grade == nil)
     #expect(start.moved(CGSize(width: -64, height: 0), on: 1).grade == .again)
     #expect(start.moved(CGSize(width: -125, height: 60), on: 1).grade == .again)
+}
+
+@Test func seerRightSwipeKeepsThumbArcsAndBothDeadzoneEdgesGood() {
+    func grade(_ x: CGFloat, _ y: CGFloat) -> SeerGrade? {
+        SeerReviewSwipe.idle.moved(CGSize(width: x, height: y), on: 1).grade
+    }
+    #expect(grade(100, -50) == .good)
+    #expect(grade(100, 50) == .good)
+    #expect(grade(108, -79) == .good)
+    #expect(grade(112, 89) == .good)
+    #expect(grade(100, -80) == .good)
+    #expect(grade(100, 80) == .good)
+    #expect(grade(100, -81) == .hard)
+    #expect(grade(100, 81) == .easy)
+}
+
+@Test func seerSwipeRequiresHorizontalTravelAndStopsAtTheScrollBoundary() {
+    func swipe(_ x: CGFloat, _ y: CGFloat) -> SeerReviewSwipe {
+        SeerReviewSwipe.idle.moved(CGSize(width: x, height: y), on: 1)
+    }
+    #expect(swipe(63, -63).grade == nil)
+    #expect(swipe(-63, 63).grade == nil)
+    #expect(swipe(64, -64).grade == .hard)
+    #expect(swipe(64, 64).grade == .easy)
+    #expect(swipe(-64, 64).grade == .again)
+    #expect(swipe(-100, -135).grade == .again)
+    #expect(swipe(-100, 135).grade == .again)
+    #expect(swipe(100, -135).grade == .hard)
+    #expect(swipe(100, 135).grade == .easy)
+    #expect(swipe(100, -136) == .cancelled)
+    #expect(swipe(-100, 136) == .cancelled)
+}
+
+@Test func seerSwipeReleaseLocksTheLastActivePill() {
+    let center = CGSize(width: 100, height: 80)
+    let diagonal = CGSize(width: 100, height: 81)
+    let good = SeerReviewSwipe.idle.moved(center, on: 1)
+    #expect(good.gradeOnRelease(diagonal, on: 1) == .good)
+    let easy = good.moved(diagonal, on: 1)
+    #expect(easy.gradeOnRelease(center, on: 1) == .easy)
+    let hard = easy.moved(CGSize(width: 100, height: -81), on: 1)
+    #expect(hard.gradeOnRelease(CGSize(width: 100, height: -80), on: 1) == .hard)
+    let again = hard.moved(CGSize(width: -100, height: 0), on: 1)
+    #expect(again.gradeOnRelease(CGSize(width: -100, height: -100), on: 1) == .again)
+}
+
+@Test func seerSwipeReleaseRequiresAnActivePreviewAndAValidFinalPosition() {
+    let ready = CGSize(width: 64, height: 0)
+    let short = CGSize(width: 63, height: 0)
+    let scroll = CGSize(width: 64, height: 90)
+    let swipe = SeerReviewSwipe.idle.moved(ready, on: 1)
+    #expect(SeerReviewSwipe.idle.gradeOnRelease(ready, on: 1) == nil)
+    #expect(swipe.moved(short, on: 1).gradeOnRelease(ready, on: 1) == nil)
+    #expect(swipe.moved(scroll, on: 1).gradeOnRelease(ready, on: 1) == nil)
+    #expect(swipe.gradeOnRelease(short, on: 1) == nil)
+    #expect(swipe.gradeOnRelease(scroll, on: 1) == nil)
+    #expect(swipe.gradeOnRelease(CGSize(width: -64, height: 0), on: 1) == nil)
+    #expect(swipe.gradeOnRelease(ready, on: 2) == nil)
 }
 
 @Test func seerSwipeCannotTurnScrollingOrAReplacedFaceIntoAGrade() {
