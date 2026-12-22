@@ -32,6 +32,14 @@ extension SeerUITests {
     }
 
     @objc func testNewlyDueCardsWaitForTheCurrentSwipe() throws {
+        try newlyDueCardsWaitForTheCurrentSwipe(checksAnswers: false)
+    }
+
+    @objc func testNewlyDueCardsWaitForTheCurrentSwipeOnACheckedShip() throws {
+        try newlyDueCardsWaitForTheCurrentSwipe(checksAnswers: true)
+    }
+
+    private func newlyDueCardsWaitForTheCurrentSwipe(checksAnswers: Bool) throws {
         let cards = [
             FakeSeerCard(id: "year", title: "Mercury", front: "Which planet has the shortest year?", back: "Mercury"),
             FakeSeerCard(id: "moon", title: "Titan", front: "What is Saturn’s largest moon?", back: "Titan"),
@@ -41,6 +49,7 @@ extension SeerUITests {
         let deck = FakeSeerDeck(owner: "~zod", name: "sky", title: "Astronomy", cards: cards)
         let library = FakeSeerShip.libraryJSON(own: [deck], queue: [(deck.owner, deck.name, current.id)])
         try withShip(reviewCount: 1, stacksJSON: library) { app, ship in
+            if checksAnswers { ship.seer.checkAnswers() }
             openSeer(app, due: 1)
             app.element("seer-start-review").tap()
             let front = app.element("seer-card-front")
@@ -68,6 +77,7 @@ extension SeerUITests {
             assertFace(front, label: duringAnswer.front)
             waitFor(tally.label == "1 down · 2 to go", "The swipe did not advance exactly once")
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["answer"])
+            XCTAssertNil(ship.seer.formPosts.first?.fields["head-revision"])
             XCTAssertEqual(ship.seer.formPosts.map { $0.fields["item"] }, [current.id])
             XCTAssertEqual(ship.seer.revlog.map(\.key), [key])
             XCTAssertEqual(ship.seer.revlog.map(\.answer), ["good"])
