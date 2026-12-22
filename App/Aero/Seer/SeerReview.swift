@@ -20,6 +20,10 @@ struct SeerReviewFace: Equatable {
         followedOwner = key.owner == library.our ? nil : key.owner
         gradeIsAddressed = library.headRevision.checksAnswers || stack.permitsPlainGrade(of: key, row: item, our: library.our)
     }
+
+    fileprivate func permitsPlainGrade(in library: SeerLibrary) -> Bool {
+        library.stack(key.stackKey)?.permitsPlainGrade(of: key, row: item, our: library.our) == true
+    }
 }
 
 /// Owned by the module, not the pushed page. Only a presentation proves a gradable face: on an older ship a render
@@ -27,10 +31,10 @@ struct SeerReviewFace: Equatable {
 @MainActor @Observable
 final class SeerReviewSession {
     struct Submission: Equatable {
-        let face: SeerReviewFace
+        fileprivate let shown: Proof
+        var face: SeerReviewFace { shown.face }
         let envelope: SeerEnvelope
-        /// The proof generation the grade was admitted under: only an unbroken proof may reopen the back.
-        let proof: Int
+        let generation: Int
     }
 
     enum Page: Equatable {
@@ -65,11 +69,13 @@ final class SeerReviewSession {
         }
     }
 
-    /// The face a presentation proved, with the revision an answer to it cites on a ship that checks answers (from the
-    /// same `/seer/stacks.json` response as the face; nil on an older ship). Dropped together, whenever the face is.
-    private struct Proof: Equatable {
+    fileprivate struct Proof: Equatable {
         let face: SeerReviewFace
         let revision: SeerReviewRevision?
+
+        @MainActor func canCiteRevision(in store: SeerStore) -> Bool {
+            revision != nil && store.library.value?.queue.first == face.key
+        }
     }
 
     /// A reveal settles before it accepts a grade, so the press that revealed cannot also grade.
@@ -110,17 +116,10 @@ final class SeerReviewSession {
     @ObservationIgnored private var ended = false
     private var ordered = false
     private var head = Head.empty
-    @ObservationIgnored private var lastOrder: [CardKey] = []
-    /// A replay check found the head under this answer's key showing other text: the original answer is not
-    /// resent here, so the page offers to leave it unconfirmed even once the order is uncertain again.
+    @ObservationIgnored private var queuedAtPresentation: Set<CardKey> = []
+    @ObservationIgnored private var arrivalPending = false
     private var replayMismatch = false
-    /// The ship answered this answer's route that checks it with 404, as a desk without that route does (after a
-    /// downgrade, say). Kept with the pending answer whatever its later lookups find, until a matched result settles
-    /// it: the answer stays unconfirmed, is never offered to be sent again, and the learner may leave it so.
     private(set) var shipLostCheck = false
-    /// A read taken in while a form without a revision was pending showed that the ship now checks answers: the plain
-    /// route would grade that form without the check, so it is not sent again, nor rewritten, and the learner may leave
-    /// it. Kept with the pending answer whatever later reads find, until a new grade.
     private(set) var shipGainedCheck = false
     @ObservationIgnored private var proved: Proof?
     /// A presentation whose answer the ship refused because grading it would change another card: the head's row is
@@ -154,12 +153,14 @@ final class SeerReviewSession {
     func showsAssistantCard(from presented: Page, visit: UUID) -> Bool {
         guard self.visit == visit, page == presented, ordered, store?.primaryAuthority != nil,
               case let .card(face, _, _) = presented, let proved, proved.face == face, head == .face(face) else { return false }
-        if let revision = proved.revision { return store?.library.value?.headRevision == .read(revision) }
-        return store?.library.value?.headRevision == .unsupported
+        guard let library = store?.library.value else { return false }
+        if library.queue.first != face.key || (library.headRevision == .unknown && hasArrival(in: library)) { return true }
+        if let revision = proved.revision { return library.headRevision == .read(revision) }
+        return library.headRevision == .unsupported
     }
 
     func coverForAssistant(from presented: Page, visit: UUID) -> Bool {
-        guard assistantCover == nil, self.visit == visit, page == presented else { return false }
+        guard assistantCover == nil, self.visit == visit, page == presented, ordered else { return false }
         guard showsAssistantCard(from: presented, visit: visit) else {
             // A queue-only read can preserve the face without supplying its revision. Refresh the visible
             // card rather than opening an editor that could never verify this presentation.
@@ -173,25 +174,22 @@ final class SeerReviewSession {
     func uncoverAssistant(visit: UUID) {
         guard assistantCover == visit else { return }
         assistantCover = nil
+        if proved != nil, store?.settledLibrary == nil { return }
         if self.visit == visit, !showsAssistantCard(from: page, visit: visit) ||
             assistantRow.flatMap({ store?.assistantChoiceIsCurrent($0) }) != true { refresh() }
     }
 
-    /// What every control shows: true exactly when a grade from the presented card is accepted. A ship that checks
-    /// answers refuses one for a card that is no longer its head at the cited revision, so only an older ship's
-    /// grades also wait for the current order, and for every library change that can move the head until its outcome
-    /// is known.
     var canGrade: Bool {
         guard assistantCover == nil, let store, store.primaryAuthority != nil, case let .card(face, true, _) = page, let proved, proved.face == face,
-              face.key.isFormAddressable, face.gradeIsAddressed, store.mutationGradeHold(of: face.key, checked: proved.revision != nil) == nil,
-              proved != notGradable, ordered || proved.revision != nil, let gradeAfter else { return false }
+              face.key.isFormAddressable, face.gradeIsAddressed, libraryHold == nil,
+              proved != notGradable, ordered || proved.canCiteRevision(in: store), let gradeAfter else { return false }
         return settled || now() >= gradeAfter
     }
 
     /// Why the revealed card's grades wait for a library change, while they do.
     var libraryHold: SeerGradeHold? {
         guard let store, case let .card(face, true, _) = page, let proved, proved.face == face else { return nil }
-        return store.mutationGradeHold(of: face.key, checked: proved.revision != nil)
+        return store.mutationGradeHold(of: face.key, checked: proved.canCiteRevision(in: store))
     }
 
     var canLeaveUnconfirmed: Bool {
@@ -289,13 +287,15 @@ final class SeerReviewSession {
     /// The card stays on screen while the fact is reconciled.
     func primaryChanged(_ staged: SeerLibrary?, review members: Set<CardKey>? = nil) {
         func unchanged(_ face: SeerReviewFace) -> Bool {
-            staged.flatMap({ SeerReviewFace(face.key, in: $0) }) == face && members?.contains(face.key) != false
+            guard let staged, members?.contains(face.key) != false, SeerReviewFace(face.key, in: staged) == face else { return false }
+            return staged.queue.first == face.key || face.permitsPlainGrade(in: staged)
         }
         if let reopening, !unchanged(reopening.proof.face) { self.reopening = nil }
         if let proved, !unchanged(proved.face) {
             self.proved = nil
             faceGeneration += 1
         }
+        arrivalPending = members?.isSubset(of: queuedAtPresentation) != true
         snapshotRevision += 1
         ordered = false
         guard visible, !ended, !hasPendingIntent else { return }
@@ -335,23 +335,17 @@ final class SeerReviewSession {
         }
     }
 
-    /// Older ships grade by key and can put a newly due card ahead of the one on screen.
-    /// Keep that presentation through insertions, including the grade's final read. A ship
-    /// that checks revisions only accepts its own head and keeps shown cards first itself.
+    private func hasArrival(in library: SeerLibrary) -> Bool {
+        library.queue.contains { !queuedAtPresentation.contains($0) }
+    }
+
     private func reviewHead(in library: SeerLibrary) -> Head {
-        let first = Head(library)
-        guard first != head, library.headRevision == .unsupported,
-              let proved, proved.revision == nil, proved != notGradable, head == .face(proved.face),
-              library.queue.count >= lastOrder.count,
-              SeerReviewFace(proved.face.key, in: library) == proved.face else { return first }
-        switch page {
-        case .card, .preparing:
-            let previous = Set(lastOrder)
-            guard previous.contains(proved.face.key), library.queue.filter(previous.contains) == lastOrder else { return first }
-            return head
-        default:
-            return first
-        }
+        guard let proved, proved != notGradable, proved.face.key.isFormAddressable, library.queue.first != proved.face.key,
+              library.headRevision.checksAnswers == (proved.revision != nil),
+              library.queue.contains(proved.face.key), hasArrival(in: library),
+              SeerReviewFace(proved.face.key, in: library) == proved.face,
+              proved.face.permitsPlainGrade(in: library) else { return Head(library) }
+        return .face(proved.face)
     }
 
     func libraryChanged(_ library: SeerLibrary) {
@@ -359,8 +353,8 @@ final class SeerReviewSession {
         noteCheck(library)
         remaining = library.queue.count
         ordered = true
+        arrivalPending = false
         let next = reviewHead(in: library)
-        lastOrder = library.queue
         if head != next {
             head = next
             proved = nil
@@ -384,14 +378,12 @@ final class SeerReviewSession {
         faceGeneration += 1
     }
 
-    /// A read taken in while a form without a revision is pending (being sent, looked up or unconfirmed) that shows the
-    /// ship checks answers vetoes that form's replay, whatever watch the read was made under: a replay's own read counts
-    /// even when a rebound watch's read superseded it and the replay's watch check then refuses it unsent.
     private func noteCheck(_ library: SeerLibrary) {
-        guard library.headRevision.checksAnswers else { return }
         switch page {
         case let .saving(submission), let .checking(submission), let .unknown(submission, _):
-            if submission.envelope.action.headRevision == nil { shipGainedCheck = true }
+            guard submission.envelope.action.headRevision == nil else { return }
+            if submission.shown.revision == nil, library.headRevision.checksAnswers { shipGainedCheck = true }
+            if submission.shown.revision != nil, !library.headRevision.checksAnswers { shipLostCheck = true }
         default: break
         }
     }
@@ -508,6 +500,7 @@ final class SeerReviewSession {
 
     private func present(_ proof: Proof, generation: Int, chosen: SeerChoice) {
         assistantRow = chosen
+        queuedAtPresentation = Set(store?.library.value?.queue ?? [])
         proved = proof
         presentations += 1
         // An answer admitted under another revision of this face was to another card, as far as the ship is concerned.
@@ -563,13 +556,12 @@ final class SeerReviewSession {
         message = nil
         writer = Task {
             do {
-                // The form cites the revision the face was presented with. A ship that checks answers grades it only if
-                // the card is still its head at that revision, in the event that would record it, and otherwise records
-                // a conflict that changed nothing (desk 9aa0d9d, `+answer-refusal`). The card proofs below are for an
-                // older ship, which grades whatever card the form names.
-                let envelope = try await store.client.prepare(.answer(face.key, grade, headRevision: shown.revision))
+                try Task.checkCancellation()
+                let epoch = try await store.client.currentEpoch()
                 guard !Task.isCancelled else { return }
-                if shown.revision == nil {
+                let orderPending = ordered ? store.settledLibrary == nil : arrivalPending
+                let needsLibrary = shown.revision == nil || (proved == shown && (orderPending || !shown.canCiteRevision(in: store)))
+                if needsLibrary {
                     // Read the whole library again, even with a live watch: the ship orders the queue when it is read,
                     // and an RWKV prediction that expires falls back to SM-2 order without any fact (S:871–886,
                     // A:5492–5513). While the event stream is down or reconnecting a fact can be lost or late, and no
@@ -592,32 +584,30 @@ final class SeerReviewSession {
                     await finish(store, message: "Live updates were interrupted. No answer was sent.")
                     return
                 }
-                if shown.revision == nil {
-                    // The plain form grades whatever card it names, so it goes only to a ship the read just made still
-                    // shows without the check. One that has it since gets no plain form: the card is presented again
-                    // as that read has it, with its revision, front first.
-                    guard store.library.value?.headRevision == .unsupported else {
+                let revision = !needsLibrary || shown.canCiteRevision(in: store) ? shown.revision : nil
+                if revision == nil {
+                    if shown.revision == nil, store.library.value?.headRevision != .unsupported {
                         await finish(store, message: Self.checkGainedBeforeSend)
                         return
                     }
-                    guard ordered, generation == faceGeneration, proved?.face == face, head == .face(face) else {
+                    guard permitsPlainGrade(shown, generation: generation, in: store) else {
                         await finish(store, message: "The card changed. No answer was sent.")
                         return
                     }
-                    if let hold = store.mutationGradeHold(of: face.key, checked: false) {
-                        await finish(store, message: hold.reason, revealing: (shown, generation))
-                        return
-                    }
                 }
-                if shown.revision != nil, let hold = store.history.retirementHold {
+                if let hold = store.mutationGradeHold(of: face.key, checked: revision != nil) {
                     await finish(store, message: hold.reason, revealing: (shown, generation))
                     return
                 }
-                let submission = Submission(face: face, envelope: envelope, proof: generation)
-                page = .saving(submission)
-                store.history.recordAnswer(envelope)
-                let result = await store.client.perform(envelope, whileLive: admitted.watch) {
-                    await self.proveReplay(submission, under: admitted, in: store)
+                let envelope = try SeerEnvelope(action: .answer(face.key, grade, headRevision: revision), epoch: epoch)
+                var submission = Submission(shown: shown, envelope: envelope, generation: generation)
+                var result = await send(submission, under: admitted, in: store)
+                if revision != nil, case let .cardChanged(receipt) = result, receipt.reason == "review-head-moved",
+                   await canGradeAfterArrival(submission, visit: visit, under: admitted, in: store) {
+                    store.history.settleAnswer(envelope, with: result)
+                    let plain = try SeerEnvelope(action: .answer(face.key, grade), epoch: epoch)
+                    submission = Submission(shown: shown, envelope: plain, generation: generation)
+                    result = await send(submission, under: admitted, in: store)
                 }
                 await receive(result, for: submission, in: store)
             } catch {
@@ -629,6 +619,33 @@ final class SeerReviewSession {
             }
         }
         return writer
+    }
+
+    private func permitsPlainGrade(_ shown: Proof, generation: Int, in store: SeerStore) -> Bool {
+        guard ordered, proved == shown, generation == faceGeneration, let library = store.library.value,
+              shown.face.permitsPlainGrade(in: library) else { return false }
+        if let revision = shown.revision {
+            guard case let .read(current?) = library.headRevision else { return false }
+            return library.queue.first != shown.face.key || current == revision
+        }
+        return library.headRevision == .unsupported
+    }
+
+    private func canGradeAfterArrival(_ submission: Submission, visit: UUID, under admitted: SeerStore.PrimaryAuthority,
+                                      in store: SeerStore) async -> Bool {
+        guard self.visit == visit, proved == submission.shown, store.primaryAuthority == admitted,
+              await store.refreshLibrary(), !Task.isCancelled, self.visit == visit, store.primaryAuthority == admitted else { return false }
+        return !submission.shown.canCiteRevision(in: store)
+            && permitsPlainGrade(submission.shown, generation: submission.generation, in: store)
+            && store.mutationGradeHold(of: submission.face.key, checked: false) == nil
+    }
+
+    private func send(_ submission: Submission, under admitted: SeerStore.PrimaryAuthority, in store: SeerStore) async -> SeerWriteResult {
+        page = .saving(submission)
+        store.history.recordAnswer(submission.envelope)
+        return await store.client.perform(submission.envelope, whileLive: admitted.watch) {
+            await self.proveReplay(submission, under: admitted, in: store)
+        }
     }
 
     /// Recovery actions act only on the page and visit that displayed them.
@@ -658,15 +675,6 @@ final class SeerReviewSession {
         return writer
     }
 
-    /// A miss proves nothing about the current card. On an older ship, check the resolved face *after* the receipt
-    /// GET, for both kinds of replay, with the same stamp-free full read as admission. A replay is a send: like the
-    /// first one it goes out only under the primary watch it was admitted under, still current as this store follows
-    /// it, whatever the transport's own fence says. Checking the result needs no watch. A failed check leaves the
-    /// answer pending: only its result, or Leave unconfirmed, takes the page away from it. A replay that cites a
-    /// revision resends the original bytes, so a ship that checks answers either returns the first delivery's receipt
-    /// or judges the card the learner saw. A plain one goes only to a ship the check's read still shows without the
-    /// check, and never once a read taken in while it was pending showed the check (`noteCheck`): the plain route would
-    /// grade it whatever the card is now.
     private func proveReplay(_ submission: Submission, under admitted: SeerStore.PrimaryAuthority, in store: SeerStore) async -> Bool {
         guard !Task.isCancelled, !ended else { return false }
         guard store.primaryAuthority == admitted else {
@@ -687,11 +695,12 @@ final class SeerReviewSession {
             message = "Live updates were interrupted, so the answer was not sent again."
             return false
         }
-        guard !shipGainedCheck, store.library.value?.headRevision == .unsupported else {
-            shipGainedCheck = true
+        guard !shipGainedCheck, !shipLostCheck, let library = store.library.value else { return false }
+        if submission.shown.revision != nil, !permitsPlainGrade(submission.shown, generation: submission.generation, in: store) {
+            replayMismatch = true
             return false
         }
-        guard ordered, head == .face(submission.face) else {
+        guard ordered, head == .face(submission.face), submission.face.permitsPlainGrade(in: library) else {
             // The same key can now show other text or clear another card's slot, even without a local fact.
             if ordered, case let .face(shown) = head, shown.key == submission.face.key { replayMismatch = true }
             message = "The card changed. Check the original result."
@@ -736,21 +745,21 @@ final class SeerReviewSession {
         }
         switch result {
         case .notSent:
-            await finish(store, message: "Answer not sent.", revealing: (admittedProof(submission), submission.proof))
+            await finish(store, message: "Answer not sent.", revealing: (submission.shown, submission.generation))
         case .confirmed:
             done += 1
             rwkv?.request(in: store)
             await finish(store)
         case let .refused(receipt):
             let reason = receipt.status == "unauthorized" ? "Grade not saved. This session lacks permission." : receipt.outcome
-            await finish(store, message: reason, revealing: (admittedProof(submission), submission.proof))
+            await finish(store, message: reason, revealing: (submission.shown, submission.generation))
         case .cardChanged:
             // Nothing was recorded and the operation stays refused: show the ship's current card. The back is not
             // reopened, since the revision it was shown with is stale.
             await finish(store, message: Self.cardChanged)
         case let .cardNotGradable(receipt):
             // The card stays in view in the ship's words, front first, and is not offered for grading at this revision.
-            notGradable = Proof(face: submission.face, revision: submission.envelope.action.headRevision)
+            notGradable = submission.shown
             await finish(store, message: receipt.outcome)
         case let .receiptLimit(receipt):
             page = .receiptLimit(receipt)
@@ -761,11 +770,6 @@ final class SeerReviewSession {
             page = .unknown(submission, receipt)
             if receipt?.isExpired == true { _ = await store.refreshLibrary() }
         }
-    }
-
-    /// The proof the answer was admitted under: its face, and the revision its form cites.
-    private func admittedProof(_ submission: Submission) -> Proof {
-        Proof(face: submission.face, revision: submission.envelope.action.headRevision)
     }
 
     /// A retired receipt cannot reappear. The learner reviews the ship's current state;
@@ -784,14 +788,22 @@ final class SeerReviewSession {
         writer = Task { await finish(store, message: "The original answer may still be recorded. It was not counted here.") }
     }
 
-    private func finish(_ store: SeerStore, message: String? = nil, revealing face: (proof: Proof, generation: Int)? = nil) async {
+    private func finish(_ store: SeerStore, message: String? = nil, revealing previous: (proof: Proof, generation: Int)? = nil) async {
         guard !ended, !Task.isCancelled else { return }
         self.message = message
+        if let previous, let visit, proved == previous.proof, store.library.value?.queue.first != previous.proof.face.key,
+           await store.refreshLibrary(), !Task.isCancelled, self.visit == visit, store.primaryAuthority != nil,
+           permitsPlainGrade(previous.proof, generation: previous.generation, in: store) {
+            presentations += 1
+            page = .card(previous.proof.face, revealed: true, presentation: presentations)
+            await store.finishDeferredHandoff()
+            return
+        }
         page = .loading
         await store.finishDeferredHandoff()
         guard !ended, !Task.isCancelled else { return }
         if visible {
-            readHead(refreshQueue: true, revealing: face)
+            readHead(refreshQueue: true, revealing: previous)
         } else {
             _ = await store.refreshQueue()
         }
