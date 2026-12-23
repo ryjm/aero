@@ -278,8 +278,7 @@ def verify_gate(result_dir: pathlib.Path, repo_root: pathlib.Path = ROOT) -> lis
     # 2. Xcode can accept an unmatched test selector. Check every declared UI case.
     ui = repo_root / "App/AeroUITests"
     files = ["AeroUITests", "SeerShotTests", "SeerAuditPixelTests"]
-    # Traversal has a separate run; this invocation selects the SeerUITests extensions.
-    files += [p.stem for p in sorted(ui.glob("Seer*UITests.swift")) if p.stem != "SeerTraversalUITests"]
+    files += [p.stem for p in sorted(ui.glob("Seer*UITests.swift"))]
     if "SeerLibraryUITests" not in files:
         errors.append("SeerLibraryUITests.swift missing from UI inventory")
     for file in files:
