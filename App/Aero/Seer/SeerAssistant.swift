@@ -256,7 +256,7 @@ struct SeerAssistantSheet: View {
         }
         return VStack(alignment: .leading, spacing: 8) {
             if owned {
-                Picker("Mode", selection: Binding(get: { mode }, set: chooseMode)) {
+                Picker("Mode", selection: Binding(get: { mode }, set: { chooseMode($0) })) {
                     Text("Ask").tag(Mode.ask).accessibilityIdentifier("seer-assistant-mode-ask")
                     Text("Edit").tag(Mode.edit).accessibilityIdentifier("seer-assistant-mode-edit")
                 }
