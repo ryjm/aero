@@ -1,0 +1,39 @@
+{
+  "default_tier": {
+    "runner": ".github/workflows/ci.yml",
+    "package": "swift test --skip AeroKitLiveTests",
+    "integration": "python3 Examples/Tally/run.py --download --check"
+  },
+  "optional_tier": {
+    "command": "AERO_PERF=1 swift test --filter SDKPerformanceTests",
+    "runs_when": "Developers opt in to measure SDK workloads. This existing XCTest skips without the performance flag or marker file. No tests moved to this tier.",
+    "review_by": "2027-03-23"
+  },
+  "entries": [
+    {
+      "match": "AeroKitTests::heartbeatsHoldTheChannelUntilTheyStop()",
+      "action": "keep",
+      "reason": "A live increment does not exercise the idle window, heartbeat renewal or recovery after heartbeats stop."
+    },
+    {
+      "match": "AeroKitTests::secondLossDuringRebindInterruptsTheReconciledWatchAtOnce(_:)",
+      "action": "keep",
+      "reason": "The server fixture can withhold one subscription while a second connection loss interrupts an already restored watch."
+    },
+    {
+      "match": "AeroKitTests::missingStreamHeadersRecoverOnANewChannelBeforeAckTimeout()",
+      "action": "keep",
+      "reason": "The disposable ship does not withhold stream headers while accepting the request."
+    },
+    {
+      "match": "AeroKitTests::pokeErrorRejects()",
+      "action": "keep",
+      "reason": "The live test checks rejection and the stored count. This detector separately checks preservation of the agent's error text."
+    },
+    {
+      "match": "AeroKitTests::registryFallsBackWhenTheModuleIsMissingOrOld()",
+      "action": "keep",
+      "reason": "CLI compatibility is not a test of iPhone routing. The launch flow still lacks a proven simulator guard."
+    }
+  ]
+}

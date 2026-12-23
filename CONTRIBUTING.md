@@ -13,7 +13,7 @@ swift run --skip-build aero-check tally 1.0.0 Examples/Tally/desk/aero.json
 swift test --skip AeroKitLiveTests
 ```
 
-Public CI runs these checks and compiles the app and its tests for iOS Simulator. Run the tests for the screens you changed locally. For example, to check workbench routing and live configuration without signing in, pick a simulator from `xcrun simctl list devices available`:
+Public CI runs these checks, compiles the app and its tests for iOS Simulator, and runs `python3 Examples/Tally/run.py --download --check` on Linux. The Tally job uses its own disposable ship. Run the tests for the screens you changed locally. For example, to check workbench routing and live configuration without signing in, pick a simulator from `xcrun simctl list devices available`:
 
 ```sh
 env -u LIBRARY_PATH xcodebuild test -project App/Aero.xcodeproj -scheme Aero \

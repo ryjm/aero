@@ -1,0 +1,319 @@
+{
+  "purpose": "Aero lets iPhone users open their ship's desks natively or on the web, and lets Swift clients use the same ship data through AeroKit.",
+  "sources": [
+    "README.md",
+    "docs/aerokit.md",
+    "docs/native-modules.md",
+    "Examples/Tally/README.md",
+    "App/Aero/AeroApp.swift",
+    "Sources/AeroCheck/AeroCheck.swift",
+    "CONTRIBUTING.md",
+    ".github/workflows/ci.yml",
+    "Owner review unconfirmed"
+  ],
+  "flows": [
+    {
+      "id": "sign-in",
+      "name": "Connect an iPhone to a ship and return to the right account",
+      "priority": "critical",
+      "door": "Connect in Aero, then relaunch or sign out.",
+      "real_inputs": "A disposable ship origin, rejected and accepted access codes, and saved credentials.",
+      "effects": "A bad code stays at sign-in. A valid code opens that ship's dock, which restores only until sign-out.",
+      "tests": [
+        {
+          "id": "AeroUITests/AeroUITests::testRejectedCodeShowsTheReasonAndKeepsTheAddress",
+          "stand_ins": [
+            "FakeSeerShip serves the sign-in and dock responses."
+          ]
+        },
+        {
+          "id": "AeroUITests/AeroUITests::testWebAppsKeepTheirCacheAcrossOpensAndRelaunchesUntilSignOut",
+          "stand_ins": [
+            "FakeSeerShip serves the sign-in and dock responses."
+          ]
+        },
+        {
+          "id": "AeroUITests/TallyUITests::testNativeAndWebShareTheShipsCount",
+          "not_real": [
+            "Checks a first login, not rejection, restoration or sign-out."
+          ]
+        }
+      ],
+      "gap": "The simulator and Keychain are absent from Linux. The disposable Tally scenario does not cover the complete account lifecycle."
+    },
+    {
+      "id": "launch",
+      "name": "Open a desk natively or fall back to its web app",
+      "priority": "critical",
+      "door": "Tap a desk in the iPhone launcher.",
+      "real_inputs": "Serving Docket charges with compatible and incompatible manifests.",
+      "effects": "A compatible registered screen opens; otherwise the desk's authenticated page opens, subject to the Groups built-in binding.",
+      "tests": [
+        {
+          "id": "AeroUITests/TallyUITests::testNativeAndWebShareTheShipsCount",
+          "not_real": [
+            "Exercises a compatible manifest and manual handoff, not automatic fallback."
+          ]
+        },
+        {
+          "id": "App/AeroTests/NativeContextTests.swift::minimumVersionFailureOpensWeb",
+          "stand_ins": [
+            "NativeHarness supplies an incompatible manifest."
+          ]
+        },
+        {
+          "id": "AeroKitTests::registryFallsBackWhenTheModuleIsMissingOrOld()",
+          "stand_ins": [
+            "StubModule and constructed charges exercise the registry without the iPhone shell."
+          ]
+        }
+      ],
+      "gap": "No simulator run opens both compatible and incompatible desks from a real ship."
+    },
+    {
+      "id": "session",
+      "name": "Sign in from a Swift client and discover installed desks",
+      "priority": "critical",
+      "door": "Use AeroSession.login, subscribe to Docket, read charges and native manifests, then close.",
+      "real_inputs": "The URL and code of a ship serving the Tally desk and its manifest.",
+      "effects": "The signed-in client sees its ship identity and a nonempty desk list. Reads fail as notAuthenticated before login and closed after sign-out. The Tally round trip also checks the discovered manifest path and minimum version.",
+      "tests": [
+        {
+          "id": "AeroKitLiveTests::liveShipRoundTrip()",
+          "read_on": "2026-12-23",
+          "stand_ins": [],
+          "proof": {
+            "breaks": [
+              "lost-identity",
+              "closed-as-signed-out"
+            ],
+            "caught": [
+              "lost-identity",
+              "closed-as-signed-out"
+            ],
+            "report": "",
+            "name": "liveShipRoundTrip()"
+          }
+        },
+        {
+          "id": "AeroKitTests::loginStoresCookieAndIgnoresLaterSetCookie()",
+          "stand_ins": [
+            "FakeEyre supplies the login and scry responses."
+          ]
+        }
+      ],
+      "gap": ""
+    },
+    {
+      "id": "watch",
+      "name": "Write once through AeroKit and observe the agent's state",
+      "priority": "critical",
+      "door": "AeroSession.scry, subscribe and poke against the Tally Gall agent.",
+      "real_inputs": "A fresh disposable ship, Tally's count path and its increment action.",
+      "effects": "The initial watch agrees with the snapshot. A rejected action leaves the count unchanged. One accepted increment changes the next fact and a fresh read by exactly one.",
+      "tests": [
+        {
+          "id": "AeroKitLiveTests::tallyRoundTrip()",
+          "read_on": "2026-12-23",
+          "stand_ins": [],
+          "proof": {
+            "breaks": [
+              "empty-fact",
+              "accepted-rejection"
+            ],
+            "caught": [
+              "empty-fact",
+              "accepted-rejection"
+            ],
+            "report": "",
+            "name": "tallyRoundTrip()"
+          }
+        },
+        {
+          "id": "AeroKitTests::pokeErrorRejects()",
+          "stand_ins": [
+            "FakeEyre supplies the acknowledgment."
+          ]
+        }
+      ],
+      "gap": ""
+    },
+    {
+      "id": "handoff",
+      "name": "Switch between native and web views of the same data",
+      "priority": "important",
+      "door": "Open Tally in the Debug app, choose Open on web, then return via Apps.",
+      "real_inputs": "A fresh Tally desk, a native increment and a web form submission.",
+      "effects": "The browser and reopened native screen show the same persisted count without another login.",
+      "tests": [
+        {
+          "id": "AeroUITests/TallyUITests::testNativeAndWebShareTheShipsCount"
+        }
+      ],
+      "gap": "Requires a dedicated iOS simulator and the Tally launcher in UI mode. Public CI only builds the test."
+    },
+    {
+      "id": "manifest-file",
+      "name": "Check a native module before publishing its manifest",
+      "priority": "important",
+      "door": "Run aero-check MODULE VERSION FILE.",
+      "real_inputs": "The Tally desk's actual aero.json, matching and mismatched module IDs, and versions around the minimum.",
+      "effects": "The process reports compatibility only for the right module at or above its declared minimum; incompatible checks exit unsuccessfully with a diagnostic.",
+      "tests": [
+        {
+          "id": "AeroKitTests::checkLocalManifestCompatibility()",
+          "read_on": "2026-12-23",
+          "stand_ins": [],
+          "proof": {
+            "breaks": [
+              "wrong-module",
+              "old-version"
+            ],
+            "caught": [
+              "wrong-module",
+              "old-version"
+            ],
+            "report": "",
+            "name": "checkLocalManifestCompatibility()"
+          }
+        },
+        {
+          "id": "AeroCheck::checkTallyFile",
+          "not_real": [
+            "The CI smoke command checks success but not the diagnostic or rejection cases."
+          ]
+        }
+      ],
+      "gap": ""
+    },
+    {
+      "id": "manifest-desk",
+      "name": "Diagnose a module as deployed on a ship",
+      "priority": "important",
+      "door": "Run aero-check MODULE VERSION --desk DESK with ship settings.",
+      "real_inputs": "A signed-in origin with an installed and running Tally desk.",
+      "effects": "The CLI reports the path from Docket and compares the served manifest to the requested module and version.",
+      "tests": [
+        {
+          "id": "AeroCheck::checkServedManifest",
+          "read_on": "2026-12-23",
+          "stand_ins": [],
+          "proof": {
+            "breaks": [
+              "wrong-path",
+              "old-version"
+            ],
+            "caught": [
+              "wrong-path",
+              "old-version"
+            ],
+            "report": "",
+            "name": "checkServedManifest"
+          }
+        }
+      ],
+      "gap": ""
+    },
+    {
+      "id": "groups",
+      "name": "Read and reply to a conversation in Groups",
+      "priority": "important",
+      "door": "Open Groups and enter a channel or direct message.",
+      "real_inputs": "An isolated conversation, a post and a reply.",
+      "effects": "The correct thread displays the reply once and a refresh preserves it.",
+      "tests": [
+        {
+          "id": "AeroUITests/GroupsDMUITests::testLettersAndReplies",
+          "stand_ins": [
+            "The Groups stage supplies the conversation."
+          ]
+        },
+        {
+          "id": "App/AeroTests/GroupsLiveTests.swift::groupsLivePostReactRead",
+          "not_real": [
+            "Exercises the ship API rather than sending a reply in the UI."
+          ]
+        }
+      ],
+      "gap": "Live Groups tests write to a dedicated channel, not the disposable Tally desk. The local simulator gate deliberately excludes these writes."
+    },
+    {
+      "id": "forge",
+      "name": "Browse a repository in Forge",
+      "priority": "important",
+      "door": "Open Forge, select a repository and navigate to a file.",
+      "real_inputs": "A populated Urgit repository and a tracked file.",
+      "effects": "The selected revision's file contents appear in the browser.",
+      "tests": [
+        {
+          "id": "AeroUITests/ForgeUITests::testForgeOpensNativelyFromTheFakeShip",
+          "stand_ins": [
+            "FakeSeerShip serves Urgit routes."
+          ]
+        },
+        {
+          "id": "AeroUITests/ForgeUITests::testStageJourney",
+          "stand_ins": [
+            "A debug stage supplies repository data."
+          ]
+        }
+      ],
+      "gap": "The UI tests need a simulator and do not read a revision from a real Urgit desk."
+    },
+    {
+      "id": "seer",
+      "name": "Review and grade a card in Seer",
+      "priority": "important",
+      "door": "Start a review from Seer and submit a grade.",
+      "real_inputs": "A due card and a grade on an isolated Seer desk.",
+      "effects": "The review advances and the updated schedule is visible on reopening.",
+      "tests": [
+        {
+          "id": "AeroUITests/SeerUITests::testReviewGradesThroughTheBrowserFormAndFollowsTheShipsQueue",
+          "stand_ins": [
+            "FakeSeerShip serves the review queue and grade form."
+          ]
+        }
+      ],
+      "gap": "A real Seer queue and a simulator are needed to check the persisted grade."
+    },
+    {
+      "id": "workbench",
+      "name": "Open a Workbench file and render a preview",
+      "priority": "important",
+      "door": "Open a Workbench desk and select a document.",
+      "real_inputs": "An installed desk's document and a renderable source sample.",
+      "effects": "The module reads the requested content and displays the rendered result without changing the original.",
+      "tests": [
+        {
+          "id": "App/AeroTests/LiveWorkbenchTests.swift::readsLiveWorkbench",
+          "not_real": [
+            "Exercises the adapters, not the rendered iPhone screen."
+          ]
+        },
+        {
+          "id": "AeroUITests/WorkbenchUITests::testGraphAndHeathcliffPreview",
+          "stand_ins": [
+            "The Workbench stage supplies the documents."
+          ]
+        }
+      ],
+      "gap": "Live adapters require the matching ship and three installed desks; rendering the actual preview requires iOS."
+    }
+  ],
+  "evidence": {
+    "date": "2026-12-23",
+    "scope": "Public CI commands reproduced on Linux. App and UI identifiers are from source, not simulator results.",
+    "reports": "Swift Testing names follow the SwiftPM xUnit report. AeroCheck::checkTallyFile is the local CI smoke command. AeroCheck::checkServedManifest is check_served_manifest in Examples/Tally/run.py.",
+    "method": "Manual stand-in review and tripwired faults in isolated copies. Each named test failed under each listed fault and passed on restoration.",
+    "breaks": {
+      "wrong-module": "Sources/AeroCheck/AeroCheck.swift: Allow manifests for a different module.",
+      "old-version": "Sources/AeroCheck/AeroCheck.swift: Accept versions below the minimum.",
+      "wrong-path": "Sources/AeroCheck/AeroCheck.swift: Print a desk name instead of the Docket path.",
+      "lost-identity": "Sources/AeroKit/AeroSession.swift: Lose the signed-in identity after login.",
+      "closed-as-signed-out": "Sources/AeroKit/AeroSession.swift: Misclassify access after close as a new session.",
+      "accepted-rejection": "Sources/AeroKit/AeroSession.swift: Report Gall rejection as success.",
+      "empty-fact": "Sources/AeroKit/AeroSession.swift: Drop the payload of an incoming fact."
+    }
+  }
+}
