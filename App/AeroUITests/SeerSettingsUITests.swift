@@ -68,7 +68,7 @@ extension SeerUITests {
             let field = app.secureTextFields["seer-login-code-claude"]
             XCTAssertTrue(field.waitForExistence(timeout: 10))
             tapSettingsControl(field, in: app)
-            field.typeText("fixture") // Not a credential; no provider is contacted.
+            field.typeText("fixture")
             finishEditing(field, in: app)
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["request-login"], "Done must not exchange the code")
             tapSettingsControl(app.buttons["seer-submit-login-code"], in: app)
@@ -133,7 +133,6 @@ extension SeerUITests {
             XCTAssertEqual(ship.seer.formPosts.count, 1)
             let acknowledgementSwitch = app.switches["seer-ack-clear-history"]
             XCTAssertTrue(acknowledgementSwitch.isHittable)
-            // The accessibility frame includes the text. Only the trailing switch changes the value.
             acknowledgementSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.5)).tap()
             waitFor(acknowledgementSwitch.value as? String == "1" && confirm.isEnabled, "The approval must be explicit")
             tapSettingsControl(confirm, in: app)
@@ -167,7 +166,7 @@ extension SeerUITests {
             tapSettingsControl(element("seer-import-codex", in: app), in: app)
             let field = app.secureTextFields["seer-credentials-codex"]
             tapSettingsControl(field, in: app)
-            field.typeText("{}") // Valid JSON; no credential fields.
+            field.typeText("{}")
             finishEditing(field, in: app)
             XCTAssertTrue(ship.seer.formPosts.isEmpty, "Done must not import credentials")
             ship.seer.mismatchReceipt(true)
@@ -216,7 +215,7 @@ extension SeerUITests {
             XCTAssertGreaterThan(save.frame.midY, field.frame.midY)
 
             element("chrome-back", in: app).tap()
-            tapSettingsControl(element("seer-open-settings", in: app), in: app)
+            openSettingsFromToolbar(app)
             tapSettingsControl(element("seer-account-summary-codex", in: app), in: app)
             XCTAssertTrue(disclosure.waitForExistence(timeout: 10))
             if !field.exists { tapSettingsControl(disclosure, in: app) }
@@ -312,9 +311,15 @@ extension SeerUITests {
         }
     }
 
+    private func openSettingsFromToolbar(_ app: XCUIApplication) {
+        let settings = app.navigationBars.buttons.matching(identifier: "seer-open-settings").firstMatch
+        assertSettled(settings)
+        settings.tap()
+    }
+
     private func openProviderSettings(_ app: XCUIApplication) {
         openSeer(app, due: 3)
-        tapSettingsControl(element("seer-open-settings", in: app), in: app)
+        openSettingsFromToolbar(app)
         let summary = element("seer-account-summary-codex", in: app)
         XCTAssertTrue(summary.waitForExistence(timeout: 10))
         XCTAssertTrue(summary.label.contains("Not signed in"))

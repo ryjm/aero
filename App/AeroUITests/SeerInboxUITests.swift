@@ -6,11 +6,14 @@ struct SeerInboxControls {
 
     func element(_ id: String) -> XCUIElement { app.element(id) }
 
-    /// A partly clipped row can be hittable even when its center is under the navigation bar or keyboard.
     @discardableResult
     func row(_ id: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let target = element(id)
         if !target.exists { _ = target.waitForExistence(timeout: 2) }
+        if id == "seer-open-inbox" {
+            XCTAssertTrue(app.navigationBars.buttons.matching(identifier: id).firstMatch.waitForExistence(timeout: 10), file: file, line: line)
+            return target
+        }
         func bounds() -> ClosedRange<CGFloat> {
             var top = app.frame.minY, bottom = app.frame.maxY - 32
             for bar in app.navigationBars.allElementsBoundByIndex where bar.isHittable { top = max(top, bar.frame.maxY) }
@@ -108,7 +111,6 @@ extension SeerUITests {
             let capture = FakeSeerInbox.formID("capture", fields: begin.fields)
             waitFor(ship.isHolding(lookup), "Receipt did not wait for the operator's original lookup")
             ship.seer.assistant { ai in
-                // Both drafts have the same visible fields; only the one created by this operation has Lesson notes.
                 ai.inbox.captures["another-draft"] = ai.inbox.capture("another-draft", title: "How cores work", goal: "Batteries, payloads and arms.", source: "")
                 ai.inbox.captures["another-draft"]?["created_at"] = "~2026.11.23..20.46.00"
                 ai.notes = [.init(id: "lesson", label: "Lesson notes", scope: .capture(capture), snapshot: "0x123", text: "A gate has a sample.", allowed: ["codex"])]
@@ -222,10 +224,10 @@ extension SeerUITests {
             ui.back()
             ui.tap("seer-stack-hoon-runes")
             let added = ui.row("seer-card-gate-call")
-            XCTAssertTrue(added.label.contains("Call a gate") && added.label.contains("due"), added.label)
+            XCTAssertTrue(added.label.contains("Call a gate") && added.value as? String == "Collapsed, due", added.label)
             ui.tap("seer-card-bartis")
-            let revised = ui.app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@ AND label ENDSWITH %@", "back", "A gate.")).firstMatch
-            XCTAssertTrue(revised.waitForExistence(timeout: 10), "The actual card did not acquire its approved answer")
+            let revised = ui.element("seer-card-answer-bartis")
+            XCTAssertTrue(revised.waitForLabel("A gate.", timeout: 10), "The actual card did not acquire its approved answer")
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["approve-proposal", "apply-change", "delete-change"])
         }
     }

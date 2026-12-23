@@ -694,7 +694,7 @@ final class SeerUITests: XCTestCase {
             for _ in 0..<4 where !stack.isHittable { app.swipeUp() }
             stack.tap()
             let header = element("seer-stack-header", in: app)
-            waitFor(header.label.contains("2 cards · owned by ~zod"), "Not our own stack: \(header.label)")
+            waitFor(header.label == "Local stack, 2 cards", "Not our own stack: \(header.label)")
             let fork = element("seer-card-remote", in: app)
             XCTAssertTrue(fork.exists)
             XCTAssertTrue(element("seer-card-local", in: app).exists)
@@ -703,7 +703,7 @@ final class SeerUITests: XCTestCase {
             XCTAssertNil(ship.deliverRemoteCopy(), "One followed grade pokes one copy")
             XCTAssertEqual(ship.seer.ownStack("shared"), held, "A refused copy changed our stack")
             XCTAssertEqual(ship.seer.queueCount, 1)
-            XCTAssertTrue(header.label.contains("2 cards · owned by ~zod"))
+            XCTAssertEqual(header.label, "Local stack, 2 cards")
             let forked = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(held.utf8)) as? [String: Any])
             func author(_ map: String, _ id: String) -> String? {
                 (((forked[map] as? [String: Any])?[id] as? [String: Any])?["content"] as? [String: Any])?["author"] as? String
@@ -711,7 +711,7 @@ final class SeerUITests: XCTestCase {
             XCTAssertEqual(author("items", "remote"), "~zod")
             XCTAssertEqual(author("review-items", "remote"), "~nec")
             XCTAssertEqual(ship.copyFollowedCard(owner: "~nec", stack: "shared", item: "extra"), .added)
-            waitFor(header.label.contains("3 cards · owned by ~zod"), "The direct copy did not reach our stack: \(header.label)")
+            waitFor(header.label == "Local stack, 3 cards", "The direct copy did not reach our stack: \(header.label)")
             XCTAssertTrue(element("seer-card-extra", in: app).waitForExistence(timeout: 5))
             XCTAssertEqual(ship.seer.queueCount, 2)
             fork.tap()
@@ -884,7 +884,10 @@ final class SeerUITests: XCTestCase {
         let empty = emptyLibrary()
         try withShip(reviewCount: 0, stacksJSON: empty) { app, ship in
             openSeer(app, due: 0)
-            element("seer-start-review", in: app).tap()
+            ship.emitReview(1)
+            let review = app.element("seer-start-review")
+            waitFor(review.exists && review.label == "Review 1 card", "A new tile did not enable Review")
+            review.tap()
             XCTAssertTrue(element("seer-review-empty", in: app).waitForExistence(timeout: 10))
             ship.seer.returnAfterFailedPoll(owner: "~zod", stack: "practice", item: "missed")
             let front = element("seer-card-front", in: app)
@@ -938,15 +941,19 @@ final class SeerUITests: XCTestCase {
             stack.tap()
             let header = element("seer-stack-header", in: app)
             XCTAssertTrue(header.waitForExistence(timeout: 5))
-            XCTAssertTrue(header.label.contains("6 cards · owned by ~zod"), header.label)
+            XCTAssertEqual(header.label, "Hoon runes, 6 cards")
             let first = element("seer-card-barcen", in: app)
             XCTAssertTrue(first.waitForExistence(timeout: 5))
+            XCTAssertEqual(first.label, "Core with arms, What does |% build?")
+            XCTAssertEqual(first.value as? String, "Collapsed")
             for _ in 0..<4 where !first.isHittable { app.swipeUp(velocity: .slow) }
             first.tap()
-            let question = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "What does", "|%")).firstMatch
-            XCTAssertTrue(question.waitForExistence(timeout: 5), "The expanded card does not show its front")
-            let answer = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "A core with no sample")).firstMatch
-            XCTAssertTrue(answer.waitForExistence(timeout: 5), "The expanded card does not show its back")
+            let question = app.element("seer-card-prompt-barcen")
+            let answer = app.element("seer-card-answer-barcen")
+            XCTAssertTrue(question.waitForLabel("What does |% build?", timeout: 5))
+            assertSettled(answer, hittable: false)
+            XCTAssertTrue(answer.label.hasPrefix("A core with no sample"))
+            XCTAssertLessThan(question.frame.maxY, answer.frame.minY)
             first.tap()
             let ids = ["barcen", "bartis", "colhep", "sigpam", "tisfas", "wutcol"]
             let rows = ids.map { element("seer-card-\($0)", in: app) }
@@ -965,7 +972,7 @@ final class SeerUITests: XCTestCase {
             for _ in 0..<6 where !followed.isHittable { app.swipeUp() }
             followed.tap()
             XCTAssertTrue(header.waitForExistence(timeout: 5))
-            waitFor(header.label.contains("3 cards · owned by ~sampel-palnet"), "The followed stack header is \(header.label)")
+            waitFor(header.label == "Japanese kana, 3 cards · from ~sampel-palnet", "The followed stack header is \(header.label)")
             backInSeer(app)
             returnToApps(app)
         }
@@ -1250,20 +1257,20 @@ final class SeerUITests: XCTestCase {
         return text.localizedCaseInsensitiveContains(phrase)
     }
 
-    func openSeer(_ app: XCUIApplication, due: Int?) {
+    func openSeer(_ app: XCUIApplication, due: Int) {
         connectToFakeShip(app, to: currentShip!)
         app.buttons["Seer"].tap()
         XCTAssertTrue(element("seer-screen", in: app).waitForExistence(timeout: 10))
-        guard let due else {
-            XCTAssertTrue(element("seer-new-stack", in: app).waitForExistence(timeout: 10))
-            XCTAssertTrue(element("seer-follow", in: app).exists)
-            XCTAssertFalse(element("seer-due", in: app).exists)
-            XCTAssertFalse(element("seer-start-review", in: app).exists)
-            return
-        }
+        let review = element("seer-start-review", in: app)
         let count = element("seer-due", in: app)
-        XCTAssertTrue(count.waitForExistence(timeout: 10))
-        waitFor(count.label == "\(due) due", "The due count never reached \(due): \(count.label)")
+        if due == 0 {
+            waitFor(count.exists && count.label == "All caught up", "Home did not show an empty queue")
+            XCTAssertFalse(review.exists)
+        } else {
+            let title = due == 1 ? "Review 1 card" : "Review \(due) cards"
+            waitFor(review.exists && review.label == title, "Home never offered \(title)")
+            XCTAssertTrue(count.exists)
+        }
     }
 
     private var currentShip: FakeSeerShip?

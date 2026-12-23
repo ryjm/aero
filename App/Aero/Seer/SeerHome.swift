@@ -7,6 +7,7 @@ struct SeerHome: View {
     let open: (SeerRoute) -> Void
     @State private var sheet: Sheet?
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var inboxCount: Int?
     @State private var inboxRefresh = 0
 
@@ -25,9 +26,6 @@ struct SeerHome: View {
         case newStack, follow
         var id: Self { self }
     }
-    @ScaledMetric(relativeTo: .largeTitle) private var numeralSize = 64.0
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -44,21 +42,7 @@ struct SeerHome: View {
             case let .loaded(library):
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
-                        let firstVisit = library.own.isEmpty && library.followed.isEmpty && library.queue.isEmpty
-                        if firstVisit {
-                            VStack(spacing: 12) {
-                                Button("New stack") { sheet = .newStack }
-                                    .buttonStyle(SeerButtonStyle(.primary))
-                                    .accessibilityIdentifier("seer-new-stack")
-                                Button("Follow a stack") { sheet = .follow }
-                                    .buttonStyle(SeerButtonStyle(.quiet))
-                                    .accessibilityIdentifier("seer-follow")
-                            }
-                            .disabled(store.libraryActionsDisabled)
-                            shortcuts
-                        } else {
-                            hero(library)
-                        }
+                        review(due: store.due ?? library.queue.count)
                         if let problem = store.feedProblem {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(problem).font(.subheadline)
@@ -70,10 +54,20 @@ struct SeerHome: View {
                         if let problem = store.readProblem {
                             SeerLibraryReload(store: store, problem: problem)
                         }
-                        if !firstVisit { stacks(library) }
+                        stacks(library)
                     }
                     .padding(20)
                     .padding(.bottom, 16)
+                }
+            }
+        }
+        .toolbar {
+            if isPresented(), store.library.value != nil {
+                ToolbarItem(placement: .topBarLeading) { inboxLink }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Settings", systemImage: "gearshape") { open(.settings) }
+                        .labelStyle(.iconOnly)
+                        .accessibilityIdentifier("seer-open-settings")
                 }
             }
         }
@@ -100,89 +94,53 @@ struct SeerHome: View {
         }
     }
 
-    private var shortcuts: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
-            inboxLink
-            Button { open(.settings) } label: {
-                Label("Settings", systemImage: "gearshape")
-                    .labelStyle(.iconOnly)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("seer-open-settings")
-        }
-    }
-
     private var inboxLink: some View {
         Button { open(.inbox) } label: {
-            HStack {
+            HStack(spacing: 4) {
                 Label("Inbox", systemImage: "tray")
+                    .labelStyle(.iconOnly)
                 if let inboxCount, inboxCount > 0 {
                     Text(inboxCount, format: .number).monospacedDigit()
                 }
             }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .accessibilityLabel("Inbox")
         .accessibilityValue(inboxCount.map { "\($0) waiting" } ?? "")
         .accessibilityIdentifier("seer-open-inbox")
     }
 
-    private func hero(_ library: SeerLibrary) -> some View {
-        let due = store.due ?? library.queue.count
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
-        return VStack(alignment: .leading, spacing: 14) {
-            layout {
-                let numeral = Text(due, format: .number)
-                    .font(.system(size: numeralSize, weight: .bold, design: .rounded))
+    @ViewBuilder private func review(due: Int) -> some View {
+        if due > 0 {
+            VStack {
+                Button("Review \(Self.cards(due))") { open(.review) }
                     .monospacedDigit()
-                Text("\(numeral) \(Text("due").font(.title2.weight(.semibold)))")
-                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                    .minimumScaleFactor(0.5)
-                    .foregroundStyle(SeerInk.accent)
-                    .contentTransition(.numericText(value: Double(due)))
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: due)
-                    .accessibilityLabel("\(due) due")
-                    .accessibilityIdentifier("seer-due")
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                shortcuts
+                    .buttonStyle(SeerButtonStyle(.primary))
+                    .accessibilityIdentifier("seer-start-review")
             }
-            reviewButton(due: due)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("\(due) due")
+            .accessibilityIdentifier("seer-due")
+        } else {
+            Text("All caught up")
+                .font(.headline)
+                .foregroundStyle(SeerInk.ink)
+                .frame(maxWidth: .infinity, minHeight: 56)
+                .accessibilityIdentifier("seer-due")
         }
-    }
-
-    private func reviewButton(due: Int) -> some View {
-        Button { open(.review) } label: {
-            Label("Review", systemImage: "rectangle.stack")
-        }
-        .buttonStyle(SeerButtonStyle(due > 0 ? .primary : .quiet))
-        .accessibilityIdentifier("seer-start-review")
     }
 
     @ViewBuilder private func stacks(_ library: SeerLibrary) -> some View {
-        let own = library.ownStacks
-        let shared = library.followedStacks
-        let sharedNames = Set(shared.map(\.key.name))
         let due = Dictionary(grouping: library.queue, by: \.stackKey).mapValues(\.count)
         VStack(alignment: .leading, spacing: 12) {
             section("Library", button: "New stack", id: "seer-new-stack", destination: .newStack)
-            ForEach(own, id: \.key) { stack in
-                let address = sharedNames.contains(stack.key.name) ? "Local · \(stack.key.address)" : stack.key.address
-                pile(stack, address: address, due: due[stack.key, default: 0], id: "seer-stack-\(stack.key.name.rawValue)")
+            ForEach(library.ownStacks, id: \.key) { stack in
+                pile(stack, due: due[stack.key, default: 0], id: "seer-stack-\(stack.key.name.rawValue)")
             }
         }
         VStack(alignment: .leading, spacing: 12) {
             section("Shared", button: "Follow", id: "seer-follow", destination: .follow)
-            ForEach(shared, id: \.key) { stack in
-                pile(stack, address: "By \(stack.key.address)", due: due[stack.key, default: 0],
+            ForEach(library.followedStacks, id: \.key) { stack in
+                pile(stack, due: due[stack.key, default: 0], from: stack.key.owner.name,
                      id: "seer-followed-\(stack.key.owner.bare)-\(stack.key.name.rawValue)")
             }
         }
@@ -204,13 +162,13 @@ struct SeerHome: View {
         .padding(.top, 8)
     }
 
-    private func pile(_ stack: SeerStack, address: String, due: Int, id: String) -> some View {
-        let facts = [address, Self.cards(stack.cards.count), "\(due) due"]
+    private func pile(_ stack: SeerStack, due: Int, from publisher: String? = nil, id: String) -> some View {
+        let facts = Self.facts(stack.cards.count, due: due, from: publisher)
         return Button { open(.stack(stack.key)) } label: {
-            SeerStackPile(key: stack.key, title: stack.title, facts: facts, depth: stack.cards.count, due: due)
+            SeerStackPile(key: stack.key, title: stack.title, facts: facts, depth: stack.cards.count)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(stack.title), \(facts.joined(separator: ", "))")
+        .accessibilityLabel(Text("\(stack.title), \(facts)"))
         .accessibilityHint("Opens the stack")
         .accessibilityIdentifier(id)
     }
@@ -219,20 +177,31 @@ struct SeerHome: View {
         "\(count) \(count == 1 ? "card" : "cards")"
     }
 
+    static func facts(_ count: Int, due: Int = 0, from publisher: String? = nil) -> Text {
+        var facts = Text(cards(count))
+        if due > 0 {
+            let remaining = Text("\(due) due").foregroundStyle(SeerInk.accent)
+            facts = Text("\(facts) · \(remaining)")
+        }
+        if let publisher {
+            let ship = Text(publisher).monospaced()
+            facts = Text("\(facts) · from \(ship)")
+        }
+        return facts
+    }
+
     private var placeholder: some View {
-        VStack(alignment: .leading, spacing: 28) {
-            Text("12 due").font(.largeTitle.weight(.bold))
-            ForEach(0..<3) { _ in
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Your stack of questions").font(SeerType.title)
-                    Text("Cards due").font(.subheadline)
+        VStack(alignment: .leading, spacing: 22) {
+            review(due: 8)
+            VStack(alignment: .leading, spacing: 12) {
+                section("Library", button: "New stack", id: "seer-new-stack", destination: .newStack)
+                ForEach(0..<3) { _ in
+                    SeerStackPile(key: nil, title: "Stack title", facts: Self.facts(6, due: 3), depth: 3)
                 }
-                .frame(maxWidth: .infinity, minHeight: 100, alignment: .leading)
-                .padding(24)
-                .background(SeerInk.card, in: RoundedRectangle(cornerRadius: SeerRadius.card))
             }
         }
         .redacted(reason: .placeholder)
+        .disabled(true)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Loading Seer")
     }

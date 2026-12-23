@@ -1,11 +1,6 @@
 import UIKit
 import XCTest
 
-/// Raster tests render real glyphs and pass them through the same Vision
-/// request and contrast decision as an issue; they supply no OCR boxes or
-/// ratios. Decision fixtures (`crop`, `row`, `reading`, `Node` values) supply
-/// recognized words, boxes and ratios by hand: they test only how the reading
-/// journey places, advances, ends, grows and discovers, not measurement.
 @MainActor
 final class SeerAuditPixelTests: XCTestCase {
     private let screen = CGRect(x: 0, y: 0, width: 360, height: 200)
@@ -33,8 +28,6 @@ final class SeerAuditPixelTests: XCTestCase {
         let frame = CGRect(x: 8, y: 12, width: 57, height: 23)
         for lightInk in [false, true] {
             let pixels = try fixture { context in
-                // The native grouped backing varies by a few 8-bit levels
-                // within each word; no one backing RGB is a majority.
                 for x in 0..<Int(frame.width * 3) {
                     let level = CGFloat(242 - x % 4)
                     context.setFillColor(UIColor(red: level / 255, green: level / 255, blue: (level + 5) / 255, alpha: 1).cgColor)
@@ -75,8 +68,6 @@ final class SeerAuditPixelTests: XCTestCase {
             context.setFillColor(UIColor.black.cgColor)
             context.fillEllipse(in: CGRect(x: 212, y: 23, width: 24, height: 24))
         }
-        // Also inspect just the letters: failure cannot depend on Vision
-        // recognizing the adjacent dark dot as a third word.
         let letters = CGRect(x: 16, y: 15, width: 185, height: 46)
         let crop = try XCTUnwrap(pixels.read(letters))
         XCTAssertTrue(crop.readsEntire("Quiet target"))
@@ -107,11 +98,8 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertNotNil(try pixels.contrastEvidence(for: "Quiet target", frame: target.offsetBy(dx: 0, dy: 94), viewport: screen))
     }
 
-    /// The viewport of the raster journey: two 36 pt lines.
     private let window = CGRect(x: 8, y: 12, width: 240, height: 74)
 
-    /// Raster: one persistent label of 36 pt lines (`Clear` / `stable` / `answer`), scrolled up
-    /// `offset` points under `window`. Its frame ends where `window` does after one line.
     private func label(_ rows: [String] = ["Clear", "stable", "answer"], scrolled offset: CGFloat,
                        stable: UIColor = .black, splitStable: Bool = false) throws -> (crop: ScreenPixels.Crop, frame: CGRect) {
         let frame = CGRect(x: window.minX, y: window.minY - offset, width: window.width, height: 110)
@@ -138,7 +126,6 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertEqual(reading.count, 2)
         XCTAssertEqual(gap.count, 1)
 
-        // One line later the same `stable` glyphs sit at the same place in the label.
         let second = try label(scrolled: 36, splitStable: true)
         XCTAssertTrue(second.crop.readsEntire("stable answer"))
         XCTAssertNil(second.crop.words.first?.ink, "Two solid inks in one word must not supply a ratio")
@@ -166,8 +153,6 @@ final class SeerAuditPixelTests: XCTestCase {
                       "A high-contrast second exposure must not erase the grey first exposure: \(reading.issues)")
     }
 
-    /// Raster: one label of three 36 pt lines drawn once, read through two windows of that same image,
-    /// overlapping by its middle line, as a scroll shows it: nothing between the crops changes.
     func testTwoCropsOfOneUnchangedRasterReadTheLabel() throws {
         let frame = CGRect(x: window.minX, y: window.minY, width: window.width, height: 110)
         let pixels = try fixture { _ in
@@ -186,7 +171,6 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertTrue(item.issues.isEmpty, "\(item.issues)")
     }
 
-    /// Decision: a crop as Vision might report it, supplied by hand (boxes in crop pixels, measured ratios).
     private func crop(_ words: [(String, CGRect, Double)]) throws -> ScreenPixels.Crop {
         let image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
         return ScreenPixels.Crop(image: try XCTUnwrap(image.cgImage), words: words.map { word in
@@ -194,14 +178,12 @@ final class SeerAuditPixelTests: XCTestCase {
         })
     }
 
-    /// Decision: one 30 pt row at `y`, a 90 pt column per word starting at `column`, each measured `contrast`.
     private func row(_ line: String, y: CGFloat = 0, column: Int = 0, contrast: Double = 21) -> [(String, CGRect, Double)] {
         ScreenPixels.tokens(line).enumerated().map { pair -> (String, CGRect, Double) in
             (pair.element, CGRect(x: 10 + 90 * CGFloat(column + pair.offset), y: y, width: 80, height: 30), contrast)
         }
     }
 
-    /// Decision: one row per line, 10 pt apart, every word measured black on white.
     private func reading(_ lines: [String], heights: [CGFloat]? = nil) throws -> ScreenPixels.Crop {
         var words: [(String, CGRect, Double)] = []
         var y: CGFloat = 0
@@ -223,7 +205,6 @@ final class SeerAuditPixelTests: XCTestCase {
     func testOnlyTheLabelInItsOrderCertifiesIt() throws {
         let expected = "Clear stable answer"
         let whole = CGRect(x: 0, y: 0, width: 400, height: 120)
-        // Clipped above and below, where an edge line may be other text.
         let clipped = (CGRect(x: 0, y: -10, width: 400, height: 200), CGRect(x: 0, y: 0, width: 400, height: 120))
         var ordered = progress(expected)
         ordered.observe([try reading([expected])], frame: whole, readable: whole, scale: 1)
@@ -234,7 +215,6 @@ final class SeerAuditPixelTests: XCTestCase {
 
         for shown in [["stable answer Clear"], ["Clear not stable answer"], ["stable answer", "Clear"], ["Clear", "not", "stable answer"]] {
             for (frame, readable) in [(whole, whole), clipped] {
-                // Both recognizers read the same pixels, in a second frame too.
                 var item = progress(expected)
                 let crop = try reading(shown)
                 item.observe([crop, crop], frame: frame, readable: readable, scale: 1)
@@ -258,17 +238,14 @@ final class SeerAuditPixelTests: XCTestCase {
     }
 
     func testAContinuationMustStartDirectlyBelowTheLastLineRead() throws {
-        // Two lines of a label that may hold a third; a 40 pt viewport.
         let frame = CGRect(x: 0, y: 0, width: 400, height: 120)
         let readable = CGRect(x: 0, y: 0, width: 400, height: 40)
         var item = progress("Clear stable answer")
         item.observe([try reading(["Clear stable"])], frame: frame, readable: readable, scale: 1)
         XCTAssertEqual(item.count, 2)
-        // The next exposure starts two lines down: what lay between is unread.
         var skipped = item, abutting = item
         skipped.observe([try crop(row("answer"))], frame: frame.offsetBy(dx: 0, dy: -80), readable: readable, scale: 1)
         XCTAssertEqual(skipped.count, 2)
-        // The crops only meet: the first one's cut edge may hide the top of a line it showed too little of.
         abutting.observe([try crop(row("answer"))], frame: frame.offsetBy(dx: 0, dy: -40), readable: readable, scale: 1)
         XCTAssertEqual(abutting.count, 2)
         item.observe([try crop(row("answer", y: 10))], frame: frame.offsetBy(dx: 0, dy: -30), readable: readable, scale: 1)
@@ -286,10 +263,8 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertTrue(short.finished)
     }
 
-    /// Rows `Clear stable`, `NOT`, `stable answer` of one 120 pt label pass a 40 pt viewport.
     func testAnUnmatchedMiddleLineIsNeverSkipped() throws {
         let viewport = CGRect(x: 0, y: 0, width: 400, height: 40)
-        // The second `stable` sits in the first one's column, two lines lower.
         let rows = [try crop(row("Clear stable")), try crop(row("not")), try crop(row("stable answer", column: 1))]
         var item = progress("Clear stable answer")
         var counts: [Int] = []
@@ -299,7 +274,6 @@ final class SeerAuditPixelTests: XCTestCase {
         }
         XCTAssertEqual(counts, [2, 2, 2], "A `stable` two lines below the one read is not that word read again")
         XCTAssertFalse(item.finished)
-        // Without the middle line, `answer` lies directly below what was read.
         var direct = progress("Clear stable answer")
         direct.observe([try crop(row("Clear stable"))], frame: CGRect(x: 0, y: 0, width: 400, height: 80), readable: viewport, scale: 1)
         direct.observe([try crop(row("answer", y: 10))], frame: CGRect(x: 0, y: -30, width: 400, height: 80),
@@ -310,13 +284,11 @@ final class SeerAuditPixelTests: XCTestCase {
     func testBothEndsOfTheLabelNeedEvidence() throws {
         let viewport = CGRect(x: 0, y: 0, width: 400, height: 40)
         let whole = try crop(row("Clear stable answer"))
-        // Clipped below: the label's other 80 pt may hold a suffix.
         var head = progress("Clear stable answer")
         head.observe([whole], frame: CGRect(x: 0, y: 0, width: 400, height: 120), readable: viewport, scale: 1)
         XCTAssertEqual(head.count, 3)
         XCTAssertFalse(head.finished, "Every word read, but not the end of the label")
         func scrolled(_ offset: CGFloat) -> CGRect { CGRect(x: 0, y: -offset, width: 400, height: 120) }
-        // From just below `answer` to the frame's bottom.
         let rest = CGRect(x: 0, y: 0, width: 400, height: 90)
         var suffix = head, skipped = head, blank = head
         suffix.observe([try crop(row("not really", y: 10))], frame: scrolled(30), readable: rest, scale: 1)
@@ -326,12 +298,10 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertFalse(skipped.finished, "The line between the two crops was never seen")
         blank.observe([try crop([]), try crop([])], frame: scrolled(30), readable: rest, scale: 1)
         XCTAssertTrue(blank.finished, "Seen blank from `answer` down to the frame's bottom")
-        // Clipped above: the 80 pt above it may hold a prefix.
         var tail = progress("Clear stable answer")
         tail.observe([whole], frame: CGRect(x: 0, y: -80, width: 400, height: 120), readable: viewport, scale: 1)
         XCTAssertEqual(tail.count, 0)
         XCTAssertFalse(tail.finished)
-        // Clipped by less than a line at either edge: that unseen margin may still hold smaller text.
         for frame in [CGRect(x: 0, y: 0, width: 400, height: 44), CGRect(x: 0, y: -4, width: 400, height: 44)] {
             var item = progress("Clear stable answer")
             item.observe([whole], frame: frame, readable: viewport, scale: 1)
@@ -342,36 +312,29 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertTrue(shown.finished, "Both edges of the label in the crop")
     }
 
-    /// An 80 pt label read through crops of its top and bottom.
     func testOnlyACropEdgeCutsARowOutOfAReading() throws {
         let frame = CGRect(x: 0, y: 0, width: 400, height: 80)
         func top(_ height: CGFloat) -> CGRect { CGRect(x: 0, y: 0, width: 400, height: height) }
         let clearStable = try crop(row("Clear stable"))
-        // `NOT` at Y 32...42 lies wholly inside a crop of Y 0...45.
         var negated = progress("Clear stable answer")
         negated.observe([try crop(row("Clear stable") + [("not", CGRect(x: 10, y: 32, width: 80, height: 10), 21)])],
                         frame: frame, readable: top(45), scale: 1)
         XCTAssertEqual(negated.count, 0, "A fully seen row is part of the reading")
-        // Y 45...80, `answer` at 47...77.
         negated.observe([try crop(row("answer", y: 2))], frame: frame.offsetBy(dx: 0, dy: -45), readable: top(35), scale: 1)
         XCTAssertFalse(negated.finished, "`NOT` was read between `stable` and `answer`")
-        // Y 31...45 was never in a crop.
         var gap = progress("Clear stable answer")
         gap.observe([clearStable], frame: frame, readable: top(31), scale: 1)
         XCTAssertEqual(gap.count, 2)
         gap.observe([try crop(row("answer", y: 2))], frame: frame.offsetBy(dx: 0, dy: -45), readable: top(35), scale: 1)
         XCTAssertFalse(gap.finished, "A line between the two crops was never seen")
-        // The crops meet at Y 45: a line cut there may show too little in either to be recognized.
         var met = progress("Clear stable answer")
         met.observe([clearStable], frame: frame, readable: top(45), scale: 1)
         met.observe([try crop(row("answer", y: 2))], frame: frame.offsetBy(dx: 0, dy: -45), readable: top(35), scale: 1)
         XCTAssertFalse(met.finished, "Neither crop shows Y 45 with a line of room on both sides")
-        // Y 30...80 overlaps the first crop: nothing lies between `stable` and `answer`.
         var read = progress("Clear stable answer")
         read.observe([clearStable], frame: frame, readable: top(45), scale: 1)
         read.observe([try crop(row("answer", y: 17))], frame: frame.offsetBy(dx: 0, dy: -30), readable: top(50), scale: 1)
         XCTAssertTrue(read.finished)
-        // `answer` at Y 42...72 showed the first crop only a 3 pt sliver at its cut edge.
         var sliver = progress("Clear stable answer")
         sliver.observe([clearStable], frame: frame, readable: top(45), scale: 1)
         sliver.observe([try crop(row("answer", y: 12))], frame: frame.offsetBy(dx: 0, dy: -30), readable: top(50), scale: 1)
@@ -380,7 +343,6 @@ final class SeerAuditPixelTests: XCTestCase {
 
     func testACropNarrowerThanTheLabelIsNoEvidence() throws {
         let frame = CGRect(x: 0, y: 0, width: 400, height: 40)
-        // The label's right half may hold `not`.
         var half = progress("Clear stable")
         half.observe([try crop(row("Clear stable"))], frame: frame, readable: CGRect(x: 0, y: 0, width: 200, height: 40), scale: 1)
         XCTAssertEqual(half.count, 0)
@@ -391,7 +353,6 @@ final class SeerAuditPixelTests: XCTestCase {
     }
 
     func testUnmovedPixelsNeverAdvanceTwice() throws {
-        // Two recognizers of the same pixels, cut at the bottom, place `stable` on the same glyphs.
         let accurate = try crop(row("Clear stable")), fast = try crop(row("stable answer", column: 1))
         let frame = CGRect(x: 0, y: 0, width: 400, height: 120), viewport = CGRect(x: 0, y: 0, width: 400, height: 40)
         var item = progress("Clear stable answer")
@@ -403,15 +364,12 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertEqual(counts, [2, 2], "The second step read the same pixels again")
     }
 
-    /// A 48 pt label whose glyphs all lie at Y 8...38: 40 pt crops a point apart show the same ink.
     func testMovingABlankBorderExposesNoNewWord() throws {
         let viewport = CGRect(x: 0, y: 0, width: 400, height: 40)
-        // The label's top cut off (the review's case), and in the crop.
         for (offsets, expected) in [([4, 5], [0, 0]), ([0, 1], [2, 2])] as [([CGFloat], [Int])] {
             var item = progress("Clear stable answer")
             var counts: [Int] = []
             for offset in offsets {
-                // The accurate reader reads `Clear stable`, the fast one `stable answer`, with one box for `stable`.
                 let y = 8 - offset
                 let accurate = try crop(row("Clear stable", y: y)), fast = try crop(row("stable answer", y: y, column: 1))
                 item.observe([accurate, fast], frame: CGRect(x: 0, y: -offset, width: 400, height: 48), readable: viewport, scale: 1)
@@ -422,10 +380,8 @@ final class SeerAuditPixelTests: XCTestCase {
         }
     }
 
-    /// Two words of a two-line label read, then a moved crop of the same line, its bottom still cut.
     func testAShorterReReadNeitherTrapsNorAdvancesNorLosesEvidence() throws {
         let frame = CGRect(x: 0, y: 0, width: 400, height: 80), viewport = CGRect(x: 0, y: 0, width: 400, height: 40)
-        // Only `Clear`, where it was read; an alternate as good that reads `stable` too, 34 pt tall.
         let shorter = try crop(row("Clear"))
         let longer = try crop(row("Clear") + [("stable", CGRect(x: 100, y: 0, width: 80, height: 34), 21)])
         for (readings, heights) in [([shorter], [30, 30]), ([shorter, longer], [30, 34]), ([longer, shorter], [30, 34])] as [([ScreenPixels.Crop], [CGFloat])] {
@@ -444,7 +400,6 @@ final class SeerAuditPixelTests: XCTestCase {
 
     func testAConflictingReadingKeepsItsMeasuredInk() throws {
         let whole = CGRect(x: 0, y: 0, width: 400, height: 40)
-        // The accurate reader misreads a letter but measures the label's own first word at 3:1.
         let accurate = try crop(row("clear", contrast: 3) + row("stab1e answer", column: 1))
         var item = progress("Clear stable answer")
         item.observe([accurate, try crop(row("Clear stable answer"))], frame: whole, readable: whole, scale: 1)
@@ -454,18 +409,15 @@ final class SeerAuditPixelTests: XCTestCase {
 
     func testAMisreadDimWordStaysAFinding() throws {
         let whole = CGRect(x: 0, y: 0, width: 400, height: 40)
-        // The accurate reader misspells the first word, measured at 3:1; the alternate spells it, at 21:1, in the same boxes.
         let misread = try crop(row("cle4r", contrast: 3) + row("stable answer", column: 1))
         var item = progress("Clear stable answer")
         item.observe([misread, try crop(row("Clear stable answer"))], frame: whole, readable: whole, scale: 1)
         XCTAssertTrue(item.finished, "The alternate reader spells the label")
         XCTAssertEqual(item.issues, ["Clear stable answer: cle4r measures 3.0:1"])
-        // Later, alone, at the box an earlier reading placed `Clear` in.
         var later = progress("Clear stable answer")
         later.observe([try crop(row("Clear stable answer"))], frame: whole, readable: whole, scale: 1)
         later.observe([try crop(row("cle4r", contrast: 3))], frame: whole, readable: whole, scale: 1)
         XCTAssertEqual(later.issues, ["Clear stable answer: cle4r measures 3.0:1"])
-        // Dim ink at no word of the label is not its evidence.
         var apart = progress("Clear stable answer")
         apart.observe([try crop(row("Clear stable answer")), try crop(row("x", column: 3, contrast: 3))], frame: whole, readable: whole, scale: 1)
         XCTAssertTrue(apart.finished)
@@ -475,21 +427,17 @@ final class SeerAuditPixelTests: XCTestCase {
     func testADimMisreadBeforeItsWordIsPlacedStaysAFinding() throws {
         let whole = CGRect(x: 0, y: 0, width: 400, height: 40)
         var item = progress("Clear stable answer")
-        // A crop of the label's left half places nothing; its reader misspells the first word, measured at 3:1.
         item.observe([try crop(row("cle4r", contrast: 3) + row("stable", column: 1))], frame: whole,
                      readable: CGRect(x: 0, y: 0, width: 200, height: 40), scale: 1)
         XCTAssertEqual(item.count, 0)
         XCTAssertEqual(item.issues, [])
-        // Later the whole label reads bright, `clear` in that same box.
         item.observe([try crop(row("Clear stable answer"))], frame: whole, readable: whole, scale: 1)
         XCTAssertTrue(item.finished)
         XCTAssertEqual(item.issues, ["Clear stable answer: cle4r measures 3.0:1"])
     }
 
-    /// `Clear stable` / `NOT` / `answer`, all bright, in one fully visible crop.
     func testAWholeRowAnotherReadingSawBlocksCertification() throws {
         let whole = CGRect(x: 0, y: 0, width: 400, height: 120)
-        // The accurate reader reads `NOT` and is rejected; the fast one omits it and places every word.
         let accurate = try reading(["Clear stable", "not", "answer"])
         let fast = try crop(row("Clear stable") + row("answer", y: 80))
         var item = progress("Clear stable answer")
@@ -497,25 +445,20 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertEqual(item.count, 3)
         XCTAssertFalse(item.finished, "No placed word lies on the line where `NOT` was read")
         XCTAssertEqual(item.unexplained.count, 1)
-        // The row stays on record: a crop read before the label was placed.
         var earlier = progress("Clear stable answer")
         earlier.observe([accurate], frame: whole, readable: whole, scale: 1)
         XCTAssertEqual(earlier.count, 0)
         earlier.observe([fast], frame: whole, readable: whole, scale: 1)
         XCTAssertFalse(earlier.finished)
-        // A different spelling at a placed word's box is not another row.
         var respelled = progress("Clear stable answer")
         respelled.observe([try reading(["Clear stab1e", "answer"]), try reading(["Clear stable", "answer"])], frame: whole, readable: whole, scale: 1)
         XCTAssertTrue(respelled.finished)
-        // Nor is a row cut by the crop's edge, which a later crop may show is the label's next line.
         var cut = progress("Clear stable answer")
         cut.observe([try crop(row("Clear stable") + row("ans", y: 31))], frame: whole, readable: CGRect(x: 0, y: 0, width: 400, height: 40), scale: 1)
         cut.observe([try crop(row("answer", y: 10))], frame: whole.offsetBy(dx: 0, dy: -30), readable: CGRect(x: 0, y: 0, width: 400, height: 90), scale: 1)
         XCTAssertTrue(cut.finished)
     }
 
-    /// For `Clear answer`, the words at Y 0...10 and 70...80 of an 80 pt label. Crops of Y 0...45 and
-    /// 35...80 each show only part of a tall row between them, which neither reader recognizes.
     func testAShortWordReadCannotBoundAnUnreadStrip() throws {
         let frame = CGRect(x: 0, y: 0, width: 400, height: 80), viewport = CGRect(x: 0, y: 0, width: 400, height: 45)
         var item = progress("Clear answer")
@@ -527,8 +470,6 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertFalse(item.finished)
     }
 
-    /// A 61 pt label: `Clear stable` at Y 2...32 and `answer` at 39...49. Crops of Y 0...60, then 1...61:
-    /// both show all its ink. The accurate reader reads `Clear stable`, the fast one `stable` / `answer`.
     func testAWordNewToTheLabelNeedsGlyphsNoAcceptedReadingSaw() throws {
         let frame = CGRect(x: 0, y: 0, width: 400, height: 61), viewport = CGRect(x: 0, y: 0, width: 400, height: 60)
         var item = progress("Clear stable answer")
@@ -541,8 +482,6 @@ final class SeerAuditPixelTests: XCTestCase {
         }
         XCTAssertEqual(counts, [2, 2], "`answer` lay whole in the crop whose accepted reading had no word there")
         XCTAssertFalse(item.finished)
-        // A row the accepted reading's crop cut, read there only as a fragment, still has glyphs to expose:
-        // `answer` at Y 22...39 reaches the bottom of a crop of Y 0...40, then lies whole in Y 15...55.
         var cut = progress("Clear stable answer")
         let words: [(String, CGRect, Double)] = [("clear", CGRect(x: 10, y: 0, width: 80, height: 20), 21),
                                                  ("stable", CGRect(x: 100, y: 0, width: 80, height: 20), 21)]
@@ -553,7 +492,6 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertEqual(cut.count, 3)
     }
 
-    /// Two measured words, then a moved crop of the same line whose reader measures nothing.
     func testAnUnmeasuredReReadNeverRaisesAMeasuredHeight() throws {
         let frame = CGRect(x: 0, y: 0, width: 400, height: 80), viewport = CGRect(x: 0, y: 0, width: 400, height: 40)
         var item = progress("Clear stable answer")
@@ -595,14 +533,12 @@ final class SeerAuditPixelTests: XCTestCase {
                        "Text not read at regular size has no baseline")
     }
 
-    /// Rows A and B labelled alike, told apart only by their identifiers.
     func testGrowthPairsEachNodeByItsIdentity() {
         func heights(_ nodes: [(String, CGFloat)]) -> [String: [[CGFloat]]] {
             SeerRecoveryAudit.heights(nodes.map { (label: "First card", identifier: $0.0, heights: [$0.1]) })
         }
         let a = "seer-card-a", b = "seer-card-b"
         let regular = heights([(a, 20), (b, 40)])
-        // At AX5 the tree holds B first: by rank, B=40 pairs with A=20 and A=80 with B=40.
         XCTAssertEqual(SeerRecoveryAudit.ungrown(regular: regular, large: heights([(b, 40), (a, 80)])), ["First card #\(b)"], "B stayed 40 pt")
         XCTAssertEqual(SeerRecoveryAudit.ungrown(regular: regular, large: heights([(b, 80), (a, 30)])), ["First card #\(a)"], "A grew by half, not more")
         XCTAssertEqual(SeerRecoveryAudit.ungrown(regular: regular, large: heights([(b, 81), (a, 41)])), [], "A and B both doubled")
@@ -616,23 +552,19 @@ final class SeerAuditPixelTests: XCTestCase {
         func node(_ y: CGFloat, _ id: String = "") -> SeerRecoveryAudit.Node {
             SeerRecoveryAudit.Node(type: .staticText, identifier: id, label: "First card", frame: CGRect(x: 16, y: y, width: 200, height: 30))
         }
-        // The fixed label resolves, by its identifier, to the second of two identical labels.
         XCTAssertEqual(SeerRecoveryAudit.untracked([node(100), node(200, "seer-card")], tracked: [node(200, "seer-card")]), [0],
                        "The other node with that label is still unread")
         XCTAssertEqual(SeerRecoveryAudit.untracked([node(100), node(200)], tracked: [node(200)]), [0])
-        // Scrolled: both are tracked; a third identical label has come into view.
         let later = SeerRecoveryAudit.untracked([node(50), node(150, "seer-card"), node(250)],
                                                 tracked: [node(150, "seer-card"), node(50)])
         XCTAssertEqual(later, [2])
         XCTAssertEqual(SeerRecoveryAudit.untracked([node(50)], tracked: [nil]), [0], "An unresolved element tracks nothing")
-        // Its live element: of the elements labelled alike, the one unidentified peer in its frame.
         XCTAssertEqual(SeerRecoveryAudit.resolve(node(250), among: [node(250, "seer-card"), node(50), node(250)]), 2,
                        "An identified namesake in the same frame is not that node")
         XCTAssertNil(SeerRecoveryAudit.resolve(node(250), among: [node(50), node(150)]), "A row elsewhere never stands in for it")
         XCTAssertNil(SeerRecoveryAudit.resolve(node(250), among: [node(250), nil, node(250)]), "Two such elements are no identity")
     }
 
-    /// A heading H and an anonymous row A labelled `First card`, then a drag of 50 pt.
     func testDiscoveryFollowsEachNodeByItsIdentityAndTheScroll() {
         typealias Node = SeerRecoveryAudit.Node
         func node(_ y: CGFloat, _ id: String = "", _ label: String = "First card") -> Node {
@@ -640,7 +572,6 @@ final class SeerAuditPixelTests: XCTestCase {
         }
         let heading = { (y: CGFloat) in node(y, "seer-cards-heading", "Cards") }
         let before = [heading(100), node(300)]
-        // The list recycled A's place: the row now shown is B, at 400, not A moved to 250.
         let recycled = [heading(50), node(400)]
         let shift = SeerRecoveryAudit.shift(from: before, to: recycled)
         XCTAssertEqual(shift, -50)
@@ -648,26 +579,21 @@ final class SeerAuditPixelTests: XCTestCase {
         XCTAssertEqual(SeerRecoveryAudit.follow(node(300), in: [heading(50), node(250)], shift: -50), [1], "A, moved with the page")
         XCTAssertEqual(SeerRecoveryAudit.follow(node(300), in: [node(300), heading(50)], shift: -50), [0], "A node the drag did not move")
         XCTAssertEqual(SeerRecoveryAudit.follow(node(300), in: [node(250), node(250)], shift: -50), [0, 1], "Two successors are no identity")
-        // A row drawn 43 pt past the window's bottom returns unshifted as it scrolls in: its identifier follows it.
         let row = { (y: CGFloat) in node(y, "seer-card-second", "Second card, second · due") }
         XCTAssertEqual(SeerRecoveryAudit.follow(row(743), in: [heading(50), row(650)], shift: -50), [1])
         XCTAssertEqual(SeerRecoveryAudit.follow(row(743), in: [row(650), row(700)], shift: -50), [0, 1], "Two nodes with one identifier are no identity")
         XCTAssertEqual(SeerRecoveryAudit.follow(node(743), in: [heading(50), node(650)], shift: -50), [], "An anonymous node is still followed only by the scroll")
-        // Anonymous rows and disagreeing identified ones are no evidence of the scroll.
         XCTAssertNil(SeerRecoveryAudit.shift(from: [node(300)], to: [node(250)]))
         XCTAssertNil(SeerRecoveryAudit.shift(from: [heading(100), node(200, "seer-x", "X")], to: [heading(50), node(220, "seer-x", "X")]))
-        // A drag that left every frame in place but changed what the nodes are moved the page.
         XCTAssertFalse(SeerRecoveryAudit.unmoved([node(300), heading(100)], [node(300, "", "Second card"), heading(100)]))
         XCTAssertFalse(SeerRecoveryAudit.unmoved([node(300)], [node(300, "seer-card-b")]))
         XCTAssertTrue(SeerRecoveryAudit.unmoved([node(300), nil], [node(300), nil, heading(50)]), "Nodes added after the last view are not compared")
         XCTAssertFalse(SeerRecoveryAudit.unmoved([node(300), heading(100)], [node(300)]))
     }
 
-    /// A card row: the node carrying `seer-card-first` may be a container, the disclosure button or both,
-    /// and the node speaking its title and `/first · due` may be that node or one inside it.
     func testOnlyEachKnownCombinedRowByItsIdentifierReadsAsItsParts() {
         typealias Placed = SeerRecoveryAudit.Placed
-        let row = SeerRecoveryAudit.Combined(id: "seer-card-first", parts: ["First card", "/first · due"])
+        let row = SeerRecoveryAudit.Combined(id: "seer-card-first", parts: ["First card", "First front"])
         let frame = CGRect(x: 16, y: 100, width: 300, height: 60)
         func group(_ path: [Int], _ id: String = "") -> Placed {
             Placed(node: SeerRecoveryAudit.Node(type: .other, identifier: id, label: "", frame: frame), path: path)
@@ -680,9 +606,8 @@ final class SeerAuditPixelTests: XCTestCase {
         }
         func lookup(_ page: [Placed]) -> SeerRecoveryAudit.RowLookup { SeerRecoveryAudit.lookup(row, in: page) }
         let speaker = button([2, 0], row.label)
-        // Elsewhere on the page, a text that says the same.
         let namesake = text([5], row.label)
-        let speaksNothing = SeerRecoveryAudit.RowLookup.problem("seer-card-first holds no node speaking 'First card, /first · due'")
+        let speaksNothing = SeerRecoveryAudit.RowLookup.problem("seer-card-first holds no node speaking 'First card, First front'")
         XCTAssertEqual(lookup([group([2], row.id), speaker, namesake]), .speakers([[2, 0]]), "Inside the identified container")
         XCTAssertEqual(lookup([button([2], row.label, row.id), namesake]), .speakers([[2]]), "The identified node speaks itself")
         XCTAssertEqual(lookup([group([2], row.id), button([2, 0], row.label, row.id), namesake]), .speakers([[2, 0]]),
@@ -695,46 +620,45 @@ final class SeerAuditPixelTests: XCTestCase {
     }
 
     func testACombinedLabelBreaksOnlyWhereItsLinesBreak() throws {
-        let spoken = "First card, /first · due"
-        let whole = CGRect(x: 0, y: 0, width: 400, height: 120)
-        func finishes(_ lines: [String], parts: [String] = ["First card", "/first · due"]) throws -> Bool {
+        let spoken = "Hoon runes, 6 cards · 3 due"
+        let whole = CGRect(x: 0, y: 0, width: 700, height: 120)
+        func finishes(_ lines: [String], parts: [String] = ["Hoon runes", "6 cards · 3 due"]) throws -> Bool {
             var item = progress(spoken, parts: parts)
             item.observe([try reading(lines)], frame: whole, readable: whole, scale: 1)
             return item.finished
         }
         for dot in ["·", "•", "∙", "⋅"] {
-            XCTAssertTrue(try finishes(["First card", "/first \(dot) due"]), dot)
+            XCTAssertTrue(try finishes(["Hoon runes", "6 cards \(dot) 3 due"]), dot)
         }
-        XCTAssertTrue(try finishes(["First card, /first · due"]), "A drawn comma reads exactly")
-        XCTAssertFalse(try finishes(["First card /first · due"]), "The comma is missing inside a line")
-        XCTAssertFalse(try finishes(["First card", "/first · due"], parts: []), "A node not known to be combined is spelled exactly")
-        XCTAssertFalse(try finishes(["First card", "/first · due"], parts: ["First card", "/first", "due"]), "Parts that do not spell the label")
-        for other in ["/first . due", "/first - due", "/first due"] {
-            XCTAssertFalse(try finishes(["First card", other]), other)
+        XCTAssertTrue(try finishes(["Hoon runes, 6 cards · 3 due"]), "A drawn comma reads exactly")
+        XCTAssertFalse(try finishes(["Hoon runes 6 cards · 3 due"]), "The comma is missing inside a line")
+        XCTAssertFalse(try finishes(["Hoon runes", "6 cards · 3 due"], parts: []), "A node not known to be combined is spelled exactly")
+        XCTAssertFalse(try finishes(["Hoon runes", "6 cards · 3 due"], parts: ["Hoon runes", "6 cards", "3 due"]), "Parts that do not spell the label")
+        for other in ["6 cards . 3 due", "6 cards - 3 due", "6 cards 3 due"] {
+            XCTAssertFalse(try finishes(["Hoon runes", other]), other)
         }
     }
 
     func testAShipPathWrapsOnlyAfterItsSlashAndASeparatorMayJoinItsWord() throws {
-        let label = "2 cards · owned by ~zod, ~zod/practice", whole = CGRect(x: 0, y: 0, width: 400, height: 240)
+        let label = "2 cards · from ~zod, ~zod/practice", whole = CGRect(x: 0, y: 0, width: 540, height: 240)
         func finishes(_ lines: [String]) throws -> Bool {
-            var item = progress(label, parts: ["2 cards · owned by ~zod", "~zod/practice"])
+            var item = progress(label, parts: ["2 cards · from ~zod", "~zod/practice"])
             item.observe([try reading(lines)], frame: whole, readable: whole, scale: 1)
             return item.finished
         }
-        XCTAssertTrue(try finishes(["2 cards · owned by ~zod", "~zod/practice"]), "Unwrapped")
-        XCTAssertTrue(try finishes(["2 cards · owned by ~zod", "~zod/", "practice"]), "Wrapped after the slash")
-        XCTAssertTrue(try finishes(["2 cards· owned by ~zod", "~zod/practice"]), "The separator read onto its word")
-        XCTAssertTrue(try finishes(["2 cards· owned by", "~zod", "~zod/", "practice"]), "Both at the largest size")
-        XCTAssertFalse(try finishes(["2 cards · owned by ~zod", "~zod/prac", "tice"]), "A word broken elsewhere")
-        XCTAssertFalse(try finishes(["2 cards · owned by ~zod", "~zod", "/practice"]), "A path broken before its slash")
-        XCTAssertFalse(try finishes(["2 cards · owned by ~zod", "~zod/ practice"]), "A path split on one line")
-        XCTAssertFalse(try finishes(["2 car· owned by ~zod", "~zod/practice"]), "A separator on another word")
-        XCTAssertTrue(try finishes(["2 cards · owned by ~zod", "/poz~", "practice"]), "The ship prefix read backwards")
-        XCTAssertFalse(try finishes(["2 cards · owned by ~zod", "/doz~", "practice"]), "A different reversed token")
-        XCTAssertFalse(try finishes(["2 cards · owned by ~zod", "/poz~", "tice"]), "A broken remainder after the misread")
+        XCTAssertTrue(try finishes(["2 cards · from ~zod", "~zod/practice"]), "Unwrapped")
+        XCTAssertTrue(try finishes(["2 cards · from ~zod", "~zod/", "practice"]), "Wrapped after the slash")
+        XCTAssertTrue(try finishes(["2 cards· from ~zod", "~zod/practice"]), "The separator read onto its word")
+        XCTAssertTrue(try finishes(["2 cards· from", "~zod", "~zod/", "practice"]), "Both at the largest size")
+        XCTAssertFalse(try finishes(["2 cards · from ~zod", "~zod/prac", "tice"]), "A word broken elsewhere")
+        XCTAssertFalse(try finishes(["2 cards · from ~zod", "~zod", "/practice"]), "A path broken before its slash")
+        XCTAssertFalse(try finishes(["2 cards · from ~zod", "~zod/ practice"]), "A path split on one line")
+        XCTAssertFalse(try finishes(["2 car· from ~zod", "~zod/practice"]), "A separator on another word")
+        XCTAssertTrue(try finishes(["2 cards · from ~zod", "/poz~", "practice"]), "The ship prefix read backwards")
+        XCTAssertFalse(try finishes(["2 cards · from ~zod", "/doz~", "practice"]), "A different reversed token")
+        XCTAssertFalse(try finishes(["2 cards · from ~zod", "/poz~", "tice"]), "A broken remainder after the misread")
     }
 
-    /// `First card,` / `due`, its printed comma missing.
     func testAMissingCommaAtALineBreakPassesOnlyForAKnownCombinedComponent() throws {
         let label = "First card, due", whole = CGRect(x: 0, y: 0, width: 400, height: 80)
         let enabled = SeerRecoveryAudit.Control(label: label, enabled: true, hittable: true)
@@ -761,7 +685,6 @@ final class SeerAuditPixelTests: XCTestCase {
         typealias Control = SeerRecoveryAudit.Control
         let whole = CGRect(x: 0, y: 0, width: 400, height: 40)
         let crop = try reading(["Check result"])
-        // The live node as `inspect` hands it over: spoken label, enabled state, hittability.
         let refused: [Control?] = [
             Control(label: "Check result", enabled: false, hittable: true),
             Control(label: "Saving answer", enabled: true, hittable: true),
@@ -775,7 +698,6 @@ final class SeerAuditPixelTests: XCTestCase {
             XCTAssertEqual(item.count, 2)
             XCTAssertFalse(item.finished, "\(String(describing: control)) was recorded as reached")
         }
-        // Read whole while its frame is cut, then placed and ended while disabled: never reached.
         var clipped = progress("Check result", action: true)
         clipped.observe([crop], frame: CGRect(x: 0, y: -2, width: 400, height: 42), readable: whole, scale: 1,
                         control: Control(label: "Check result", enabled: true, hittable: true))
