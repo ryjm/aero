@@ -22,7 +22,6 @@ App/Aero/Seer/SeerLibraryMutations.swift	SeerLibraryMutations.check	// comment	2
 App/Aero/Seer/SeerLibraryMutations.swift	SeerLibraryMutations.lookup	// comment	7	predates the rule
 App/Aero/Seer/SeerLibraryMutations.swift	SeerLibraryMutations.refusal	// comment	2	predates the rule
 App/Aero/Seer/SeerLibraryMutations.swift	SeerLibraryMutations.send	// comment	12	predates the rule
-App/Aero/Seer/SeerNote.swift	SeerNote	// comment	1	predates the rule
 App/Aero/Seer/SeerNoun.swift	BitReader	// comment	2	predates the rule
 App/Aero/Seer/SeerOutcomeText.swift	(top level)	// comment	1	predates the rule
 App/Aero/Seer/SeerQuestionChoice.swift	SeerQuestionChoice.permitsCurrentSlot	// comment	1	predates the rule
@@ -183,13 +182,6 @@ App/AeroUITests/SeerRecoveryAudit.swift	SeerRecoveryAudit.inspect	// comment	13	
 App/AeroUITests/SeerRecoveryAudit.swift	SeerRecoveryAudit.inspect.init	// comment	3	predates the rule
 App/AeroUITests/SeerRecoveryAudit.swift	SeerRecoveryAudit.match	// comment	1	predates the rule
 App/AeroUITests/SeerRecoveryAudit.swift	SeerRecoveryAudit.reads	// comment	2	predates the rule
-App/AeroUITests/SeerRecoveryScene.swift	SeerRecoveryScene.expected	// comment	2	predates the rule
-App/AeroUITests/SeerRecoveryScene.swift	SeerRecoveryScene.open	// comment	1	predates the rule
-App/AeroUITests/SeerRwkvUITests.swift	SeerUITests.testBundledRwkvLoaderMatchesPinnedDeskSHA256	// comment	1	predates the rule
-App/AeroUITests/SeerRwkvUITests.swift	SeerUITests.testGradeWhilePredictionIsHeldSilentlyDiscardsTheStaleBatch	// comment	1	predates the rule
-App/AeroUITests/SeerRwkvUITests.swift	SeerUITests.testPlainGradeWaitsForAHeldPredictionBatch	// comment	1	predates the rule
-App/AeroUITests/SeerRwkvUITests.swift	SeerUITests.testRejectedRwkvPredictionsKeepTheRenderedSM2Card	// comment	1	predates the rule
-App/AeroUITests/SeerRwkvUITests.swift	SeerUITests.testTheShipsRwkvLoaderReordersTheReviewAndRunsAgainAfterAGrade	// comment	2	predates the rule
 App/AeroUITests/SeerSettingsUITests.swift	SeerUITests.testSettingsClaudeExchangeAndLogoutCanBeFoundByID	// comment	1	predates the rule
 App/AeroUITests/SeerSettingsUITests.swift	SeerUITests.testSettingsInvalidImportHTMLIsNotAReceiptAndCheckNeverReposts	// comment	1	predates the rule
 App/AeroUITests/SeerSettingsUITests.swift	SeerUITests.testSettingsRetirementRequiresConsentAndKeepsOnlyItsOwnAcknowledgement	// comment	1	predates the rule
@@ -200,15 +192,6 @@ App/AeroUITests/SeerShotTests.swift	SeerShotTests.testLibraryEditingSurfaces	// 
 App/AeroUITests/SeerShotTests.swift	SeerShotTests.testLibraryEditingSurfaces.finishEditing	// comment	1	predates the rule
 App/AeroUITests/SeerShotTests.swift	SeerShotTests.testLibraryRequestRecoveryAndCardCommandsAtAX5	// comment	6	predates the rule
 App/AeroUITests/SeerShotTests.swift	SeerShotTests.testSettingsAppearanceShots	// comment	2	predates the rule
-App/AeroUITests/SeerTraversalUITests.swift	SeerTraversalUITests	// comment	3	predates the rule
-App/AeroUITests/SeerTraversalUITests.swift	SeerTraversalUITests.setSystemTextSize	// comment	1	predates the rule
-App/AeroUITests/SeerTraversalUITests.swift	SeerTraversalUITests.testLongAnswerExposesItsElementsInDisplayOrderAtLargestText	// comment	1	predates the rule
-App/AeroUITests/SeerUITests.swift	SeerUITests.auditRecovery	// comment	2	predates the rule
-App/AeroUITests/SeerUITests.swift	SeerUITests.testCardChangedOnTheShipIsRefusedAndTheCurrentCardShown	// comment	1	predates the rule
-App/AeroUITests/SeerUITests.swift	SeerUITests.testDoubleTapOnShowAnswerDoesNotSelectAGrade	// comment	1	predates the rule
-App/AeroUITests/SeerUITests.swift	SeerUITests.testLibraryRetryRestartsFeedsAndFollowedGradeKeepsTheHeadAndRefusesTheCopy	// comment	8	predates the rule
-App/AeroUITests/SeerUITests.swift	SeerUITests.testReviewGradesThroughTheBrowserFormAndFollowsTheShipsQueue	// comment	3	predates the rule
-App/AeroUITests/SeerUITests.swift	SeerUITests.testShipThatLostTheCheckKeepsTheAnswerUnconfirmed	// comment	1	predates the rule
 App/AeroUITests/UITestWait.swift	(top level)	// comment	4	predates the rule
 App/AeroUITests/UITestWait.swift	XCTestCase.assertHolds	// comment	1	predates the rule
 App/AeroUITests/UITestWait.swift	XCTestCase.assertSettled	// comment	1	predates the rule

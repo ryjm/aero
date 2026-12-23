@@ -22,7 +22,6 @@ extension SeerUITests {
         let reply = try XCTUnwrap(desk.handle(method: "GET", target: "/apps/seer/rwkv-loader.js", body: Data()))
         XCTAssertEqual(reply.status, 200)
         let digest = SHA256.hash(data: reply.body).map { String(format: "%02x", $0) }.joined()
-        // srrs 47720e2, desk/lib/web/rwkv-loader.js
         XCTAssertEqual(digest, "813137e834ba39501ded56667698283726db7b4232c6a0b0670e6d3b0b6d007b")
     }
 
@@ -44,10 +43,14 @@ extension SeerUITests {
             XCTAssertEqual(ship.seer.acceptedPredictions, 1)
 
             ship.setPage(Self.predictionsPath, .held)
-            app.buttons["Show answer"].tap()
+            let reads = ship.seer.rwkvConfigs.count
+            app.element("seer-show-answer").tap()
             assertFace(element("seer-card-back", in: app), label: "Userspace agents: state machines that answer pokes, watches and scries.")
             let good = element("seer-grade-good", in: app)
-            waitFor(good.exists && good.isEnabled, "The rendered Gall card never became gradable")
+            waitFor(good.exists && good.isEnabled && ship.seer.rwkvConfigs.count > reads, "The Gall card did not load its schedule")
+            for grade in ["Again", "Hard", "Good", "Easy"] {
+                XCTAssertEqual(app.element("seer-grade-\(grade.lowercased())").label, grade)
+            }
             good.tap()
             assertFace(front, label: "What does |= produce?")
             waitFor(ship.isHolding(Self.predictionsPath), "No prediction batch arrived for the new revlog head")
@@ -62,8 +65,6 @@ extension SeerUITests {
             XCTAssertLessThan(grade.shownAt, grade.answeredAt)
             XCTAssertNil(ship.seer.shownAt(gall), "The answer must consume the original render stamp")
 
-            // This fixed engine still scores Gall lowest. +rwkv-queue considers all owned
-            // cards, including the just-graded card that is no longer in the SM-2 queue.
             ship.setPage(Self.predictionsPath, nil)
             assertFace(front, label: "What does Gall run?")
             XCTAssertGreaterThan(try XCTUnwrap(ship.seer.shownAt(gall)), grade.answeredAt)
@@ -91,7 +92,7 @@ extension SeerUITests {
             app.buttons["Show answer"].tap()
             assertFace(element("seer-card-back", in: app), label: "A gate: a core with one arm, $, and a sample.\n\n|=  a=@ud  (add a 1) is a function that adds one.")
             let good = element("seer-grade-good", in: app)
-            waitFor(good.exists && good.isEnabled, "Prediction rejection must not disable SM-2 review")
+            waitFor(good.exists && good.isEnabled && good.label == "Good, 1 day", "The SM-2 preview never returned after rejection")
             XCTAssertEqual(ship.requestCount(Self.predictionsPath), 1)
             XCTAssertEqual(ship.seer.acceptedPredictions, 0)
             XCTAssertNil(ship.seer.shownAt("~zod|urbit-basics|gall"))
@@ -100,15 +101,14 @@ extension SeerUITests {
 
             backInSeer(app)
             let firstConfigs = ship.seer.rwkvConfigs
-            XCTAssertEqual(firstConfigs.count, 2)
+            XCTAssertEqual(firstConfigs.count, 3, "Expected the loader, prediction check and grade preview to read the config")
             let initial = try XCTUnwrap(firstConfigs.first)
             let original = try XCTUnwrap(JSONSerialization.jsonObject(with: initial) as? NSDictionary)
             ship.seer.allow("rwkv-predictions")
             ship.setPage(Self.predictionsPath, .held)
             element("seer-start-review", in: app).tap()
             assertFace(front, label: "What does |= produce?")
-            // Same history and clock. The loader reads the config, then native reads it after inference.
-            waitFor(ship.seer.rwkvConfigs.count == 4, "Re-entry never reached the final config read")
+            waitFor(ship.seer.rwkvConfigs.count == firstConfigs.count + 2, "Re-entry never reached the final config read")
             for data in ship.seer.rwkvConfigs.dropFirst() {
                 let config = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
                 XCTAssertEqual(config, original, "The refused operation must be recomputed from the identical snapshot")
@@ -130,9 +130,6 @@ extension SeerUITests {
         }
     }
 
-    /// An older ship grades the card a plain answer names whatever the head is when it arrives, and an accepted batch can
-    /// put another card first, so a plain grade waits while a batch is on its way. Here the batch the review sent on
-    /// entry is held: Good stays off and says why, and once the ship takes the batch, the card it put first is shown.
     @objc func testPlainGradeWaitsForAHeldPredictionBatch() throws {
         try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
             let model = installPredictionModel(on: ship)
@@ -146,8 +143,7 @@ extension SeerUITests {
             assertFace(element("seer-card-back", in: app), label: "A gate: a core with one arm, $, and a sample.\n\n|=  a=@ud  (add a 1) is a function that adds one.")
             let good = element("seer-grade-good", in: app)
             let hold = element("seer-grade-library-hold", in: app)
-            waitFor(good.exists, "No grades on the back")
-            // With no reason shown this waits well past the reveal's settling time, after which only a hold keeps Good off.
+            waitFor(good.exists && good.label == "Good, 1 day", "The pending batch hid the current SM-2 interval")
             let said = hold.waitForExistence(timeout: 5)
             XCTAssertFalse(good.isEnabled, "A plain grade was offered while the batch could still land")
             XCTAssertTrue(said, "The held grades did not say why")
@@ -172,8 +168,6 @@ extension SeerUITests {
         }
     }
 
-    /// On a ship that checks answers a batch on its way holds no grade: the answer cites the head's revision, and the ship
-    /// would refuse it had the batch put another card first.
     @objc func testGradeWhilePredictionIsHeldSilentlyDiscardsTheStaleBatch() throws {
         try withShip(reviewCount: 8, stacksJSON: FakeSeerShip.library) { app, ship in
             let model = installPredictionModel(on: ship)
@@ -188,7 +182,6 @@ extension SeerUITests {
             let shown = try XCTUnwrap(ship.seer.shownAt(firstKey))
             waitFor(ship.isHolding(Self.predictionsPath), "The first batch did not reach the ship")
 
-            // Keep the new head from reordering the next card until the stale reply has been observed.
             let config = "/~/scry/seer/rwkv.json"
             ship.setPage(config, .held)
             app.buttons["Show answer"].tap()

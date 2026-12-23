@@ -28,7 +28,7 @@ def build_complete_ui_cases(repo_root: pathlib.Path) -> list[dict]:
     """Build a synthetic AeroUITests tree containing every declared test method in the Seer gate."""
     ui = repo_root / "App/AeroUITests"
     files = ["AeroUITests", "SeerShotTests", "SeerAuditPixelTests"]
-    files += [p.stem for p in sorted(ui.glob("Seer*UITests.swift")) if p.stem != "SeerTraversalUITests"]
+    files += [p.stem for p in sorted(ui.glob("Seer*UITests.swift"))]
     by_suite: dict[str, list[dict]] = {}
     for file in files:
         source = (ui / (file + ".swift")).read_text(encoding="utf-8")
