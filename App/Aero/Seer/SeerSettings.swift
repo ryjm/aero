@@ -92,6 +92,7 @@ struct SeerSettingsScreen: View {
                 providers(snapshot)
                 sources(snapshot)
                 activity(snapshot)
+                advanced
             } else {
                 ProgressView("Loading settings…")
             }
@@ -329,42 +330,31 @@ struct SeerSettingsScreen: View {
                     .disabled(writesDisabled || collection == nil)
                     .accessibilityIdentifier("seer-collect-unused")
             } label: { Text("Unused sources").accessibilityIdentifier("seer-unused-sources") }
-            Button("Delete a saved copy on the web", systemImage: "arrow.up.right.square", action: openWeb)
-                .accessibilityIdentifier("seer-web-saved-copy")
         } header: { header("Saved sources") }
     }
 
     private func scheduling(_ status: SeerRwkvStatus?) -> some View {
         Section {
             if let status {
+                let order = status.enabled && status.fresh ? "Likely forgotten first" : "By your grades"
                 DisclosureGroup {
                     Text(status.ordering).accessibilityIdentifier("seer-rwkv-ordering")
                 } label: {
-                    Text(status.enabled && status.fresh
-                         ? "Cards you’re likely to forget come first."
-                         : "Your grades determine when each card returns.")
+                    LabeledContent("Review order", value: order)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Review order")
+                        .accessibilityValue(order)
                         .accessibilityIdentifier("seer-review-order")
                 }
             } else {
                 Text("Scheduling status unavailable. Pull to refresh.")
             }
-        } header: { header("Review order") }
+        }
     }
 
     private func activity(_ snapshot: Snapshot) -> some View {
         let target = snapshot.providers.epoch.map { snapshot.target(.history($0)) }
         return Section {
-            Button { open(.activity) } label: {
-                HStack {
-                    Text("Find an action by ID")
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                }
-            }
-            .accessibilityIdentifier("seer-activity-lookup")
             Button("Clear activity history", role: .destructive) {
                 acknowledged = false
                 retirement = target
@@ -372,7 +362,20 @@ struct SeerSettingsScreen: View {
             .tint(SeerInk.danger)
             .disabled(writesDisabled || target == nil)
             .accessibilityIdentifier("seer-clear-history")
-        } header: { header("Activity") }
+        }
+    }
+
+    private var advanced: some View {
+        Section {
+            DisclosureGroup {
+                Button("Saved copies (web)", action: openWeb)
+                    .accessibilityIdentifier("seer-web-saved-copy")
+                Button("Look up an action") { open(.activity) }
+                    .accessibilityIdentifier("seer-activity-lookup")
+            } label: {
+                Text("Advanced").accessibilityIdentifier("seer-settings-advanced")
+            }
+        }
     }
 
     private func header(_ text: String) -> some View { Text(text).seerSectionHeading() }

@@ -50,16 +50,11 @@ struct SeerAssistantSheet: View {
     @State private var leaving = false
     @FocusState private var focused: Field?
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.verticalSizeClass) private var verticalSize
+    @State private var composerHeight: CGFloat?
 
     private enum Field: Hashable { case message, total, excerpt }
 
-    private var inlineSend: Bool { typeSize.isAccessibilitySize || verticalSize == .compact }
-
-    private enum Mode: String {
-        case ask, edit
-        var title: String { self == .ask ? "Ask a question" : "Edit this card now" }
-    }
+    private enum Mode: String { case ask, edit }
 
     private enum Exit { case close, settings, web }
 
@@ -134,18 +129,45 @@ struct SeerAssistantSheet: View {
     }
 
     private var editor: some View {
+        GeometryReader { geometry in
+            conversation
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if let snapshot, !snapshot.models.isEmpty, card.isFormAddressable {
+                        ScrollView {
+                            composer(snapshot)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+                        }
+                        .frame(height: min(composerHeight ?? geometry.size.height, geometry.size.height * 0.6))
+                        .scrollBounceBehavior(.basedOnSize)
+                        .scrollDismissesKeyboard(.interactively)
+                        .background(SeerInk.card)
+                    }
+                }
+        }
+        .presentationDetents([.large])
+        .seerSheetMutationStatus(store)
+        .navigationTitle("Card assistant")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                SeerSheetClose(title: "Done") { requestExit(.close) }
+                    .accessibilityIdentifier("seer-assistant-done")
+            }
+        }
+    }
+
+    private var conversation: some View {
         Form {
-            let item = selection.item
-            Section { SeerNoteText(note: SeerNote(item.content.front), font: .body) } header: { heading(item.content.title) }
             if subjectPin == .replaced || !selection.isCurrent(in: store) {
-                Text("This card is no longer the one you chose. Close the assistant and open the current card.")
+                Text("This card changed. Close and reopen it.")
             }
             if let problem {
                 Text(problem).foregroundStyle(SeerTone.danger)
                 Button("Reload assistant", action: reload)
             }
             if let snapshot {
-                askSection(snapshot)
                 ForEach(snapshot.questions.reversed()) { question in
                     let retry = historyChoice(.retryQuestion(question), in: snapshot)
                     let remove = historyChoice(.deleteQuestion(question), in: snapshot)
@@ -160,75 +182,29 @@ struct SeerAssistantSheet: View {
             } else if problem == nil {
                 ProgressView("Loading assistant")
             }
+            let item = selection.item
+            Section { SeerNoteText(note: SeerNote(item.content.front), font: .body) } header: { heading(item.content.title) }
+            if let snapshot { options(snapshot) }
             SeerLearningSection(client: store.client, card: card)
             if let stackOnWeb {
-                Button(action: stackOnWeb) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Open stack on web")
-                        Text("Expand /\(card.item.rawValue) for dated recall, quotes and Clay file details.")
-                            .font(.footnote)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-                .accessibilityIdentifier("seer-assistant-web")
-            }
-            if let snapshot {
-                SeerSourcesSection(store: store, chosen: selection.chosen, revision: snapshot.key.revision, subject: snapshot.subject, sources: snapshot.sources,
-                                   isCurrent: { currentTarget })
+                Button("Open stack on web", action: stackOnWeb)
+                    .accessibilityIdentifier("seer-assistant-web")
             }
             if let problem = store.readProblem { SeerLibraryReload(store: store, problem: problem) }
         }
         .lineLimit(nil)
         .scrollDismissesKeyboard(.immediately)
-        .seerSheetMutationStatus(store)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !inlineSend, let snapshot, !snapshot.models.isEmpty, card.isFormAddressable {
-                sendPanel(snapshot)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(Color(uiColor: .systemGroupedBackground))
-            }
-        }
-        .navigationTitle("Card assistant")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                SeerSheetClose(title: "Done") { requestExit(.close) }
-                    .accessibilityIdentifier("seer-assistant-done")
-            }
-        }
     }
 
-    @ViewBuilder private func askSection(_ data: Snapshot) -> some View {
+    @ViewBuilder private func options(_ data: Snapshot) -> some View {
         if !card.isFormAddressable {
             Text("This imported card ID is read-only.")
         } else if data.models.isEmpty {
             Button("Connect an assistant in Settings") { requestExit(.settings) }
                 .accessibilityIdentifier("seer-assistant-connect")
         } else {
-            Section {
-                let label = mode == .edit ? "Edit instruction" : "Question"
-                SeerField(label: label) {
-                    TextField("", text: Binding(get: { message }, set: { draft.write($0, for: data.inputs(for: modelID)) }), axis: .vertical)
-                        .lineLimit(2...)
-                        .focused($focused, equals: .message)
-                        .accessibilityIdentifier("seer-assistant-message")
-                }
-                if draft.changed {
-                    Text("The assistant or sources changed. Clear the message before writing a new request.")
-                } else if draft.submitted && !store.mutationPending && store.mutationMessage == nil {
-                    Text("Check the previous request before sending another.")
-                }
-                if owned {
-                    choice(Mode.ask.title, selected: mode == .ask) { chooseMode(.ask) }
-                        .accessibilityIdentifier("seer-assistant-mode-ask")
-                    choice(Mode.edit.title, selected: mode == .edit) { chooseMode(.edit) }
-                        .accessibilityIdentifier("seer-assistant-mode-edit")
-                }
-            } footer: {
-                if !owned {
-                    Text("Only the owner can edit this card.").accessibilityIdentifier("seer-assistant-mode-ask")
-                }
+            if !owned {
+                Text("Only the owner can edit this card.").accessibilityIdentifier("seer-assistant-mode-ask")
             }
             if data.models.count > 1 {
                 Section {
@@ -248,14 +224,19 @@ struct SeerAssistantSheet: View {
                     .accessibilityValue(option.label)
                     .accessibilityIdentifier("seer-assistant-only-model")
             }
-            Section {
-                ForEach(data.sources) { source in sourceChoice(source) }
-                DisclosureGroup("Request size limits") {
+        }
+        Section {
+            DisclosureGroup {
+                if !data.models.isEmpty, card.isFormAddressable {
+                    ForEach(data.sources) { source in sourceChoice(source) }
                     sizeField("Total bytes", value: $maxBytes, field: .total, id: "seer-assistant-max-bytes")
                     sizeField("Bytes per source", value: $excerptBytes, field: .excerpt, id: "seer-assistant-excerpt-bytes")
                     if budget == nil { Text("Enter 1,024–131,072 total bytes and 1–131,072 bytes per source.") }
                 }
-                if inlineSend { sendPanel(data) }
+                SeerSourcesSection(store: store, chosen: selection.chosen, revision: data.key.revision, subject: data.subject,
+                                   sources: data.sources, isCurrent: { currentTarget })
+            } label: {
+                Text("Sources (\(data.sources.count))").accessibilityIdentifier("seer-assistant-sources")
             }
         }
     }
@@ -264,14 +245,35 @@ struct SeerAssistantSheet: View {
         inputs.eligible.compactMap { excluded.contains($0.id) ? nil : $0.id }
     }
 
-    private func sendPanel(_ data: Snapshot) -> some View {
+    private func composer(_ data: Snapshot) -> some View {
         let request = request(in: data)
         let generation = draft.generation
-        return VStack(alignment: .leading, spacing: 6) {
-            let consent = data.inputs(for: modelID).map { inputs in
-                let count = selectedSources(inputs).count
-                let sources = count == 0 ? "No sources selected." : "Includes excerpts from \(count) \(count == 1 ? "source" : "sources")."
-                return "\(inputs.model.provider.title) receives the card and your message. \(sources) Charges may apply."
+        let consent = data.inputs(for: modelID).map { inputs in
+            let count = selectedSources(inputs).count
+            let provider = inputs.model.provider.title
+            if count == 0 { return "Sends this card and your message to \(provider). Charges may apply." }
+            return "Sends this card, your message and \(count) source \(count == 1 ? "excerpt" : "excerpts") to \(provider). Charges may apply."
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            if owned {
+                Picker("Mode", selection: Binding(get: { mode }, set: { chooseMode($0) })) {
+                    Text("Ask").tag(Mode.ask).accessibilityIdentifier("seer-assistant-mode-ask")
+                    Text("Edit").tag(Mode.edit).accessibilityIdentifier("seer-assistant-mode-edit")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            let label = mode == .edit ? "Edit instruction" : "Question"
+            TextField(label, text: Binding(get: { message }, set: { draft.write($0, for: data.inputs(for: modelID)) }), axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...(typeSize.isAccessibilitySize ? 2 : 4))
+                .focused($focused, equals: .message)
+                .accessibilityLabel(label)
+                .accessibilityIdentifier("seer-assistant-message")
+            if draft.changed {
+                Text("The assistant or sources changed. Clear the message before writing a new request.")
+            } else if draft.submitted && !store.mutationPending && store.mutationMessage == nil {
+                Text("Check the previous request before sending another.")
             }
             if let consent {
                 Text(consent)
@@ -508,10 +510,13 @@ private struct SeerQuestionSection: View {
             }
             SeerPacketSection(client: client, reference: question.packetRef, citations: question.citations, openWeb: openWeb)
         } header: {
-            Text(question.meta)
-                .foregroundStyle(Color(uiColor: .label))
-                .textCase(nil)
-                .accessibilityAddTraits(.isHeader)
+            if !question.modelLabel.isEmpty {
+                Text(verbatim: question.modelLabel)
+                    .foregroundStyle(Color(uiColor: .label))
+                    .textCase(nil)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("seer-question-model-\(question.id)")
+            }
         }
     }
 

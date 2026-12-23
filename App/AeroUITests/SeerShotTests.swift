@@ -304,13 +304,15 @@ final class SeerShotTests: XCTestCase {
                 settle(draft)
                 shot("seer-inbox-\(suffix)")
                 draft.tap()
-                let proposal = ui.row("seer-preview-proposal-1-0")
+                let proposal = ui.element("seer-preview-proposal-1-0")
+                assertSettled(proposal)
                 XCTAssertEqual(proposal.label, "Add card")
                 settle(proposal)
                 shot("seer-inbox-proposal-\(suffix)")
                 ui.back()
                 ui.tap("seer-change-change-1")
-                let change = ui.row("seer-preview-change-1-0")
+                let change = ui.element("seer-preview-change-1-0")
+                assertSettled(change)
                 XCTAssertEqual(change.label, "Update card")
                 settle(change)
                 shot("seer-inbox-change-\(suffix)")
@@ -405,6 +407,8 @@ final class SeerShotTests: XCTestCase {
                 XCTAssertTrue(ship.seer.finishQuestion(question).published)
                 ui.tap("seer-stack-hoon-runes")
                 ui.openCard("bartis")
+                assertSettled(ui.element("seer-assistant-message"))
+                assertSettled(ui.element("seer-question-model-" + question))
                 try captureReading("seer-question-answer", text: FakeSeerAI.answer, name: "seer-assistant-\(suffix)", ui: ui)
                 ui.tap("seer-assistant-done")
                 ui.tap("seer-stack-sources")
@@ -417,13 +421,17 @@ final class SeerShotTests: XCTestCase {
     }
 
     private func captureReading(_ id: String, text: String, name: String, ui: SeerAssistantControls) throws {
-        let app = ui.app, label = ui.app.staticTexts[id].firstMatch
+        let app = ui.app, label = ui.element(id)
         ui.show(label)
         XCTAssertEqual(label.label, text)
-        let bounds = app.frame
-        let distance = min(bounds.height * 0.32, max(-bounds.height * 0.32, label.frame.midY - bounds.midY))
-        if abs(distance) > bounds.height * 0.12 {
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: distance > 0 ? 0.75 : 0.30))
+        let bar = app.navigationBars.firstMatch
+        let top = bar.exists ? bar.frame.maxY : app.frame.minY
+        let bottom = ui.composerTop ?? app.frame.maxY
+        let bounds = CGRect(x: app.frame.minX, y: top, width: app.frame.width, height: bottom - top)
+        let distance = min(bounds.height * 0.4, max(-bounds.height * 0.4, label.frame.midY - bounds.midY))
+        if !bounds.contains(label.frame) {
+            let y = bounds.minY + bounds.height * (distance > 0 ? 0.85 : 0.15)
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: y - app.frame.minY))
             start.press(forDuration: 0.12, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -distance)), withVelocity: .slow, thenHoldForDuration: 0.1)
         }
         let scale = try SeerAuditEvidence.pixels(XCUIScreen.main.screenshot(), in: app).scale

@@ -12,7 +12,6 @@ App/Aero/Seer/SeerClient.swift	SeerClient.evidenceReference	// comment	1	predate
 App/Aero/Seer/SeerClient.swift	SeerClient.lookupAndReplayIfMissing	// comment	2	predates the rule
 App/Aero/Seer/SeerInboxAction.swift	SeerInboxCreation.route	// comment	1	predates the rule
 App/Aero/Seer/SeerInboxChoice.swift	SeerInboxChoice.matches	// comment	1	predates the rule
-App/Aero/Seer/SeerInboxDetailParts.swift	SeerInboxDetailRead.publish	// comment	1	predates the rule
 App/Aero/Seer/SeerInboxLibrary.swift	SeerPlanPreview.canApply	// comment	1	predates the rule
 App/Aero/Seer/SeerInboxModels.swift	SeerPlanPreview.matches	// comment	1	predates the rule
 App/Aero/Seer/SeerLibrary.swift	SeerLibrary.init	// comment	2	predates the rule
@@ -143,9 +142,6 @@ App/AeroUITests/FakeSeerAgent.swift	FakeSeerAgent.render	// comment	2	predates t
 App/AeroUITests/FakeSeerLibrary.swift	FakeSeerDeck	// comment	1	predates the rule
 App/AeroUITests/ScreenPixels.swift	ScreenPixels.measureWord	// comment	9	predates the rule
 App/AeroUITests/ScreenPixels.swift	ScreenPixels.read	// comment	4	predates the rule
-App/AeroUITests/SeerAssistantUITests.swift	SeerAssistantControls.show	// comment	1	predates the rule
-App/AeroUITests/SeerAssistantUITests.swift	SeerAssistantControls.tap	// comment	1	predates the rule
-App/AeroUITests/SeerAssistantUITests.swift	SeerUITests.testAssistantFollowedReviewAllowsQuestionsButNotDirectEdit	// comment	1	predates the rule
 App/AeroUITests/SeerAuditEvidence.swift	SeerAuditEvidence.audit	// comment	1	predates the rule
 App/AeroUITests/SeerAuditEvidence.swift	SeerAuditEvidence.location	// comment	2	predates the rule
 App/AeroUITests/SeerInboxPresentationUITests.swift	SeerUITests.testInboxReturningWorkCannotRestoreAnOldCancelSheet	// comment	1	predates the rule

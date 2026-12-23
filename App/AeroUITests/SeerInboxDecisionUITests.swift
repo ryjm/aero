@@ -44,12 +44,11 @@ extension SeerUITests {
             XCTAssertTrue(problem.label.contains("Reject it and request an updated plan."))
             XCTAssertFalse(app.buttons["Reload preview"].exists)
             XCTAssertFalse(ui.element("seer-apply-change").exists)
-            let details = ui.row("seer-plan-details-change-1")
+            XCTAssertFalse(ui.element("seer-plan-details-change-1").exists)
+            ui.tap("seer-change-details")
             let digest = "Plan: " + FakeSeerInbox.changeDigest
-            XCTAssertFalse(app.staticTexts[digest].exists)
-            details.tap()
-            _ = ui.row(digest)
-            _ = ui.row("Stack: hoon-runes · Card: bartis")
+            XCTAssertEqual(ui.row("seer-plan-details-change-1").label, digest)
+            XCTAssertEqual(ui.row("seer-plan-target-change-1-0").label, "Stack: hoon-runes · Card: bartis")
             ui.tap("seer-reject-change")
             XCTAssertTrue(ui.element("seer-confirm-consequence").label.contains("Shorten the answers in Hoon runes."))
             let confirm = app.buttons.matching(identifier: "seer-form-confirm").firstMatch

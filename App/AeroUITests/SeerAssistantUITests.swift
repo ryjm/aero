@@ -14,10 +14,10 @@ struct SeerAssistantControls {
             for down in [downFirst, !downFirst] {
                 for _ in 0..<6 {
                     if target.isHittable { break }
-                    // Drag within the scroll content, not the sheet's grabber.
                     let bottom = dragBottom
-                    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: down ? 0.30 : bottom))
-                    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: down ? bottom : 0.30))
+                    let top = min(0.30, bottom - 0.1)
+                    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: down ? top : bottom))
+                    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: down ? bottom : top))
                     start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0)
                 }
                 if target.isHittable { break }
@@ -27,10 +27,16 @@ struct SeerAssistantControls {
         return target
     }
 
+    var composerTop: CGFloat? {
+        let message = element("seer-assistant-message")
+        guard message.exists && message.isHittable else { return nil }
+        let edit = element("seer-assistant-mode-edit")
+        return edit.exists ? min(edit.frame.minY, message.frame.minY) : message.frame.minY
+    }
+
     private var dragBottom: CGFloat {
-        let consent = element("seer-assistant-consent")
         let keyboard = app.keyboards.firstMatch
-        let bottom = consent.exists && consent.isHittable ? consent.frame.minY : (keyboard.exists ? keyboard.frame.minY : app.frame.maxY)
+        let bottom = composerTop ?? (keyboard.exists ? keyboard.frame.minY : app.frame.maxY)
         return min(0.76, (bottom - app.frame.minY - 20) / app.frame.height)
     }
 
@@ -43,17 +49,14 @@ struct SeerAssistantControls {
             start.press(forDuration: 0.08, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.67)),
                         withVelocity: .slow, thenHoldForDuration: 0)
         }
-        // A partly visible Form row can be hittable while its center is under Send.
-        let send = element("seer-assistant-send")
-        let consent = element("seer-assistant-consent")
-        let panelTop = consent.exists ? consent.frame.minY : (send.exists ? send.frame.minY : app.frame.maxY)
-        if id != "seer-assistant-send", send.exists, send.isHittable,
-           target.frame.maxY > panelTop, target.frame.minY < send.frame.maxY {
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: dragBottom))
-            start.press(forDuration: 0.08, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30)),
+        let pinned = id == "seer-assistant-message" || id == "seer-assistant-send" || id.hasPrefix("seer-assistant-mode-")
+        if !pinned, let panelTop = composerTop, target.frame.midY >= panelTop {
+            let bottom = dragBottom
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: bottom))
+            start.press(forDuration: 0.08, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: min(0.30, bottom - 0.1))),
                         withVelocity: .slow, thenHoldForDuration: 0)
-            XCTAssertTrue(target.isHittable && target.frame.midY < (consent.exists ? consent.frame.minY : send.frame.minY),
-                          "The row is covered by Send", file: file, line: line)
+            XCTAssertTrue(target.isHittable && target.frame.midY < (composerTop ?? app.frame.maxY),
+                          "The row is covered by the composer", file: file, line: line)
         }
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in target.isEnabled }, object: nil)
         if !target.isEnabled { XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed, id, file: file, line: line) }
@@ -113,6 +116,8 @@ extension SeerUITests {
             openSeer(app, due: 8)
             ui.tap("seer-stack-hoon-runes")
             ui.openCard("bartis")
+            XCTAssertFalse(ui.element("seer-add-source").exists)
+            ui.tap("seer-assistant-sources")
             ui.tap("seer-add-source")
             XCTAssertTrue(app.navigationBars["Add source"].waitForExistence(timeout: 5), "Add source must open above this card")
             XCTAssertEqual(ui.element("seer-form-confirm").label, "Save note")
@@ -155,18 +160,18 @@ extension SeerUITests {
             XCTAssertTrue(ui.element("seer-notice").waitForAbsence(timeout: 5))
             ui.tap("seer-assistant-model-study-model")
             let consent = ui.element("seer-assistant-consent")
-            assertFace(consent, label: "Claude Code receives the card and your message. Includes excerpts from 1 source. Charges may apply.")
+            assertFace(consent, label: "Sends this card, your message and 1 source excerpt to Claude Code. Charges may apply.")
             ui.show(choice)
             XCTAssertFalse(choice.isEnabled)
             XCTAssertEqual(choice.value as? String, "0")
             ui.tap("seer-assistant-model-study-mini")
-            assertFace(consent, label: "Codex receives the card and your message. Includes excerpts from 2 sources. Charges may apply.")
+            assertFace(consent, label: "Sends this card, your message and 2 source excerpts to Codex. Charges may apply.")
             ui.show(choice)
             XCTAssertTrue(choice.isEnabled)
             XCTAssertEqual(choice.value as? String, "1")
             ui.tap("seer-assistant-source-background")
             ui.type("How does a gate receive input?", into: "seer-assistant-message")
-            assertFace(consent, label: "Codex receives the card and your message. Includes excerpts from 1 source. Charges may apply.")
+            assertFace(consent, label: "Sends this card, your message and 1 source excerpt to Codex. Charges may apply.")
             assertSettled(consent)
             let send = ui.element("seer-assistant-send")
             XCTAssertLessThanOrEqual(consent.frame.maxY, send.frame.minY)
@@ -194,6 +199,7 @@ extension SeerUITests {
             XCTAssertFalse(answer.exists, "An accepted request is not a provider answer")
             XCTAssertTrue(ship.seer.finishQuestion(question).published)
             assertFace(answer, label: FakeSeerAI.answer)
+            assertFace(ui.element("seer-question-model-" + question), label: "Study mini")
             XCTAssertFalse(waiting.exists)
             XCTAssertFalse(ui.element("seer-notice").exists)
             ui.tap("seer-packet-disclosure")
@@ -231,15 +237,22 @@ extension SeerUITests {
             ui.tap("seer-stack-hoon-runes")
             ui.openCard("bartis")
             let consent = ui.element("seer-assistant-consent")
-            assertFace(consent, label: "Codex receives the card and your message. Includes excerpts from 1 source. Charges may apply.")
+            assertFace(consent, label: "Sends this card, your message and 1 source excerpt to Codex. Charges may apply.")
             XCTAssertFalse(ui.element("seer-assistant-model-study-mini").exists)
             XCTAssertEqual(ui.element("seer-assistant-only-model").value as? String, "Study mini")
+            let sources = ui.element("seer-assistant-sources")
+            assertFace(sources, label: "Sources (1)")
+            XCTAssertFalse(ui.element("seer-assistant-source-outline").exists)
+            XCTAssertFalse(ui.element("seer-assistant-max-bytes").exists)
+            ui.tap("seer-assistant-sources")
+            XCTAssertTrue(ui.show(ui.element("seer-assistant-max-bytes")).isEnabled)
+            XCTAssertTrue(ui.show(ui.element("seer-assistant-excerpt-bytes")).isEnabled)
             ui.tap("seer-assistant-source-outline")
             ui.type("Explain the sample.", into: "seer-assistant-message")
-            assertFace(consent, label: "Codex receives the card and your message. No sources selected. Charges may apply.")
+            assertFace(consent, label: "Sends this card and your message to Codex. Charges may apply.")
             assertSettled(consent)
             ui.tap("seer-assistant-source-outline")
-            assertFace(consent, label: "Codex receives the card and your message. Includes excerpts from 1 source. Charges may apply.")
+            assertFace(consent, label: "Sends this card, your message and 1 source excerpt to Codex. Charges may apply.")
             ui.tap("seer-assistant-send")
             waitFor(ship.seer.formPosts.count == 1, "The question did not reach the ship")
             let post = try XCTUnwrap(ship.seer.formPosts.first)
@@ -267,6 +280,8 @@ extension SeerUITests {
             openSeer(app, due: 8)
             ui.tap("seer-stack-hoon-runes")
             ui.openCard("bartis")
+            assertFace(ui.element("seer-assistant-mode-ask"), label: "Ask")
+            assertFace(ui.element("seer-assistant-mode-edit"), label: "Edit")
             ui.tap("seer-assistant-mode-edit")
             XCTAssertTrue(ui.element("seer-assistant-mode-edit").isSelected)
             ui.type("Clarify the sample on both sides.", into: "seer-assistant-message")
@@ -332,7 +347,6 @@ extension SeerUITests {
             ui.tap("seer-assistant-done")
             ui.tap("seer-discard-assistant")
             ui.tap("seer-review-assistant")
-            // Identical text on a new visit must not be cleared by the old visit's completion.
             ui.type("Explain this card.", into: "seer-assistant-message")
             ship.setPage(lookup, nil)
             let send = ui.show(ui.element("seer-assistant-send"))

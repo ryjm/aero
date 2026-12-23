@@ -113,7 +113,8 @@ struct SeerAssistantReadTests {
          "work":{"attempt":1,"execution":"running","effect":"none"}}
         """)
         let question = try SeerQuestion(SeerCursor(json))
-        #expect(question.meta == "edit · Fast · Example" && question.active)
+        #expect(question.modelLabel == "Example")
+        #expect(question.mode == "edit" && question.modelRole == "smol" && question.active)
         #expect(question.work?.cancellable == true && question.work?.shown == true)
         #expect(question.packetRef == "0x1" && question.citations?.first?.quote == "gate")
         #expect(question.citations?.first?.start == 1 && question.citations?.first?.end == 5)
