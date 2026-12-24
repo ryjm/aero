@@ -13,7 +13,7 @@ swift run --skip-build aero-check tally 1.0.0 Examples/Tally/desk/aero.json
 swift test --skip AeroKitLiveTests
 ```
 
-Public CI runs these checks, compiles the app and its tests for iOS Simulator, and runs `python3 Examples/Tally/run.py --download --check` on Linux. The Tally job uses its own disposable ship. Run the tests for the screens you changed locally. For example, to check workbench routing and live configuration without signing in, pick a simulator from `xcrun simctl list devices available`:
+The macOS job in [CI](.github/workflows/ci.yml) includes these checks and compiles the app and its tests for iOS Simulator. Hosted Actions runners are disabled. Run the tests for the screens you changed locally. For example, to check workbench routing and live configuration without signing in, pick a simulator from `xcrun simctl list devices available`:
 
 ```sh
 env -u LIBRARY_PATH xcodebuild test -project App/Aero.xcodeproj -scheme Aero \
@@ -28,7 +28,9 @@ For UI tests, boot the simulator and set `UDID` to its identifier. Pick a new re
 bash scripts/gate.sh "$UDID" .aero-results/run-1 AeroUITests/WebPageUITests
 ```
 
-For a real ship round trip without personal credentials, use [Tally's integration checks](Examples/Tally/README.md#check-the-integration). The simulator build needs no Apple development team. To run on a device, select your team under **Signing & Capabilities** and use your own bundle ID. Keep signing changes out of the pull request.
+Run [Tally's integration checks](Examples/Tally/README.md#check-the-integration) locally on a disposable ship with `python3 Examples/Tally/run.py --download --check`. The command creates the ship and shuts it down afterward.
+
+The simulator build needs no Apple development team. To run on a device, select your team under **Signing & Capabilities** and use your own bundle ID. Keep signing changes out of the pull request.
 
 ## Send a pull request
 

@@ -105,6 +105,7 @@ struct SeerStackScreen: View {
         .sensoryFeedback(.error, trigger: errors)
         .sheet(item: $confirmation) { choice in
             NavigationStack { decision(choice) }
+                .presentationDetents([.medium])
         }
         .accessibilityIdentifier("seer-stack-page")
     }

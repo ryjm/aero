@@ -389,7 +389,7 @@ struct SeerReviewScreen: View {
                     Button {
                         flip(from: presented, tapped: true)
                     } label: {
-                        SeerReviewKeyLabel(title: "Show answer")
+                        SeerReviewKeyLabel(title: "Show answer", centersTitle: true)
                     }
                     .buttonStyle(SeerButtonStyle(.primary))
                     .accessibilityLabel("Show answer")
@@ -435,11 +435,16 @@ struct SeerReviewScreen: View {
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityFocused($focus, equals: target)
-            let dismiss = Button("Dismiss", action: session.dismissMessage)
             if inline {
-                dismiss.font(.body.weight(.medium)).frame(minHeight: 44)
+                Button(action: session.dismissMessage) {
+                    Text("Dismiss")
+                        .font(.body.weight(.medium))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
             } else {
-                dismiss.buttonStyle(SeerButtonStyle(.quiet))
+                Button("Dismiss", action: session.dismissMessage)
+                    .buttonStyle(SeerButtonStyle(.quiet))
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -601,16 +606,21 @@ private struct SeerReviewKeyLabel: View {
     let title: String
     var interval: String? = nil
     var primary = false
+    var centersTitle = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let label = Text(title).font(.headline)
         VStack(spacing: 2) {
-            Text(title).font(.headline)
-            if let interval {
-                Text(verbatim: interval)
+            label
+            if interval != nil || !typeSize.isAccessibilitySize {
+                Text(verbatim: interval ?? " ")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(primary ? SeerInk.onAccent.opacity(0.85) : SeerInk.muted)
             }
         }
+        .opacity(centersTitle ? 0 : 1)
+        .overlay { if centersTitle { label } }
     }
 }
 

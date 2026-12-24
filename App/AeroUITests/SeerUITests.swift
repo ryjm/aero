@@ -391,11 +391,11 @@ final class SeerUITests: XCTestCase {
             start.tap()
             assertFace(element("seer-card-front", in: app), label: "Only front")
             let show = element("seer-show-answer", in: app)
-            if large { scroll(app, toReach: show) }
+            if large { try scroll(app, toReach: show) }
             show.tap()
             let good = element("seer-grade-good", in: app)
             waitFor(good.exists && good.isEnabled, "Good never became ready")
-            if large { scroll(app, toReach: good) }
+            if large { try scroll(app, toReach: good) }
             good.tap()
             let message = app.staticTexts["Grade not saved. This session lacks permission."]
             XCTAssertTrue(message.waitForExistence(timeout: 10))
@@ -410,12 +410,16 @@ final class SeerUITests: XCTestCase {
             assertFace(element("seer-card-back", in: app), label: "Only back")
             ship.seer.allow("answer")
             let dismiss = app.buttons["Dismiss"]
-            if large { scroll(app, toReach: dismiss) }
+            if large {
+                try scroll(app, toReach: dismiss)
+                let dismissFrame = try XCTUnwrap(dismiss.settledFrame())
+                XCTAssertGreaterThanOrEqual(dismissFrame.height, 44)
+            }
             dismiss.tap()
             waitFor(!message.exists, "The refusal was not dismissed")
             XCTAssertEqual(ship.seer.formPosts, [refused], "Dismissing sends nothing")
             waitFor(good.exists && good.isEnabled, "The refused card is no longer gradable")
-            if large { scroll(app, toReach: good) }
+            if large { try scroll(app, toReach: good) }
             good.tap()
             XCTAssertTrue(app.staticTexts["Session complete"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.staticTexts["1 card reviewed."].exists, "The accepted grade was not counted exactly once")
@@ -600,7 +604,7 @@ final class SeerUITests: XCTestCase {
             app.buttons["Dismiss"].tap()
             waitFor(!message.exists, "The refusal was not dismissed")
             waitFor(good.exists && good.isEnabled, "The refused card is no longer gradable")
-            scroll(app, toReach: good)
+            try scroll(app, toReach: good)
             good.tap()
             XCTAssertTrue(app.staticTexts["Session complete"].waitForExistence(timeout: 10))
             XCTAssertEqual(ship.seer.formPosts.count, 2)
@@ -1029,12 +1033,12 @@ final class SeerUITests: XCTestCase {
             let tally = element("seer-tally", in: app)
             let initialHeight = tally.frame.height
             let show = element("seer-show-answer", in: app)
-            scroll(app, toReach: show)
+            try scroll(app, toReach: show)
             show.tap()
             let good = element("seer-grade-good", in: app)
             waitFor(good.exists && good.isEnabled, "Short answer controls did not appear")
             XCTAssertTrue(try screenContains("Silver swan"), "No short answer visible before scrolling at AX5")
-            scroll(app, toReach: good)
+            try scroll(app, toReach: good)
             let shortAnswer = app.element("seer-card-back")
             let again = element("seer-grade-again", in: app)
             XCTAssertGreaterThanOrEqual(again.frame.minY - shortAnswer.frame.maxY, 32)
@@ -1044,7 +1048,7 @@ final class SeerUITests: XCTestCase {
             good.tap()
             assertFace(front, label: "Long front")
             XCTAssertEqual(tally.frame.height, initialHeight, accuracy: 1)
-            scroll(app, toReach: show)
+            try scroll(app, toReach: show)
             show.tap()
             let back = element("seer-card-back", in: app)
             XCTAssertTrue(back.waitForExistence(timeout: 5))
@@ -1053,18 +1057,15 @@ final class SeerUITests: XCTestCase {
             XCTAssertFalse(good.isHittable, "At AX5 the grades follow the answer; they are not pinned over it")
             let ending = ScreenPixels.tokens("Amber finch")
             let viewport = app.element("seer-review-scroll")
-            XCTAssertTrue(viewport.exists)
-            let initial = try XCTUnwrap(back.settledFrame(hittable: false))
-            XCTAssertGreaterThan(initial.maxY, viewport.frame.maxY)
-            var bottom = initial.maxY
+            let bounds = try XCTUnwrap(viewport.settledFrame(hittable: false))
+            var bottom = try XCTUnwrap(back.settledFrame(hittable: false)).maxY
+            XCTAssertGreaterThan(bottom, bounds.maxY)
             var reading: [String] = []
             var lastShot: XCUIScreenshot?
             scrollAnswer: for _ in 0..<24 {
-                drag(viewport)
-                let frame = try XCTUnwrap(back.settledFrame(hittable: false))
-                guard frame.maxY < bottom else { break }
+                guard let frame = try dragUp(viewport, tracking: back, from: bottom) else { break }
                 bottom = frame.maxY
-                guard bottom <= viewport.frame.maxY else { continue }
+                guard bottom <= bounds.maxY else { continue }
                 let place = try XCTUnwrap(SeerAuditEvidence.location(of: try back.snapshot(), tree: try app.snapshot(), bounds: app.frame))
                 guard place.unobstructed, !place.readablePart.isEmpty, place.viewport.maxY >= place.frame.maxY else { continue }
                 let shot = XCUIScreen.main.screenshot()
@@ -1080,8 +1081,8 @@ final class SeerUITests: XCTestCase {
             evidence.name = "seer-final-answer-line-ax5"
             evidence.lifetime = .keepAlways
             add(evidence)
-            XCTAssertEqual(reading, ending, "Expected the final answer line at AX5; answer bottom \(bottom), viewport \(viewport.frame)")
-            scroll(app, toReach: good)
+            XCTAssertEqual(reading, ending, "Expected the final answer line at AX5; answer bottom \(bottom), viewport \(bounds)")
+            try scroll(app, toReach: good)
             let grades = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             grades.name = "seer-grades-after-long-answer-ax5"
             grades.lifetime = .keepAlways
@@ -1100,23 +1101,25 @@ final class SeerUITests: XCTestCase {
         }
     }
 
-    private func scroll(_ app: XCUIApplication, toReach control: XCUIElement) {
-        XCTAssertTrue(control.waitForExistence(timeout: 10))
+    private func scroll(_ app: XCUIApplication, toReach control: XCUIElement) throws {
         let viewport = app.element("seer-review-scroll")
-        let bounds = viewport.frame
-        var frame = control.frame
+        let bounds = try XCTUnwrap(viewport.settledFrame(hittable: false))
+        var frame = try XCTUnwrap(control.settledFrame(hittable: false))
         while frame.maxY > bounds.maxY {
-            drag(viewport)
-            let next = control.frame
-            guard next.maxY < frame.maxY else { break }
+            guard let next = try dragUp(viewport, tracking: control, from: frame.maxY) else { break }
             frame = next
         }
         XCTAssertTrue(control.isHittable && bounds.contains(frame),
                       "\(control.identifier) did not scroll fully into view: \(frame) in \(bounds)")
     }
 
-    private func drag(_ viewport: XCUIElement) {
-        SeerRecoveryAudit.drag(viewport, up: true)
+    private func dragUp(_ viewport: XCUIElement, tracking element: XCUIElement, from bottom: CGFloat) throws -> CGRect? {
+        for _ in 0..<2 {
+            SeerRecoveryAudit.drag(viewport, up: true)
+            let frame = try XCTUnwrap(element.settledFrame(hittable: false))
+            if frame.maxY < bottom { return frame }
+        }
+        return nil
     }
 
     func testNewerSeerManifestUsesWebWithoutPokes() throws {

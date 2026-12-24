@@ -1,8 +1,11 @@
 {
   "default_tier": {
     "runner": ".github/workflows/ci.yml",
-    "package": "swift test --skip AeroKitLiveTests",
-    "integration": "python3 Examples/Tally/run.py --download --check"
+    "package": "swift test --skip AeroKitLiveTests"
+  },
+  "local_integration": {
+    "command": "python3 Examples/Tally/run.py --download --check",
+    "runs_when": "Run locally on a disposable ship. Hosted GitHub Actions runners are disabled."
   },
   "optional_tier": {
     "command": "AERO_PERF=1 swift test --filter SDKPerformanceTests",
