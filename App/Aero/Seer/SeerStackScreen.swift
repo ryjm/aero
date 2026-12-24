@@ -10,6 +10,7 @@ struct SeerStackScreen: View {
     @Environment(\.scenePhase) private var phase
     @State private var query = ""
     @State private var swipedCard: SeerChoice.ID?
+    @State private var readingPlaces = SeerReadingPlaces()
     @Environment(\.dynamicTypeSize) private var typeSize
     @FocusState private var searchFocused: Bool
     @State private var adding: SeerChoice?
@@ -185,11 +186,14 @@ struct SeerStackScreen: View {
 
     private func content(_ stack: SeerStack, library: SeerLibrary) -> some View {
         GeometryReader { viewport in
-            ScrollView {
-                SeerCardPageLayout(viewport: viewport.size.height) {
-                    Group { page(stack, library: library) }.modifier(SeerOffTheWindowWhenHidden())
+            ScrollViewReader { reader in
+                ScrollView {
+                    SeerCardPageLayout(viewport: viewport.size.height) {
+                        Group { page(stack, library: library) }.modifier(SeerOffTheWindowWhenHidden())
+                    }
+                    .padding(.horizontal, 20)
+                    .modifier(SeerKeepsReadingPlace(readingPlaces, page: key, reader: reader))
                 }
-                .padding(.horizontal, 20)
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollIndicatorsFlash(onAppear: true)
@@ -210,10 +214,12 @@ struct SeerStackScreen: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(stack.title)
                     .seerSectionHeading()
+                    .accessibilityIdentifier("seer-stack-title")
                 SeerHome.facts(stack.cards.count, from: owned ? nil : key.owner.name)
                     .font(.subheadline)
                     .monospacedDigit()
                     .foregroundStyle(SeerInk.muted)
+                    .accessibilityIdentifier("seer-stack-facts")
                 if case let .failed(lines) = stack.header {
                     Text(lines.joined(separator: "\n"))
                         .font(.footnote.monospaced())
@@ -226,6 +232,7 @@ struct SeerStackScreen: View {
             .accessibilityIdentifier("seer-stack-header")
             if owned { ownerActions(stack) }
         }
+        .seerReadingSection("header")
         if owned, !key.name.isFormAddressable {
             Text("This imported stack ID is read-only.")
                 .font(.footnote)
@@ -247,12 +254,13 @@ struct SeerStackScreen: View {
         if !owned { followedActions(stack, library: library) }
         let shown = store.choice(of: key)
         stackInfo(shown)
+            .seerReadingSection("details", order: 1)
         if !stack.cards.isEmpty {
             cardSearch
+                .seerReadingSection("search", order: 2)
             if !cards.isEmpty {
                 Text(needle.isEmpty ? "Cards" : "\(cards.count) of \(SeerHome.cards(stack.cards.count))")
                     .seerSectionHeading()
-                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("seer-cards-heading")
             }
@@ -294,6 +302,7 @@ struct SeerStackScreen: View {
                 : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
             layout {
                 Text("Address")
+                    .accessibilityIdentifier("seer-stack-address-label")
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 Text(key.address)
                     .font(.subheadline.monospaced())
@@ -310,14 +319,14 @@ struct SeerStackScreen: View {
                 sourceVisit.item = visit
             } label: {
                 HStack(spacing: 8) {
-                    Text("Stack sources")
+                    SeerReadingLabel(text: "Stack sources", id: "seer-stack-sources-title",
+                                     alignment: .natural, ink: UIColor(SeerInk.ink))
                         .fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: 0)
                     if let sourceCount {
                         Text(sourceCount, format: .number)
                             .monospacedDigit()
                             .foregroundStyle(SeerInk.muted)
+                            .accessibilityIdentifier("seer-stack-source-count")
                     }
                     Image(systemName: "chevron.forward")
                         .font(.footnote.weight(.semibold))
@@ -348,7 +357,7 @@ struct SeerStackScreen: View {
     private var cardSearch: some View {
         HStack {
             Image(systemName: "magnifyingglass").foregroundStyle(SeerInk.muted).accessibilityHidden(true)
-            TextField("Search cards", text: $query)
+            TextField("Search cards", text: $query, prompt: Text("Search").foregroundStyle(SeerInk.muted))
                 .focused($searchFocused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -497,6 +506,7 @@ struct SeerStackScreen: View {
         .modifier(SeerCardSwipe(choice: chosen.id, item: item, swipedCard: $swipedCard,
                                 review: unlocked ? raise : nil, assist: assist))
         .id(chosen.id)
+        .seerReadingSection("card-\(item.name.rawValue)", order: 3)
         .layoutValue(key: SeerCardPageRole.self, value: .section)
         if owned, key.name.isFormAddressable, !item.name.isFormAddressable {
             Text("Read-only card.")
@@ -673,11 +683,13 @@ struct SeerCardRow: View {
                         .font(SeerType.title)
                         .foregroundStyle(SeerInk.ink)
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("seer-card-title-\(item.name.rawValue)")
                     if !preview.isEmpty, preview != title {
                         Text(preview)
                             .font(.subheadline)
                             .foregroundStyle(SeerInk.muted)
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                            .accessibilityIdentifier("seer-card-preview-\(item.name.rawValue)")
                     }
                 }
                 .multilineTextAlignment(.leading)
@@ -713,13 +725,19 @@ struct SeerCardFaces: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SeerNoteText(note: SeerNote(body: item.content.frontText), font: SeerType.prompt)
+            let question = SeerNote(body: item.content.frontText)
+            SeerNoteText(note: question, font: SeerType.prompt)
+                .accessibilityLabel("Question")
+                .accessibilityValue(question.plainText)
                 .accessibilityIdentifier("seer-card-prompt-\(item.name.rawValue)")
             Rectangle()
                 .fill(SeerInk.line)
                 .frame(height: 1)
                 .accessibilityHidden(true)
-            SeerNoteText(note: SeerNote(body: item.content.backText), font: SeerType.answer)
+            let answer = SeerNote(body: item.content.backText)
+            SeerNoteText(note: answer, font: SeerType.answer)
+                .accessibilityLabel("Answer")
+                .accessibilityValue(answer.plainText)
                 .accessibilityIdentifier("seer-card-answer-\(item.name.rawValue)")
             Text(learning)
                 .font(.footnote)

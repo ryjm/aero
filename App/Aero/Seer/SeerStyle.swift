@@ -77,7 +77,7 @@ extension View {
         font(SeerType.heading)
             .foregroundStyle(SeerInk.ink)
             .textCase(nil)
-            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -151,7 +151,6 @@ struct SeerButtonStyle: ButtonStyle {
 
     let kind: Kind
     @Environment(\.isEnabled) private var enabled
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(_ kind: Kind) {
         self.kind = kind
@@ -170,7 +169,7 @@ struct SeerButtonStyle: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: SeerRadius.control)
         configuration.label
             .font(kind == .quiet ? .body.weight(.medium) : .headline)
-            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+            .lineLimit(nil)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(colors.text)
@@ -193,7 +192,7 @@ struct SeerGradeKeyStyle: ButtonStyle {
         let good = grade == .good
         configuration.label
             .font(.headline)
-            .lineLimit(2)
+            .lineLimit(nil)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(good ? SeerInk.onAccent : SeerInk.ink)
@@ -661,10 +660,12 @@ struct SeerStateButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(title, action: action)
-            .buttonStyle(SeerButtonStyle(.quiet))
-            .seerReadingSection(title)
-            .layoutValue(key: SeerStateActionKey.self, value: true)
+        Button(action: action) {
+            Text(title).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(SeerButtonStyle(.quiet))
+        .seerReadingSection(title)
+        .layoutValue(key: SeerStateActionKey.self, value: true)
     }
 }
 

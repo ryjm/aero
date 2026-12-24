@@ -428,8 +428,10 @@ final class SeerShotTests: XCTestCase {
         let top = bar.exists ? bar.frame.maxY : app.frame.minY
         let bottom = ui.composerTop ?? app.frame.maxY
         let bounds = CGRect(x: app.frame.minX, y: top, width: app.frame.width, height: bottom - top)
-        let distance = min(bounds.height * 0.4, max(-bounds.height * 0.4, label.frame.midY - bounds.midY))
-        if !bounds.contains(label.frame) {
+        for _ in 0..<4 {
+            let frame = try XCTUnwrap(label.settledFrame(hittable: false))
+            if bounds.contains(frame) { break }
+            let distance = min(bounds.height * 0.6, max(-bounds.height * 0.6, frame.midY - bounds.midY))
             let y = bounds.minY + bounds.height * (distance > 0 ? 0.85 : 0.15)
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: y - app.frame.minY))
             start.press(forDuration: 0.12, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -distance)), withVelocity: .slow, thenHoldForDuration: 0.1)

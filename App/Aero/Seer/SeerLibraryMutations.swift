@@ -233,7 +233,7 @@ final class SeerLibraryMutations {
         return true
     }
 
-    func enterReview() {
+    func showReviewQueue() {
         if case .idle(_, .review) = state { state = .idle(nil) }
     }
 

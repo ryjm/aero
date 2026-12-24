@@ -235,6 +235,9 @@ struct SeerReviewScreen: View {
                     .padding(.horizontal, 20)
                 ZStack {
                     SeerCardScroll(places: cardPlaces, side: side, problem: problem) {
+                        if let problem {
+                            problemBar(problem).id(problem)
+                        }
                         SeerReviewPaper()
                             .background { SeerPileEdges(count: 2, key: face.key.stackKey) }
                             .contentShape(RoundedRectangle(cornerRadius: SeerRadius.card))
@@ -246,12 +249,6 @@ struct SeerReviewScreen: View {
                             .layoutValue(key: SeerCardPageRole.self, value: .section)
                             .offset(x: sheetSwipe.offset.width)
                             .simultaneousGesture(touch)
-                        if let problem {
-                            Color.clear
-                                .allowsHitTesting(false)
-                                .overlay(alignment: .bottom) { cardProblem(problem).id(problem) }
-                                .layoutValue(key: SeerCardPageRole.self, value: .paper)
-                        }
                         actions
                             .seerReadingSection("controls", order: 3)
                     }
@@ -301,7 +298,7 @@ struct SeerReviewScreen: View {
     }
 
     private func cardTouch(from presented: SeerReviewSession.Page, presentation: Int, canSwipe: Bool) -> some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+        DragGesture(minimumDistance: typeSize.isAccessibilitySize ? 24 : 12, coordinateSpace: .global)
             .updating($draggingCard) { _, active, _ in active = true }
             .onChanged { drag in
                 let scrollingCode = cardSwipe == .idle && codeFrames.contains { $0.contains(drag.startLocation) }
@@ -388,7 +385,7 @@ struct SeerReviewScreen: View {
                 }
             } else {
                 ZStack(alignment: .top) {
-                    keys.hidden().accessibilityHidden(true)
+                    if !typeSize.isAccessibilitySize { keys.hidden().accessibilityHidden(true) }
                     Button {
                         flip(from: presented, tapped: true)
                     } label: {
@@ -430,19 +427,25 @@ struct SeerReviewScreen: View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
-        return layout {
+        let inline = typeSize.isAccessibilitySize && target == .problem
+        let content = layout {
             Text(message)
                 .font(.subheadline)
                 .foregroundStyle(SeerInk.ink)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityFocused($focus, equals: target)
-            Button("Dismiss", action: session.dismissMessage)
-                .buttonStyle(SeerButtonStyle(.quiet))
+            let dismiss = Button("Dismiss", action: session.dismissMessage)
+            if inline {
+                dismiss.font(.body.weight(.medium)).frame(minHeight: 44)
+            } else {
+                dismiss.buttonStyle(SeerButtonStyle(.quiet))
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(14)
-        .seerPanel()
+        return Group {
+            if inline { content } else { content.padding(14).seerPanel() }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("seer-review-problem")
     }
@@ -600,15 +603,14 @@ private struct SeerReviewKeyLabel: View {
     var primary = false
 
     var body: some View {
-        let label = Text(title).font(.headline)
         VStack(spacing: 2) {
-            label
-            Text(verbatim: interval ?? " ")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(primary ? SeerInk.onAccent.opacity(0.85) : SeerInk.muted)
+            Text(title).font(.headline)
+            if let interval {
+                Text(verbatim: interval)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(primary ? SeerInk.onAccent.opacity(0.85) : SeerInk.muted)
+            }
         }
-        .opacity(interval == nil ? 0 : 1)
-        .overlay { if interval == nil { label } }
     }
 }
 
@@ -721,7 +723,7 @@ private struct SeerReviewCard<Content: View>: View {
     var body: some View {
         ScrollViewReader { reader in
             ScrollView {
-                content()
+                VStack(alignment: .leading, spacing: 16) { content() }
                     .modifier(SeerKeepsReadingPlace(places, page: side, reader: reader))
             }
             .scrollBounceBehavior(.basedOnSize)
@@ -745,7 +747,7 @@ private struct SeerCardSections<Note: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        Group {
             Text(card.origin)
                 .font(.footnote)
                 .foregroundStyle(SeerInk.muted)
@@ -793,12 +795,13 @@ private struct SeerCardScroll<Content: View>: View {
         GeometryReader { viewport in
             ScrollViewReader { reader in
                 ScrollView {
-                    SeerCardPageLayout(viewport: nil, inset: 24, minimumHeight: viewport.size.height) {
+                    SeerCardPageLayout(viewport: viewport.size.height, inset: 24, minimumHeight: viewport.size.height) {
                         Group(content: content).modifier(SeerOffTheWindowWhenHidden())
                     }
                     .padding(.horizontal, 20)
                     .modifier(SeerKeepsReadingPlace(places, page: side, lead: problem, reader: reader))
                 }
+                .accessibilityIdentifier("seer-review-scroll")
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollIndicatorsFlash(onAppear: true)
             }

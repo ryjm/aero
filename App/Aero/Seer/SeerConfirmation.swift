@@ -16,7 +16,7 @@ struct SeerSheetClose: View {
 
 struct SeerConfirmation: View {
     let title: String
-    let message: String
+    let message: String?
     let action: String
     let identifier: String
     var cancelTitle: String? = nil
@@ -27,7 +27,12 @@ struct SeerConfirmation: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                SeerReadingLabel(text: message, id: "seer-confirm-consequence", alignment: .left)
+                if cancelTitle != nil {
+                    SeerReadingLabel(text: title, id: "seer-confirm-title", heading: true, alignment: .left)
+                }
+                if let message {
+                    SeerReadingLabel(text: message, id: "seer-confirm-consequence", alignment: .left)
+                }
                 Button(action, role: .destructive, action: confirm)
                     .buttonStyle(SeerButtonStyle(.destructive))
                     .disabled(disabledReason != nil)
@@ -44,9 +49,9 @@ struct SeerConfirmation: View {
             .padding(20)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .presentationDetents([.medium])
-        .navigationTitle(title)
+        .navigationTitle(cancelTitle == nil ? title : "")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(cancelTitle == nil ? .automatic : .hidden, for: .navigationBar)
         .toolbar {
             if cancelTitle == nil {
                 ToolbarItem(placement: .cancellationAction) {
