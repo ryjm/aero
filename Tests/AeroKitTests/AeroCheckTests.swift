@@ -4,8 +4,8 @@ import Testing
 
 @Test func checkLocalManifestCompatibility() throws {
     #if os(macOS)
-    let bundle = try #require(Bundle.allBundles.first { $0.bundleURL.pathExtension == "xctest" })
-    let products = bundle.bundleURL.deletingLastPathComponent()
+    final class TestBundleAnchor {}
+    let products = Bundle(for: TestBundleAnchor.self).bundleURL.deletingLastPathComponent()
     #else
     let products = Bundle.main.bundleURL
     #endif
