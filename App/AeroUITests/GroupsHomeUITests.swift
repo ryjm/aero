@@ -1,5 +1,30 @@
 import XCTest
 
+extension XCTestCase {
+    @MainActor
+    func tapGroupsAction(_ identifier: String, titled title: String, choosing option: String? = nil, in app: XCUIApplication) {
+        let direct = app.element(identifier)
+        let more = app.navigationBars.buttons["More"].firstMatch
+        waitFor((direct.exists && direct.isHittable) || (more.exists && more.isHittable), "Cannot reach \(title)")
+        let inMenu = !direct.exists || !direct.isHittable
+        if inMenu {
+            assertSettled(more)
+            more.tap()
+        }
+        let action = inMenu ? app.buttons[title].firstMatch : direct
+        assertSettled(action)
+        action.tap()
+        if let option {
+            let choice = app.buttons[option].firstMatch
+            assertSettled(choice)
+            choice.tap()
+        }
+        if inMenu {
+            XCTAssertTrue(action.waitForAbsence(timeout: 5))
+        }
+    }
+}
+
 @MainActor
 final class GroupsHomeUITests: XCTestCase {
     private let tidepool = "~dister-littel-wolfur/tidepool"
@@ -144,15 +169,17 @@ final class GroupsHomeUITests: XCTestCase {
         let market = app.element("groups-row-~hastuc-dibtux/night-market")
         let workshop = app.element("groups-channel-chat/~dister-littel-wolfur/workshop")
         let porch = app.element("groups-channel-chat/~dister-littel-wolfur/porch")
+        let screens = app.element("groups-channel-heap/~dister-littel-wolfur/screens")
         let shortcut = app.element("groups-lit-\(tidepool)")
 
         assertBefore(market, school)
-        choose("Name", in: "groups-sort-groups", app: app)
+        tapGroupsAction("groups-sort-groups", titled: "Sort groups", choosing: "Name", in: app)
         assertBefore(school, market)
         shortcut.tap()
         assertBefore(porch, workshop)
-        choose("Unread first", in: "groups-sort-channels", app: app)
+        tapGroupsAction("groups-sort-channels", titled: "Sort channels", choosing: "Unread first", in: app)
         assertBefore(workshop, porch)
+        assertBefore(screens, porch)
         let sorted = app.element("groups-band-sorted")
         let garden = sorted.element("groups-channel-chat/~dister-littel-wolfur/garden")
         assertSettled(garden, hittable: false)
@@ -163,23 +190,10 @@ final class GroupsHomeUITests: XCTestCase {
         assertBefore(school, market)
         shortcut.tap()
         assertBefore(workshop, porch)
-        choose("Rooms", in: "groups-sort-channels", app: app)
+        assertBefore(screens, porch)
+        tapGroupsAction("groups-sort-channels", titled: "Sort channels", choosing: "Rooms", in: app)
         assertBefore(porch, workshop)
         assertSettled(app.element("groups-band-quiet"), hittable: false)
-    }
-
-    private func choose(_ option: String, in menu: String, app: XCUIApplication) {
-        let sort = app.element(menu)
-        let more = app.navigationBars.buttons["More"].firstMatch
-        waitFor((sort.exists && sort.isHittable) || (more.exists && more.isHittable), "Cannot reach \(menu)")
-        if !sort.exists || !sort.isHittable {
-            more.tap()
-        }
-        assertSettled(sort)
-        sort.tap()
-        let choice = app.buttons[option].firstMatch
-        assertSettled(choice)
-        choice.tap()
     }
 
     private func assertBefore(_ first: XCUIElement, _ second: XCUIElement) {
