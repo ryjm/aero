@@ -32,7 +32,21 @@ final class LookShotTests: XCTestCase {
             shot("harbor-\(mode.lowercased())-largest-apps")
             for _ in 0..<6 where !pill.isHittable { app.swipeDown() }
             openShips(app)
+            let row = app.element("ship-row-0")
+            assertSettled(row)
+            XCTAssertTrue(row.isSelected)
+            XCTAssertTrue(row.label.hasPrefix("\(ship.shipName),"))
             shot("harbor-\(mode.lowercased())-largest-ship")
+            let signOut = app.element("home-disconnect")
+            for _ in 0..<6 where !signOut.isHittable { app.swipeUp() }
+            assertSettled(app.element("ship-add"))
+            assertSettled(signOut)
+            let close = app.element("ship-switcher-dismiss")
+            for _ in 0..<6 where !close.isHittable { app.swipeDown() }
+            assertSettled(close)
+            close.tap()
+            XCTAssertTrue(close.waitForAbsence(timeout: 5))
+            assertSettled(terminal)
             app.terminate()
         }
         XCTAssertEqual(ship.pokeCount, 0)
