@@ -266,7 +266,7 @@ struct SeerPlanPreview: Equatable, Sendable {
         ok = validation == "ok"
         reason = try root.field("reason").string()
         complete = try root.field("complete").bool()
-        digest = try SeerClient.evidenceReference(root.field("digest").string())
+        digest = try SeerEvidence.reference(root.field("digest").string())
         guard try root.field("schema_version").count() == 3,
               status == (complete ? validation : "limit-exceeded"),
               ok == (reason == "ok"), !ok || digest != "0x0",

@@ -147,3 +147,14 @@ struct SeerCursor {
         try ItemName(stored: string(), path: path)
     }
 }
+
+enum SeerEvidence {
+    /// An evidence ID as `scot %ux` prints it, at most 256 bits.
+    static func reference(_ raw: String) throws(SeerDecodeError) -> String {
+        guard raw.utf8.count <= 81,
+              raw.wholeMatch(of: #/0x(?:0|[1-9a-f][0-9a-f]{0,3}(?:\.[0-9a-f]{4}){0,15})/#) != nil else {
+            throw SeerDecodeError(path: "evidence", reason: "invalid evidence reference")
+        }
+        return raw
+    }
+}

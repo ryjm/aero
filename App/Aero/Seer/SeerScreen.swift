@@ -29,16 +29,6 @@ final class SeerModule: NativeScreen {
     }
 }
 
-enum SeerRoute: Hashable {
-    case review
-    case stack(StackKey)
-    case settings
-    case activity
-    case inbox
-    case capture(String)
-    case change(String)
-}
-
 @MainActor
 final class SeerSettingsRequest {
     typealias Shown = (page: SeerReviewSession.Page, visit: UUID?)

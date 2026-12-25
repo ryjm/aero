@@ -8,7 +8,6 @@ App/Aero/Seer/SeerAction.swift	SeerEpoch.init	// comment	4	predates the rule
 App/Aero/Seer/SeerAssistantAction.swift	SeerAssistantAction.fields	// comment	1	predates the rule
 App/Aero/Seer/SeerClient.swift	SeerClient	// comment	3	predates the rule
 App/Aero/Seer/SeerClient.swift	SeerClient.deliver	// comment	1	predates the rule
-App/Aero/Seer/SeerClient.swift	SeerClient.evidenceReference	// comment	1	predates the rule
 App/Aero/Seer/SeerClient.swift	SeerClient.lookupAndReplayIfMissing	// comment	2	predates the rule
 App/Aero/Seer/SeerInboxAction.swift	SeerInboxCreation.route	// comment	1	predates the rule
 App/Aero/Seer/SeerInboxChoice.swift	SeerInboxChoice.matches	// comment	1	predates the rule
