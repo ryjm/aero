@@ -34,7 +34,11 @@ enum HoonDate {
             guard (1...4).contains(words.count) else { return nil }
             var scale = 1.0
             for word in words {
-                guard word.count == 4, let value = UInt32(word, radix: 16) else { return nil }
+                guard word.utf8.count == 4, word.utf8.allSatisfy(GitOID.isLowercaseHex),
+                      let value = UInt32(word, radix: 16)
+                else {
+                    return nil
+                }
                 scale /= 65536
                 fraction += Double(value) * scale
             }

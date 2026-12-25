@@ -379,22 +379,13 @@ extension SeerClient {
         }
     }
 
-    static func evidenceReference(_ raw: String) throws(SeerDecodeError) -> String {
-        // `scot %ux` groups a maximum 256-bit evidence ID in fours from the right.
-        guard raw.utf8.count <= 81,
-              raw.wholeMatch(of: #/0x(?:0|[1-9a-f][0-9a-f]{0,3}(?:\.[0-9a-f]{4}){0,15})/#) != nil else {
-            throw SeerDecodeError(path: "evidence", reason: "invalid evidence reference")
-        }
-        return raw
-    }
-
     func snapshot(_ ref: String) async throws -> SeerSnapshot {
-        let path = try ShipPath("/~/scry/seer/evidence-snapshot/\(Self.evidenceReference(ref))/0/32.768/65.536.json")
+        let path = try ShipPath("/~/scry/seer/evidence-snapshot/\(SeerEvidence.reference(ref))/0/32.768/65.536.json")
         return try SeerSnapshot(try await projection(path, maxBytes: 65_536), reference: ref)
     }
 
     func packet(_ ref: String) async throws -> SeerPacket {
-        let path = try ShipPath("/~/scry/seer/context-packet/\(Self.evidenceReference(ref))/262.144.json")
+        let path = try ShipPath("/~/scry/seer/context-packet/\(SeerEvidence.reference(ref))/262.144.json")
         return try SeerPacket(try await projection(path, maxBytes: 262_144), reference: ref)
     }
 

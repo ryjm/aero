@@ -9,7 +9,7 @@ mkdir "$2"
 root=$(cd "$2" && pwd)
 mkdir "$root/shots"
 export TEST_RUNNER_SEER_SHOT_DIR="$root/shots"
-unset AERO_PERF
+unset AERO_PERF AERO_FUZZ AERO_BENCH
 # The live Groups checks sign in to a real ship and post, react and mark a real channel read. This gate never runs them.
 for name in AERO_SHIP_URL AERO_SHIP_CODE AERO_SHIP_NAME AERO_TALLY_PORT AERO_TALLY_CODE AERO_TALLY_CODE_FILE \
             LIVE_GROUPS_URL LIVE_CODE_FILE LIVE_GROUPS_NEST LIVE_GROUPS_FLAG LIVE_QUOTE_POST; do

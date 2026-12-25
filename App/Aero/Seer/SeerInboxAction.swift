@@ -57,7 +57,7 @@ enum SeerInboxAction: Equatable, Sendable {
 
     var isFormAddressable: Bool {
         func term(_ raw: String) -> Bool { (try? Term(raw)) != nil }
-        if let approvalDigest, (try? SeerClient.evidenceReference(approvalDigest)) == nil { return false }
+        if let approvalDigest, (try? SeerEvidence.reference(approvalDigest)) == nil { return false }
         switch self {
         case .beginCapture: return true
         case let .requestChange(_, target, model): return (target == "library" || target == "desk") && term(model)

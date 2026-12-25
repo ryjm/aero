@@ -30,7 +30,7 @@ public struct MarkdownBlocks: Hashable, Sendable {
             self.characters = characters
         }
 
-        var scanned: Int { characters * 4 }
+        var scanned: Int { min(max(0, characters), .max / 4) * 4 }
 
         public static let readme = Limits(blocks: 40, characters: 3_000)
     }
@@ -77,13 +77,13 @@ public struct MarkdownBlocks: Hashable, Sendable {
         for raw in TextLines(source).texts {
             if truncated { break }
             let line = raw.trimmingCharacters(in: .whitespaces)
-            if var open = fence {
-                if line.hasPrefix(String(repeating: open.marker, count: 3)) {
+            if let marker = fence?.marker {
+                if line.hasPrefix(String(repeating: marker, count: 3)) {
+                    let code = fence?.lines.joined(separator: "\n") ?? ""
                     fence = nil
-                    _ = accept(.code(open.lines.joined(separator: "\n")))
+                    _ = accept(.code(code))
                 } else {
-                    open.lines.append(raw)
-                    fence = open
+                    fence?.lines.append(raw)
                 }
                 continue
             }

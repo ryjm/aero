@@ -10,7 +10,7 @@ public struct DMWrite: Equatable, Sendable {
     ) -> DMWrite {
         var essay: [String: JSONValue] = [
             "content": content,
-            "sent": .int(Int64((sent.timeIntervalSince1970 * 1000).rounded())),
+            "sent": .int(Int64(exactly: (sent.timeIntervalSince1970 * 1000).rounded()) ?? 0),
             "author": .string(id.author.name),
             "blob": .null,
         ]

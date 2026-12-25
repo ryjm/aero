@@ -19,13 +19,13 @@ struct TallyModule: NativeScreen {
 private struct TallyScreen: View {
     let access: any ShipAccess
     let openWeb: @MainActor () async -> Void
-    @State private var count: Int64?
+    @State private var count = TallyCount()
     @State private var sending = false
     @State private var unconfirmed = false
 
     var body: some View {
         VStack {
-            if let count {
+            if let count = count.shown {
                 TallyCounter(count: count) {
                     sending = true
                     Task { await increment() }
@@ -59,26 +59,23 @@ private struct TallyScreen: View {
             let app = try Term("tally")
             let path = try ShipPath("/count")
             let watch = try await access.subscribe(app: app, path: path, ship: nil)
-            var latest: Int64 = 0
             for try await event in watch.events {
                 if Task.isCancelled { return }
                 let value: JSONValue
                 switch event {
                 case let .fact(_, json, _): value = json
                 case .interrupted:
-                    count = nil
+                    count.interrupt()
                     continue
                 case .watchAck(_, .ok): value = try await access.scry(app: app, path: path)
                 case .kick, .watchAck(_, .err), .pokeAck: continue
                 }
-                guard case let .int(number) = value, number >= 0 else { break }
-                latest = max(latest, number)
-                count = latest
+                guard count.read(value) else { break }
             }
         } catch is CancellationError {
             return
         } catch {
-            count = nil
+            count.interrupt()
         }
         if !Task.isCancelled { await openWeb() }
     }

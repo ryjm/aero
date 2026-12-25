@@ -196,3 +196,15 @@ private func added(_ number: Int, _ text: String) -> LineDiff.Line {
     let whole = capped.last?[1]
     #expect(whole == [0..<"let a = compute(1, 2, 9, 4)".utf16.count])
 }
+
+@Test(arguments: [("caf\u{E9} bar", "cafe\u{301} bar", "caf\u{E9}", "cafe\u{301}"), ("a b; c", "a b\u{37E} c", ";", "\u{37E}")])
+func wordDiffMarksTextThatOnlyLooksTheSame(old: String, new: String, removed: String, added: String) {
+    let change = WordDiff.compare(old: old, new: new)
+    #expect(slices(old, change.old).map { Array($0.utf8) } == [Array(removed.utf8)])
+    #expect(slices(new, change.new).map { Array($0.utf8) } == [Array(added.utf8)])
+}
+
+@Test func wordDiffMarksAnAccentOnASpace() {
+    let change = WordDiff.compare(old: "a b", new: "a \u{301}b")
+    #expect(slices("a \u{301}b", change.new).map { Array($0.utf8) } == [Array(" \u{301}".utf8)])
+}

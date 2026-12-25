@@ -30,6 +30,23 @@ bash scripts/gate.sh "$UDID" .aero-results/run-1 AeroUITests/WebPageUITests
 
 For a real ship round trip without personal credentials, use [Tally's integration checks](Examples/Tally/README.md#check-the-integration). The simulator build needs no Apple development team. To run on a device, select your team under **Signing & Capabilities** and use your own bundle ID. Keep signing changes out of the pull request.
 
+## Fuzz and benchmark
+
+The fuzzers and micro-benchmarks skip unless you ask for them. After changing a parser, a decoder, or a diff, run:
+
+```sh
+AERO_FUZZ=1 swift test --filter FuzzTests
+```
+
+Each fuzzer prints its seed. `AERO_FUZZ_SEED` picks another, `AERO_FUZZ_SCALE` multiplies the number of cases, and `AERO_FUZZ_CASE` replays one case from a failure. A crash leaves `aero-fuzz-<name>.txt` in the temporary directory with the seed and case that were running. Turn every failure into a test that runs by default.
+
+Benchmarks mean something only in a release build:
+
+```sh
+swift build -c release --build-tests -Xswiftc -enable-testing
+AERO_BENCH=1 swift test -c release -Xswiftc -enable-testing --skip-build --no-parallel --filter BenchTests
+```
+
 ## Send a pull request
 
 Describe the behavior you changed and which checks you ran. For a module, include its desk, the served `aero.json`, and the ship requests it makes. Test the native screen with local fixtures and show that the web app still opens without a compatible module. Remove private data from fixtures, logs, and screenshots.

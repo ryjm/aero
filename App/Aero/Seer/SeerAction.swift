@@ -276,30 +276,49 @@ struct SeerEpoch: Hashable, Sendable {
     init?(_ raw: String) {
         // `scot %da` omits midnight and trailing zero fraction words. The base
         // has printed both unpadded and two-digit month/day pairs.
-        guard let date = raw.wholeMatch(of: #/~([1-9][0-9]*)(-?)\.([0-9]{1,2})\.([0-9]{1,2})(?:\.\.([0-9]{2})\.([0-9]{2})\.([0-9]{2}))?(?:\.\.([0-9a-f]{4}(?:\.[0-9a-f]{4}){0,3}))?/#),
-              let month = Int(date.3), let day = Int(date.4), (1...12).contains(month),
-              (date.3.count == 2 && date.4.count == 2) || (date.3.first != "0" && date.4.first != "0")
+        let fields = raw.utf8.split(separator: UInt8(ascii: "."), maxSplits: 12, omittingEmptySubsequences: false)
+        guard [3, 7, 9, 10, 11, 12].contains(fields.count), fields[0].first == UInt8(ascii: "~"),
+              let month = Self.number(fields[1], widths: 1...2), (1...12).contains(month),
+              let day = Self.number(fields[2], widths: 1...2),
+              (fields[1].count == 2 && fields[2].count == 2) || ![fields[1].first, fields[2].first].contains(UInt8(ascii: "0"))
         else { return nil }
-        let beforeEra = !date.2.isEmpty
+        let beforeEra = fields[0].last == UInt8(ascii: "-")
+        let digits = fields[0].dropFirst().dropLast(beforeEra ? 1 : 0)
+        guard !digits.isEmpty, digits.first != UInt8(ascii: "0"), digits.allSatisfy(Self.isDigit) else { return nil }
         if beforeEra {
-            guard let year = UInt64(date.1), year <= 292_277_024_401 else { return nil }
+            guard let year = UInt64(Substring(digits)), year <= 292_277_024_401 else { return nil }
         }
         // Hoon's year has arbitrary precision. Leap days depend only on its
         // Gregorian cycle; 1 BCE is astronomical year zero.
-        let cycle = date.1.utf8.reduce(0) { ($0 * 10 + Int($1 - 48)) % 400 }
+        let cycle = digits.reduce(0) { ($0 * 10 + Int($1 - 48)) % 400 }
         let year = beforeEra ? 1 - cycle : cycle
         let leap = year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400))
         let lastDay = month == 2 ? (leap ? 29 : 28) : ([4, 6, 9, 11].contains(month) ? 30 : 31)
         guard (1...lastDay).contains(day) else { return nil }
-        if let hour = date.5, let minute = date.6, let second = date.7 {
-            guard hour < "24", minute < "60", second < "60",
-                  hour != "00" || minute != "00" || second != "00" || date.8 != nil
+        if fields.count >= 7 {
+            guard fields[3].isEmpty,
+                  let hour = Self.number(fields[4], widths: 2...2), hour < 24,
+                  let minute = Self.number(fields[5], widths: 2...2), minute < 60,
+                  let second = Self.number(fields[6], widths: 2...2), second < 60,
+                  hour + minute + second > 0 || fields.count > 7
             else { return nil }
         }
-        if let fraction = date.8 {
-            guard date.5 != nil, !fraction.hasSuffix("0000") else { return nil }
+        if fields.count > 7 {
+            let words = fields[8...]
+            guard fields[7].isEmpty, words.allSatisfy({ $0.count == 4 && $0.allSatisfy(SeerAura.isHexDigit) }),
+                  words.last?.allSatisfy({ $0 == UInt8(ascii: "0") }) == false
+            else { return nil }
         }
         rawValue = raw
+    }
+
+    private static func isDigit(_ byte: UInt8) -> Bool {
+        (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+    }
+
+    private static func number(_ field: Substring.UTF8View, widths: ClosedRange<Int>) -> Int? {
+        guard widths.contains(field.count), field.allSatisfy(isDigit) else { return nil }
+        return Int(Substring(field))
     }
 }
 

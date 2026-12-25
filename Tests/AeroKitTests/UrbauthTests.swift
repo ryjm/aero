@@ -31,3 +31,9 @@ import Testing
     let mirrored = Mirror(reflecting: auth).children.map { String(describing: $0.value) }
     #expect(mirrored.allSatisfy { !$0.contains("0vsession.1") })
 }
+
+@Test(arguments: ["; Path=/", ";\u{301} Path=/", ";\u{200D}; Path=/"])
+func sessionCookieEndsAtTheFirstSemicolonByte(_ attributes: String) throws {
+    let cookie = try #require(SessionCookie(setCookie: "urbauth-~zod=0v1.abcde" + attributes))
+    #expect(cookie.headerValue == "urbauth-~zod=0v1.abcde")
+}
