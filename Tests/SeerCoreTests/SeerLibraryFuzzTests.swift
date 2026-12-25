@@ -13,13 +13,19 @@ import Testing
                 let checked = library.headRevision.checksAnswers
                 let fact = model.change(&random)
                 let applied: Bool
-                do { applied = try library.apply(fact.json) == nil } catch { applied = false }
+                do { applied = try library.apply(SeerPrimaryFact(fact.json)) == nil } catch { applied = false }
                 try checkEqual(applied, fact.applies, "fact \(fact.json.jsonText())")
                 try checkEqual(library.headRevision, checked ? .unknown : .unsupported, "head revision after a fact")
                 let served = try SeerLibrary(model.json(headRevision: false), our: SeerSamples.our)
                 try checkEqual(library.own, served.own, "our stacks after \(fact.json.jsonText())")
                 try checkEqual(library.followed.filter { !$0.value.cards.isEmpty }, served.followed.filter { !$0.value.cards.isEmpty }, "followed stacks")
                 try agrees(library)
+
+                var changed = library
+                if let broken = try? SeerPrimaryFact(random.mutated(fact.json, edits: 2)) {
+                    do { try changed.apply(broken) } catch { try checkEqual(changed.own, library.own, "our stacks after \(error)") }
+                    try agrees(changed)
+                }
             }
         }
         #expect(report.failures.isEmpty)
@@ -64,20 +70,13 @@ import Testing
             try check(abs(learn.intervalSeconds - expected) <= max(1e-9, expected * 1e-12), "\(interval): \(learn.intervalSeconds) for \(expected)")
             try check(learn.box == box && learn.ease == 2.5, "box \(box)")
 
-            let edits = ["..", ".", "~", "d", "-", "+", "e", "E", "0", "٣", "\u{301}", "\n", "1"]
+            let edits = ["..", ".", "~", "d", "-", "+", "e", "E", "0", "٣", "\u{301}", "\n", "1", "abcd", "000"]
             let broken = random.mutated(interval, tokens: edits)
-            if let read = try? decode(ease: ".2.5", interval: broken, box: "0") {
-                try check(broken.utf8.allSatisfy("~.dhms0123456789abcdef".utf8.contains), "accepted interval \(broken.debugDescription)")
-                try check(read.intervalSeconds.isFinite && read.intervalSeconds >= 0, broken)
-            }
+            try checkEqual(try? decode(interval: broken).intervalSeconds, FoundationLearn.interval(broken), "interval \(broken.debugDescription)")
             let digits = random.mutated(SeerAura.ud(box), tokens: edits)
-            if let read = try? decode(ease: ".2.5", interval: "~s0", box: digits) {
-                try check(digits.utf8.allSatisfy(".0123456789".utf8.contains) && read.box >= 0, "accepted box \(digits.debugDescription)")
-            }
-            let ease = random.mutated(".2.5e-3", tokens: edits)
-            if let read = try? decode(ease: ease, interval: "~s0", box: "0") {
-                try check(ease.utf8.allSatisfy(".0123456789e+-".utf8.contains) && read.ease.isFinite, "accepted ease \(ease.debugDescription)")
-            }
+            try checkEqual(try? decode(box: digits).box, FoundationLearn.box(digits), "box \(digits.debugDescription)")
+            let ease = random.mutated(random.pick([".2.5", ".-1", ".2.5e-3", ".1e+7"]), tokens: edits)
+            try checkEqual(try? decode(ease: ease).ease, FoundationLearn.ease(ease), "ease \(ease.debugDescription)")
         }
         #expect(report.failures.isEmpty)
     }
@@ -112,7 +111,7 @@ import Testing
         #expect(report.failures.isEmpty)
     }
 
-    private func decode(ease: String, interval: String, box: String) throws -> SeerLearn {
+    private func decode(ease: String = ".2.5", interval: String = "~s0", box: String = "0") throws -> SeerLearn {
         try SeerLearn(SeerCursor(.object(["ease": .string(ease), "interval": .string(interval), "box": .string(box)])))
     }
 
@@ -132,6 +131,38 @@ import Testing
         }
         let queued = Dictionary(grouping: library.queue, by: \.stackKey)
         for key in library.own.values.map(\.key) { try checkEqual(library.due(in: key), queued[key]?.count ?? 0, "due") }
+    }
+}
+
+/// Learning text read with regular expressions and Foundation's splitting, slowly, to check the byte scanner against.
+private enum FoundationLearn {
+    static func ease(_ text: String) -> Double? {
+        guard matches(text, #"\.-?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?"#), let value = Double(text.dropFirst()), value.isFinite else { return nil }
+        return value
+    }
+
+    static func box(_ text: String) -> Int? {
+        matches(text, #"(?:[0-9]+|[0-9]{1,3}(?:\.[0-9]{3})+)"#) ? Int(text.replacingOccurrences(of: ".", with: "")) : nil
+    }
+
+    static func interval(_ text: String) -> Double? {
+        guard matches(text, #"~(?!\.)(?:\.?d[0-9]+)?(?:\.?h[0-9]+)?(?:\.?m[0-9]+)?(?:\.?s[0-9]+)?(?:\.(?:\.[0-9a-f]{4}){1,4})?"#) else { return nil }
+        let parts = text.dropFirst().components(separatedBy: "..")
+        let units = parts[0].components(separatedBy: ".")
+        guard units.allSatisfy({ $0.count > 1 }), units.count == parts[0].filter(\.isLetter).count else { return nil }
+        let scales: [Character: Double] = ["d": 86_400, "h": 3_600, "m": 60, "s": 1]
+        var seconds = 0.0
+        for unit in units { seconds += (Double(unit.dropFirst()) ?? .infinity) * (scales[unit.first!] ?? .infinity) }
+        var scale = 1.0
+        for word in parts.count > 1 ? parts[1].components(separatedBy: ".") : [] {
+            scale /= 65_536
+            seconds += Double(UInt16(word, radix: 16) ?? 0) * scale
+        }
+        return seconds.isFinite ? seconds : nil
+    }
+
+    private static func matches(_ text: String, _ pattern: String) -> Bool {
+        text.range(of: #"\A"# + pattern + #"\z"#, options: .regularExpression) != nil
     }
 }
 

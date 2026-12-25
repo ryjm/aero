@@ -140,6 +140,27 @@ func seerValidFactsDuringQueueReadUseNewestFaceAndOrderedGETNotTheFactSet() asyn
 }
 
 @Test(.timeLimit(.minutes(1))) @MainActor
+func seerFactsBehindALongStackWaitForIt() async throws {
+    let root = try seerFixture("stacks-synthetic.json")
+    let ship = try SeerTestShip(stacks: root)
+    let store = try makeStore(ship, OpenedWeb())
+    let name = try StackName("practice")
+    let running = Task { await store.run() }
+    defer { running.cancel() }
+    try await seerUntil { store.due == 1 }
+    let deck = try SeerCursor(root).field("pubs").field("practice").value
+    let card = try SeerCursor(deck).field("items").field("new-card").value
+    var cards = JSONObject()
+    for number in 0..<1_000 { cards["card-\(number)"] = try seerReplacing(card, ["name"], with: .string("card-\(number)")) }
+    let long = JSONValue.object(["update-stack": .object(["~zod": .object(["practice": try seerReplacing(deck, ["items"], with: .object(cards))])])])
+    #expect(SeerPrimaryFact.isLong(long))
+    await ship.emitPrimary(long)
+    await ship.emitPrimary(.object(["delete-item": .object(["who": .string("~zod"), "stack": .string("practice"), "item": .string("card-7")])]))
+    try await seerUntil { store.library.value?.own[name]?.cards.count == 999 }
+    #expect(await ship.stacksRequestCount == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
 func seerUnknownAndUndecodableFactsStillOweFullReadAfterValidFact() async throws {
     let root = try seerFixture("stacks-synthetic.json")
     for invalid in [JSONValue.object(["future-change": .null]), .object(["update-review": .object([:])])] {

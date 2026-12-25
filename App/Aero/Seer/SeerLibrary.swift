@@ -155,44 +155,80 @@ struct SeerLibrary: Equatable, Sendable {
     /// not the review order. Only the ordered GET replaces `queue`; the set is
     /// returned so a reader can tell whether a card is still under review.
     @discardableResult
-    mutating func apply(_ delta: JSONValue) throws(SeerDecodeError) -> Set<CardKey>? {
+    mutating func apply(_ fact: SeerPrimaryFact) throws(SeerDecodeError) -> Set<CardKey>? {
         if headRevision.checksAnswers { headRevision = .unknown }
-        let (tag, payload) = try SeerCursor(delta).singleEntry()
+        switch fact {
+        case let .review(members):
+            return members
+        case let .stack(stack):
+            setStack(stack, for: stack.key)
+        case let .item(item, key):
+            try change(key) { $0.put(item) }
+        case let .stackDeleted(key):
+            setStack(nil, for: key)
+        case let .itemDeleted(card):
+            try change(card.stackKey) { $0.remove(card.item) }
+        }
+        return nil
+    }
+
+    private mutating func change(_ key: StackKey, _ body: (inout SeerStack) -> Void) throws(SeerDecodeError) {
+        guard var stack = stack(key) else {
+            throw SeerDecodeError(path: "\(key.owner.name).\(key.name.rawValue)", reason: "missing parent stack")
+        }
+        body(&stack)
+        setStack(stack, for: key)
+    }
+
+    private mutating func setStack(_ stack: SeerStack?, for key: StackKey) {
+        if key.owner == our { own[key.name] = stack } else { followed[key] = stack }
+    }
+}
+
+/// A `/seer-primary` fact, read apart from the library it changes: one can carry a whole stack.
+enum SeerPrimaryFact: Equatable, Sendable {
+    case review(Set<CardKey>)
+    case stack(SeerStack)
+    case item(SeerItem, StackKey)
+    case stackDeleted(StackKey)
+    case itemDeleted(CardKey)
+
+    /// Cards, or keys of the review set, that decode well within a frame.
+    private static let longestShort = 200
+
+    /// Whether `json` carries so many cards or keys that decoding them could hold up a frame.
+    static func isLong(_ json: JSONValue) -> Bool {
+        guard let (_, payload) = try? SeerCursor(json).singleEntry() else { return false }
+        if case let .array(keys) = payload.value { return keys.count > longestShort }
+        guard let (_, stacks) = try? payload.singleEntry(), let (_, stack) = try? stacks.singleEntry() else { return false }
+        return (try? stack.field("items").object().count) ?? 0 > longestShort
+    }
+
+    init(_ json: JSONValue) throws(SeerDecodeError) {
+        let (tag, payload) = try SeerCursor(json).singleEntry()
         switch tag {
         case "update-review":
             guard case let .array(rows) = payload.value else { throw payload.error("expected review set") }
             var members: Set<CardKey> = []
             for row in rows { members.insert(try CardKey(SeerCursor(row))) }
-            return members
+            self = .review(members)
         case "add-stack", "update-stack", "add-item":
             let (who, stacks) = try payload.singleEntry()
             guard let owner = Ship(who) else { throw stacks.error("expected stack owner") }
             let (name, value) = try stacks.singleEntry()
             let key = StackKey(owner: owner, name: try StackName(stored: name, path: value.path))
             if tag == "add-item" {
-                guard var stack = stack(key) else { throw value.error("missing parent stack") }
-                let id = try value.field("name").itemName()
-                stack.put(try SeerItem(value, name: id))
-                setStack(stack, for: key)
+                self = .item(try SeerItem(value, name: value.field("name").itemName()), key)
             } else {
-                setStack(try SeerStack(value, key: key), for: key)
+                self = .stack(try SeerStack(value, key: key))
             }
         case "delete-stack":
-            let key = StackKey(owner: try payload.field("who").ship(), name: try payload.field("stack").stackName())
-            setStack(nil, for: key)
+            self = .stackDeleted(StackKey(owner: try payload.field("who").ship(), name: try payload.field("stack").stackName()))
         case "delete-item":
-            let card = try CardKey(payload)
-            guard var stack = stack(card.stackKey) else { throw payload.error("missing parent stack") }
-            stack.remove(card.item)
-            setStack(stack, for: card.stackKey)
+            self = .itemDeleted(try CardKey(payload))
         default:
             throw payload.error("unknown primary fact")
         }
-        return nil
-    }
-
-    private mutating func setStack(_ stack: SeerStack?, for key: StackKey) {
-        if key.owner == our { own[key.name] = stack } else { followed[key] = stack }
     }
 }
 
@@ -248,21 +284,15 @@ struct SeerStack: Equatable, Sendable {
         default:
             throw info.error("expected stack info object or build failure lines")
         }
-        let itemMap = try cursor.field("items")
-        let fields = try itemMap.object()
+        let items = try cursor.field("items").entries()
         var cards: [SeerItem] = []
-        cards.reserveCapacity(fields.count)
-        for (raw, value) in fields {
-            let item = SeerCursor(value, path: itemMap.childPath(raw))
-            let name = try ItemName(stored: raw, path: item.path)
-            cards.append(try SeerItem(item, name: name))
+        cards.reserveCapacity(items.count)
+        for (raw, item) in items {
+            cards.append(try SeerItem(item, name: ItemName(stored: raw, path: item.path)))
         }
-        cards.sort { $0.name < $1.name }
         self.cards = cards
         var slots: [ItemName: CardKey] = [:]
-        let reviewItems = try cursor.field("review-items")
-        for (raw, value) in try reviewItems.object() {
-            let slot = SeerCursor(value, path: reviewItems.childPath(raw))
+        for (raw, slot) in try cursor.field("review-items").entries() {
             let name = try ItemName(stored: raw, path: slot.path)
             slots[name] = CardKey(owner: try slot.field("content").field("author").ship(), stack: key.name,
                                   item: try slot.field("name").itemName())

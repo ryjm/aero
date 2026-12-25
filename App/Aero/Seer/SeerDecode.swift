@@ -12,18 +12,18 @@ struct StackName: Hashable, Sendable, Comparable {
     let rawValue: String
     var isFormAddressable: Bool { rawValue.utf8.first.map { (97...122).contains($0) } == true }
 
-    init(_ raw: String, path: String = "$") throws(SeerDecodeError) {
+    init(_ raw: String, path: @autoclosure () -> String = "$") throws(SeerDecodeError) {
         do {
             rawValue = try Term(raw).value
         } catch {
-            throw SeerDecodeError(path: path, reason: "expected @tas stack name")
+            throw SeerDecodeError(path: path(), reason: "expected @tas stack name")
         }
     }
 
     /// `import-from-file` maps each filename byte to a lowercase letter, digit or hyphen, including the first.
-    init(stored raw: String, path: String = "$") throws(SeerDecodeError) {
+    init(stored raw: String, path: @autoclosure () -> String = "$") throws(SeerDecodeError) {
         guard !raw.isEmpty, raw.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }) else {
-            throw SeerDecodeError(path: path, reason: "expected stored stack ID")
+            throw SeerDecodeError(path: path(), reason: "expected stored stack ID")
         }
         rawValue = raw
     }
@@ -35,23 +35,23 @@ struct ItemName: Hashable, Sendable, Comparable {
     let rawValue: String
     var isFormAddressable: Bool { rawValue.utf8.first.map { (97...122).contains($0) } == true }
 
-    init(_ raw: String, path: String = "$") throws(SeerDecodeError) {
+    init(_ raw: String, path: @autoclosure () -> String = "$") throws(SeerDecodeError) {
         do {
             rawValue = try Term(raw).value
         } catch {
-            throw SeerDecodeError(path: path, reason: "expected @tas item name")
+            throw SeerDecodeError(path: path(), reason: "expected @tas item name")
         }
     }
 
     /// The file importer stores rendered hashes. Form handlers parse `@tas` and cannot address a digit-leading ID.
-    init(stored raw: String, path: String = "$") throws(SeerDecodeError) {
+    init(stored raw: String, path: @autoclosure () -> String = "$") throws(SeerDecodeError) {
         if let first = raw.utf8.first, (48...57).contains(first) {
             guard raw.utf8.dropFirst().allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }) else {
-                throw SeerDecodeError(path: path, reason: "expected stored item ID")
+                throw SeerDecodeError(path: path(), reason: "expected stored item ID")
             }
             self.rawValue = raw
         } else {
-            self = try ItemName(raw, path: path)
+            self = try ItemName(raw, path: path())
         }
     }
 
@@ -60,33 +60,37 @@ struct ItemName: Hashable, Sendable, Comparable {
 
 struct SeerCursor {
     let value: JSONValue
-    let path: String
+    private let place: SeerPlace
 
     init(_ value: JSONValue, path: String = "$") {
-        self.value = value
-        self.path = path
+        self.init(value, at: .named(path))
     }
+
+    private init(_ value: JSONValue, at place: SeerPlace) {
+        self.value = value
+        self.place = place
+    }
+
+    var path: String { place.path }
 
     func error(_ reason: String) -> SeerDecodeError {
         SeerDecodeError(path: path, reason: reason)
     }
 
-    func childPath(_ key: String) -> String {
-        path == "$" ? key : "\(path).\(key)"
-    }
+    func childPath(_ key: String) -> String { SeerPlace.key(place, key).path }
 
     func field(_ key: String) throws(SeerDecodeError) -> SeerCursor {
         let fields = try object()
         guard let child = fields[key] else {
             throw SeerDecodeError(path: childPath(key), reason: "missing required key")
         }
-        return SeerCursor(child, path: childPath(key))
+        return SeerCursor(child, at: .key(place, key))
     }
 
     func optional(_ key: String) throws(SeerDecodeError) -> SeerCursor? {
         let fields = try object()
         guard let child = fields[key], child != .null else { return nil }
-        return SeerCursor(child, path: childPath(key))
+        return SeerCursor(child, at: .key(place, key))
     }
 
     func object() throws(SeerDecodeError) -> JSONObject {
@@ -95,12 +99,12 @@ struct SeerCursor {
     }
 
     func entries() throws(SeerDecodeError) -> [(key: String, cursor: SeerCursor)] {
-        try object().sorted().map { (key: $0.key, cursor: SeerCursor($0.value, path: childPath($0.key))) }
+        try object().sorted().map { (key: $0.key, cursor: SeerCursor($0.value, at: .key(place, $0.key))) }
     }
 
     func array() throws(SeerDecodeError) -> [SeerCursor] {
         guard case let .array(values) = value else { throw error("expected array") }
-        return values.enumerated().map { SeerCursor($0.element, path: "\(path)[\($0.offset)]") }
+        return values.enumerated().map { SeerCursor($0.element, at: .index(place, $0.offset)) }
     }
 
     func string() throws(SeerDecodeError) -> String {
@@ -145,6 +149,23 @@ struct SeerCursor {
 
     func itemName() throws(SeerDecodeError) -> ItemName {
         try ItemName(stored: string(), path: path)
+    }
+}
+
+/// Where a cursor points, written out only for an error: a library has a dozen cursors a card.
+private indirect enum SeerPlace: Sendable {
+    case named(String)
+    case key(SeerPlace, String)
+    case index(SeerPlace, Int)
+
+    var path: String {
+        switch self {
+        case let .named(path): return path
+        case let .key(parent, key):
+            let path = parent.path
+            return path == "$" ? key : "\(path).\(key)"
+        case let .index(parent, index): return "\(parent.path)[\(index)]"
+        }
     }
 }
 

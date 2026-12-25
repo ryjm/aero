@@ -463,7 +463,9 @@ final class SeerStore {
                         due = try SeerTile(json).review
                         tileRevision += 1
                     case .primary:
-                        receivedPrimary(json)
+                        let fact = try? await SeerPrimaryFact.isLong(json) ? client.primaryFact(json) : SeerPrimaryFact(json)
+                        guard current(id) else { return false }
+                        receivedPrimary(fact)
                     }
                 case .pokeAck: break
                 }
@@ -508,17 +510,18 @@ final class SeerStore {
         review.primaryStopped()
     }
 
-    private func receivedPrimary(_ delta: JSONValue) {
-        guard !needsFullRetry, var next = staged ?? library.value else {
-            lineage.hear(delta)
+    /// Nil is a fact that could not be decoded: only a full read says what it changed.
+    private func receivedPrimary(_ fact: SeerPrimaryFact?) {
+        guard let fact, !needsFullRetry, var next = staged ?? library.value else {
+            if let fact { lineage.hear(fact) }
             review.primaryChanged(nil)
             enqueue(.library)
             return
         }
         do {
-            let members = try next.apply(delta)
+            let members = try next.apply(fact)
             if activeRead == .library || pending == .library {
-                lineage.hear(delta)
+                lineage.hear(fact)
                 review.primaryChanged(next, review: members)
                 enqueue(.library)
                 return
@@ -528,7 +531,7 @@ final class SeerStore {
             review.primaryChanged(next, review: members)
             enqueue(.queue)
         } catch {
-            lineage.hear(delta)
+            lineage.hear(fact)
             review.primaryChanged(nil)
             enqueue(.library)
         }
