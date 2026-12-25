@@ -999,8 +999,8 @@ extension SeerUITests {
         }
     }
 
-    private func assertExpandedFace(_ face: XCUIElement, label: String, value: String,
-                                    file: StaticString = #filePath, line: UInt = #line) {
+    func assertExpandedFace(_ face: XCUIElement, label: String, value: String,
+                            file: StaticString = #filePath, line: UInt = #line) {
         assertFace(face, label: label, file: file, line: line)
         XCTAssertTrue(face.waitForValue(value, timeout: 5), file: file, line: line)
     }

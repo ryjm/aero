@@ -725,9 +725,8 @@ final class SeerUITests: XCTestCase {
             XCTAssertTrue(element("seer-card-extra", in: app).waitForExistence(timeout: 5))
             XCTAssertEqual(ship.seer.queueCount, 2)
             fork.tap()
-            for text in ["Forked prompt", "Forked answer"] {
-                XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.waitForExistence(timeout: 5))
-            }
+            assertExpandedFace(app.element("seer-card-prompt-remote"), label: "Question", value: "Forked prompt")
+            assertExpandedFace(app.element("seer-card-answer-remote"), label: "Answer", value: "Forked answer")
             XCTAssertEqual(ship.seer.formPosts, posts)
             XCTAssertEqual(ship.seer.revlog.count, 1)
             returnToApps(app)
