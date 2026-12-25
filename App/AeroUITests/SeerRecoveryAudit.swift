@@ -396,7 +396,8 @@ struct SeerRecoveryAudit {
             func local(_ box: CGRect) -> CGRect {
                 box.isNull ? .null : CGRect(x: dx + box.minX / scale, y: dy + box.minY / scale, width: box.width / scale, height: box.height / scale)
             }
-            let exposure = Exposure(top: readable.minY - frame.minY, bottom: readable.maxY - frame.minY, height: frame.height)
+            let bottom = readable.maxY >= frame.maxY ? frame.height : readable.maxY - frame.minY
+            let exposure = Exposure(top: dy, bottom: bottom, height: frame.height)
             // A crop narrower than the label cannot show what its sides hold.
             let covers = readable.minX <= frame.minX && readable.maxX >= frame.maxX
             let credible = Set(expected + expected.filter { $0.hasSuffix(",") }.map { String($0.dropLast()) })
@@ -491,14 +492,27 @@ struct SeerRecoveryAudit {
         }
     }
 
+    private static func caption(of node: XCUIElementSnapshot, parts: [String]) -> CGRect {
+        guard node.elementType == .button else { return node.frame }
+        let texts = node.children.filter { $0.elementType == .staticText && !$0.label.isEmpty }
+        let expected = parts.isEmpty ? [node.label] : parts
+        let hasValue = texts.count == expected.count + 1 && texts.last?.label == (node.value as? String)
+        let caption = texts.prefix(expected.count)
+        guard texts.count == expected.count || hasValue, caption.map(\.label) == expected,
+              caption.allSatisfy({ !$0.frame.isEmpty && node.frame.contains($0.frame) }) else { return node.frame }
+        return caption.reduce(CGRect.null) { $0.union($1.frame) }
+    }
+
     static func viewport(_ app: XCUIApplication) -> XCUIElement? {
-        [app.scrollViews.firstMatch, app.collectionViews.firstMatch, app.tables.firstMatch].first { $0.exists }
+        let review = app.element("seer-review-scroll")
+        if review.exists { return review }
+        return [app.scrollViews.firstMatch, app.collectionViews.firstMatch, app.tables.firstMatch].first { $0.exists }
     }
 
     static func drag(_ viewport: XCUIElement, up: Bool) {
-        let a = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: up ? 0.70 : 0.30))
-        let b = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: up ? 0.30 : 0.70))
-        a.press(forDuration: 0.1, thenDragTo: b, withVelocity: .slow, thenHoldForDuration: 0.25)
+        let from = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: up ? 0.70 : 0.30))
+        let to = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: up ? 0.30 : 0.70))
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.25)
     }
 
     /// Every node inside the page root, in tree order, with its child indices from that root.
@@ -558,6 +572,7 @@ struct SeerRecoveryAudit {
         // Shown nodes no single live element is: never tracked by another node's element.
         var unresolved: Set<String> = []
         let viewport = Self.viewport(app)
+        let roundoff = 4 * max(app.frame.width, app.frame.height).ulp
         // Rotation can retain the previous orientation's last scroll position.
         if let viewport, let first = labels.first {
             for _ in 0..<20 {
@@ -679,20 +694,32 @@ struct SeerRecoveryAudit {
                 }
                 progress[i].lastGeometry = "step \(step), \(node.identifier), frame \(place.frame), viewport \(place.viewport), readable \(place.readablePart)"
                 progress[i].identifier = node.identifier
-                guard !place.readablePart.isEmpty, let crop = try pixels.read(place.readablePart) else { continue }
+                let frame = page == nil ? node.frame : Self.caption(of: node, parts: progress[i].text.parts)
+                let visible = place.readablePart.insetBy(dx: -roundoff, dy: -roundoff)
+                let readable = visible.contains(frame) ? frame : place.readablePart.intersection(frame)
+                guard !readable.isEmpty, let crop = try pixels.read(readable) else { continue }
                 var control: Control?
                 if progress[i].text.action {
                     // A discovered node's element is resolved again in this snapshot, never reused from another.
                     let live = try i < labels.count ? progress[i].text.element : root.flatMap { try Self.element(for: node, in: $0) }
-                    control = Control(label: node.label, enabled: node.isEnabled, hittable: live?.isHittable ?? false)
+                    control = Control(label: node.label, enabled: node.isEnabled,
+                                      hittable: live?.isHittable == true && visible.contains(node.frame))
                 }
                 // Vision's accurate model sometimes joins adjacent words or drops
                 // a period. The alternate reader reads the same pixels, placed on its own.
                 var readings = [crop]
-                if !crop.readsEntire(progress[i].text.label), let other = try pixels.read(place.readablePart, recognition: .fast) {
+                if !crop.readsEntire(progress[i].text.label), let other = try pixels.read(readable, recognition: .fast) {
+                    if node.elementType == .staticText, readable == frame, node.label.allSatisfy(\.isNumber) {
+                        let parent = place.path.dropLast().reduce(tree) { $0.children[$1] }
+                        if parent.elementType == .button, parent.value as? String == node.label,
+                           let row = SeerAuditEvidence.location(of: parent, tree: tree, bounds: app.frame),
+                           let value = try pixels.readValue(crop, at: readable, in: row.readablePart) {
+                            readings.append(value)
+                        }
+                    }
                     readings.append(other)
                 }
-                progress[i].observe(readings, frame: place.frame, readable: place.readablePart, scale: pixels.scale, control: control)
+                progress[i].observe(readings, frame: frame, readable: readable, scale: pixels.scale, control: control)
             }
             if step == 0 { findings += try SeerAuditEvidence.audit(app, scene: "\(scene)-first", test: test) }
             // A page still being discovered is read to its end, even when all text seen so far is read.

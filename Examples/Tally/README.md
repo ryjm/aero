@@ -34,7 +34,7 @@ Each command below creates its own ship, checks the final count on that ship, th
 python3 Examples/Tally/run.py --download --check
 ```
 
-This checks the served manifest with `aero-check` and runs [the Swift round trip](../../Tests/AeroKitLiveTests/TallyTests.swift). A fresh scry and the first watch fact must agree. A single JSON poke must change both to `1`.
+This checks the served manifest with `aero-check` at the required version and below it, then runs [both live Swift tests](../../Tests/AeroKitLiveTests) against the disposable ship. The client signs in, watches Docket and reads the desk list. A fresh scry and the first Tally watch fact must agree. Tally must reject an unsupported action without changing the count. A single increment must then change both the watch and a fresh read to `1`.
 
 For [the iOS test](../../App/AeroUITests/TallyUITests.swift), use a dedicated simulator. The test signs in, changes the count natively and on the web, then reopens the native view at `2`. Run `xcrun simctl list devices available`, set `UDID` to that simulator's identifier, then run:
 

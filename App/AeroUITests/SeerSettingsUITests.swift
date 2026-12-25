@@ -147,6 +147,7 @@ extension SeerUITests {
             XCTAssertEqual(retirement.fields["idempotency-epoch"], oldEpoch)
             XCTAssertNotEqual(ship.seer.epoch, oldEpoch)
             let acknowledgement = try XCTUnwrap(retirement.fields["operation-id"])
+            let lookups = ship.seer.lookupOperations.count
             lookupSettingsOperation(acknowledgement, epoch: oldEpoch, in: app)
             let outcome = element("seer-lookup-outcome", in: app)
             XCTAssertTrue(outcome.waitForExistence(timeout: 10))
@@ -159,6 +160,8 @@ extension SeerUITests {
             lookupSettingsOperation(prior, in: app)
             XCTAssertTrue(outcome.waitForExistence(timeout: 10))
             XCTAssertTrue(outcome.label.contains("No saved result was found"), "Blank epoch did not search current history")
+            XCTAssertEqual(Array(ship.seer.lookupOperations.dropFirst(lookups)), [acknowledgement, prior, prior])
+            XCTAssertEqual(Array(ship.seer.lookupEpochs.dropFirst(lookups)), [oldEpoch, oldEpoch, ship.seer.epoch])
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["request-logout", "retire-operation-epoch"])
         }
     }
@@ -220,8 +223,11 @@ extension SeerUITests {
 
             element("chrome-back", in: app).tap()
             openSettingsFromToolbar(app)
-            tapSettingsControl(element("seer-account-summary-codex", in: app), in: app)
-            XCTAssertTrue(disclosure.waitForExistence(timeout: 10))
+            if !disclosure.exists && !element("seer-sign-in-codex", in: app).exists {
+                tapSettingsControl(element("seer-account-summary-codex", in: app), in: app)
+            }
+            revealSettingsControl(disclosure, in: app)
+            assertSettled(disclosure, timeout: 10)
             if !field.exists { tapSettingsControl(disclosure, in: app) }
             revealSettingsControl(field, in: app)
             XCTAssertTrue(field.exists && field.isEnabled, "The import form did not reopen")
@@ -293,10 +299,14 @@ extension SeerUITests {
             XCTAssertTrue(save.isEnabled)
             ship.seer.assistant { $0.install("api-key", for: "codex") }
             let summary = element("seer-account-summary-codex", in: app)
-            waitFor(summary.label.contains("API key") && save.exists && !save.isEnabled,
+            waitFor(summary.label.contains("API key") && credentials.exists && credentials.isEnabled && save.exists && !save.isEnabled,
                     "A credential draft survived the change of account")
 
-            tapSettingsControl(element("seer-account-summary-claude", in: app), in: app)
+            tapSettingsControl(summary, in: app) { assertSettled(summary) }
+            XCTAssertTrue(save.waitForAbsence(timeout: 5))
+            let claude = element("seer-account-summary-claude", in: app)
+            waitFor(claude.exists && claude.label.contains("Finish signing in"), "The existing Claude challenge was not shown")
+            tapSettingsControl(claude, in: app) { assertSettled(claude) }
             let code = app.secureTextFields["seer-login-code-claude"]
             let complete = app.buttons["seer-submit-login-code"]
             tapSettingsControl(code, in: app)
@@ -309,7 +319,7 @@ extension SeerUITests {
                 }
                 startChallenge(&ai)
             }
-            waitFor(code.exists && complete.exists && !complete.isEnabled,
+            waitFor(code.exists && code.isEnabled && complete.exists && !complete.isEnabled,
                     "A replacement challenge reused the previous challenge's draft")
             XCTAssertTrue(ship.seer.formPosts.isEmpty)
         }
@@ -319,14 +329,14 @@ extension SeerUITests {
         let settings = app.navigationBars.buttons.matching(identifier: "seer-open-settings").firstMatch
         assertSettled(settings)
         settings.tap()
+        let summary = element("seer-account-summary-codex", in: app)
+        assertSettled(summary, hittable: false, timeout: 10)
+        XCTAssertTrue(summary.label.contains("Not signed in"))
     }
 
     private func openProviderSettings(_ app: XCUIApplication) {
         openSeer(app, due: 3)
         openSettingsFromToolbar(app)
-        let summary = element("seer-account-summary-codex", in: app)
-        XCTAssertTrue(summary.waitForExistence(timeout: 10))
-        XCTAssertTrue(summary.label.contains("Not signed in"))
     }
 
     private func tapAdvancedSetting(_ id: String, in app: XCUIApplication) {
@@ -346,14 +356,17 @@ extension SeerUITests {
         field.tap()
         field.typeText(id)
         finishEditing(field, in: app)
+        XCTAssertTrue(field.waitForValue(id, timeout: 5))
         if let epoch {
             tapSettingsControl(element("seer-lookup-advanced", in: app), in: app)
             let date = element("seer-lookup-epoch", in: app)
             tapSettingsControl(date, in: app)
             date.typeText(epoch)
             finishEditing(date, in: app)
+            XCTAssertTrue(date.waitForValue(epoch, timeout: 5))
         }
         tapSettingsControl(element("seer-lookup-find", in: app), in: app)
+        revealSettingsControl(element("seer-lookup-outcome", in: app), in: app)
     }
 
     private func finishEditing(_ field: XCUIElement, in app: XCUIApplication) {
@@ -382,7 +395,7 @@ extension SeerUITests {
                 (up ? last : first).press(forDuration: 0.08, thenDragTo: up ? first : last, withVelocity: .slow, thenHoldForDuration: 0)
             }
         }
-        XCTAssertTrue(visible(), "Control is not reachable inside the visible form: \(target.identifier)")
+        XCTAssertTrue(visible(), "Control is not reachable inside the visible form: \(target.description)")
     }
 
     private func tapSettingsControl(_ target: XCUIElement, in app: XCUIApplication, beforeTap: () -> Void = {}) {

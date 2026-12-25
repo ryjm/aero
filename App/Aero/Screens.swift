@@ -469,26 +469,17 @@ struct ChargeListView: View {
 
     var body: some View {
         OceanPage {
-            ZStack(alignment: .topLeading) {
-                VStack(spacing: 32) {
-                    ShipLogbook(stage: visibleStage, sentence: statusSentence, concealed: expanded || closing) {
-                        if stage.failure == .connection(.rejected) || stage.failure == .connection(.storage) {
-                            reconnect()
-                        } else {
-                            Task { await shell.board(entry.id) }
-                        }
-                    }
-                    .mask {
-                        Rectangle().padding(-2 * OceanScrim.spread).opacity(expanded ? 0 : 1).accessibilityHidden(true)
-                    }
-                    .animation(reduceMotion ? LogbookMotion.fade : LogbookMotion.roll.delay(LogbookMotion.collapse), value: expanded)
-                }
-                .allowsHitTesting(!expanded)
-                if expanded {
-                    ShipPanel(shell: shell, close: { setExpanded(false) }, add: add, board: board)
-                        .transition(.opacity)
+            ShipLogbook(stage: visibleStage, sentence: statusSentence) {
+                if stage.failure == .connection(.rejected) || stage.failure == .connection(.storage) {
+                    reconnect()
+                } else {
+                    Task { await shell.board(entry.id) }
                 }
             }
+            .mask {
+                Rectangle().padding(-2 * OceanScrim.spread).opacity(expanded ? 0 : 1).accessibilityHidden(true)
+            }
+            .animation(reduceMotion ? LogbookMotion.fade : LogbookMotion.roll.delay(LogbookMotion.collapse), value: expanded)
         } content: {
             DockAppList(stage: visibleStage, open: launch) { desks in
                 shell.reorderDock(desks, on: visibleStage.entry.id)
@@ -497,10 +488,22 @@ struct ChargeListView: View {
                     Rectangle().padding(-2 * OceanScrim.spread).opacity(expanded ? 0 : 1).accessibilityHidden(true)
                 }
                 .animation(reduceMotion ? LogbookMotion.fade : LogbookMotion.roll.delay(LogbookMotion.collapse), value: expanded)
-                .allowsHitTesting(!expanded && !closing)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Apps")
-                .accessibilityHidden(expanded || closing)
+        }
+        .allowsHitTesting(!expanded && !closing)
+        .accessibilityHidden(expanded || closing)
+        .overlay {
+            if expanded {
+                ScrollView {
+                    ShipPanel(shell: shell, close: { setExpanded(false) }, add: add, board: board)
+                        .padding(.top, 28)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 16)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .transition(.opacity)
+            }
         }
         .safeAreaInset(edge: .leading, spacing: 0) {
             if ShipRail.shows(sizeClass: sizeClass, ships: shell.fleet.ships.count) {

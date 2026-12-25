@@ -81,13 +81,12 @@ struct ShipSwitcher: View {
 
     var body: some View {
         Button(action: open) {
-            Label {
-                Text(entry.displayName)
-            } icon: {
-                ShipMark(name: entry.displayName, size: 28)
-            }
+            ShipMark(name: entry.displayName, size: 28)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .accessibilityLabel(entry.displayName)
+        .accessibilityShowsLargeContentViewer { Text(entry.displayName) }
         .accessibilityHint("Shows your ships")
         .accessibilityIdentifier("ship-switcher")
     }
@@ -96,7 +95,6 @@ struct ShipSwitcher: View {
 struct ShipLogbook: View {
     let stage: HomeStage
     let sentence: String
-    let concealed: Bool
     let retry: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 24
@@ -120,7 +118,6 @@ struct ShipLogbook: View {
             .animation(reduceMotion ? LogbookMotion.fade : LogbookMotion.roll.delay(0.10), value: sentence)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(sentence)
-            .accessibilityHidden(concealed)
             if case .connection? = stage.failure {
                 Button(stage.failure == .connection(.unreachable) ? "Try again" : "Enter code", action: retry)
                     .font(.body.weight(.semibold))
@@ -129,7 +126,6 @@ struct ShipLogbook: View {
                     .frame(minHeight: 44)
                     .background(Color.shore, in: Capsule())
                     .accessibilityIdentifier("ship-retry")
-                    .accessibilityHidden(concealed)
             }
         }
         .font(AeroTypography.sectionTitle)
@@ -162,7 +158,6 @@ struct ShipLogbook: View {
         .animation(reduceMotion ? LogbookMotion.fade : LogbookMotion.roll.delay(0.05 * Double(index)), value: stage)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(value) \(text)")
-        .accessibilityHidden(concealed)
     }
 }
 

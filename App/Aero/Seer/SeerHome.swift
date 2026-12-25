@@ -126,6 +126,9 @@ struct SeerHome: View {
                 .foregroundStyle(SeerInk.ink)
                 .frame(maxWidth: .infinity, minHeight: 56)
                 .accessibilityIdentifier("seer-due")
+                .onChange(of: isPresented(), initial: true) { _, visible in
+                    if visible { store.showReviewQueue() }
+                }
         }
     }
 

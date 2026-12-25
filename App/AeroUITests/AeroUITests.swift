@@ -999,10 +999,26 @@ func connectToFakeShip(_ app: XCUIApplication, to ship: FakeSeerShip, expectedAp
     let code = app.element("access-code")
     code.tap()
     code.typeText(ship.code)
-    app.buttons["Connect"].tap()
+    let connect = app.buttons["Connect"]
+    revealAboveKeyboard(connect, in: app, file: file, line: line)
+    connect.tap()
     let face = app.element("ship-switcher")
     XCTAssertTrue(face.waitForExistence(timeout: 15), file: file, line: line)
     XCTAssertTrue(face.waitForLabel(ship.shipName, timeout: 15), file: file, line: line)
     XCTAssertEqual(face.label, ship.shipName, file: file, line: line)
     XCTAssertTrue(app.buttons[expectedApp ?? (ship.shipName == "~nec" ? "Pals" : "Seer")].waitForExistence(timeout: 15), file: file, line: line)
+}
+
+@MainActor
+private func revealAboveKeyboard(_ target: XCUIElement, in app: XCUIApplication, file: StaticString, line: UInt) {
+    let keyboard = app.keyboards.firstMatch
+    let predictiveRow: CGFloat = 44
+    let bottom = keyboard.exists ? keyboard.frame.minY - predictiveRow : app.frame.maxY
+    for _ in 0..<3 where target.frame.maxY > bottom {
+        let margin = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: target.frame.maxX + 10, dy: bottom * 0.9))
+        margin.press(forDuration: 0.1, thenDragTo: margin.withOffset(CGVector(dx: 0, dy: bottom * -0.8)),
+                     withVelocity: .slow, thenHoldForDuration: 0.25)
+        _ = target.settledFrame(hittable: false)
+    }
+    XCTAssertLessThanOrEqual(target.frame.maxY, bottom, "The keyboard still covers \(target)", file: file, line: line)
 }
