@@ -106,9 +106,9 @@ public enum WordDiff {
         }
         let a = scan(old)
         let b = scan(new)
-        var table: [Substring: Int32] = [:]
+        var table: [ByteKey<Substring>: Int32] = [:]
         func id(_ token: Token, in line: String) -> Int32 {
-            let key = token.text(in: line)
+            let key = token.key(in: line)
             if let known = table[key] { return known }
             let fresh = Int32(table.count)
             table[key] = fresh
@@ -198,8 +198,8 @@ public enum WordDiff {
         let start: String.Index
         let end: String.Index
 
-        func text(in line: String) -> Substring {
-            line[start..<end]
+        func key(in line: String) -> ByteKey<Substring> {
+            ByteKey(text: line[start..<end])
         }
     }
 
@@ -232,13 +232,13 @@ public enum WordDiff {
     }
 
     private static func kind(of character: Character) -> Kind {
-        if character.isWhitespace { return .space }
+        if character.isWhitespace, character.unicodeScalars.allSatisfy(\.properties.isWhitespace) { return .space }
         if character.isLetter || character.isNumber || character == "_" { return .word }
         return .punctuation
     }
 
     private struct Bag {
-        let counts: [Substring: Int]
+        let counts: [ByteKey<Substring>: Int]
         let total: Int
 
         init(_ line: String, maxLength: Int) {
@@ -247,10 +247,10 @@ public enum WordDiff {
                 total = 0
                 return
             }
-            var counts: [Substring: Int] = [:]
+            var counts: [ByteKey<Substring>: Int] = [:]
             var total = 0
             for token in WordDiff.scan(line) where token.kind != .space {
-                counts[token.text(in: line), default: 0] += 1
+                counts[token.key(in: line), default: 0] += 1
                 total += 1
             }
             self.counts = counts

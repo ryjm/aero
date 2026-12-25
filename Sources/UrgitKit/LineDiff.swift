@@ -102,7 +102,8 @@ public enum LineDiff {
         case let .halted(exceeded):
             return .exceeded(exceeded)
         case let .script(script):
-            return .changed(Patch(old: oldLines, new: newLines, script: script, context: max(0, context)))
+            let shown = min(max(0, context), oldLines.count + newLines.count)
+            return .changed(Patch(old: oldLines, new: newLines, script: script, context: shown))
         }
     }
 
@@ -144,15 +145,18 @@ enum Searched {
 }
 
 private struct LineKey: Hashable {
-    let text: String
+    let text: ByteKey<String>
     let missingNewline: Bool
+}
 
-    static func == (a: LineKey, b: LineKey) -> Bool {
-        a.missingNewline == b.missingNewline && a.text.utf8.elementsEqual(b.text.utf8)
+struct ByteKey<Text: StringProtocol>: Hashable {
+    let text: Text
+
+    static func == (a: ByteKey, b: ByteKey) -> Bool {
+        a.text.utf8.elementsEqual(b.text.utf8)
     }
 
     func hash(into hasher: inout Hasher) {
-        hasher.combine(missingNewline)
         let combined: Void? = text.utf8.withContiguousStorageIfAvailable { bytes in
             hasher.combine(bytes: UnsafeRawBufferPointer(bytes))
         }
@@ -166,7 +170,7 @@ private struct LineTable {
     private var ids: [LineKey: Int32] = [:]
 
     mutating func id(of line: TextLines.Line) -> Int32 {
-        let key = LineKey(text: line.text, missingNewline: line.ending == .none)
+        let key = LineKey(text: ByteKey(text: line.text), missingNewline: line.ending == .none)
         if let known = ids[key] { return known }
         let fresh = Int32(ids.count)
         ids[key] = fresh

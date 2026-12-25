@@ -58,8 +58,8 @@ public struct RefName: Hashable, Sendable, Comparable {
 
     public var short: String {
         switch kind {
-        case .branch: return String(full.dropFirst(Self.branchPrefix.count))
-        case .tag: return String(full.dropFirst(Self.tagPrefix.count))
+        case .branch: return remainder(after: Self.branchPrefix)
+        case .tag: return remainder(after: Self.tagPrefix)
         case .other: return full
         }
     }
@@ -69,7 +69,11 @@ public struct RefName: Hashable, Sendable, Comparable {
     }
 
     private func hasNonEmptyRemainder(after prefix: String) -> Bool {
-        full.hasPrefix(prefix) && full.count > prefix.count
+        full.utf8.starts(with: prefix.utf8) && full.utf8.count > prefix.utf8.count
+    }
+
+    private func remainder(after prefix: String) -> String {
+        String(Substring(full.utf8.dropFirst(prefix.utf8.count)))
     }
 }
 
@@ -86,7 +90,7 @@ public struct GitOID: Hashable, Sendable {
         String(hex.prefix(7))
     }
 
-    private static func isLowercaseHex(_ byte: UInt8) -> Bool {
+    static func isLowercaseHex(_ byte: UInt8) -> Bool {
         (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) || (UInt8(ascii: "a")...UInt8(ascii: "f")).contains(byte)
     }
 }
@@ -154,9 +158,22 @@ public enum Revision: Hashable, Sendable {
 }
 
 enum PathSegment {
+    static let maxDepth = 128
+    private static let slash = UInt8(ascii: "/")
+
+    static func areValid(_ segments: [String]) -> Bool {
+        segments.count <= maxDepth && segments.allSatisfy(isValid)
+    }
+
     static func isValid(_ segment: String) -> Bool {
         guard !segment.isEmpty, segment != ".", segment != "..", segment.utf8.count <= 255 else { return false }
-        return !segment.utf8.contains { $0 == 0 || $0 == UInt8(ascii: "/") }
+        return !segment.utf8.contains { $0 == 0 || $0 == slash }
+    }
+
+    static func split(_ slashed: String) -> [String] {
+        let body = slashed.utf8.first == slash ? slashed.utf8.dropFirst() : slashed.utf8[...]
+        guard !body.isEmpty else { return [] }
+        return body.split(separator: slash, omittingEmptySubsequences: false).map { String(Substring($0)) }
     }
 
     static func precedes(_ a: [String], _ b: [String]) -> Bool {
@@ -171,16 +188,12 @@ public struct FilePath: Hashable, Sendable, Comparable {
     public let segments: [String]
 
     public init?(_ slashed: String) {
-        var body = Substring(slashed)
-        if body.hasPrefix("/") {
-            body = body.dropFirst()
-        }
-        guard !body.isEmpty else { return nil }
-        self.init(segments: body.split(separator: "/", omittingEmptySubsequences: false).map(String.init))
+        self.init(segments: PathSegment.split(slashed))
     }
 
+    /// Fails for an empty path, an invalid segment, or more than 128 segments.
     public init?(segments: [String]) {
-        guard !segments.isEmpty, segments.allSatisfy(PathSegment.isValid) else { return nil }
+        guard !segments.isEmpty, PathSegment.areValid(segments) else { return nil }
         self.segments = segments
     }
 
@@ -203,23 +216,16 @@ public struct DirectoryPath: Hashable, Sendable, Comparable {
     public static let root = DirectoryPath(validated: [])
 
     public init?(segments: [String]) {
-        guard segments.allSatisfy(PathSegment.isValid) else { return nil }
+        guard PathSegment.areValid(segments) else { return nil }
         self.segments = segments
     }
 
     public init?(_ slashed: String) {
-        var body = Substring(slashed)
-        if body.hasPrefix("/") {
-            body = body.dropFirst()
+        var segments = PathSegment.split(slashed)
+        if segments.count > 1, segments.last == "" {
+            segments.removeLast()
         }
-        guard !body.isEmpty else {
-            self.init(validated: [])
-            return
-        }
-        if body.hasSuffix("/") {
-            body = body.dropLast()
-        }
-        self.init(segments: body.split(separator: "/", omittingEmptySubsequences: false).map(String.init))
+        self.init(segments: segments)
     }
 
     init(validated segments: [String]) {
@@ -239,8 +245,7 @@ public struct DirectoryPath: Hashable, Sendable, Comparable {
     }
 
     public func appending(_ segment: String) -> DirectoryPath? {
-        guard PathSegment.isValid(segment) else { return nil }
-        return DirectoryPath(validated: segments + [segment])
+        DirectoryPath(segments: segments + [segment])
     }
 
     public func isAncestor(of file: FilePath) -> Bool {

@@ -232,7 +232,7 @@ extension CommitPage {
         let nextOffsetCursor = try cursor.field("nextOffset")
         let nextOffset = try nextOffsetCursor.count()
         let hasMore = try cursor.field("hasMore").bool()
-        guard nextOffset == offset + commits.count else {
+        guard nextOffset - offset == commits.count else {
             throw nextOffsetCursor.error("nextOffset must equal offset plus the number of commits")
         }
         let next: Next
