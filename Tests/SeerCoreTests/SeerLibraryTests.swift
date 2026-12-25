@@ -1,4 +1,5 @@
 import AeroKit
+import Foundation
 import Testing
 @testable import SeerCore
 
@@ -40,6 +41,17 @@ private func learn(ease: String = ".2.5", interval: String = "~s0", box: String 
     for text in ["", ".", "-1", "1.24", "1.0240", "1024.000", "1..024", ".123", "1.", " 1", "9.223.372.036.854.775.808", "٣"] {
         #expect(throws: SeerDecodeError.self, "\(text)") { try learn(box: text) }
     }
+}
+
+@Test(arguments: [("~s62392211200", 62_392_211_200), ("~d1000000", 86_400_000_000)])
+func seerReviewsDueFromDistantFutureOnStillCount(_ interval: String, _ seconds: Double) throws {
+    let text = SeerSamples.library.jsonText()
+        .replacingOccurrences(of: "~d1.h12", with: interval).replacingOccurrences(of: "1700000000123", with: "1700000000000")
+    let library = try SeerLibrary(SeerSamples.json(text), our: SeerSamples.our)
+    let last = Date(timeIntervalSince1970: 1_700_000_000), due = last.addingTimeInterval(seconds)
+    #expect(due >= .distantFuture)
+    #expect(library.nextReview(after: last) == due)
+    #expect(library.nextReview(after: due) == nil)
 }
 
 @Test func seerFactsChangeOnlyWhatTheyName() throws {

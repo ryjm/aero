@@ -126,7 +126,7 @@ import Testing
         }
         try checkEqual(library.ownStacks.map(\.key), library.own.values.sorted { $0.key.name > $1.key.name }.sorted(by: SeerStack.displayOrder).map(\.key), "display order")
         for now in dates.prefix(4) + [.distantPast, Date(timeIntervalSince1970: 1_700_000_000)] {
-            let want = dates.filter { $0 > now && $0 < .distantFuture }.min()
+            let want = dates.filter { $0 > now }.min()
             try checkEqual(library.nextReview(after: now), want, "next review")
         }
         let queued = Dictionary(grouping: library.queue, by: \.stackKey)
@@ -194,10 +194,19 @@ private struct ShipModel {
         var items = JSONObject(), slots = JSONObject()
         for _ in 0..<random.below(6) {
             let name = random.stored()
-            items[name] = random.itemJSON(random.oneIn(6) ? random.stored() : name, owner: owner)
-            if random.oneIn(2) { slots[name] = random.itemJSON(name, owner: owner) }
+            items[name] = item(random.oneIn(6) ? random.stored() : name, owner, &random)
+            if random.oneIn(2) { slots[name] = item(name, owner, &random) }
         }
         return Stack(items: items, slots: slots, base: random.stackJSON(owner: owner, items: [:]))
+    }
+
+    /// One card in eight is due in the far future, up to 5e16 years away.
+    private static func item(_ name: String, _ owner: Ship, _ random: inout FuzzRandom) -> JSONValue {
+        let json = random.itemJSON(name, owner: owner)
+        guard random.oneIn(8), case var .object(fields) = json, case var .object(learn)? = fields["learn"] else { return json }
+        learn["interval"] = .string("~d\(random.next() >> UInt64(random.below(48)))")
+        fields["learn"] = .object(learn)
+        return .object(fields)
     }
 
     func json(headRevision: Bool) -> JSONValue {
@@ -218,7 +227,7 @@ private struct ShipModel {
             stacks[owner, default: [:]][name] = stack
             return (filed(random.pick(["add-stack", "update-stack"]), stack.json), true)
         case 2:
-            let value = random.itemJSON(item, owner: owner)
+            let value = Self.item(item, owner, &random)
             guard stacks[owner]?[name] != nil else { return (filed("add-item", value), false) }
             stacks[owner]?[name]?.items[item] = value
             return (filed("add-item", value), true)

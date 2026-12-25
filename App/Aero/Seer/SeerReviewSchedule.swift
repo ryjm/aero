@@ -41,7 +41,7 @@ extension SeerLibrary {
         for stack in own.values {
             for card in stack.cards {
                 guard let due = card.nextReview else { continue }
-                if due > now, due < (next ?? .distantFuture) { next = due }
+                if due > now { next = min(due, next ?? due) }
             }
         }
         return next
