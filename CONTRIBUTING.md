@@ -40,6 +40,15 @@ AERO_FUZZ=1 swift test --filter FuzzTests
 
 Each fuzzer prints its seed. `AERO_FUZZ_SEED` picks another, `AERO_FUZZ_SCALE` multiplies the number of cases, and `AERO_FUZZ_CASE` replays one case from a failure. A crash leaves `aero-fuzz-<name>.txt` in the temporary directory with the seed and case that were running. Turn every failure into a test that runs by default.
 
+CI doesn't run the fuzzers. Before a release, or while the machine is idle, look for new failures with fresh random seeds:
+
+```sh
+bash scripts/fuzz.sh                    # every fuzzer, one seed
+bash scripts/fuzz.sh 20 JSONFuzzTests   # one suite, 20 seeds
+```
+
+The script builds in release, prints each seed, stops at the first round that fails and shows how to replay it.
+
 Benchmarks mean something only in a release build:
 
 ```sh
