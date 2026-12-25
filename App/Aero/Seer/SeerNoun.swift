@@ -105,6 +105,20 @@ enum SeerAura {
         return "0v" + groups.reversed().joined(separator: ".")
     }
 
+    /// Whether `scot %ux` could have printed the text: `0x0`, or lowercase digits in dot-separated groups of four from the right.
+    static func isUX(_ text: String) -> Bool {
+        guard text.utf8.starts(with: "0x".utf8) else { return false }
+        let groups = text.utf8.dropFirst(2).split(separator: UInt8(ascii: "."), omittingEmptySubsequences: false)
+        guard let first = groups.first, (1...4).contains(first.count), first.first != UInt8(ascii: "0") || text == "0x0" else {
+            return false
+        }
+        return groups.dropFirst().allSatisfy { $0.count == 4 } && groups.allSatisfy { $0.allSatisfy(isHexDigit) }
+    }
+
+    static func isHexDigit(_ byte: UInt8) -> Bool {
+        (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) || (UInt8(ascii: "a")...UInt8(ascii: "f")).contains(byte)
+    }
+
     /// `@ud`: decimal with dots between groups of three, as `slav %ud` requires in a path.
     static func ud(_ value: Int) -> String {
         let digits = String(value)

@@ -94,5 +94,6 @@ let package = Package(
         .testTarget(name: "AeroKitTests", dependencies: ["AeroKit"]),
         .testTarget(name: "AeroKitLiveTests", dependencies: ["AeroKit"]),
         .testTarget(name: "UrgitKitTests", dependencies: ["UrgitKit", "AeroKit"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "SeerCoreTests", dependencies: ["SeerCore"]),
     ]
 )

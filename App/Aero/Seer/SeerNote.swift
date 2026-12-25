@@ -10,7 +10,7 @@ struct SeerNote: Equatable {
     let hasJoinedRunes: Bool
 
     private static let hoonTokens = try! NSRegularExpression(
-        pattern: #"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|(?<!\w)[%@][a-z][a-z0-9-]*"#
+        pattern: #"(?<!\w)[%@][a-z][a-z0-9-]*"#
     )
 
     private static let firstRuneGlyph = try! NSRegularExpression(
@@ -36,13 +36,14 @@ struct SeerNote: Equatable {
                 blocks.append(.code(code))
             case let .prose(text):
                 let parsed = (try? AttributedString(
-                    markdown: Self.stylingHoonTokens(in: text),
+                    markdown: text,
                     options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
                 )) ?? AttributedString(text)
                 let plain = String(parsed.characters)
                 spoken.append(plain)
-                let prose = Self.joiningRunes(in: parsed, plainText: plain)
-                joined = joined || prose != parsed
+                let styled = Self.stylingHoonTokens(in: parsed, plainText: plain)
+                let prose = Self.joiningRunes(in: styled, plainText: plain)
+                joined = joined || prose != styled
                 display.append(prose)
                 blocks.append(.prose(prose))
             }
@@ -77,22 +78,16 @@ struct SeerNote: Equatable {
         return (markdown, plainText)
     }
 
-    private static func stylingHoonTokens(in text: String) -> String {
-        let range = NSRange(text.startIndex..., in: text)
-        let matches = hoonTokens.matches(in: text, range: range)
-        guard matches.contains(where: { $0.range(at: 1).location == NSNotFound }) else { return text }
-        var result = ""
-        result.reserveCapacity(text.utf8.count)
-        var start = text.startIndex
-        for match in matches where match.range(at: 1).location == NSNotFound {
-            guard let token = Range(match.range, in: text) else { continue }
-            result.append(contentsOf: text[start..<token.lowerBound])
-            result.append("`")
-            result.append(contentsOf: text[token])
-            result.append("`")
-            start = token.upperBound
+    private static func stylingHoonTokens(in parsed: AttributedString, plainText: String) -> AttributedString {
+        var display = parsed
+        for match in hoonTokens.matches(in: plainText, range: NSRange(plainText.startIndex..., in: plainText)) {
+            guard let token = Range(match.range, in: plainText),
+                  let lower = AttributedString.Index(token.lowerBound, within: parsed),
+                  let upper = AttributedString.Index(token.upperBound, within: parsed) else { continue }
+            for run in parsed[lower..<upper].runs where run.link == nil && run.imageURL == nil {
+                display[run.range].inlinePresentationIntent = (run.inlinePresentationIntent ?? []).union(.code)
+            }
         }
-        result.append(contentsOf: text[start...])
-        return result
+        return display
     }
 }
