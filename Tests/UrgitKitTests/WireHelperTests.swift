@@ -10,6 +10,14 @@ import Testing
     #expect(HoonDate.parse("~2024.2.29") == (try utc(2024, 2, 29)))
 }
 
+@Test(arguments: [
+    ("~1.1.1", -62_135_596_800), ("~1500.2.28", -14_826_758_400), ("~1500.3.1", -14_826_672_000), ("~1582.10.5", -12_220_156_800),
+    ("~1582.10.14..23.59.59", -12_219_292_801), ("~1582.10.15", -12_219_292_800),
+])
+func hoonDateIsGregorianBeforeTheReform(_ raw: String, _ seconds: Double) {
+    #expect(HoonDate.parse(raw) == Date(timeIntervalSince1970: seconds))
+}
+
 @Test func hoonDateParsesTimeWithAndWithoutPadding() throws {
     let expected = try utc(2026, 10, 26, 21, 3, 5)
     #expect(HoonDate.parse("~2026.10.26..21.03.05") == expected)

@@ -69,6 +69,8 @@ import Testing
         let date = "~2026.11.23..21.00.00..8a3f"
         Bench.measure("epoch") { SeerEpoch(date) }
         Bench.measure("date") { SeerTime.date(date) }
+        let shown = try #require(SeerTime.date(date))
+        Bench.measure("date.display") { SeerTime.display(shown) }
         try Bench.measure("evidence.reference") { try SeerEvidence.reference("0x1234.abcd") }
         try Bench.measure("question.decode") { try SeerQuestion(SeerCursor(SeerSamples.question)) }
         try Bench.measure("source.decode") { try SeerSource(SeerCursor(SeerSamples.source)) }

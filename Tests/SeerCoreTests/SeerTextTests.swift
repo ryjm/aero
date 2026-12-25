@@ -45,6 +45,18 @@ func seerEpochRefusesDatesHoonNeverPrints(_ raw: String) {
     #expect(SeerEpoch(raw) == nil)
 }
 
+@Test(arguments: [
+    ("~1.1.1", -62_135_596_800, "1 Jan 1, 00:00 UTC"), ("~1500.2.28", -14_826_758_400, "28 Feb 1500, 00:00 UTC"),
+    ("~1500.3.1", -14_826_672_000, "1 Mar 1500, 00:00 UTC"), ("~1582.10.5", -12_220_156_800, "5 Oct 1582, 00:00 UTC"),
+    ("~1582.10.14..23.59.59", -12_219_292_801, "14 Oct 1582, 23:59 UTC"), ("~1582.10.15", -12_219_292_800, "15 Oct 1582, 00:00 UTC"),
+    ("~2026.11.23..21.00.00", 1_795_467_600, "23 Nov 2026, 21:00 UTC"), ("~9999.12.31..23.59.59", 253_402_300_799, "31 Dec 9999, 23:59 UTC"),
+])
+func seerDatesKeepHoonsCalendar(_ raw: String, _ seconds: Double, _ shown: String) throws {
+    let date = try #require(SeerTime.date(raw))
+    #expect(date.timeIntervalSince1970 == seconds)
+    #expect(SeerTime.display(date) == shown)
+}
+
 @Test func seerEvidenceReferencesFollowHoonHexadecimal() throws {
     let longest = "0x" + Array(repeating: "ffff", count: 16).joined(separator: ".")
     for raw in ["0x0", "0x1", "0xabcd", "0x1.0000", longest] {

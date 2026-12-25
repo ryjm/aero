@@ -46,26 +46,28 @@ import Testing
 
     @Test func datesFollowTheCalendar() {
         let report = Fuzz.run("seer-dates", cases: 80_000) { random in
-            let year = 1_583 + random.below(random.pick([600, 8_416])), month = 1 + random.below(13), day = 1 + random.below(32)
+            let year = 1 + random.below(random.pick([600, 2_100, 9_999])), month = 1 + random.below(13), day = 1 + random.below(32)
             let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
             let lengths = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
             let padded = random.oneIn(2)
-            var raw = padded ? String(format: "~%d.%02d.%02d", year, month, day) : "~\(year).\(month).\(day)"
-            var valid = month <= 12 && day <= lengths[min(month, 12) - 1]
-            var seconds = Double(Self.days(year, month, day)) * 86_400
+            let midnight = padded ? String(format: "~%d.%02d.%02d", year, month, day) : "~\(year).\(month).\(day)"
+            var raw = midnight, valid = month <= 12 && day <= lengths[min(month, 12) - 1], clock = (0, 0, 0), fraction = 0.0
             if random.oneIn(2) {
-                let clock = (random.below(25), random.below(61), random.below(61))
+                clock = (random.below(25), random.below(61), random.below(61))
                 raw += String(format: "..%02d.%02d.%02d", clock.0, clock.1, clock.2)
                 let words = (0..<random.below(5)).map { _ in random.oneIn(6) ? 0 : random.below(65_536) }
                 if !words.isEmpty { raw += ".." + words.map { String(format: "%04x", $0) }.joined(separator: ".") }
                 valid = valid && clock.0 < 24 && clock.1 < 60 && clock.2 < 60 && words.last != 0 && (clock != (0, 0, 0) || !words.isEmpty)
-                seconds += Double(clock.0 * 3_600 + clock.1 * 60 + clock.2) + words.reversed().reduce(0.0) { ($0 + Double($1)) / 65_536 }
+                fraction = words.reversed().reduce(0.0) { ($0 + Double($1)) / 65_536 }
             }
             try checkEqual(SeerEpoch(raw) != nil, valid, raw)
             if valid {
-                guard let date = SeerTime.date(raw) else { throw FuzzFailure("unread date \(raw)") }
-                try check(abs(date.timeIntervalSince1970 - seconds) < 1e-3, "\(raw): \(date.timeIntervalSince1970) for \(seconds)")
-                _ = SeerTime.display(date)
+                guard let date = SeerTime.date(raw), let start = SeerTime.date(midnight) else { throw FuzzFailure("unread date \(raw)") }
+                let seconds = Double(clock.0 * 3_600 + clock.1 * 60 + clock.2)
+                try check(abs(date.timeIntervalSince(start) - seconds - fraction) < 1e-3, "\(raw): \(date.timeIntervalSince(start)) s after midnight")
+                let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+                let shown = "\(day) \(months[month - 1]) \(year), " + String(format: "%02d:%02d UTC", clock.0, clock.1)
+                try checkEqual(SeerTime.display(start.addingTimeInterval(seconds)), shown, "display of \(raw)")
             }
             let broken = random.mutated(raw, tokens: ["..", ".", "~", "-", "\u{301}", "\u{FE0F}\u{20E3}", "٣", "0000", "A", "\n", "\u{200D}", "9999999999999999999999"])
             _ = SeerTime.date(broken)
@@ -149,12 +151,5 @@ import Testing
                            SeerModel.ordered(models, codexSignedIn: signedIn).map(\.id), "model order")
         }
         #expect(report.failures.isEmpty)
-    }
-
-    private static func days(_ year: Int, _ month: Int, _ day: Int) -> Int {
-        let shifted = month <= 2 ? year - 1 : year
-        let era = shifted / 400, cycle = shifted % 400
-        let dayOfYear = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1
-        return era * 146_097 + cycle * 365 + cycle / 4 - cycle / 100 + dayOfYear - 719_468
     }
 }

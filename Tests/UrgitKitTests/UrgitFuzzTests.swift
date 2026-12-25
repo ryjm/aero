@@ -144,15 +144,20 @@ import Testing
         try checkEqual(DirectoryPath(raw + "/")?.segments.map { Array($0.utf8) }, parts, "directory path \(raw.debugDescription)")
     }
 
+    /// Foundation's calendars are Julian before 15 October 1582, but a formatter can move that date.
+    private static let gregorian = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(secondsFromGMT: 0)
+        format.gregorianStartDate = .distantPast
+        format.dateFormat = "'~'y.M.d'..'HH.mm.ss"
+        return format
+    }()
+
     private static func checkDate(_ random: inout FuzzRandom) throws {
-        let days = random.below(3_000_000) - 140_000
-        let seconds = random.below(86_400)
-        var calendar = Calendar(identifier: .iso8601)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let date = Date(timeIntervalSince1970: Double(days * 86_400 + seconds))
-        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
-        let day = "~\(parts.year!).\(parts.month!).\(parts.day!)"
-        let text = day + String(format: "..%02d.%02d.%02d", parts.hour!, parts.minute!, parts.second!)
+        let days = random.below(3_000_000) - 719_162
+        let date = Date(timeIntervalSince1970: Double(days * 86_400 + random.below(86_400)))
+        let text = gregorian.string(from: date)
         try checkEqual(HoonDate.parse(text), date, text)
         let fraction = text + "..8000.0001"
         try checkEqual(HoonDate.parse(fraction).map { Int(($0.timeIntervalSince1970 - date.timeIntervalSince1970) * 4) }, 2, fraction)
