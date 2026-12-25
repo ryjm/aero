@@ -71,6 +71,35 @@ import Testing
     }
 }
 
+/// The limits are one byte short of what the second event needs, wherever the chunks fall.
+@Test(arguments: [
+    ("data:abcd\n\n", line: 8, event: 9),
+    ("data:abc\r\n\r\n", line: 8, event: 9),
+    ("data:abcd\n\n", line: 9, event: 3),
+    ("data:ab\ndata:c\n\n", line: 9, event: 3),
+])
+func sseStopsAtALineOrAnEventOverItsLimit(_ second: String, line: Int, event: Int) {
+    let wire = Data("id:1\ndata:a\n\nid:2\n\(second)id:3\ndata:a\n\n".utf8)
+    for split in 0...wire.count {
+        var parser = SSEParser(limits: SSEParser.Limits(line: line, event: event))
+        #expect((parser.append(wire[..<split]) + parser.append(wire[split...])).map(\.id) == ["1"])
+        #expect(parser.failure == .malformedEvent("size"))
+        #expect(parser.append(Data("\n\nid:4\ndata:a\n\n".utf8)).isEmpty)
+
+        var roomier = SSEParser(limits: SSEParser.Limits(line: line + 1, event: event + 1))
+        #expect((roomier.append(wire[..<split]) + roomier.append(wire[split...])).map(\.id) == ["1", "2", "3"])
+        #expect(roomier.failure == nil)
+    }
+}
+
+@Test func sseDoesNotWaitForALineToEndToRefuseIt() {
+    var parser = SSEParser(limits: SSEParser.Limits(line: 1_000, event: 1_000))
+    #expect(parser.append(Data(repeating: 0x78, count: 1_000)).isEmpty)
+    #expect(parser.failure == nil)
+    #expect(parser.append(Data([0x78])).isEmpty)
+    #expect(parser.failure == .malformedEvent("size"))
+}
+
 @Test func jsonPreservesNestedValuesAndCanonicalWireText() throws {
     let value = JSONValue.object([
         "z": .array([.int(.min), .int(.max), .double(-0.0), .bool(false), .null]),

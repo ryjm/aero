@@ -1885,6 +1885,29 @@ func unattributableMalformedEventRecoversChannelConsumers(_ payload: String) asy
     try await session.close()
 }
 
+/// A fact too large to hold costs its channel, in one long line or in many short ones. What came before it
+/// arrives, and the watch goes on over a new channel.
+@Test(arguments: [1, 500])
+func factPastTheSizeLimitMovesTheWatchToANewChannel(_ lines: Int) async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100, eventLimits: SSEParser.Limits(line: 4_096, event: 4_096))
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let oldUID = try #require(channelUID(fake.requests()))
+    let log = EventLog(subscription)
+    fake.pushFact(.string("before"))
+    fake.pushRaw(Array(repeating: String(repeating: "x", count: 5_000 / lines), count: lines).joined(separator: "\ndata: "))
+    try await waitFor { subscribeCount(fake) == 2 }
+    fake.pushFact(.string("after"))
+    try await waitFor { log.events.count == 4 }
+    #expect(log.events == [
+        .fact(id: 1, json: .string("before"), mark: nil), .interrupted(id: 1),
+        .watchAck(id: 1, result: .ok), .fact(id: 1, json: .string("after"), mark: nil),
+    ])
+    try await waitFor { !fake.channelLive(oldUID) }
+    #expect(await session.recoveries == 1)
+    try await session.close()
+}
+
 /// An unattributable malformed event loses the channel at once, but its recovery starts only after a
 /// backoff. A poke started inside that backoff waits for the replacement and is sent once, there; it is
 /// never sent on the lost channel, whose acks the session no longer reads.
@@ -2605,6 +2628,7 @@ private func loggedIn(
     firstAckCap: Duration? = nil,
     ackClock: ManualClock = ManualClock(),
     idleLimit: Duration = .seconds(45),
+    eventLimits: SSEParser.Limits = SSEParser.Limits(),
     recoveryStarting: (@Sendable () async -> Void)? = nil,
     streamTeardown: (@Sendable () async -> Void)? = nil
 ) async throws -> (FakeEyre, AeroSession) {
@@ -2618,6 +2642,7 @@ private func loggedIn(
         reconnectCapMS: reconnectCapMS,
         ackEvery: ackEvery,
         idleLimit: idleLimit,
+        eventLimits: eventLimits,
         recoveryCompletion: recoveryCompletion,
         closeTimeout: closeTimeout,
         recoveryStarting: recoveryStarting,

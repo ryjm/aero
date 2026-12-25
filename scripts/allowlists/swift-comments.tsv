@@ -155,7 +155,6 @@ App/AeroUITests/UITestWait.swift	XCTestCase.assertSettled	// comment	1	predates 
 App/AeroUITests/UITestWait.swift	XCUIElement.settledFrame	// comment	1	predates the rule
 App/SeerTestSupport/SeerReviewDocument.swift	SeerReviewDocument.appendCard	// comment	1	predates the rule
 Sources/AeroKit/AeroSession.swift	AeroSession.apply	// comment	3	predates the rule
-Sources/AeroKit/AeroSession.swift	AeroSession.collect	// comment	2	predates the rule
 Sources/AeroKit/AeroSession.swift	AeroSession.deliver	// comment	8	predates the rule
 Sources/AeroKit/AeroSession.swift	AeroSession.runRecover	// comment	2	predates the rule
 Sources/AeroKit/AeroSession.swift	AeroSession.sendAuthed	// comment	2	predates the rule

@@ -45,6 +45,12 @@ import Testing
                 return chunks.reduce(0) { $0 + parser.append($1).count }
             }
         }
+        let long = Data("id: 1\ndata: \(String(repeating: "x", count: 1 << 20))\n\n".utf8)
+        let packets = stride(from: 0, to: long.count, by: 1_400).map { long.subdata(in: $0..<min($0 + 1_400, long.count)) }
+        Bench.measure("sse.parse.line.1MB", bytes: long.count) {
+            var parser = SSEParser()
+            return packets.reduce(0) { $0 + parser.append($1).count }
+        }
         let data = Data(event.utf8)
         Bench.measure("eyre.decode.event", bytes: data.count) { ChannelEventDecoding(data) }
     }
