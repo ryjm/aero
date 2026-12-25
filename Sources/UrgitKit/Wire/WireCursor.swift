@@ -34,7 +34,7 @@ struct WireCursor {
         return WireCursor(child, status: status, path: childPath(key))
     }
 
-    func object() throws(UrgitError) -> [String: JSONValue] {
+    func object() throws(UrgitError) -> JSONObject {
         guard case let .object(fields) = value else { throw error("expected object") }
         return fields
     }

@@ -103,7 +103,7 @@ extension ChannelEvent {
         case let .pokeAck(id, result): return ack(id, "poke", result)
         case let .watchAck(id, result): return ack(id, "subscribe", result)
         case let .fact(id, json, mark):
-            var fields: [String: JSONValue] = ["id": .int(Int64(id)), "response": .string("diff"), "json": json]
+            var fields: JSONObject = ["id": .int(Int64(id)), "response": .string("diff"), "json": json]
             fields["mark"] = mark.map(JSONValue.string)
             return .object(fields)
         case let .kick(id), let .interrupted(id):

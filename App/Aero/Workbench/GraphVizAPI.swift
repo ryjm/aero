@@ -63,7 +63,7 @@ private enum GraphVizMedia {
 
 private struct GraphVizProblemReply {
     let status: Int
-    let fields: [String: JSONValue]
+    let fields: JSONObject
 
     init(_ response: ShipResponse) throws(GraphVizWireError) {
         status = response.status

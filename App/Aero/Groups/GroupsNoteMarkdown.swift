@@ -30,7 +30,7 @@ enum GroupsNoteMarkdown {
         return parser.parse(0, parser.chars.count)
     }
 
-    fileprivate static func block(_ payload: [String: JSONValue]) -> JSONValue {
+    fileprivate static func block(_ payload: JSONObject) -> JSONValue {
         .object(["block": .object(payload)])
     }
 

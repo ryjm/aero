@@ -290,7 +290,7 @@ private func uruiExistsEnvelope(details: JSONValue) -> JSONValue {
     ])])
 }
 
-private func uruiCall(_ wire: FileWire, _ body: [String: JSONValue]) -> FileWireCall {
+private func uruiCall(_ wire: FileWire, _ body: JSONObject) -> FileWireCall {
     FileWireCall(request: .postJSON(.object(body)), path: wire.route)
 }
 

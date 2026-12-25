@@ -4,7 +4,7 @@ import Testing
 @testable import AeroKit
 
 private func ringCharge(_ desk: String, served: Bool = true, version: String? = nil) throws -> Charge {
-    var fields: [String: JSONValue] = [
+    var fields: JSONObject = [
         "title": .string(desk), "href": .object(["site": .string("/custom/\(desk)")]),
         "chad": .object([served ? "site" : "install": .null])
     ]

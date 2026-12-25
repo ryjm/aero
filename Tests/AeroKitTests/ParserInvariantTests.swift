@@ -106,6 +106,37 @@ func jsonNestsOnlyAsDeepAsTheStackCanHold(open: String, close: String) throws {
     #expect(try JSONValue.parse(Data("[\(siblings)]".utf8)).utf8() == Data("[\(siblings)]".utf8))
 }
 
+@Test func jsonKeysThatOnlyLookAlikeStayApart() throws {
+    let composed = "\u{E9}", decomposed = "e\u{301}"
+    let text = "{\"\(decomposed)\":2,\"\(composed)\":1}"
+    let value = try JSONValue.parse(Data(text.utf8))
+    guard case var .object(fields) = value else {
+        Issue.record("\(value) is not an object")
+        return
+    }
+    #expect(fields.count == 2)
+    #expect(fields[composed] == .int(1))
+    #expect(fields[decomposed] == .int(2))
+    #expect(value.jsonText().utf8.elementsEqual(text.utf8))
+    fields[decomposed] = nil
+    #expect(fields == [composed: .int(1)])
+    #expect(fields != [decomposed: .int(1)])
+    #expect(Set([fields, [decomposed: .int(1)]]).count == 2)
+}
+
+@Test func jsonObjectsReadLikeDictionaries() {
+    var fields: JSONObject = ["b": .int(2), "a": .int(1)]
+    #expect(fields.keys.sorted() == ["a", "b"])
+    #expect(Set(fields.values) == [.int(1), .int(2)])
+    #expect(fields == JSONObject(["a": .int(1), "b": .int(2)]))
+    #expect(fields.reduce(into: [:]) { $0[$1.key] = $1.value } == ["a": JSONValue.int(1), "b": .int(2)])
+    #expect(fields["c"] == nil)
+    fields["a"] = nil
+    #expect(fields.count == 1)
+    #expect(JSONObject().isEmpty)
+    #expect(String(describing: fields) == #"{"b":2}"#)
+}
+
 @Test func jsonKeysSortByBytes() throws {
     let text = #"{"Z":1,"a":2,"e\#u{301}":3,"\#u{E9}2":4,"\#u{FF5E}":5,"\#u{1F600}":6}"#
     #expect(try JSONValue.parse(Data(text.utf8)).jsonText().utf8.elementsEqual(text.utf8))

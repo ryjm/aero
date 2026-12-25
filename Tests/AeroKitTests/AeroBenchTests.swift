@@ -4,16 +4,17 @@ import Testing
 @testable import AeroKit
 
 @Suite(.serialized, .enabled(if: Bench.enabled)) struct AeroBenchTests {
+    private static let rows = JSONValue.array((0..<500).map { index in
+        .object([
+            "id": .int(Int64(index)), "title": .string("Task \(index), café 🛩️"), "done": .bool(index.isMultiple(of: 3)),
+            "details": .object(["tags": .array([.string("work"), .string("home")]), "rank": .double(1.25), "note": .null]),
+        ])
+    })
+
     @Test func jsonBenchmarks() throws {
-        let rows = JSONValue.array((0..<500).map { index in
-            .object([
-                "id": .int(Int64(index)), "title": .string("Task \(index), café 🛩️"), "done": .bool(index.isMultiple(of: 3)),
-                "details": .object(["tags": .array([.string("work"), .string("home")]), "rank": .double(1.25), "note": .null]),
-            ])
-        })
-        let text = rows.utf8()
+        let text = Self.rows.utf8()
         try Bench.measure("json.parse.rows", bytes: text.count) { try JSONValue.parse(text) }
-        Bench.measure("json.encode.rows", bytes: text.count) { rows.utf8() }
+        Bench.measure("json.encode.rows", bytes: text.count) { Self.rows.utf8() }
         let prose = JSONValue.string(String(repeating: "The quick brown fox jumps over the lazy dog.\n", count: 1_000))
         let proseText = prose.utf8()
         try Bench.measure("json.parse.prose", bytes: proseText.count) { try JSONValue.parse(proseText) }
@@ -21,6 +22,17 @@ import Testing
         let numbers = JSONValue.array((0..<4_000).map { .int($0 &* 1_234_567_891) })
         let numberText = numbers.utf8()
         try Bench.measure("json.parse.integers", bytes: numberText.count) { try JSONValue.parse(numberText) }
+    }
+
+    @Test func jsonObjectBenchmarks() throws {
+        let copy = try JSONValue.parse(Self.rows.utf8())
+        Bench.measure("json.equal.rows", items: 500) { Self.rows == copy }
+        Bench.measure("json.hash.rows", items: 500) { copy.hashValue }
+        guard case let .array(values) = copy else { return }
+        let objects: [JSONObject] = values.compactMap { value in if case let .object(fields) = value { fields } else { nil } }
+        Bench.measure("json.lookup.rows", items: 500) {
+            objects.reduce(0) { $0 + ($1["title"] == nil ? 0 : 1) + ($1["missing"] == nil ? 0 : 1) }
+        }
     }
 
     @Test func eyreBenchmarks() throws {
@@ -44,12 +56,13 @@ import Testing
         let planet = Ship("~sampel-palnet")!
         Bench.measure("ship.atomBytes") { planet.atomBytes }
         try Bench.measure("path.parse") { try ShipPath("/apps/seer/api/v1/library") }
-        let fields = Dictionary(uniqueKeysWithValues: (0..<100).map { index in
-            ("desk\(index)", JSONValue.object([
+        var fields = JSONObject()
+        for index in 0..<100 {
+            fields["desk\(index)"] = .object([
                 "title": .string("Desk"), "color": .string("0x0"), "version": .string("1.2.3"),
                 "href": .object(["site": .string("/apps/desk\(index)")]), "chad": .object(["site": .null]),
-            ]))
-        })
+            ])
+        }
         let docket = JSONValue.object(["initial": .object(fields)])
         try Bench.measure("docket.charges.100", items: 100) { try charges(in: docket) }
     }

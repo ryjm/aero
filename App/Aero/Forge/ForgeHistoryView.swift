@@ -295,7 +295,7 @@ struct ForgeCommitRowView: View {
                 }
                 if !refs.isEmpty {
                     ForgeFlow(spacing: 6) {
-                        ForEach(refs) { ref in
+                        ForEach(Array(refs.enumerated()), id: \.offset) { _, ref in
                             RefChip(ref: ref, scope: "commit-\(row.label)")
                         }
                     }

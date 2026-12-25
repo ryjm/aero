@@ -1,6 +1,4 @@
-func precedesByBytes(_ a: String, _ b: String) -> Bool {
-    a.utf8.lexicographicallyPrecedes(b.utf8)
-}
+import AeroKit
 
 public struct RepositoryName: Hashable, Sendable, Comparable {
     public let value: String
@@ -64,8 +62,16 @@ public struct RefName: Hashable, Sendable, Comparable {
         }
     }
 
+    public static func == (a: Self, b: Self) -> Bool {
+        matchesByBytes(a.full, b.full)
+    }
+
     public static func < (a: Self, b: Self) -> Bool {
         precedesByBytes(a.full, b.full)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(ByteKey(full))
     }
 
     private func hasNonEmptyRemainder(after prefix: String) -> Bool {
@@ -176,11 +182,20 @@ enum PathSegment {
         return body.split(separator: slash, omittingEmptySubsequences: false).map { String(Substring($0)) }
     }
 
+    static func match(_ a: [String], _ b: [String]) -> Bool {
+        a.elementsEqual(b, by: matchesByBytes)
+    }
+
     static func precedes(_ a: [String], _ b: [String]) -> Bool {
-        for (left, right) in zip(a, b) where left != right {
+        for (left, right) in zip(a, b) where !matchesByBytes(left, right) {
             return precedesByBytes(left, right)
         }
         return a.count < b.count
+    }
+
+    static func hash(_ segments: [String], into hasher: inout Hasher) {
+        hasher.combine(segments.count)
+        for segment in segments { hasher.combine(ByteKey(segment)) }
     }
 }
 
@@ -205,8 +220,16 @@ public struct FilePath: Hashable, Sendable, Comparable {
         DirectoryPath(validated: Array(segments.dropLast()))
     }
 
+    public static func == (a: Self, b: Self) -> Bool {
+        PathSegment.match(a.segments, b.segments)
+    }
+
     public static func < (a: Self, b: Self) -> Bool {
         PathSegment.precedes(a.segments, b.segments)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        PathSegment.hash(segments, into: &hasher)
     }
 }
 
@@ -249,11 +272,19 @@ public struct DirectoryPath: Hashable, Sendable, Comparable {
     }
 
     public func isAncestor(of file: FilePath) -> Bool {
-        file.segments.count > segments.count && file.segments.starts(with: segments)
+        file.segments.count > segments.count && file.segments.starts(with: segments, by: matchesByBytes)
+    }
+
+    public static func == (a: Self, b: Self) -> Bool {
+        PathSegment.match(a.segments, b.segments)
     }
 
     public static func < (a: Self, b: Self) -> Bool {
         PathSegment.precedes(a.segments, b.segments)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        PathSegment.hash(segments, into: &hasher)
     }
 }
 

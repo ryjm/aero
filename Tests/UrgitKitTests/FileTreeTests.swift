@@ -131,7 +131,7 @@ import Testing
         seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
         return Int((seed >> 33) % UInt64(bound))
     }
-    let segments = ["Alpha", "alpha", "beta", "Gamma", "delta", "_x", "Read Me", "café"]
+    let segments = ["Alpha", "alpha", "beta", "Gamma", "delta", "_x", "Read Me", "caf\u{E9}", "cafe\u{301}"]
     var paths: Set<FilePath> = []
     while paths.count < 200 {
         let depth = 1 + next(5)
@@ -154,7 +154,9 @@ import Testing
         var prefix = DirectoryPath.root
         for segment in entry.path.parent.segments {
             let level = try #require(tree.children(at: prefix))
-            let matches = level.filter { if case let .directory(directory) = $0 { return directory.name == segment } else { return false } }
+            let matches = level.filter {
+                if case let .directory(directory) = $0 { return directory.name.utf8.elementsEqual(segment.utf8) } else { return false }
+            }
             #expect(matches.count == 1, "\(segment) under \(prefix.segments) appears \(matches.count) times")
             prefix = try #require(prefix.appending(segment))
             #expect(tree.directory(at: prefix)?.path == prefix)

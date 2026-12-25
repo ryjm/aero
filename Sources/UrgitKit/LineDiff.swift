@@ -1,3 +1,5 @@
+import AeroKit
+
 public enum LineDiff {
     public struct Limits: Hashable, Sendable {
         public let maxLines: Int
@@ -149,28 +151,11 @@ private struct LineKey: Hashable {
     let missingNewline: Bool
 }
 
-struct ByteKey<Text: StringProtocol>: Hashable {
-    let text: Text
-
-    static func == (a: ByteKey, b: ByteKey) -> Bool {
-        a.text.utf8.elementsEqual(b.text.utf8)
-    }
-
-    func hash(into hasher: inout Hasher) {
-        let combined: Void? = text.utf8.withContiguousStorageIfAvailable { bytes in
-            hasher.combine(bytes: UnsafeRawBufferPointer(bytes))
-        }
-        if combined == nil {
-            for byte in text.utf8 { hasher.combine(byte) }
-        }
-    }
-}
-
 private struct LineTable {
     private var ids: [LineKey: Int32] = [:]
 
     mutating func id(of line: TextLines.Line) -> Int32 {
-        let key = LineKey(text: ByteKey(text: line.text), missingNewline: line.ending == .none)
+        let key = LineKey(text: ByteKey(line.text), missingNewline: line.ending == .none)
         if let known = ids[key] { return known }
         let fresh = Int32(ids.count)
         ids[key] = fresh

@@ -53,10 +53,10 @@ enum GroupsWire {
         )
     }
 
-    private static func sections(_ fields: [String: JSONValue], channels: [ChannelNest: GroupChannel]) -> [GroupSection] {
+    private static func sections(_ fields: JSONObject, channels: [ChannelNest: GroupChannel]) -> [GroupSection] {
         var placed: Set<ChannelNest> = []
         var result: [GroupSection] = []
-        let rawSections: [String: JSONValue]
+        let rawSections: JSONObject
         if case let .object(value) = fields["sections"] {
             rawSections = value
         } else {
@@ -175,7 +175,7 @@ enum GroupsWire {
         return heads
     }
 
-    private static func head(_ entry: [String: JSONValue], content: (JSONValue?) -> [Verse]) -> ChannelHead {
+    private static func head(_ entry: JSONObject, content: (JSONValue?) -> [Verse]) -> ChannelHead {
         var preview: [Verse] = []
         var author: Author?
         var sent: Date?

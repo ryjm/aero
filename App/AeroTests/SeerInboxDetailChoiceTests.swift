@@ -21,12 +21,12 @@ private actor InboxDetailPages: ShipAccess {
         captures = .object(["capture_id": .string("draft"), "ref": ref("capture", "draft"), "title": .string("Study"), "goal": .string("Learn"),
                             "status": .string("open"), "approved_count": .int(0), "rejected_count": .int(0), "proposal_count": .int(1)])
         let face: [String: JSONValue] = ["title": .string("Study"), "front": .string("What?"), "back": .string("This.")]
-        proposals = .object(face.merging(["ref": ref("proposal", "one", scope: "draft"), "proposal_id": .string("one"), "stack_id": .string("practice"),
-                                         "card_id": .string("suggested")]) { _, new in new })
+        proposals = .object(JSONObject(face.merging(["ref": ref("proposal", "one", scope: "draft"), "proposal_id": .string("one"), "stack_id": .string("practice"),
+                                                    "card_id": .string("suggested")]) { _, new in new }))
         let op = face.merging(["kind": .string("create-card"), "stack_id": .string("practice"), "card_id": .string("suggested"),
                                "original_title": .string(""), "original_front": .string(""), "original_back": .string("")]) { _, new in new }
         changes = .object(["change_id": .string("request"), "ref": ref("change", "request"), "target": .string("library"), "prompt": .string("Create a card"),
-                           "status": .string("ready"), "plan_digest": .string("0x1"), "operations": .array([.object(op)]),
+                           "status": .string("ready"), "plan_digest": .string("0x1"), "operations": .array([.object(JSONObject(op))]),
                            "model_id": .string("mini"), "model_role": .string("smol"), "model_selector": .string("mini"), "model": .string("mini"),
                            "provider": .string("codex"), "model_label": .string("Mini"), "work": .null])
         preview = .object(["schema_version": .int(3), "status": .string("ok"), "validation_status": .string("ok"), "reason": .string("ok"),
@@ -34,7 +34,7 @@ private actor InboxDetailPages: ShipAccess {
                            "omitted_affected": .int(0), "omitted_diffs": .int(0), "automatic_grades": .int(0), "learning_state": .string("preserved-for-surviving-cards"),
                            "affected": .array([ref("stack", "practice"), ref("card", "suggested", scope: "practice")]),
                            "diffs": .array([.object(["operation": .string("create-card"), "stack_id": .string("practice"), "card_id": .string("suggested"), "before": .null,
-                                                    "after": .object(face), "review_effect": .string("queued"), "learning_state": .string("preserved")])])])
+                                                    "after": .object(JSONObject(face)), "review_effect": .string("queued"), "learning_state": .string("preserved")])])])
         source = .object(["context_id": .string("source"), "ref": ref("context", "source"), "scope": .object(["kind": .string("change"), "id": .string("request")]),
                           "kind": .string("note"), "label": .string("Reading"), "locator": .string(""), "error": .string(""), "active": .bool(true), "status": .string("ready"),
                           "acquisition_status": .string("ready"), "allowed_providers": .array([.string("codex")]), "snapshot_ref": .string("0x1"),

@@ -58,7 +58,7 @@ public enum ChannelEvent: Hashable, Sendable {
         return id
     }
 
-    private static func ack(_ fields: [String: JSONValue]) throws -> Ack {
+    private static func ack(_ fields: JSONObject) throws -> Ack {
         if let err = fields["err"] {
             return .err(errText(err))
         }

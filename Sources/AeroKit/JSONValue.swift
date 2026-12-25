@@ -7,7 +7,7 @@ public enum JSONValue: Hashable, Sendable {
     case double(Double)
     case string(String)
     case array([JSONValue])
-    case object([String: JSONValue])
+    case object(JSONObject)
 
     static let maxDepth = 128
 
@@ -55,7 +55,7 @@ public enum JSONValue: Hashable, Sendable {
             out += "]"
         case let .object(fields):
             out += "{"
-            for (index, field) in fields.sorted(by: { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }).enumerated() {
+            for (index, field) in fields.sorted().enumerated() {
                 if index > 0 { out += "," }
                 Self.writeString(field.key, to: &out)
                 out += ":"
@@ -132,7 +132,7 @@ private struct JSONParser {
     mutating func parseObject() throws -> JSONValue {
         try pop("{")
         skipWhitespace()
-        var fields: [String: JSONValue] = [:]
+        var fields = JSONObject()
         if peek() == "}" {
             index += 1
             return .object(fields)

@@ -8,7 +8,7 @@ public struct DMWrite: Equatable, Sendable {
     public static func send(
         _ dm: DMID, id: WritID, content: JSONValue, sent: Date, parent: WritID? = nil
     ) -> DMWrite {
-        var essay: [String: JSONValue] = [
+        var essay: JSONObject = [
             "content": content,
             "sent": .int(Int64(exactly: (sent.timeIntervalSince1970 * 1000).rounded()) ?? 0),
             "author": .string(id.author.name),

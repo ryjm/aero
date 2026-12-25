@@ -32,6 +32,17 @@ func listingFieldRemovalAndWrongTypeAreMalformedAtThatPath(_ path: String) throw
     try checkInvariant("files.json", "$.files[1].path", .string("/README.md")) { try FileListing.decode($0) }
 }
 
+@Test func listingKeepsPathsThatOnlyLookAlike() throws {
+    let decomposed = "assets/cafe\u{301}.png"
+    let json = try Fixture.json("files.json").replacing("$.files[0].path", with: .string("/" + decomposed))
+    let listing = try FileListing.decode(cursor(json))
+    #expect(listing.files.count == 5)
+    let tree = FileTree(listing)
+    #expect(try tree.file(at: file(decomposed))?.size == 1204)
+    #expect(try tree.file(at: file("assets/caf\u{E9}.png"))?.size == 2048)
+    #expect(try tree.children(at: dir("assets"))?.count == 2)
+}
+
 @Test func listingPathCannotBeBothAFileAndADirectory() throws {
     try checkInvariant("files.json", "$.files[1].path", .string("README.md/Main.swift")) { try FileListing.decode($0) }
     try checkInvariant("files.json", "$.files[0].path", .string("Sources"), expecting: "$.files[1].path") { try FileListing.decode($0) }

@@ -108,11 +108,7 @@ extension JSONValue {
             guard let child = fields[key] else { throw JSONPath.ShapeError.missing(path) }
             var updated = fields
             if rest.isEmpty {
-                if let replaced = transform(child) {
-                    updated[key] = replaced
-                } else {
-                    updated.removeValue(forKey: key)
-                }
+                updated[key] = transform(child)
             } else {
                 updated[key] = try child.rewriting(rest, path: path, transform)
             }

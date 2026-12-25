@@ -1,3 +1,5 @@
+import AeroKit
+
 public enum WordDiff {
     public struct Limits: Hashable, Sendable {
         public let maxLength: Int
@@ -199,7 +201,7 @@ public enum WordDiff {
         let end: String.Index
 
         func key(in line: String) -> ByteKey<Substring> {
-            ByteKey(text: line[start..<end])
+            ByteKey(line[start..<end])
         }
     }
 

@@ -522,7 +522,7 @@ private final class NewestPage: @unchecked Sendable {
 
     var json: JSONValue {
         let posts = lock.withLock { self.posts }
-        var entries: [String: JSONValue] = [:]
+        var entries = JSONObject()
         for post in posts {
             guard let id = PostID(String(post.id)) else { continue }
             entries[id.dotted] = .object([

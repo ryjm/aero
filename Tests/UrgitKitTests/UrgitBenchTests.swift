@@ -43,6 +43,16 @@ import Testing
             FileEntry(path: try file("src/module\(index % 80)/part\(index % 7)/file\(index).swift"), size: index, lastCommit: nil)
         })
         Bench.measure("tree.build.5000", items: 5_000) { FileTree(listing) }
+        let tree = FileTree(listing)
+        let paths = listing.files.map(\.path)
+        Bench.measure("tree.file.5000", items: 5_000) { paths.reduce(0) { $0 + (tree.file(at: $1)?.size ?? 0) } }
+        let sizes = Dictionary(uniqueKeysWithValues: listing.files.map { ($0.path, $0.size) })
+        Bench.measure("paths.lookup.5000", items: 5_000) { paths.reduce(0) { $0 + (sizes[$1] ?? 0) } }
+        let answer = cursor(.object([
+            "commit": .string(OIDs.main),
+            "files": .array(paths.map { .object(["path": .string("/" + $0.segments.joined(separator: "/")), "size": .int(1), "lastCommit": .null]) }),
+        ]))
+        try Bench.measure("files.decode.5000", items: 5_000) { try FileListing.decode(answer) }
         let page = try Fixture.cursor("commits-git.json")
         try Bench.measure("commits.decode.page") { try CommitPage.decode(page, repository: try repo("aero"), revision: nil) }
     }

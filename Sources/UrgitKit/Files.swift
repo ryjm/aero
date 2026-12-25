@@ -71,25 +71,26 @@ extension FileListing {
     static func decode(_ cursor: WireCursor) throws(UrgitError) -> FileListing {
         let commit = try cursor.field("commit").decode(GitOID.self)
         var files: [FileEntry] = []
-        var filePaths: Set<[String]> = []
-        var directoryPaths: Set<[String]> = []
+        var filePaths: Set<DirectoryPath> = []
+        var directoryPaths: Set<DirectoryPath> = []
         for entry in try cursor.field("files").array() {
             let pathCursor = try entry.field("path")
             let path = try pathCursor.decode(FilePath.self)
             let size = try entry.field("size").count()
             let lastCommit = try entry.field("lastCommit").nullable(GitCommit.self)
-            guard filePaths.insert(path.segments).inserted else {
+            let whole = DirectoryPath(validated: path.segments)
+            guard filePaths.insert(whole).inserted else {
                 throw pathCursor.error("duplicate path")
             }
-            guard !directoryPaths.contains(path.segments) else {
+            guard !directoryPaths.contains(whole) else {
                 throw pathCursor.error("path is both a file and a directory")
             }
-            for end in 1..<path.segments.count {
-                let prefix = Array(path.segments[..<end])
+            for end in (1..<path.segments.count).reversed() {
+                let prefix = DirectoryPath(validated: Array(path.segments[..<end]))
                 guard !filePaths.contains(prefix) else {
                     throw pathCursor.error("path is both a file and a directory")
                 }
-                directoryPaths.insert(prefix)
+                guard directoryPaths.insert(prefix).inserted else { break }
             }
             files.append(FileEntry(path: path, size: size, lastCommit: lastCommit))
         }

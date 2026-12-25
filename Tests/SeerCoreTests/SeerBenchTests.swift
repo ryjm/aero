@@ -17,9 +17,9 @@ import Testing
     @Test func libraryBenchmarks() throws {
         let cards = 5_000
         var random = FuzzRandom(seed: 1)
-        var stacks: [String: JSONValue] = [:]
+        var stacks = JSONObject()
         for stack in 0..<10 {
-            var items: [String: JSONValue] = [:]
+            var items = JSONObject()
             for item in 0..<(cards / 10) { items["card-\(item)"] = random.itemJSON("card-\(item)", owner: SeerSamples.our) }
             stacks["stack-\(stack)"] = random.stackJSON(owner: SeerSamples.our, items: items)
         }

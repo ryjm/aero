@@ -89,13 +89,13 @@ struct SeerCursor {
         return SeerCursor(child, path: childPath(key))
     }
 
-    func object() throws(SeerDecodeError) -> [String: JSONValue] {
+    func object() throws(SeerDecodeError) -> JSONObject {
         guard case let .object(fields) = value else { throw error("expected object") }
         return fields
     }
 
     func entries() throws(SeerDecodeError) -> [(key: String, cursor: SeerCursor)] {
-        try object().sorted { $0.key < $1.key }.map { (key: $0.key, cursor: SeerCursor($0.value, path: childPath($0.key))) }
+        try object().sorted().map { (key: $0.key, cursor: SeerCursor($0.value, path: childPath($0.key))) }
     }
 
     func array() throws(SeerDecodeError) -> [SeerCursor] {

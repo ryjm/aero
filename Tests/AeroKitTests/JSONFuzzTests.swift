@@ -38,6 +38,28 @@ import Testing
         #expect(report.failures.isEmpty)
     }
 
+    @Test func keysAreTheirBytes() {
+        let report = Fuzz.run("json-keys", cases: 40_000) { random in
+            var fields = JSONObject(), model: [[UInt8]: JSONValue] = [:]
+            for step in 0..<(1 + random.below(16)) {
+                let key = (0..<(1 + random.below(2))).map { _ in random.pick(lookAlikes) }.joined()
+                let value = random.oneIn(4) ? nil : JSONValue.int(Int64(step))
+                fields[key] = value
+                model[Array(key.utf8)] = value
+                try checkEqual(fields[key], value, "field \(key.debugDescription)")
+            }
+            try checkEqual(fields.count, model.count, "count")
+            for (key, value) in fields { try checkEqual(value, model[Array(key.utf8)], "field \(key.debugDescription)") }
+            let text = JSONValue.object(fields).jsonText()
+            let parsed = try JSONValue.parse(Data(text.utf8))
+            try checkEqual(parsed, .object(fields), text)
+            try checkEqual(parsed.hashValue, JSONValue.object(fields).hashValue, "hash of \(text)")
+            let foreign = try JSONSerialization.jsonObject(with: Data(text.utf8))
+            try check(agrees(parsed, foreign), "Foundation reads \(text) as \(foreign)")
+        }
+        #expect(report.failures.isEmpty)
+    }
+
     @Test func nestingNeverOverflowsTheStack() {
         let report = Fuzz.run("json-nesting", cases: 200) { random in
             let depth = 1 << (4 + random.below(16))
@@ -53,6 +75,8 @@ import Testing
     }
 }
 
+private let lookAlikes = ["", "e", "\u{301}", "\u{E9}", "e\u{301}", "\u{212A}", "K", ";", "\u{37E}", "\u{1E69}", "s\u{323}\u{307}", "s\u{307}\u{323}"]
+
 private let jsonTokens = ["\\u0000", "\\ud83d\\ude00", "\\ud83d", "\\udc00", "1e999", "-0", "00", "1.", ".5", "1E+2", "9223372036854775808", "-9223372036854775808", ",", ",,", "]", "}", "[", "{\"\":", "null", "true", "nul", "+1", "\t", "\u{0B}", "\u{A0}", "/*", "NaN"]
 
 /// `JSONValue` refuses integers outside `Int64`, lone surrogates, trailing commas and `NaN`; Foundation reads them all.
@@ -67,7 +91,7 @@ private func hasLongNumber(_ text: String) -> Bool {
 }
 
 private func repeatsAKey(_ text: String) -> Bool {
-    let keys = text.unicodeScalars.split(separator: "\"", omittingEmptySubsequences: false).map(String.init)
+    let keys = Array(text.utf8).split(separator: UInt8(ascii: "\""), omittingEmptySubsequences: false)
     return Set(keys).count < keys.count
 }
 
@@ -79,12 +103,12 @@ private func agrees(_ mine: JSONValue, _ foreign: Any) -> Bool {
     case let .double(value):
         guard let other = (foreign as? NSNumber)?.doubleValue else { return false }
         return other == value || abs(other - value) <= abs(value) * 1e-12 || abs(value) < 1e-290
-    case let .string(value): return (foreign as? String) == value
+    case let .string(value): return (foreign as? String).map { $0.utf8.elementsEqual(value.utf8) } ?? false
     case let .array(values):
         guard let others = foreign as? [Any], others.count == values.count else { return false }
         return zip(values, others).allSatisfy(agrees)
     case let .object(fields):
-        guard let others = foreign as? [String: Any], others.count == fields.count else { return false }
+        guard let others = foreign as? NSDictionary, others.count == fields.count else { return false }
         return fields.allSatisfy { key, value in others[key].map { agrees(value, $0) } ?? false }
     }
 }

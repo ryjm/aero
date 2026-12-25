@@ -125,6 +125,23 @@ func namesSplitAtSlashBytesBeforeACombiningMark(_ name: String) throws {
     #expect(FilePath("/" + name)?.segments == Array(segments.dropFirst()))
 }
 
+@Test func namesThatOnlyLookAlikeStayApart() throws {
+    let composed = "caf\u{E9}", decomposed = "cafe\u{301}"
+    let refs = try [ref("refs/heads/" + decomposed), ref("refs/heads/" + composed)]
+    #expect(refs[0] != refs[1])
+    #expect(Set(refs).count == 2)
+    #expect(refs[0] < refs[1] && !(refs[1] < refs[0]))
+    let files = try [file("src/\(decomposed)/a"), file("src/\(composed)/a")]
+    #expect(files[0] != files[1])
+    #expect(Set(files).count == 2)
+    #expect(files[0] < files[1] && !(files[1] < files[0]))
+    #expect(files[0].parent != files[1].parent)
+    #expect(Set(files.map(\.parent)).count == 2)
+    #expect(files[0].parent.isAncestor(of: files[0]))
+    #expect(!files[0].parent.isAncestor(of: files[1]))
+    #expect(try file("src/\(composed)/a") == files[1])
+}
+
 @Test func slashedPathsKeepTheirEdges() {
     #expect(FilePath("") == nil)
     #expect(FilePath("/") == nil)

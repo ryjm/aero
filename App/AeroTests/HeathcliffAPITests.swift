@@ -8,7 +8,7 @@ private func heathcliffFixture(_ name: String) throws -> Data {
         .appendingPathComponent("Fixtures/Heathcliff/\(name)"))
 }
 
-private func heathcliffCall(_ body: [String: JSONValue]) throws -> HeathcliffCall {
+private func heathcliffCall(_ body: JSONObject) throws -> HeathcliffCall {
     HeathcliffCall(request: .postJSON(.object(body)), path: try ShipPath("/heathcliff/api"))
 }
 

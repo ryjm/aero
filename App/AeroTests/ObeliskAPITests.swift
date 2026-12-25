@@ -87,7 +87,7 @@ func obeliskSchemaDecodesTheFullStructureAndOmitsAnAbsentDatabase(_ database: St
         ]),
         ObeliskSchemaDatabase(name: "example", isDefault: false, namespaces: [])
     ]))
-    var body: [String: JSONValue] = ["type": .string("schema")]
+    var body: JSONObject = ["type": .string("schema")]
     if let database { body["defaultDatabase"] = .string(database) }
     #expect(await access.calls == [ObeliskCall(
         request: .postJSON(.object(body)), path: try ShipPath("/apps/obelisk/api/schema")

@@ -262,16 +262,16 @@ private struct ForgeTreeRowLabel: View {
     }
 }
 
-private struct ForgeRowKey: Hashable {
-    let isDirectory: Bool
-    let name: String
+private enum ForgeRowKey: Hashable {
+    case directory(DirectoryPath)
+    case file(FilePath)
 }
 
 private extension FileTree.Node {
     var rowKey: ForgeRowKey {
         switch self {
-        case .directory: ForgeRowKey(isDirectory: true, name: name)
-        case .file: ForgeRowKey(isDirectory: false, name: name)
+        case let .directory(directory): .directory(directory.path)
+        case let .file(file): .file(file.path)
         }
     }
 }

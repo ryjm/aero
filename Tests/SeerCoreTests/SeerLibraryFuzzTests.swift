@@ -138,8 +138,8 @@ import Testing
 /// The stacks as the ship holds them, in the JSON it would serve.
 private struct ShipModel {
     struct Stack {
-        var items: [String: JSONValue]
-        var slots: [String: JSONValue]
+        var items: JSONObject
+        var slots: JSONObject
         var base: JSONValue
         var json: JSONValue {
             guard case var .object(fields) = base else { return base }
@@ -160,7 +160,7 @@ private struct ShipModel {
     }
 
     private static func stack(_ owner: Ship, _ random: inout FuzzRandom) -> Stack {
-        var items: [String: JSONValue] = [:], slots: [String: JSONValue] = [:]
+        var items = JSONObject(), slots = JSONObject()
         for _ in 0..<random.below(6) {
             let name = random.stored()
             items[name] = random.itemJSON(random.oneIn(6) ? random.stored() : name, owner: owner)
@@ -170,9 +170,9 @@ private struct ShipModel {
     }
 
     func json(headRevision: Bool) -> JSONValue {
-        var subs: [String: JSONValue] = [:]
-        for (owner, held) in stacks where owner != SeerSamples.our { subs[String(owner.name.dropFirst())] = .object(held.mapValues(\.json)) }
-        var root: [String: JSONValue] = ["pubs": .object((stacks[SeerSamples.our] ?? [:]).mapValues(\.json)), "subs": .object(subs), "review": .array([])]
+        var subs = JSONObject()
+        for (owner, held) in stacks where owner != SeerSamples.our { subs[String(owner.name.dropFirst())] = .object(JSONObject(held.mapValues(\.json))) }
+        var root: JSONObject = ["pubs": .object(JSONObject((stacks[SeerSamples.our] ?? [:]).mapValues(\.json))), "subs": .object(subs), "review": .array([])]
         if headRevision { root["head-revision"] = .null }
         return .object(root)
     }

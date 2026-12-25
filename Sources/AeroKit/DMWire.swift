@@ -157,7 +157,7 @@ public enum DMWire {
         )
     }
 
-    private static func message(_ fields: [String: JSONValue], key: WritKey, parent: WritID?) -> (WritID, DMBody)? {
+    private static func message(_ fields: JSONObject, key: WritKey, parent: WritID?) -> (WritID, DMBody)? {
         if fields["type"] == .string("tombstone") {
             guard case let .string(raw) = fields["id"], let id = WritID(raw),
                   fields["time"] == nil || time(fields["time"]) == key,
@@ -179,7 +179,7 @@ public enum DMWire {
         return (id, essay["kind"] == .string("/chat/notice") ? .notice(parsed) : .message(parsed))
     }
 
-    private static func object(_ value: JSONValue?) -> [String: JSONValue] {
+    private static func object(_ value: JSONValue?) -> JSONObject {
         if case let .object(fields) = value { return fields }
         return [:]
     }

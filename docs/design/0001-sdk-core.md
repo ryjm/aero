@@ -36,6 +36,8 @@ try await session.close()
 
 `JSONValue` encodes a non-finite double as `null`. JSON has no non-finite token, and `jsonText()` does not throw. Callers should not put NaN or infinity in a poke or a thread body.
 
+An object's fields are a `JSONObject`. Swift's `String` calls a composed and a decomposed `é` equal and a ship does not, so `JSONObject` tells keys apart by their UTF-8 bytes.
+
 ## Why the lane table failed
 
 Two rounds of fixes kept one actor-owned table of pokes and subscriptions, keyed by the numeric id of the current channel. Recovery allocated a new channel and wrote those same slots with new numbers. A task, a timer, a cancel handler, or a PUT completion that had already captured the old number then ran against whatever the table held for that number.
