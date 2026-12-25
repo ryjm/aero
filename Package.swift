@@ -91,9 +91,10 @@ let package = Package(
             sources: ["TallyCount.swift"]
         ),
         .executableTarget(name: "AeroCheck", dependencies: ["AeroKit"]),
-        .testTarget(name: "AeroKitTests", dependencies: ["AeroKit"]),
+        .target(name: "FuzzSupport", dependencies: ["AeroKit"], path: "Tests/FuzzSupport"),
+        .testTarget(name: "AeroKitTests", dependencies: ["AeroKit", "FuzzSupport"]),
         .testTarget(name: "AeroKitLiveTests", dependencies: ["AeroKit"]),
-        .testTarget(name: "UrgitKitTests", dependencies: ["UrgitKit", "AeroKit"], resources: [.copy("Fixtures")]),
-        .testTarget(name: "SeerCoreTests", dependencies: ["SeerCore"]),
+        .testTarget(name: "UrgitKitTests", dependencies: ["UrgitKit", "AeroKit", "FuzzSupport"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "SeerCoreTests", dependencies: ["SeerCore", "TallyCore", "AeroKit", "FuzzSupport"]),
     ]
 )

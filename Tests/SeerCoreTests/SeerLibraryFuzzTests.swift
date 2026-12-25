@@ -1,0 +1,205 @@
+import AeroKit
+import Foundation
+import FuzzSupport
+import Testing
+@testable import SeerCore
+
+@Suite(.enabled(if: Fuzz.enabled)) struct SeerLibraryFuzzTests {
+    @Test func factsLeaveWhatTheShipWouldServe() {
+        let report = Fuzz.run("library-facts", cases: 6_000) { random in
+            var model = ShipModel(&random)
+            var library = try SeerLibrary(model.json(headRevision: random.oneIn(2)), our: SeerSamples.our)
+            for _ in 0..<(1 + random.below(12)) {
+                let checked = library.headRevision.checksAnswers
+                let fact = model.change(&random)
+                let applied: Bool
+                do { applied = try library.apply(fact.json) == nil } catch { applied = false }
+                try checkEqual(applied, fact.applies, "fact \(fact.json.jsonText())")
+                try checkEqual(library.headRevision, checked ? .unknown : .unsupported, "head revision after a fact")
+                let served = try SeerLibrary(model.json(headRevision: false), our: SeerSamples.our)
+                try checkEqual(library.own, served.own, "our stacks after \(fact.json.jsonText())")
+                try checkEqual(library.followed.filter { !$0.value.cards.isEmpty }, served.followed.filter { !$0.value.cards.isEmpty }, "followed stacks")
+                try agrees(library)
+            }
+        }
+        #expect(report.failures.isEmpty)
+    }
+
+    @Test func mutatedLibrariesDecodeOrThrow() {
+        let report = Fuzz.run("library-decode", cases: 20_000) { random in
+            let json = random.mutated(random.oneIn(4) ? SeerSamples.masterLibrary : SeerSamples.library, edits: 4)
+            guard let library = try? SeerLibrary(json, our: SeerSamples.our) else { return }
+            try agrees(library)
+            for stack in library.ownStacks + library.followedStacks {
+                _ = library.reviewAdditions(in: stack)
+                for card in stack.cards {
+                    if let next = card.nextReview { _ = next.formatted(date: .abbreviated, time: .shortened) + SeerTime.display(next) }
+                    _ = card.lastReview.map(SeerTime.display)
+                    for grade in [SeerGrade.again, .hard, .good, .easy] {
+                        _ = SeerGradePreview.preview(grade, card.learn, rwkv: SeerRwkvStatus(enabled: random.oneIn(2), fresh: random.oneIn(2)))
+                    }
+                }
+            }
+        }
+        #expect(report.failures.isEmpty)
+    }
+
+    @Test func learningTextFollowsHoon() {
+        let report = Fuzz.run("learn-text", cases: 60_000) { random in
+            var expected = 0.0
+            var parts: [String] = []
+            for (unit, scale) in [("d", 86_400.0), ("h", 3_600), ("m", 60), ("s", 1)] where random.oneIn(2) || (unit == "s" && parts.isEmpty) {
+                let amount = random.below(random.pick([2, 60, 100_000]))
+                parts.append(unit + String(amount))
+                expected += Double(amount) * scale
+            }
+            var interval = "~" + parts.joined(separator: ".")
+            if random.oneIn(2) {
+                let words = (0..<(1 + random.below(4))).map { _ in random.below(65_536) }
+                interval += ".." + words.map { String(format: "%04x", $0) }.joined(separator: ".")
+                expected += words.reversed().reduce(0.0) { ($0 + Double($1)) / 65_536 }
+            }
+            let box = random.below(random.pick([4, 5_000, .max]))
+            let learn = try decode(ease: ".2.5", interval: interval, box: SeerAura.ud(box))
+            try check(abs(learn.intervalSeconds - expected) <= max(1e-9, expected * 1e-12), "\(interval): \(learn.intervalSeconds) for \(expected)")
+            try check(learn.box == box && learn.ease == 2.5, "box \(box)")
+
+            let edits = ["..", ".", "~", "d", "-", "+", "e", "E", "0", "٣", "\u{301}", "\n", "1"]
+            let broken = random.mutated(interval, tokens: edits)
+            if let read = try? decode(ease: ".2.5", interval: broken, box: "0") {
+                try check(broken.utf8.allSatisfy("~.dhms0123456789abcdef".utf8.contains), "accepted interval \(broken.debugDescription)")
+                try check(read.intervalSeconds.isFinite && read.intervalSeconds >= 0, broken)
+            }
+            let digits = random.mutated(SeerAura.ud(box), tokens: edits)
+            if let read = try? decode(ease: ".2.5", interval: "~s0", box: digits) {
+                try check(digits.utf8.allSatisfy(".0123456789".utf8.contains) && read.box >= 0, "accepted box \(digits.debugDescription)")
+            }
+            let ease = random.mutated(".2.5e-3", tokens: edits)
+            if let read = try? decode(ease: ease, interval: "~s0", box: "0") {
+                try check(ease.utf8.allSatisfy(".0123456789e+-".utf8.contains) && read.ease.isFinite, "accepted ease \(ease.debugDescription)")
+            }
+        }
+        #expect(report.failures.isEmpty)
+    }
+
+    @Test func receiptsNeverSettleAnotherOperation() {
+        let report = Fuzz.run("receipts", cases: 80_000) { random in
+            let epoch = SeerEpoch("~2026.11.23")!, operation = SeerOperationID(rwkvID: "rwkv-1-2", head: "1")!
+            let actions = ["answered-item", "apply-change", "ask-card", "unknown", "new-item"]
+            let expected = random.pick(actions.filter { $0 != "unknown" })
+            let digest: String? = expected == "apply-change" ? "0x1" : nil
+            let receipt = SeerReceipt(
+                epoch: random.oneIn(4) ? "~2026.11.24" : epoch.rawValue, operation: random.oneIn(4) ? "rwkv-1-3" : operation.rawValue,
+                action: random.oneIn(2) ? expected : random.pick(actions),
+                status: random.pick(["ok", "invalid", "blocked", "conflict", "unauthorized", "budget-exhausted", "outcome-unknown", "replay-expired", ""]),
+                reason: random.pick(["ok", "no-change", "review-head-moved", "review-card-changed", "review-card-misfiled", "review-slot-taken", "action-trapped",
+                                     "affected-limit", "receipt-limit", "receipt-not-found", "operation-epoch-expired", "outcome-unknown", "operation-digest-conflict", ""]),
+                effect: random.pick(["none", "committed", "staged", "unknown"]), plan: random.pick([nil, "0x1", "0x2"])
+            )
+            _ = receipt.title + receipt.outcome + receipt.state
+            let result = receipt.result(forAction: expected, epoch: epoch, operation: operation, approvalDigest: digest) { $0 == "ok" && $1 != "unknown" }
+            let addressed = receipt.epoch == epoch.rawValue && receipt.operation == operation.rawValue
+            switch result {
+            case .confirmed:
+                try check(addressed && receipt.action == expected && receipt.isOK && (digest == nil || receipt.plan == digest), "confirmed \(receipt)")
+            case .refused, .cardChanged, .cardNotGradable:
+                try check(addressed && receipt.action == expected && !receipt.isOK && receipt.effect == "none" && !receipt.isMissing, "refused \(receipt)")
+            case .receiptLimit: try check(addressed && receipt.effect == "none", "limit \(receipt)")
+            case let .unknown(kept): try check(kept == nil || addressed, "kept \(receipt)")
+            case .notSent, .lookupUnavailable, .checkLost: throw FuzzFailure("unexpected \(result)")
+            }
+        }
+        #expect(report.failures.isEmpty)
+    }
+
+    private func decode(ease: String, interval: String, box: String) throws -> SeerLearn {
+        try SeerLearn(SeerCursor(.object(["ease": .string(ease), "interval": .string(interval), "box": .string(box)])))
+    }
+
+    private func agrees(_ library: SeerLibrary) throws {
+        var dates: [Date] = []
+        for stack in Array(library.own.values) + library.followed.values {
+            let names = stack.cards.map(\.name.rawValue)
+            try checkEqual(names, Set(names).sorted(), "card order")
+            for card in stack.cards { try check(stack.item(named: card.name) == card, "lookup of \(card.name.rawValue)") }
+            try checkEqual(library.stack(stack.key), stack, "stack lookup")
+            if stack.key.owner == library.our { dates += stack.cards.compactMap(\.nextReview) }
+        }
+        try checkEqual(library.ownStacks.map(\.key), library.own.values.sorted { $0.key.name > $1.key.name }.sorted(by: SeerStack.displayOrder).map(\.key), "display order")
+        for now in dates.prefix(4) + [.distantPast, Date(timeIntervalSince1970: 1_700_000_000)] {
+            let want = dates.filter { $0 > now && $0 < .distantFuture }.min()
+            try checkEqual(library.nextReview(after: now), want, "next review")
+        }
+        let queued = Dictionary(grouping: library.queue, by: \.stackKey)
+        for key in library.own.values.map(\.key) { try checkEqual(library.due(in: key), queued[key]?.count ?? 0, "due") }
+    }
+}
+
+/// The stacks as the ship holds them, in the JSON it would serve.
+private struct ShipModel {
+    struct Stack {
+        var items: [String: JSONValue]
+        var slots: [String: JSONValue]
+        var base: JSONValue
+        var json: JSONValue {
+            guard case var .object(fields) = base else { return base }
+            fields["items"] = .object(items)
+            fields["review-items"] = .object(slots)
+            return .object(fields)
+        }
+    }
+
+    private var stacks: [Ship: [String: Stack]] = [:]
+
+    init(_ random: inout FuzzRandom) {
+        for _ in 0..<random.below(6) {
+            let owner = random.pick(SeerSamples.ships)
+            let name = random.stored()
+            stacks[owner, default: [:]][name] = Self.stack(owner, &random)
+        }
+    }
+
+    private static func stack(_ owner: Ship, _ random: inout FuzzRandom) -> Stack {
+        var items: [String: JSONValue] = [:], slots: [String: JSONValue] = [:]
+        for _ in 0..<random.below(6) {
+            let name = random.stored()
+            items[name] = random.itemJSON(random.oneIn(6) ? random.stored() : name, owner: owner)
+            if random.oneIn(2) { slots[name] = random.itemJSON(name, owner: owner) }
+        }
+        return Stack(items: items, slots: slots, base: random.stackJSON(owner: owner, items: [:]))
+    }
+
+    func json(headRevision: Bool) -> JSONValue {
+        var subs: [String: JSONValue] = [:]
+        for (owner, held) in stacks where owner != SeerSamples.our { subs[String(owner.name.dropFirst())] = .object(held.mapValues(\.json)) }
+        var root: [String: JSONValue] = ["pubs": .object((stacks[SeerSamples.our] ?? [:]).mapValues(\.json)), "subs": .object(subs), "review": .array([])]
+        if headRevision { root["head-revision"] = .null }
+        return .object(root)
+    }
+
+    mutating func change(_ random: inout FuzzRandom) -> (json: JSONValue, applies: Bool) {
+        let owner = random.pick(SeerSamples.ships), name = random.stored(), item = random.stored()
+        let who = JSONValue.string(owner.name)
+        func filed(_ tag: String, _ value: JSONValue) -> JSONValue { .object([tag: .object([owner.name: .object([name: value])])]) }
+        switch random.below(5) {
+        case 0, 1:
+            let stack = Self.stack(owner, &random)
+            stacks[owner, default: [:]][name] = stack
+            return (filed(random.pick(["add-stack", "update-stack"]), stack.json), true)
+        case 2:
+            let value = random.itemJSON(item, owner: owner)
+            guard stacks[owner]?[name] != nil else { return (filed("add-item", value), false) }
+            stacks[owner]?[name]?.items[item] = value
+            return (filed("add-item", value), true)
+        case 3:
+            stacks[owner]?[name] = nil
+            return (.object(["delete-stack": .object(["who": who, "stack": .string(name)])]), true)
+        default:
+            let fact = JSONValue.object(["delete-item": .object(["who": who, "stack": .string(name), "item": .string(item)])])
+            guard stacks[owner]?[name] != nil else { return (fact, false) }
+            stacks[owner]?[name]?.items[item] = nil
+            stacks[owner]?[name]?.slots[item] = nil
+            return (fact, true)
+        }
+    }
+}
