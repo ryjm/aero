@@ -19,6 +19,10 @@ import Testing
         let proseText = prose.utf8()
         try Bench.measure("json.parse.prose", bytes: proseText.count) { try JSONValue.parse(proseText) }
         Bench.measure("json.encode.prose", bytes: proseText.count) { prose.utf8() }
+        for (name, line) in [("escapes", "\"name\":\t\"C:\\dir\"\n"), ("unicode", "Čas letí, … — 漢字 🛩️ ")] {
+            let value = JSONValue.string(String(repeating: line, count: 2_000))
+            Bench.measure("json.encode.\(name)", bytes: value.utf8().count) { value.utf8() }
+        }
         let numbers = JSONValue.array((0..<4_000).map { .int($0 &* 1_234_567_891) })
         let numberText = numbers.utf8()
         try Bench.measure("json.parse.integers", bytes: numberText.count) { try JSONValue.parse(numberText) }

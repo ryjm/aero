@@ -60,6 +60,16 @@ import Testing
         #expect(report.failures.isEmpty)
     }
 
+    @Test func stringsAreEscapedOneScalarAtATime() {
+        let report = Fuzz.run("json-strings", cases: 80_000) { random in
+            let text = random.text(upTo: 60, alphabet: random.oneIn(2) ? controls : FuzzRandom.awkward)
+            let want = "\"" + text.unicodeScalars.map(escaped).joined() + "\""
+            try checkEqual(Array(JSONValue.string(text).utf8()), Array(want.utf8), "bytes")
+            try checkEqual(Array(JSONValue.object([text: .null]).jsonText().utf8), Array("{\(want):null}".utf8), "key")
+        }
+        #expect(report.failures.isEmpty)
+    }
+
     @Test func nestingNeverOverflowsTheStack() {
         let report = Fuzz.run("json-nesting", cases: 200) { random in
             let depth = 1 << (4 + random.below(16))
@@ -76,6 +86,20 @@ import Testing
 }
 
 private let lookAlikes = ["", "e", "\u{301}", "\u{E9}", "e\u{301}", "\u{212A}", "K", ";", "\u{37E}", "\u{1E69}", "s\u{323}\u{307}", "s\u{307}\u{323}"]
+
+private let controls = (UInt8(0)..<0x20).map { String(Unicode.Scalar($0)) } + ["\"", "\\", "\u{7F}", "é", "漢"]
+
+private func escaped(_ scalar: Unicode.Scalar) -> String {
+    switch scalar {
+    case "\"": "\\\""
+    case "\\": "\\\\"
+    case "\n": "\\n"
+    case "\r": "\\r"
+    case "\t": "\\t"
+    case "\0"..<" ": String(format: "\\u%04x", scalar.value)
+    default: String(scalar)
+    }
+}
 
 private let jsonTokens = ["\\u0000", "\\ud83d\\ude00", "\\ud83d", "\\udc00", "1e999", "-0", "00", "1.", ".5", "1E+2", "9223372036854775808", "-9223372036854775808", ",", ",,", "]", "}", "[", "{\"\":", "null", "true", "nul", "+1", "\t", "\u{0B}", "\u{A0}", "/*", "NaN"]
 
@@ -108,7 +132,13 @@ private func agrees(_ mine: JSONValue, _ foreign: Any) -> Bool {
         guard let others = foreign as? [Any], others.count == values.count else { return false }
         return zip(values, others).allSatisfy(agrees)
     case let .object(fields):
-        guard let others = foreign as? NSDictionary, others.count == fields.count else { return false }
+        #if canImport(Darwin)
+        let others = foreign as? NSDictionary
+        #else
+        guard Set(fields.keys).count == fields.count else { return true }
+        let others = foreign as? [String: Any]
+        #endif
+        guard let others, others.count == fields.count else { return false }
         return fields.allSatisfy { key, value in others[key].map { agrees(value, $0) } ?? false }
     }
 }

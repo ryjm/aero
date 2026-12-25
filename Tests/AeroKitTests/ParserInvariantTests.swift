@@ -113,6 +113,25 @@ func sseStopsAtALineOrAnEventOverItsLimit(_ second: String, line: Int, event: In
     #expect(parsed == .object(["same": .int(2), "escaped": .string("😀"), "integer": .int(9_007_199_254_740_993)]))
 }
 
+@Test func jsonEscapesQuotesBackslashesAndControlsOnly() {
+    let short = ["\n": "\\n", "\r": "\\r", "\t": "\\t", "\"": "\\\"", "\\": "\\\\"]
+    for code in UInt8(0)..<0x80 {
+        let text = String(Unicode.Scalar(code))
+        let written = short[text] ?? (code < 0x20 ? String(format: "\\u%04x", Int(code)) : text)
+        #expect(JSONValue.string("é\(text)\(text)🛩️").jsonText().utf8.elementsEqual("\"é\(written)\(written)🛩️\"".utf8))
+        #expect(JSONValue.object([text: .null]).utf8() == Data("{\"\(written)\":null}".utf8))
+    }
+}
+
+#if canImport(Darwin)
+@Test func jsonWritesTextThatFoundationStillOwns() {
+    let units = Array("café \"漢字\"\u{1} 🛩️, 24 kn".utf16)
+    let text = NSString(characters: units, length: units.count) as String
+    #expect(JSONValue.object([text: .string(text)]).jsonText() == #"{"café \"漢字\"\u0001 🛩️, 24 kn":"café \"漢字\"\u0001 🛩️, 24 kn"}"#)
+    #expect(JSONObject([text: .null]) == [String(decoding: units, as: UTF16.self): .null])
+}
+#endif
+
 @Test(arguments: ["-", "1.", "1e", "1e+", "1e999", "-9223372036854775809", "[1,]", "{\"a\":1,}", #""\uDC00""#, #""\uD800\u0041""#])
 func jsonRejectsMalformedBoundaries(_ text: String) {
     #expect(throws: AeroError.self) { try JSONValue.parse(Data(text.utf8)) }
