@@ -12,6 +12,8 @@ import Testing
         let jam = big.jam()
         Bench.measure("noun.jam", bytes: jam.count) { big.jam() }
         try Bench.measure("noun.cue", bytes: jam.count) { try SeerNoun.cue(jam) }
+        let shared = ReferencingJam.encode(big)
+        try Bench.measure("noun.cue.shared", bytes: shared.count) { try SeerNoun.cue(shared) }
     }
 
     @Test func libraryBenchmarks() throws {

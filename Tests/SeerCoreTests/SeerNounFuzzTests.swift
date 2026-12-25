@@ -18,10 +18,30 @@ import Testing
         let report = Fuzz.run("noun-cue", cases: 120_000) { random in
             let jam = random.oneIn(3) ? random.bytes(upTo: 200) : random.mutated(ReferencingJam.encode(random.noun(depth: 6)))
             guard let noun = try? SeerNoun.cue(jam) else { return }
+            try check(noun.atomBytes <= SeerNoun.maximumAtomBytes, "accepted \(noun.atomBytes) atom bytes")
             _ = noun.hashValue
             _ = try? SeerLogin.all(noun)
             _ = try? SeerAccountSlot.all(noun)
             _ = try? noun.date()
+        }
+        #expect(report.failures.isEmpty)
+    }
+
+    @Test func repeatedAtomsCountEveryTime() {
+        let report = Fuzz.run("noun-shared", cases: 300) { random in
+            var noun = SeerNoun.atom([UInt8](repeating: 1, count: 1 + random.below(16_384)))
+            for _ in 0..<random.below(9) {
+                switch random.below(6) {
+                case 0: noun = .cell(noun, .number(1))
+                case 1: noun = .cell(.null, noun)
+                default: noun = .cell(noun, noun)
+                }
+            }
+            let jam = ReferencingJam.encode(noun)
+            let cued = Result { try SeerNoun.cue(jam) }
+            guard noun.atomBytes > SeerNoun.maximumAtomBytes else { return try checkEqual(try cued.get(), noun, "cue(jam)") }
+            guard case let .failure(error) = cued else { throw FuzzFailure("accepted \(noun.atomBytes) atom bytes") }
+            try checkEqual(error as? SeerNoun.CueError, .limitExceeded, "refusal")
         }
         #expect(report.failures.isEmpty)
     }
@@ -86,6 +106,15 @@ import Testing
         for (index, bit) in bits.enumerated() where bit { out[index / 8] |= 1 << UInt8(index % 8) }
         while out.last == 0 { out.removeLast() }
         return out
+    }
+}
+
+private extension SeerNoun {
+    var atomBytes: Int {
+        switch self {
+        case let .atom(bytes): bytes.count
+        case let .cell(head, tail): head.atomBytes + tail.atomBytes
+        }
     }
 }
 
