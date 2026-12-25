@@ -118,4 +118,10 @@ struct DMWriteTests {
             app: "activity"
         )
     }
+
+    @Test(arguments: [Double.nan, .infinity, -.infinity, 1e300, -1e300, 0x1p63 / 1000])
+    func sendingAtAnImpossibleDateSendsTheEpoch(_ seconds: Double) throws {
+        let write = DMWrite.send(peer, id: post, content: content, sent: Date(timeIntervalSince1970: seconds))
+        #expect(write == DMWrite.send(peer, id: post, content: content, sent: Date(timeIntervalSince1970: 0)))
+    }
 }
