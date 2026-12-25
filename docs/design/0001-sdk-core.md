@@ -32,7 +32,7 @@ try await session.close()
 
 `login` reads the ship name from the cookie. `scry` and `thread` return `JSONValue`. `poke` returns when the poke ack is ok, and throws when it is not. `subscribe` returns when the watch ack is ok. If the ack does not arrive within 30 seconds, `subscribe` throws `subscribeTimedOut` and the session unsubscribes on the ship. A poke uses the same bound. The stream then yields facts and kicks. App, desk, and mark names are a `Term`.
 
-`ShipPath` rejects an empty knot, including `/a//b`. Eyre's `stap` parser accepts an empty knot in the middle of a path. This client does not. Callers that need that path are out of scope until a real caller shows up.
+`ShipPath` rejects an empty knot, including `/a//b`. Eyre's `stap` parser accepts an empty knot in the middle of a path. This client does not. Callers that need that path are out of scope until a real caller shows up. It also rejects `.` and `..`, as `ShipRoute` does, because a proxy or a web view would resolve them to another path.
 
 `JSONValue` encodes a non-finite double as `null`. JSON has no non-finite token, and `jsonText()` does not throw. Callers should not put NaN or infinity in a poke or a thread body.
 

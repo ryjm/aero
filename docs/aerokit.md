@@ -41,7 +41,7 @@ A scry is a read from an agent. AeroKit builds `GET /~/scry/docket/charges.json`
 
 `JSONObject` holds the fields of a JSON object. It reads like a dictionary, but two keys match only when their UTF-8 bytes do. Wrap a dictionary of your own with `JSONObject(fields)`.
 
-`Term` takes an agent or mark name without `%`. Start with a lowercase ASCII letter, then use lowercase letters, digits, or hyphens. `ShipPath` takes `/` or a leading slash followed by nonempty segments of lowercase letters, digits, `-`, `.`, `_`, or `~`. Both initializers throw before sending a request.
+`Term` takes an agent or mark name without `%`. Start with a lowercase ASCII letter, then use lowercase letters, digits, or hyphens. `ShipPath` takes `/` or a leading slash followed by nonempty segments of lowercase letters, digits, `-`, `.`, `_`, or `~`. A segment can't be `.` or `..`. Both initializers throw before sending a request.
 
 In a running app, keep one session across screens. The session keeps the code in memory to sign in again if authentication expires. Check `AeroError.isCredentialRejection` before asking for a new code. On sign-out, call `try await session.close()`. If cleanup fails, you can retry `close()` but can't reuse the session for another login.
 

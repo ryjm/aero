@@ -50,7 +50,8 @@ public struct ShipRoute: Hashable, Sendable {
         return target
     }
 
-    private static func isSegment(_ segment: String) -> Bool {
+    /// `.` and `..` are refused because a proxy or a web view would resolve them to another path.
+    static func isSegment(_ segment: String) -> Bool {
         guard !segment.isEmpty, segment != ".", segment != ".." else { return false }
         return !segment.unicodeScalars.contains { $0 == "/" || $0 == "\u{0}" }
     }
