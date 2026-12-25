@@ -124,7 +124,7 @@ private actor QuoteLog {
 private struct QuoteAccess: ShipAccess {
     let log: QuoteLog
     var gate: QuoteGate?
-    let posts: [String: JSONValue]
+    let posts: JSONObject
 
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse { throw AeroError.closed }
     func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
@@ -158,7 +158,7 @@ private func replyID() throws -> PostID {
     try #require(PostID(GroupsThreadFixture.id(parentLine.replies[0])))
 }
 
-private func served() throws -> [String: JSONValue] {
+private func served() throws -> JSONObject {
     ["channels/v5/\(porch)/posts/post/\(try parentID().dotted)": GroupsThreadFixture.post(parentLine, kind: "/chat", withReplies: true)]
 }
 

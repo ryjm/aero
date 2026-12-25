@@ -6,6 +6,7 @@ import Testing
 @Suite(.serialized, .enabled(if: Fuzz.enabled)) struct SessionFuzzTests {
     /// Facts pushed around dropped streams, replays and lost channels arrive in order and at most once,
     /// every interruption ends in one ack, and the ship is never told an event it did not send.
+    /// A case answers at most five streams with 502, because the session gives up on the sixth in a row.
     @Test func reconnectsNeverRepeatOrReorderFacts() async {
         let report = await Fuzz.runAsync("session-reconnect", cases: 60) { random in
             var random = random
@@ -18,12 +19,16 @@ import Testing
             try await fake.login(session)
             let log = EventLog(try await session.subscribe(app: Term("docket"), path: ShipPath("/charges")))
             var serial: Int64 = 0
+            var retriesLeft = 5
             for _ in 0..<(8 + random.below(24)) {
                 switch random.below(9) {
                 case 0: fake.dropStreams()
                 case 1: fake.setResendPrevious(true)
                 case 2: fake.writeHeartbeat()
-                case 3: fake.failNextChannelGets([random.pick([404, 500, 502])])
+                case 3:
+                    let status = random.pick(retriesLeft > 0 ? [404, 500, 502] : [404, 500])
+                    if status == 502 { retriesLeft -= 1 }
+                    fake.failNextChannelGets([status])
                 case 4: try? await session.poke(app: Term("docket"), mark: Term("json"), json: .int(serial))
                 default:
                     for _ in 0..<(1 + random.below(30)) {
@@ -32,13 +37,14 @@ import Testing
                     }
                 }
             }
-            fake.failNextChannelGets([])
-            while !log.hasSettled(after: serial) {
+            let settling = serial + 1
+            for _ in 0..<100 where !log.hasFact(from: settling) {
                 serial += 1
                 fake.pushFact(.object(["n": .int(serial)]))
-                let sent = serial
-                try? await waitFor(timeout: .milliseconds(200)) { log.hasSettled(after: sent) }
+                try? await waitFor(timeout: .milliseconds(200)) { log.hasFact(from: settling) }
             }
+            let last = serial
+            try await waitFor { log.hasFact(from: last) }
             try checkOrder(log.events)
             for request in fake.requests() where request.body.contains("\"ack\"") {
                 guard case let .array(actions) = try JSONValue.parse(Data(request.body.utf8)),
@@ -76,8 +82,10 @@ private func checkOrder(_ events: [ChannelEvent]) throws {
 }
 
 extension EventLog {
-    fileprivate func hasSettled(after serial: Int64) -> Bool {
-        guard case let .fact(_, .object(fields), _)? = events.last else { return false }
-        return fields["n"] == .int(serial)
+    fileprivate func hasFact(from serial: Int64) -> Bool {
+        events.contains { event in
+            guard case let .fact(_, .object(fields), _) = event, case let .int(number)? = fields["n"] else { return false }
+            return number >= serial
+        }
     }
 }

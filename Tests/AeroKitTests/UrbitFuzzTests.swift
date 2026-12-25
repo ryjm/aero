@@ -29,18 +29,25 @@ import Testing
 
     @Test func pathsAndRoutesRoundTrip() {
         let report = Fuzz.run("ship-paths", cases: 80_000) { random in
-            let raw = random.mutated("/apps/seer/~zod/1.0.0/a_b", tokens: ["/", "..", ".", "~", "%2f", "\u{338}", "\u{301}"])
-            if let path = try? ShipPath(raw) {
+            let ship = URL(string: "https://zod.example:8443")!
+            let raw = random.mutated("/apps/seer/~zod/1.0.0/a_b", tokens: ["/", "/../", "/./", "..", ".", "~", "%2f", "\u{338}", "\u{301}"])
+            let knots = raw.split(separator: "/", omittingEmptySubsequences: false).dropFirst().map(String.init)
+            let isPath = raw.first == "/" && knots.allSatisfy { knot in
+                !["", ".", ".."].contains(knot) && knot.utf8.allSatisfy("abcdefghijklmnopqrstuvwxyz0123456789-._~".utf8.contains)
+            }
+            let path = try? ShipPath(raw)
+            try checkEqual(path?.knots, raw == "/" ? [] : isPath ? knots : nil, "path \(raw.debugDescription)")
+            if let path {
                 try checkEqual(Array(path.wire.utf8), Array(raw.utf8), "path wire")
                 try checkEqual(ShipRoute(path).shipPath, path, "route path")
-                try check(path.knots.allSatisfy { !$0.isEmpty }, "empty knot in \(raw)")
+                try checkEqual(ShipRoute(ShipPath("/")).appending(contentsOf: path.knots), ShipRoute(path), "route of \(raw)")
+                try checkEqual(shipRequestURL(ship, target: path.wire)?.standardized.path(), raw, "resolved path")
             }
             if let term = try? Term(raw) { try check(term.value.utf8.allSatisfy { $0 < 0x7F && $0 > 0x2C }, "term \(raw)") }
             let segments = (0..<(1 + random.below(4))).map { _ in random.text(upTo: 10) }
             guard let bare = try? ShipRoute(ShipPath("/")).appending(contentsOf: segments) else { return }
             let name = random.text(upTo: 6), value = random.text(upTo: 10)
             let route = (try? bare.adding(query: name, value)) ?? bare
-            let ship = URL(string: "https://zod.example:8443")!
             guard let url = shipRequestURL(ship, target: route.target) else { throw FuzzFailure("no URL for \(route.target)") }
             let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let decoded = parts?.percentEncodedPath.dropFirst().split(separator: "/", omittingEmptySubsequences: false)

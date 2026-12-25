@@ -65,6 +65,7 @@ public actor AeroSession {
     private let reconnectCapMS: Int
     private let ackEvery: Int
     private let idleLimit: Duration
+    private let eventLimits: SSEParser.Limits
     private let watchdogs = WatchdogTasks()
     private let closeTimeout: Duration
     private let recoveryCompletion: (@Sendable () async -> Void)?
@@ -102,6 +103,7 @@ public actor AeroSession {
         reconnectCapMS: Int = 5000,
         ackEvery: Int,
         idleLimit: Duration = .seconds(45),
+        eventLimits: SSEParser.Limits = SSEParser.Limits(),
         recoveryCompletion: (@Sendable () async -> Void)? = nil,
         closeTimeout: Duration = .seconds(30),
         recoveryStarting: (@Sendable () async -> Void)? = nil,
@@ -118,6 +120,7 @@ public actor AeroSession {
         self.reconnectCapMS = reconnectCapMS
         self.ackEvery = ackEvery
         self.idleLimit = idleLimit
+        self.eventLimits = eventLimits
         self.closeTimeout = closeTimeout
         self.recoveryCompletion = recoveryCompletion
         self.recoveryStarting = recoveryStarting
@@ -1049,6 +1052,15 @@ public actor AeroSession {
         channel.breaks += 1
     }
 
+    /// An event of the channel's stream can't be read, so the channel is lost in this turn, not after the
+    /// stream is torn down: work that starts meanwhile waits for the replacement instead of being sent where
+    /// nothing reads its ack (see `ensureLive`).
+    private func streamMalformed(_ channel: Incarnation, _ error: Error) -> StreamEnd {
+        channel.lost = true
+        streamEnded(channel)
+        return .malformed(error)
+    }
+
     /// The same channel's stream is open again. That status proves the channel exists, not that any one
     /// subscription on it does: while the stream was down the ship may have ended a watch, and the replay
     /// can still carry that subscription's ack, facts and quit. So every watch whose subscription predates
@@ -1308,7 +1320,7 @@ public actor AeroSession {
     }
 
     private func collect(_ gate: IdleGate, connection: SSEConnection, channel: Incarnation) async -> StreamEnd {
-        var parser = SSEParser()
+        var parser = SSEParser(limits: eventLimits)
         var status = 0
         var received = false
         while true {
@@ -1336,14 +1348,9 @@ public actor AeroSession {
                 streamBytes += chunk.count
                 if !chunk.isEmpty { received = true }
                 for frame in parser.append(chunk) {
-                    if case let .resetChannel(error) = apply(frame, on: channel) {
-                        // Lost in this turn, not after the stream is torn down: work that starts meanwhile waits
-                        // for the replacement instead of being sent where nothing reads its ack (`ensureLive`).
-                        channel.lost = true
-                        streamEnded(channel)
-                        return .malformed(error)
-                    }
+                    if case let .resetChannel(error) = apply(frame, on: channel) { return streamMalformed(channel, error) }
                 }
+                if let error = parser.failure { return streamMalformed(channel, error) }
             case .signal(.done):
                 if channel.stream === connection { channel.stream = nil }
                 streamEnded(channel)
@@ -2143,32 +2150,59 @@ final class IdleGate: @unchecked Sendable {
 }
 
 struct SSEParser {
+    /// Far more than any fact an app reads, and little enough for a phone to hold.
+    struct Limits {
+        /// The most bytes in a line, not counting its newline.
+        var line = 64 * 1_048_576
+        /// The most bytes of data in an event, counting the newlines between its lines.
+        var event = 64 * 1_048_576
+    }
+
     private typealias Bytes = UnsafeRawBufferPointer.SubSequence
+    /// A line buffer that grew past this is freed instead of kept for the next line.
+    private static let keptLine = 1_048_576
+    private let limits: Limits
     private var partialLine: [UInt8] = []
     private var eventID: String?
     private var payload = Data()
+    /// Set when a line or an event passes its limit. The parser has let go of what it held and reads nothing more.
+    private(set) var failure: AeroError?
+
+    init(limits: Limits = Limits()) {
+        self.limits = limits
+    }
 
     mutating func append(_ chunk: Data) -> [(id: String, data: Data)] {
         var frames: [(id: String, data: Data)] = []
         chunk.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
             var remaining = bytes[...]
-            while let newline = remaining.firstIndex(of: 0x0A) {
+            while failure == nil, let newline = remaining.firstIndex(of: 0x0A) {
                 let line = remaining[..<newline]
                 if partialLine.isEmpty {
                     consumeLine(line, frames: &frames)
                 } else {
                     partialLine.append(contentsOf: line)
                     partialLine.withUnsafeBytes { consumeLine($0[...], frames: &frames) }
-                    partialLine.removeAll(keepingCapacity: true)
+                    partialLine.removeAll(keepingCapacity: partialLine.count <= Self.keptLine)
                 }
                 remaining = remaining[(newline + 1)...]
             }
+            guard failure == nil else { return }
             partialLine.append(contentsOf: remaining)
+            if partialLine.count > limits.line { fail() }
         }
         return frames
     }
 
+    private mutating func fail() {
+        failure = .malformedEvent("size")
+        partialLine = []
+        eventID = nil
+        payload = Data()
+    }
+
     private mutating func consumeLine(_ bytes: Bytes, frames: inout [(id: String, data: Data)]) {
+        guard bytes.count <= limits.line else { return fail() }
         let line = bytes.last == 0x0D ? bytes.dropLast() : bytes
         if line.isEmpty {
             if let eventID, !payload.isEmpty {
@@ -2182,6 +2216,7 @@ struct SSEParser {
             var body = line.dropFirst(5)
             if body.first == UInt8(ascii: " ") { body = body.dropFirst() }
             if !payload.isEmpty { payload.append(0x0A) }
+            guard payload.count + body.count <= limits.event else { return fail() }
             payload.append(contentsOf: body)
         }
     }

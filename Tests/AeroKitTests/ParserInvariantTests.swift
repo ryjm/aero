@@ -71,6 +71,35 @@ import Testing
     }
 }
 
+/// The limits are one byte short of what the second event needs, wherever the chunks fall.
+@Test(arguments: [
+    ("data:abcd\n\n", line: 8, event: 9),
+    ("data:abc\r\n\r\n", line: 8, event: 9),
+    ("data:abcd\n\n", line: 9, event: 3),
+    ("data:ab\ndata:c\n\n", line: 9, event: 3),
+])
+func sseStopsAtALineOrAnEventOverItsLimit(_ second: String, line: Int, event: Int) {
+    let wire = Data("id:1\ndata:a\n\nid:2\n\(second)id:3\ndata:a\n\n".utf8)
+    for split in 0...wire.count {
+        var parser = SSEParser(limits: SSEParser.Limits(line: line, event: event))
+        #expect((parser.append(wire[..<split]) + parser.append(wire[split...])).map(\.id) == ["1"])
+        #expect(parser.failure == .malformedEvent("size"))
+        #expect(parser.append(Data("\n\nid:4\ndata:a\n\n".utf8)).isEmpty)
+
+        var roomier = SSEParser(limits: SSEParser.Limits(line: line + 1, event: event + 1))
+        #expect((roomier.append(wire[..<split]) + roomier.append(wire[split...])).map(\.id) == ["1", "2", "3"])
+        #expect(roomier.failure == nil)
+    }
+}
+
+@Test func sseDoesNotWaitForALineToEndToRefuseIt() {
+    var parser = SSEParser(limits: SSEParser.Limits(line: 1_000, event: 1_000))
+    #expect(parser.append(Data(repeating: 0x78, count: 1_000)).isEmpty)
+    #expect(parser.failure == nil)
+    #expect(parser.append(Data([0x78])).isEmpty)
+    #expect(parser.failure == .malformedEvent("size"))
+}
+
 @Test func jsonPreservesNestedValuesAndCanonicalWireText() throws {
     let value = JSONValue.object([
         "z": .array([.int(.min), .int(.max), .double(-0.0), .bool(false), .null]),
@@ -83,6 +112,25 @@ import Testing
     let parsed = try JSONValue.parse(Data(#"{"same":1,"same":2,"escaped":"\uD83D\uDE00","integer":9007199254740993}"#.utf8))
     #expect(parsed == .object(["same": .int(2), "escaped": .string("😀"), "integer": .int(9_007_199_254_740_993)]))
 }
+
+@Test func jsonEscapesQuotesBackslashesAndControlsOnly() {
+    let short = ["\n": "\\n", "\r": "\\r", "\t": "\\t", "\"": "\\\"", "\\": "\\\\"]
+    for code in UInt8(0)..<0x80 {
+        let text = String(Unicode.Scalar(code))
+        let written = short[text] ?? (code < 0x20 ? String(format: "\\u%04x", Int(code)) : text)
+        #expect(JSONValue.string("é\(text)\(text)🛩️").jsonText().utf8.elementsEqual("\"é\(written)\(written)🛩️\"".utf8))
+        #expect(JSONValue.object([text: .null]).utf8() == Data("{\"\(written)\":null}".utf8))
+    }
+}
+
+#if canImport(Darwin)
+@Test func jsonWritesTextThatFoundationStillOwns() {
+    let units = Array("café \"漢字\"\u{1} 🛩️, 24 kn".utf16)
+    let text = NSString(characters: units, length: units.count) as String
+    #expect(JSONValue.object([text: .string(text)]).jsonText() == #"{"café \"漢字\"\u0001 🛩️, 24 kn":"café \"漢字\"\u0001 🛩️, 24 kn"}"#)
+    #expect(JSONObject([text: .null]) == [String(decoding: units, as: UTF16.self): .null])
+}
+#endif
 
 @Test(arguments: ["-", "1.", "1e", "1e+", "1e999", "-9223372036854775809", "[1,]", "{\"a\":1,}", #""\uDC00""#, #""\uD800\u0041""#])
 func jsonRejectsMalformedBoundaries(_ text: String) {
@@ -104,6 +152,37 @@ func jsonNestsOnlyAsDeepAsTheStackCanHold(open: String, close: String) throws {
 @Test func jsonDepthCountsOnlyOpenContainers() throws {
     let siblings = Array(repeating: "[[]]", count: JSONValue.maxDepth * 2).joined(separator: ",")
     #expect(try JSONValue.parse(Data("[\(siblings)]".utf8)).utf8() == Data("[\(siblings)]".utf8))
+}
+
+@Test func jsonKeysThatOnlyLookAlikeStayApart() throws {
+    let composed = "\u{E9}", decomposed = "e\u{301}"
+    let text = "{\"\(decomposed)\":2,\"\(composed)\":1}"
+    let value = try JSONValue.parse(Data(text.utf8))
+    guard case var .object(fields) = value else {
+        Issue.record("\(value) is not an object")
+        return
+    }
+    #expect(fields.count == 2)
+    #expect(fields[composed] == .int(1))
+    #expect(fields[decomposed] == .int(2))
+    #expect(value.jsonText().utf8.elementsEqual(text.utf8))
+    fields[decomposed] = nil
+    #expect(fields == [composed: .int(1)])
+    #expect(fields != [decomposed: .int(1)])
+    #expect(Set([fields, [decomposed: .int(1)]]).count == 2)
+}
+
+@Test func jsonObjectsReadLikeDictionaries() {
+    var fields: JSONObject = ["b": .int(2), "a": .int(1)]
+    #expect(fields.keys.sorted() == ["a", "b"])
+    #expect(Set(fields.values) == [.int(1), .int(2)])
+    #expect(fields == JSONObject(["a": .int(1), "b": .int(2)]))
+    #expect(fields.reduce(into: [:]) { $0[$1.key] = $1.value } == ["a": JSONValue.int(1), "b": .int(2)])
+    #expect(fields["c"] == nil)
+    fields["a"] = nil
+    #expect(fields.count == 1)
+    #expect(JSONObject().isEmpty)
+    #expect(String(describing: fields) == #"{"b":2}"#)
 }
 
 @Test func jsonKeysSortByBytes() throws {

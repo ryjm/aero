@@ -30,6 +30,7 @@ import Testing
         (globHref("groups"), #"{"site":null}"#),
         (#"{"site":"/apps/omart"}"#, #"{"glob":null}"#),
         (#"{"site":"/Apps/omart"}"#, #"{"site":null}"#),
+        (#"{"site":"/apps/../omart"}"#, #"{"site":null}"#),
     ]
     for (href, chad) in rows {
         let row = try charge(desk: "landscape", href: href, chad: chad)

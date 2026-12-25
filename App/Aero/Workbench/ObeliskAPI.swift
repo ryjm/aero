@@ -173,7 +173,7 @@ struct ObeliskAPI: Sendable {
     }
 
     private func reply(_ op: String, database: ObeliskDatabase?, script: String? = nil) async throws -> ObeliskReply {
-        var body: [String: JSONValue] = ["type": .string(op)]
+        var body: JSONObject = ["type": .string(op)]
         if let database { body["defaultDatabase"] = .string(database.rawValue) }
         if let script { body["script"] = .string(script) }
         let response = try await access.request(.postJSON(.object(body)), path: ShipPath("/apps/obelisk/api/\(op)"))

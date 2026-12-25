@@ -10,7 +10,7 @@ extension FuzzRandom {
         case 5: return .string(text())
         case 6: return .array((0..<length(upTo: 5)).map { _ in json(depth: depth - 1) })
         default:
-            var fields: [String: JSONValue] = [:]
+            var fields = JSONObject()
             for _ in 0..<length(upTo: 5) { fields[text(upTo: 8)] = json(depth: depth - 1) }
             return .object(fields)
         }
@@ -48,11 +48,11 @@ extension FuzzRandom {
             return .array(items)
         case let .object(fields) where !fields.isEmpty && !oneIn(8):
             var fields = fields
-            let key = pick(fields.keys.sorted())
+            let key = pick(fields.sortedKeys)
             switch below(10) {
             case 0: fields[key] = nil
             case 1: fields[mutated(key, edits: 1)] = fields[key]
-            case 2: fields[pick(fields.keys.sorted())] = fields[key]
+            case 2: fields[pick(fields.sortedKeys)] = fields[key]
             default: fields[key] = edited(fields[key]!)
             }
             return .object(fields)
@@ -64,4 +64,9 @@ extension FuzzRandom {
             return json(depth: 2)
         }
     }
+}
+
+private extension JSONObject {
+    /// Look-alike keys tie under `String`'s order, and then a seed would not replay.
+    var sortedKeys: [String] { keys.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) } }
 }

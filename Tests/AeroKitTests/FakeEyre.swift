@@ -642,7 +642,7 @@ final class FakeEyre: @unchecked Sendable {
     func pushFact(_ json: JSONValue) {
         lock.lock()
         defer { lock.unlock() }
-        guard let uid = liveUID(), let subscription = channels[uid]?.latestSubscription else { return }
+        guard let uid = liveUID(), let subscription = channels[uid]?.newestSubscription else { return }
         let payload = "{\"id\":\(subscription),\"json\":\(json.jsonText()),\"response\":\"diff\"}"
         enqueue(uid, payload)
         lock.broadcast()
@@ -668,7 +668,7 @@ final class FakeEyre: @unchecked Sendable {
     func pushKick() {
         lock.lock()
         defer { lock.unlock() }
-        guard let uid = liveUID(), let subscription = channels[uid]?.latestSubscription else { return }
+        guard let uid = liveUID(), let subscription = channels[uid]?.newestSubscription else { return }
         enqueue(uid, "{\"id\":\(subscription),\"response\":\"quit\"}")
         lock.broadcast()
     }
@@ -921,7 +921,6 @@ final class FakeEyre: @unchecked Sendable {
                     enqueue(uid, "{\"id\":\(id),\"ok\":\"ok\",\"response\":\"poke\"}")
                 }
             case "subscribe":
-                channels[uid]?.latestSubscription = id
                 channels[uid]?.subscriptions.insert(id)
                 if subscribeErrors > 0 {
                     subscribeErrors -= 1
@@ -1185,8 +1184,10 @@ private struct Channel {
     var next = 0
     var deleted = false
     var subscriptions: Set<Int> = []
-    var latestSubscription: Int?
     var acked = -1
+
+    /// A session numbers its subscriptions upwards, but its requests can arrive in any order.
+    var newestSubscription: Int? { subscriptions.max() }
 }
 
 private struct HeldExchange {

@@ -6,12 +6,19 @@ struct SeerClient: Sendable {
     let access: any ShipAccess
     let our: Ship
 
-    func library() async throws -> SeerLibrary {
+    /// Decoding thousands of cards takes longer than a frame, so it stays off the caller's actor, the main one.
+    @concurrent func library() async throws -> SeerLibrary {
         try SeerLibrary(try await json("/seer/stacks.json"), our: our)
     }
 
-    func queue() async throws -> [CardKey] {
+    @concurrent func queue() async throws -> [CardKey] {
         try CardKey.queue(try await json("/seer/update-review.json"))
+    }
+
+    /// Decodes a long fact off the main actor. The store decodes a short one in the turn it arrives in, because a wait
+    /// for another thread would let a reply that came after it be handled first.
+    @concurrent func primaryFact(_ json: JSONValue) async throws -> SeerPrimaryFact {
+        try SeerPrimaryFact(json)
     }
 
     func renderedHead() async throws -> SeerRenderedHead {

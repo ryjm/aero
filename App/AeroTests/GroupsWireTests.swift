@@ -274,7 +274,7 @@ private func json(_ text: String) throws -> JSONValue {
 }
 
 private struct GroupsFixtureAccess: ShipAccess {
-    let answers: [String: JSONValue]
+    let answers: JSONObject
 
     func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse { throw AeroError.closed }
     func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }

@@ -38,6 +38,38 @@ import Testing
         #expect(report.failures.isEmpty)
     }
 
+    @Test func keysAreTheirBytes() {
+        let report = Fuzz.run("json-keys", cases: 40_000) { random in
+            var fields = JSONObject(), model: [[UInt8]: JSONValue] = [:]
+            for step in 0..<(1 + random.below(16)) {
+                let key = (0..<(1 + random.below(2))).map { _ in random.pick(lookAlikes) }.joined()
+                let value = random.oneIn(4) ? nil : JSONValue.int(Int64(step))
+                fields[key] = value
+                model[Array(key.utf8)] = value
+                try checkEqual(fields[key], value, "field \(key.debugDescription)")
+            }
+            try checkEqual(fields.count, model.count, "count")
+            for (key, value) in fields { try checkEqual(value, model[Array(key.utf8)], "field \(key.debugDescription)") }
+            let text = JSONValue.object(fields).jsonText()
+            let parsed = try JSONValue.parse(Data(text.utf8))
+            try checkEqual(parsed, .object(fields), text)
+            try checkEqual(parsed.hashValue, JSONValue.object(fields).hashValue, "hash of \(text)")
+            let foreign = try JSONSerialization.jsonObject(with: Data(text.utf8))
+            try check(agrees(parsed, foreign), "Foundation reads \(text) as \(foreign)")
+        }
+        #expect(report.failures.isEmpty)
+    }
+
+    @Test func stringsAreEscapedOneScalarAtATime() {
+        let report = Fuzz.run("json-strings", cases: 80_000) { random in
+            let text = random.text(upTo: 60, alphabet: random.oneIn(2) ? controls : FuzzRandom.awkward)
+            let want = "\"" + text.unicodeScalars.map(escaped).joined() + "\""
+            try checkEqual(Array(JSONValue.string(text).utf8()), Array(want.utf8), "bytes")
+            try checkEqual(Array(JSONValue.object([text: .null]).jsonText().utf8), Array("{\(want):null}".utf8), "key")
+        }
+        #expect(report.failures.isEmpty)
+    }
+
     @Test func nestingNeverOverflowsTheStack() {
         let report = Fuzz.run("json-nesting", cases: 200) { random in
             let depth = 1 << (4 + random.below(16))
@@ -50,6 +82,22 @@ import Testing
             try checkEqual(value.hashValue, value.hashValue, "hash")
         }
         #expect(report.failures.isEmpty)
+    }
+}
+
+private let lookAlikes = ["", "e", "\u{301}", "\u{E9}", "e\u{301}", "\u{212A}", "K", ";", "\u{37E}", "\u{1E69}", "s\u{323}\u{307}", "s\u{307}\u{323}"]
+
+private let controls = (UInt8(0)..<0x20).map { String(Unicode.Scalar($0)) } + ["\"", "\\", "\u{7F}", "é", "漢"]
+
+private func escaped(_ scalar: Unicode.Scalar) -> String {
+    switch scalar {
+    case "\"": "\\\""
+    case "\\": "\\\\"
+    case "\n": "\\n"
+    case "\r": "\\r"
+    case "\t": "\\t"
+    case "\0"..<" ": String(format: "\\u%04x", scalar.value)
+    default: String(scalar)
     }
 }
 
@@ -67,7 +115,7 @@ private func hasLongNumber(_ text: String) -> Bool {
 }
 
 private func repeatsAKey(_ text: String) -> Bool {
-    let keys = text.unicodeScalars.split(separator: "\"", omittingEmptySubsequences: false).map(String.init)
+    let keys = Array(text.utf8).split(separator: UInt8(ascii: "\""), omittingEmptySubsequences: false)
     return Set(keys).count < keys.count
 }
 
@@ -79,12 +127,18 @@ private func agrees(_ mine: JSONValue, _ foreign: Any) -> Bool {
     case let .double(value):
         guard let other = (foreign as? NSNumber)?.doubleValue else { return false }
         return other == value || abs(other - value) <= abs(value) * 1e-12 || abs(value) < 1e-290
-    case let .string(value): return (foreign as? String) == value
+    case let .string(value): return (foreign as? String).map { $0.utf8.elementsEqual(value.utf8) } ?? false
     case let .array(values):
         guard let others = foreign as? [Any], others.count == values.count else { return false }
         return zip(values, others).allSatisfy(agrees)
     case let .object(fields):
-        guard let others = foreign as? [String: Any], others.count == fields.count else { return false }
+        #if canImport(Darwin)
+        let others = foreign as? NSDictionary
+        #else
+        guard Set(fields.keys).count == fields.count else { return true }
+        let others = foreign as? [String: Any]
+        #endif
+        guard let others, others.count == fields.count else { return false }
         return fields.allSatisfy { key, value in others[key].map { agrees(value, $0) } ?? false }
     }
 }

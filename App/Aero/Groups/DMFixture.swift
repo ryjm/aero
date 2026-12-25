@@ -15,16 +15,17 @@ actor DMFixture {
 
     static var directory: JSONValue {
         let names = [robin: "Robin", pal: "Pal", hester: "Hester", "~ritpub-sipsyl": "Rit", "~nocsyx-lassul": "Noc"]
-        return .object(names.mapValues { name in
+        return .object(JSONObject(names.mapValues { name in
             .object(["contact": .object(["nickname": .object(["type": .string("text"), "value": .string(name)])])])
-        })
+        }))
     }
 
     static var groups: JSONValue {
         guard case var .object(groups) = GroupsFixture.groups else { return .null }
         for flag in [GroupsFixture.tidepool, "~sampel-palnet/hoon-school"] {
             guard case var .object(group) = groups[flag], case var .object(seats) = group["seats"] else { continue }
-            seats[robin] = seats.removeValue(forKey: "~seat-0")
+            seats[robin] = seats["~seat-0"]
+            seats["~seat-0"] = nil
             group["seats"] = .object(seats)
             groups[flag] = .object(group)
         }
@@ -57,14 +58,14 @@ actor DMFixture {
 
     private var accepted = [robin, hester]
     private var invitations = [invite]
-    private var clubs: [String: JSONValue] = [
+    private var clubs: JSONObject = [
         sailing: club("Saturday sail", team: [me, pal, hester]),
         clubInvite: club(invitationTitle, team: [hester, robin], hive: [me], invited: true),
     ]
 
     private static func line(
         _ key: Int, _ ship: String, _ minutes: Double, _ text: String, notice: Bool = false,
-        reply: Bool = false, heart: Bool = false, replies: [String: JSONValue] = [:]
+        reply: Bool = false, heart: Bool = false, replies: JSONObject = [:]
     ) -> JSONValue {
         let seal: JSONValue = .object([
             "id": .string("\(ship)/\(key + 50)"), "time": .string(String(key)), "replies": .object(replies),
@@ -77,7 +78,7 @@ actor DMFixture {
         return .object(["type": .string("post"), "seal": seal, reply ? "reply-essay" : "essay": essay])
     }
 
-    private var pages: [String: [String: JSONValue]] = [
+    private var pages: [String: JSONObject] = [
         robin: [
             "101": line(101, me, 1500, "The tide chart lines up within a few minutes.", heart: true),
             "102": line(102, robin, 32, "Want to walk the harbour Sunday?", replies: [
@@ -148,7 +149,7 @@ actor DMFixture {
         try Self.apply(writ, key: String(500 + writes.count), to: &pages[whom, default: [:]])
     }
 
-    private static func apply(_ diff: [String: JSONValue], key: String, to rows: inout [String: JSONValue]) throws {
+    private static func apply(_ diff: JSONObject, key: String, to rows: inout JSONObject) throws {
         guard let id = diff["id"], case let .object(delta) = diff["delta"] else { throw AeroError.closed }
         if case let .object(add) = delta["add"] {
             let field = add["essay"] == nil ? "reply-essay" : "essay"

@@ -281,10 +281,10 @@ enum GroupsFixture {
     }
 
     static var groups: JSONValue {
-        var entries: [String: JSONValue] = [:]
+        var entries = JSONObject()
         for room in rooms {
-            var channels: [String: JSONValue] = [:]
-            var sections: [String: JSONValue] = [:]
+            var channels = JSONObject()
+            var sections = JSONObject()
             for section in room.sections {
                 for door in section.doors {
                     channels[door.nest] = .object([
@@ -300,7 +300,7 @@ enum GroupsFixture {
                     "order": .array(section.doors.map { JSONValue.string($0.nest) }),
                 ])
             }
-            var seats: [String: JSONValue] = [:]
+            var seats = JSONObject()
             for index in 0..<room.members {
                 seats["~seat-\(index)"] = .object(["roles": .array([]), "joined": millis(100_000)])
             }
@@ -316,7 +316,7 @@ enum GroupsFixture {
     }
 
     static func activity(_ scene: GroupsScene) -> JSONValue {
-        var entries: [String: JSONValue] = ["base": summary(unread: 0, notify: false, minutes: 3)]
+        var entries: JSONObject = ["base": summary(unread: 0, notify: false, minutes: 3)]
         for room in rooms {
             entries["group/\(room.flag)"] = summary(unread: room.unread, notify: room.notify, minutes: room.minutes)
             for door in doors(room) {

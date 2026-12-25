@@ -68,7 +68,7 @@ struct HeathcliffAPI: Sendable {
         try await reply(["op": .string("markdown"), "text": .string(text)]).field("html").string()
     }
 
-    private func reply(_ body: [String: JSONValue]) async throws -> HeathcliffReply {
+    private func reply(_ body: JSONObject) async throws -> HeathcliffReply {
         let response = try await access.request(.postJSON(.object(body)), path: ShipPath("/heathcliff/api"))
         let repaired: Data
         do { repaired = try HoonNumberJSON.repair(response.body) }

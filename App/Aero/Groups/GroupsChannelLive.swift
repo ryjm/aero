@@ -47,7 +47,7 @@ enum GroupsChannelWire {
         return .checkpoint(nest, updates)
     }
 
-    private static func update(_ frond: [String: JSONValue], id: PostID) -> ChannelUpdate? {
+    private static func update(_ frond: JSONObject, id: PostID) -> ChannelUpdate? {
         if let set = frond["set"] {
             if GroupsPostsWire.isTombstone(set) { return .deletePost(id) }
             guard let post = GroupsPostsWire.post(set, key: id), post.id == id else { return nil }
@@ -66,7 +66,7 @@ enum GroupsChannelWire {
         return nil
     }
 
-    private static func reply(_ fields: [String: JSONValue], parent: PostID) -> ChannelUpdate? {
+    private static func reply(_ fields: JSONObject, parent: PostID) -> ChannelUpdate? {
         guard let id = GroupsPostsWire.postID(fields["id"]), case let .object(frond) = fields["r-reply"] else { return nil }
         let summary = fields["meta"].flatMap { meta -> ReplySummary? in
             guard case .object = meta else { return nil }

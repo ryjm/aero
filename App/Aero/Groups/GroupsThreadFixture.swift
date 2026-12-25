@@ -11,7 +11,7 @@ enum GroupsThreadFixture {
         let minutes: Double
         let author: JSONValue
         let content: [JSONValue]
-        var reacts: [String: JSONValue] = [:]
+        var reacts = JSONObject()
         var replies: [Line] = []
         var tupleReplies = false
         var title = ""
@@ -245,7 +245,7 @@ enum GroupsThreadFixture {
 
     static func threadActivity(_ path: ShipPath) -> JSONValue {
         guard path.wire == "/v6/activity/threads/\(GroupsFixture.tidepool)/\(notices)" else { return .object([:]) }
-        var entries: [String: JSONValue] = [:]
+        var entries = JSONObject()
         for line in notes where !line.replies.isEmpty {
             entries["thread/\(notices)/\(dotted(line))"] = .object([
                 "count": .int(Int64(line.replies.count)),
@@ -369,7 +369,7 @@ enum GroupsThreadFixture {
         } else if line.tupleReplies {
             replies = .array(line.replies.map { JSONValue.array([.string(dotted($0)), reply($0, parent: line)]) })
         } else {
-            var entries: [String: JSONValue] = [:]
+            var entries = JSONObject()
             for item in line.replies {
                 entries[dotted(item)] = reply(item, parent: line)
             }
@@ -409,7 +409,7 @@ enum GroupsThreadFixture {
     }
 
     static func page(_ lines: [Line], kind: String, older: Line?) -> JSONValue {
-        var posts: [String: JSONValue] = [:]
+        var posts = JSONObject()
         for line in lines {
             posts[dotted(line)] = line.deleted ? .null : post(line, kind: kind, withReplies: false)
         }

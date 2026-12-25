@@ -40,10 +40,34 @@ import Testing
 
     @Test func namesSplitOnBytes() {
         let report = Fuzz.run("urgit-names", cases: 80_000) { random in
-            let raw = random.pick(["refs/heads/", "refs/tags/", "/", ""]) + random.text(upTo: 12)
-            try Self.checkRef(random.oneIn(3) ? random.mutated(raw) : raw)
+            var raw = random.pick(["refs/heads/", "refs/tags/", "/", ""]) + random.text(upTo: 12)
+            if random.oneIn(3) { raw = random.mutated(raw) }
+            try Self.checkRef(raw)
+            try Self.checkIdentity(raw, RefName.init(_:))
             let parts = (0..<random.length(upTo: 6)).map { _ in random.oneIn(4) ? random.text(upTo: 6) : random.pick(["a", "src", "ß", "e\u{301}"]) }
-            try Self.checkPath((random.oneIn(2) ? "/" : "") + parts.joined(separator: "/"))
+            let path = (random.oneIn(2) ? "/" : "") + parts.joined(separator: "/")
+            try Self.checkPath(path)
+            try Self.checkIdentity(path, FilePath.init(_:))
+            try Self.checkIdentity(path, DirectoryPath.init(_:))
+        }
+        #expect(report.failures.isEmpty)
+    }
+
+    @Test func listingsNameEachPathOnceAsAFileOrADirectory() {
+        let report = Fuzz.run("urgit-listings", cases: 40_000) { random in
+            let paths = (0..<(1 + random.below(8))).map { _ in
+                (0..<(1 + random.below(4))).map { _ in random.pick(["a", "b", "\u{E9}", "e\u{301}"]) }
+            }
+            let bytes = paths.map { $0.map { Array($0.utf8) } }
+            let clashes = bytes.indices.contains { one in bytes.indices.contains { $0 != one && bytes[one].starts(with: bytes[$0]) } }
+            let files = paths.map { JSONValue.object(["path": .string($0.joined(separator: "/")), "size": .int(1), "lastCommit": .null]) }
+            do {
+                let listing = try FileListing.decode(cursor(.object(["commit": .string(OIDs.main), "files": .array(files)])))
+                try check(!clashes, "accepted \(paths)")
+                try Self.checkTree(listing)
+            } catch is UrgitError {
+                try check(clashes, "refused \(paths)")
+            }
         }
         #expect(report.failures.isEmpty)
     }
@@ -76,6 +100,7 @@ import Testing
     private static func checkTree(_ listing: FileListing) throws {
         let tree = FileTree(listing)
         try checkEqual(tree.fileCount, listing.files.count, "file count")
+        try checkEqual(Set(listing.files.map { Array("/".utf8) + Array($0.path.segments.joined(separator: "/").utf8) }).count, listing.files.count, "paths")
         for entry in listing.files {
             try checkEqual(tree.file(at: entry.path), entry, "file at \(entry.path)")
             try check(entry.path.parent.isRoot || entry.path.parent.isAncestor(of: entry.path), "parent of \(entry.path)")
@@ -96,6 +121,18 @@ import Testing
         }
     }
 
+    /// Names match, hash and sort by their bytes, however alike they look.
+    private static func checkIdentity<Name: Hashable & Comparable>(_ raw: String, _ read: (String) -> Name?) throws {
+        for twin in [raw.precomposedStringWithCanonicalMapping, raw.decomposedStringWithCanonicalMapping] {
+            guard let name = read(raw), let other = read(twin) else { continue }
+            let isSame = raw.utf8.elementsEqual(twin.utf8)
+            let pair = "\(Array(raw.utf8)) and \(Array(twin.utf8))"
+            try checkEqual(name == other, isSame, "equality of \(pair)")
+            try checkEqual(Set([name, other]).count, isSame ? 1 : 2, "names kept for \(pair)")
+            try checkEqual(name < other || other < name, !isSame, "order of \(pair)")
+        }
+    }
+
     private static func checkPath(_ raw: String) throws {
         var bytes = Array(raw.utf8)
         if bytes.first == UInt8(ascii: "/") { bytes.removeFirst() }
@@ -107,15 +144,20 @@ import Testing
         try checkEqual(DirectoryPath(raw + "/")?.segments.map { Array($0.utf8) }, parts, "directory path \(raw.debugDescription)")
     }
 
+    /// Foundation's calendars are Julian before 15 October 1582, but a formatter can move that date.
+    private static let gregorian = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(secondsFromGMT: 0)
+        format.gregorianStartDate = .distantPast
+        format.dateFormat = "'~'y.M.d'..'HH.mm.ss"
+        return format
+    }()
+
     private static func checkDate(_ random: inout FuzzRandom) throws {
-        let days = random.below(3_000_000) - 140_000
-        let seconds = random.below(86_400)
-        var calendar = Calendar(identifier: .iso8601)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let date = Date(timeIntervalSince1970: Double(days * 86_400 + seconds))
-        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
-        let day = "~\(parts.year!).\(parts.month!).\(parts.day!)"
-        let text = day + String(format: "..%02d.%02d.%02d", parts.hour!, parts.minute!, parts.second!)
+        let days = random.below(3_000_000) - 719_162
+        let date = Date(timeIntervalSince1970: Double(days * 86_400 + random.below(86_400)))
+        let text = gregorian.string(from: date)
         try checkEqual(HoonDate.parse(text), date, text)
         let fraction = text + "..8000.0001"
         try checkEqual(HoonDate.parse(fraction).map { Int(($0.timeIntervalSince1970 - date.timeIntervalSince1970) * 4) }, 2, fraction)

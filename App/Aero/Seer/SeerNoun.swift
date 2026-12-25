@@ -66,6 +66,8 @@ indirect enum SeerNoun: Hashable, Sendable {
     }
 
     static let maximumJamBytes = 262_144
+    /// The most bytes a cued noun's atoms may hold together, counting an atom again wherever a back-reference repeats it.
+    static let maximumAtomBytes = 1_048_576
 
     static func cue(_ bytes: [UInt8]) throws -> SeerNoun {
         guard bytes.count <= maximumJamBytes else { throw CueError.limitExceeded }
@@ -185,6 +187,7 @@ private struct DecodedNoun {
     let noun: SeerNoun
     let height: Int
     let nodes: Int
+    let atomBytes: Int
 }
 
 private struct BitReader {
@@ -237,14 +240,18 @@ private struct BitReader {
         let start = offset
         let decoded: DecodedNoun
         if try !bit() {
-            decoded = DecodedNoun(noun: .atom(try rub()), height: 1, nodes: 1)
+            let atom = try rub()
+            decoded = DecodedNoun(noun: .atom(atom), height: 1, nodes: 1, atomBytes: atom.count)
         } else if try !bit() {
             let head = try cue(&seen, depth: depth + 1)
             let tail = try cue(&seen, depth: depth + 1)
             let height = 1 + max(head.height, tail.height)
             let nodes = 1 + head.nodes + tail.nodes
-            guard height <= 128, nodes <= 32_768 else { throw SeerNoun.CueError.limitExceeded }
-            decoded = DecodedNoun(noun: .cell(head.noun, tail.noun), height: height, nodes: nodes)
+            let atomBytes = head.atomBytes + tail.atomBytes
+            guard height <= 128, nodes <= 32_768, atomBytes <= SeerNoun.maximumAtomBytes else {
+                throw SeerNoun.CueError.limitExceeded
+            }
+            decoded = DecodedNoun(noun: .cell(head.noun, tail.noun), height: height, nodes: nodes, atomBytes: atomBytes)
         } else {
             let position = try rub()
             guard let raw = SeerNoun.atom(position).integer, let index = Int(exactly: raw),

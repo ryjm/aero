@@ -44,9 +44,9 @@ final class SeerLineage {
 
     /// A fact the store did not apply, because a full read was due, still says what changed: it is applied to the last
     /// library seen.
-    func hear(_ delta: JSONValue) {
+    func hear(_ fact: SeerPrimaryFact) {
         guard var next = last else { return }
-        do { try next.apply(delta) } catch { return }
+        do { try next.apply(fact) } catch { return }
         observe(next)
     }
 

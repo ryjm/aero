@@ -68,6 +68,29 @@ import Testing
     #expect(try second.event() == FakeWireEvent(id: 2, subscription: 7, response: "diff", json: "convenience"))
 }
 
+@Test func fakeFactsGoToTheNewestSubscriptionStillHeld() async throws {
+    let fake = FakeEyre()
+    defer { fake.stop() }
+    let cookie = try await fakeCookie(fake)
+    let uid = UUID().uuidString
+    try fakePut(fake, cookie, uid, #"[{"action":"unsubscribe","id":5,"subscription":3},{"action":"subscribe","id":6}]"#)
+    try fakePut(fake, cookie, uid, #"[{"action":"unsubscribe","id":2,"subscription":1},{"action":"subscribe","id":3}]"#)
+    try fakePut(fake, cookie, uid, #"[{"action":"ack","event-id":1}]"#)
+    fake.pushFact(.string("newest"))
+    try fakePut(fake, cookie, uid, #"[{"action":"unsubscribe","id":7,"subscription":6}]"#)
+    fake.pushFact(.string("older"))
+    try fakePut(fake, cookie, uid, #"[{"action":"unsubscribe","id":8,"subscription":3}]"#)
+    fake.pushFact(.string("none-held"))
+
+    let stream = try IndependentEyreWireClient(fake.url)
+    defer { stream.disconnect() }
+    try stream.request("GET", path: "/~/channel/\(uid)", cookie: cookie)
+    #expect(try stream.status() == 200)
+    #expect(try stream.event() == FakeWireEvent(id: 2, subscription: 6, response: "diff", json: "newest"))
+    #expect(try stream.event() == FakeWireEvent(id: 3, subscription: 3, response: "diff", json: "older"))
+    #expect(try stream.isQuiet())
+}
+
 @Test func fakeLiveChannelEnforcesOwnershipBetweenAuthenticatedIdentities() async throws {
     let fake = FakeEyre()
     defer { fake.stop() }

@@ -7,7 +7,7 @@ public enum JSONValue: Hashable, Sendable {
     case double(Double)
     case string(String)
     case array([JSONValue])
-    case object([String: JSONValue])
+    case object(JSONObject)
 
     static let maxDepth = 128
 
@@ -25,69 +25,78 @@ public enum JSONValue: Hashable, Sendable {
     }
 
     public func utf8() -> Data {
-        Data(jsonText().utf8)
+        Data(encoded())
     }
 
     public func jsonText() -> String {
-        var out = ""
+        String(decoding: encoded(), as: UTF8.self)
+    }
+
+    private func encoded() -> [UInt8] {
+        var out: [UInt8] = []
         write(to: &out)
         return out
     }
 
-    private func write(to out: inout String) {
+    private func write(to out: inout [UInt8]) {
         switch self {
         case .null:
-            out += "null"
+            out += "null".utf8
         case let .bool(value):
-            out += value ? "true" : "false"
+            out += (value ? "true" : "false").utf8
         case let .int(value):
-            out += String(value)
+            out += String(value).utf8
         case let .double(value):
-            out += value.isFinite ? String(value) : "null"
+            out += (value.isFinite ? String(value) : "null").utf8
         case let .string(value):
             Self.writeString(value, to: &out)
         case let .array(values):
-            out += "["
+            out.append(UInt8(ascii: "["))
             for (index, value) in values.enumerated() {
-                if index > 0 { out += "," }
+                if index > 0 { out.append(UInt8(ascii: ",")) }
                 value.write(to: &out)
             }
-            out += "]"
+            out.append(UInt8(ascii: "]"))
         case let .object(fields):
-            out += "{"
-            for (index, field) in fields.sorted(by: { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }).enumerated() {
-                if index > 0 { out += "," }
+            out.append(UInt8(ascii: "{"))
+            for (index, field) in fields.sorted().enumerated() {
+                if index > 0 { out.append(UInt8(ascii: ",")) }
                 Self.writeString(field.key, to: &out)
-                out += ":"
+                out.append(UInt8(ascii: ":"))
                 field.value.write(to: &out)
             }
-            out += "}"
+            out.append(UInt8(ascii: "}"))
         }
     }
 
-    private static func writeString(_ value: String, to out: inout String) {
-        out += "\""
-        for scalar in value.unicodeScalars {
-            switch scalar {
-            case "\"":
-                out += "\\\""
-            case "\\":
-                out += "\\\\"
-            case "\n":
-                out += "\\n"
-            case "\r":
-                out += "\\r"
-            case "\t":
-                out += "\\t"
-            default:
-                if scalar.value < 0x20 {
-                    out += String(format: "\\u%04x", scalar.value)
-                } else {
-                    out.unicodeScalars.append(scalar)
-                }
+    private static func writeString(_ value: String, to out: inout [UInt8]) {
+        var value = value
+        out.append(UInt8(ascii: "\""))
+        value.withUTF8 { bytes in
+            var written = 0
+            for index in bytes.indices where needsEscape(bytes[index]) {
+                out += UnsafeBufferPointer(rebasing: bytes[written..<index])
+                writeEscape(bytes[index], to: &out)
+                written = index + 1
             }
+            out += UnsafeBufferPointer(rebasing: bytes[written...])
         }
-        out += "\""
+        out.append(UInt8(ascii: "\""))
+    }
+
+    private static func needsEscape(_ byte: UInt8) -> Bool {
+        byte < 0x20 || byte == UInt8(ascii: "\"") || byte == UInt8(ascii: "\\")
+    }
+
+    private static func writeEscape(_ byte: UInt8, to out: inout [UInt8]) {
+        out.append(UInt8(ascii: "\\"))
+        switch byte {
+        case UInt8(ascii: "\n"): out.append(UInt8(ascii: "n"))
+        case UInt8(ascii: "\r"): out.append(UInt8(ascii: "r"))
+        case UInt8(ascii: "\t"): out.append(UInt8(ascii: "t"))
+        case 0..<0x20: out += "u00\(byte < 0x10 ? "0" : "")\(String(byte, radix: 16))".utf8
+        default: out.append(byte)
+        }
     }
 }
 
@@ -132,7 +141,7 @@ private struct JSONParser {
     mutating func parseObject() throws -> JSONValue {
         try pop("{")
         skipWhitespace()
-        var fields: [String: JSONValue] = [:]
+        var fields = JSONObject()
         if peek() == "}" {
             index += 1
             return .object(fields)

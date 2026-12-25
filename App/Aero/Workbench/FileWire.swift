@@ -117,7 +117,7 @@ struct FileWire: Sendable {
     }
 
     func save(_ path: UruiPath, text: String, mode: UruiSave) async throws -> UruiHash {
-        var body: [String: JSONValue] = [
+        var body: JSONObject = [
             "op": .string("save"), "path": path.json, "text": .string(text), "base": .null, "overwrite": .bool(false)
         ]
         switch mode {
@@ -135,14 +135,14 @@ struct FileWire: Sendable {
         _ = try await reply(["op": .string("delete"), "path": path.json, "base": .string(base.rawValue)])
     }
 
-    private func reply(_ body: [String: JSONValue]) async throws -> UruiReply {
+    private func reply(_ body: JSONObject) async throws -> UruiReply {
         try UruiReply(await access.request(.postJSON(.object(body)), path: route))
     }
 }
 
 struct UruiReply {
     let status: Int
-    let fields: [String: JSONValue]
+    let fields: JSONObject
 
     init(_ response: ShipResponse) throws {
         status = response.status
@@ -207,7 +207,7 @@ struct UruiReply {
         .malformedReply(status: status, reason: reason)
     }
 
-    private static func failure(status: Int, _ fields: [String: JSONValue]) throws(UruiWireError) -> UruiFailure {
+    private static func failure(status: Int, _ fields: JSONObject) throws(UruiWireError) -> UruiFailure {
         guard case let .object(error)? = fields["error"],
               case let .string(code)? = error["code"],
               case let .string(message)? = error["message"],

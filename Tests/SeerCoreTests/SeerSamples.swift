@@ -66,7 +66,7 @@ enum SeerSamples {
 extension FuzzRandom {
     mutating func stored(_ choices: Int = 6) -> String { pick(["a", "b-1", "0c", "call", "gate-2", "z"].prefix(choices)) }
 
-    mutating func stackJSON(owner: Ship, items: [String: JSONValue], slots: [String: JSONValue] = [:]) -> JSONValue {
+    mutating func stackJSON(owner: Ship, items: JSONObject, slots: JSONObject = [:]) -> JSONValue {
         .object([
             "info": oneIn(8) ? .array([.string("nest-fail")]) : .object(["owner": .string(owner.name), "title": .string(text(upTo: 8))]),
             "items": .object(items), "review-items": .object(slots),
@@ -74,7 +74,7 @@ extension FuzzRandom {
     }
 
     mutating func itemJSON(_ name: String, owner: Ship) -> JSONValue {
-        var fields: [String: JSONValue] = [
+        var fields: JSONObject = [
             "name": .string(name),
             "content": .object(["author": .string(owner.name), "title": .string(text(upTo: 8)), "front": .string(text(upTo: 12)), "back": .string(text())]),
             "learn": .object(["ease": .string(".2.5"), "interval": .string(pick(["~s0", "~d1", "~d6.h2..8000", "~m15", "~s5"])), "box": .string(pick(["0", "1", "3", "1.000"]))]),

@@ -25,7 +25,7 @@ public struct ShipPath: Hashable, Sendable {
     }
 
     private static func isKnot(_ knot: String) -> Bool {
-        guard !knot.isEmpty else { return false }
+        guard ShipRoute.isSegment(knot) else { return false }
         return knot.unicodeScalars.allSatisfy { scalar in
             ("a"..."z").contains(scalar)
                 || ("0"..."9").contains(scalar)

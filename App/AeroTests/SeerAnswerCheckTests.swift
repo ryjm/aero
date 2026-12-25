@@ -28,11 +28,11 @@ func seerLibraryReadsTheHeadRevisionAsTheShipsAnswerCheck() throws {
     #expect(throws: SeerDecodeError.self) { try library(.int(1)) }
     var read = try library(.string("0v1.k2a"))
     #expect(read.replacingQueue(read.queue).headRevision == .unknown, "a queue read carries no revision")
-    try read.apply(.object(["update-review": SeerTestShip.encode(read.queue)]))
+    try read.apply(SeerPrimaryFact(.object(["update-review": SeerTestShip.encode(read.queue)])))
     #expect(read.headRevision == .unknown, "nor does a fact")
     var older = try library(nil)
     #expect(older.replacingQueue(older.queue).headRevision == .unsupported)
-    try older.apply(.object(["update-review": SeerTestShip.encode(older.queue)]))
+    try older.apply(SeerPrimaryFact(.object(["update-review": SeerTestShip.encode(older.queue)])))
     #expect(older.headRevision == .unsupported)
 }
 

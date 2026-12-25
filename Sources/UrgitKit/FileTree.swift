@@ -1,3 +1,4 @@
+import AeroKit
 import Foundation
 
 public struct FileTree: Hashable, Sendable {
@@ -55,7 +56,7 @@ public struct FileTree: Hashable, Sendable {
         var found: Directory?
         for segment in path.segments {
             guard let directory = nodes.lazy.compactMap({ node -> Directory? in
-                if case let .directory(directory) = node, directory.name == segment { return directory }
+                if case let .directory(directory) = node, matchesByBytes(directory.name, segment) { return directory }
                 return nil
             }).first else { return nil }
             found = directory
@@ -120,13 +121,14 @@ public struct FileTree: Hashable, Sendable {
     }
 
     private final class Builder {
-        var directories: [String: Builder] = [:]
+        var directories: [ByteKey<String>: Builder] = [:]
         var files: [FileEntry] = []
 
         func child(_ name: String) -> Builder {
-            if let existing = directories[name] { return existing }
+            let key = ByteKey(name)
+            if let existing = directories[key] { return existing }
             let created = Builder()
-            directories[name] = created
+            directories[key] = created
             return created
         }
 
@@ -135,7 +137,7 @@ public struct FileTree: Hashable, Sendable {
             nodes.reserveCapacity(directories.count + files.count)
             var count = files.count
             var newest: GitCommit?
-            for (name, builder) in directories.sorted(by: { FileTree.precedes($0.key, $1.key) }) {
+            for (name, builder) in directories.map({ ($0.key.text, $0.value) }).sorted(by: { FileTree.precedes($0.0, $1.0) }) {
                 let childPath = DirectoryPath(validated: path.segments + [name])
                 let frozen = builder.freeze(path: childPath)
                 count += frozen.fileCount

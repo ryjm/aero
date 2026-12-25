@@ -82,7 +82,7 @@ private func channelAction(_ action: JSONValue) -> JSONValue {
 }
 
 private func postJSON(id: String, author: String, sent: Int64, text: String, reacts: [String: String] = [:]) -> JSONValue {
-    var reactions: [String: JSONValue] = [:]
+    var reactions = JSONObject()
     for (who, emoji) in reacts { reactions[who] = .string(emoji) }
     return .object([
         "seal": .object([
@@ -102,7 +102,7 @@ private func postJSON(id: String, author: String, sent: Int64, text: String, rea
     ])
 }
 
-private func pageJSON(_ posts: [String: JSONValue]) -> JSONValue {
+private func pageJSON(_ posts: JSONObject) -> JSONValue {
     .object([
         "posts": .object(posts),
         "total": .int(Int64(posts.count)),

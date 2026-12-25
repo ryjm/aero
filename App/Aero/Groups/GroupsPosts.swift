@@ -576,7 +576,7 @@ enum GroupsPostsWire {
             return .code(code: string(code["code"]) ?? "", language: string(code["lang"]) ?? "")
         case "link":
             guard case let .object(link) = payload, let raw = string(link["url"]) else { return .unsupported(tag) }
-            var meta: [String: JSONValue] = [:]
+            var meta = JSONObject()
             if case let .object(fields) = link["meta"] { meta = fields }
             return .link(LinkPreview(
                 url: GroupsWire.webURL(raw),

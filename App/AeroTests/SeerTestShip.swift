@@ -87,7 +87,7 @@ actor SeerTestShip: ShipAccess {
     private var renderReply: ShipResponse?
     private var postReply: ShipResponse?
     private var queueResponse: JSONValue?
-    private var receipts: [String: JSONValue] = [:]
+    private var receipts = JSONObject()
     private var occupiedReceiptSlots = 0
     var receiptCount: Int { receipts.count + occupiedReceiptSlots }
     private var drops: [Drop] = []
@@ -222,7 +222,7 @@ actor SeerTestShip: ShipAccess {
     private func serves(_ route: String) -> Bool {
         !missingRoutes.contains(route) && (route != "conditional-answer" || checksAnswers)
     }
-    func retire(to epoch: String) { self.epoch = epoch; receipts.removeAll(); occupiedReceiptSlots = 0 }
+    func retire(to epoch: String) { self.epoch = epoch; receipts = JSONObject(); occupiedReceiptSlots = 0 }
     func fillReceiptBudget(leaving slots: Int = 0) { occupiedReceiptSlots = 4_096 - receipts.count - slots }
     /// Sets the SM-2 order (A:5602–5608): each review item of our stacks keyed by its author, so a followed key is
     /// due only through our fork's review snapshot. It never repeats a key. A refused order is recorded and the
@@ -458,7 +458,7 @@ actor SeerTestShip: ShipAccess {
         func match(_ row: SeerCursor, owner: Ship, name: StackName) throws -> JSONValue? {
             let key = StackKey(owner: owner, name: name)
             func page(_ kind: String, scope: String, id: String, life: Int64, revision: Int64) -> JSONValue {
-                var item: [String: JSONValue] = ["owner": .string(owner.name), "stack_id": .string(name.rawValue)]
+                var item: JSONObject = ["owner": .string(owner.name), "stack_id": .string(name.rawValue)]
                 if kind == "card" { item["card_id"] = .string(id) }
                 item["ref"] = .object(["kind": .string(kind), "owner": .string(owner.name), "scope": .string(scope), "id": .string(id),
                                        "present": .bool(true), "incarnation": .int(life), "content_revision": .int(revision)])
@@ -699,7 +699,7 @@ actor SeerTestShip: ShipAccess {
         let learn = try SeerCursor(source).field("learn")
         let next = SeerGradeFixture.learn(after: grade.rawValue, box: try learn.field("box").string(),
                                           ease: try learn.field("ease").string(), interval: try learn.field("interval").string())
-        var updated = try seerReplacing(source, ["learn"], with: .object(next.mapValues(JSONValue.string)))
+        var updated = try seerReplacing(source, ["learn"], with: .object(JSONObject(next.mapValues(JSONValue.string))))
         updated = try seerReplacing(updated, ["last-review"], with: .int(Int64(clock)))
         stacks = try seerReplacing(stacks, path + ["items", name], with: updated)
         emitStack(card)

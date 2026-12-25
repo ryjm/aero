@@ -99,16 +99,18 @@ struct SeerReadPage: Sendable {
 }
 
 enum SeerTime {
-    private static let displayFormat = Date.VerbatimFormatStyle(
-        format: "\(day: .defaultDigits) \(month: .abbreviated) \(year: .defaultDigits), \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
-        locale: Locale(identifier: "en_US_POSIX"),
-        timeZone: TimeZone(identifier: "UTC")!,
-        calendar: Calendar(identifier: .gregorian)
-    )
+    private static let displayFormat = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(identifier: "UTC")
+        format.gregorianStartDate = .distantPast
+        format.dateFormat = "d MMM y, HH:mm 'UTC'"
+        return format
+    }()
 
     /// `display-time`: "23 Nov 2026, 21:00 UTC".
     static func display(_ date: Date) -> String {
-        date.formatted(displayFormat) + " UTC"
+        displayFormat.string(from: date)
     }
 
     /// An `@da` as `scot` prints it: `~2026.11.23..21.00.00..8a3f`. Fractions are 1/65536ths of a second.
@@ -117,20 +119,24 @@ enum SeerTime {
         let parts = raw.dropFirst().components(separatedBy: "..")
         let day = parts[0].split(separator: ".").compactMap { Int($0) }
         guard day.count == 3, (1...9999).contains(day[0]) else { return nil }
-        var components = DateComponents(calendar: Calendar(identifier: .gregorian), timeZone: TimeZone(identifier: "UTC"), year: day[0], month: day[1], day: day[2])
+        var seconds = days(year: day[0], month: day[1], day: day[2]) * 86_400
         if parts.count > 1 {
             let time = parts[1].split(separator: ".").compactMap { Int($0) }
             guard time.count == 3 else { return nil }
-            components.hour = time[0]
-            components.minute = time[1]
-            components.second = time[2]
+            seconds += time[0] * 3_600 + time[1] * 60 + time[2]
         }
-        guard let date = components.date else { return nil }
+        let date = Date(timeIntervalSince1970: Double(seconds))
         guard parts.count > 2 else { return date }
         let fraction = parts[2].split(separator: ".").reversed().reduce(0.0) { tail, word in
             (Double(UInt16(word, radix: 16) ?? 0) + tail) / 65536
         }
         return date.addingTimeInterval(fraction)
+    }
+
+    /// Days since 1970. Hoon's calendar is Gregorian all the way back; Foundation's are Julian before 15 October 1582.
+    private static func days(year: Int, month: Int, day: Int) -> Int {
+        let year = month > 2 ? year : year - 1, monthFromMarch = (month + 9) % 12
+        return year * 365 + year / 4 - year / 100 + year / 400 + (153 * monthFromMarch + 2) / 5 + day - 719_469
     }
 }
 

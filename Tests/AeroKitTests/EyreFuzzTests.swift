@@ -7,15 +7,17 @@ import Testing
     @Test func framesDoNotDependOnChunking() {
         let report = Fuzz.run("sse-chunking", cases: 60_000) { random in
             let wire = random.oneIn(3) ? random.bytes(upTo: 400) : random.eyreWire()
-            let want = referenceFrames(wire)
-            var parser = SSEParser()
+            let limits = random.oneIn(2) ? SSEParser.Limits() : SSEParser.Limits(line: random.below(160), event: random.below(160))
+            let want = referenceFrames(wire, limits)
+            var parser = SSEParser(limits: limits)
             var got: [Frame] = []
             var offset = 0
             for width in random.chunks(total: wire.count) {
                 got += parser.append(Data(wire[offset..<(offset + width)])).map(Frame.init)
                 offset += width
             }
-            try checkEqual(got, want, "chunked frames")
+            try checkEqual(got, want.frames, "chunked frames")
+            try checkEqual(parser.failure, want.fits ? nil : .malformedEvent("size"), "size limit")
         }
         #expect(report.failures.isEmpty)
     }
@@ -68,11 +70,14 @@ private struct Frame: Equatable {
     init(_ frame: (id: String, data: Data)) { self.init(id: frame.id, data: Array(frame.data)) }
 }
 
-private func referenceFrames(_ wire: [UInt8]) -> [Frame] {
+private func referenceFrames(_ wire: [UInt8], _ limits: SSEParser.Limits) -> (frames: [Frame], fits: Bool) {
     var frames: [Frame] = []
     var id: String?
     var data: [UInt8] = []
-    for var line in wire.split(separator: 0x0A, omittingEmptySubsequences: false).dropLast() {
+    let lines = wire.split(separator: 0x0A, omittingEmptySubsequences: false)
+    for (index, var line) in lines.enumerated() {
+        if line.count > limits.line { return (frames, false) }
+        if index == lines.count - 1 { break }
         if line.last == 0x0D { line = line.dropLast() }
         if line.isEmpty {
             if let id, !data.isEmpty { frames.append(Frame(id: id, data: data)) }
@@ -84,9 +89,10 @@ private func referenceFrames(_ wire: [UInt8]) -> [Frame] {
             var body = line.dropFirst(5)
             if body.first == 0x20 { body = body.dropFirst() }
             data += (data.isEmpty ? [] : [0x0A]) + body
+            if data.count > limits.event { return (frames, false) }
         }
     }
-    return frames
+    return (frames, true)
 }
 
 private let eyreTokens = ["\n\n", "\r\n", "id:", "id: ", "data:", "data: ", ":\n", "\"id\":", "\"response\":\"diff\"", "\"err\":", "null", "-1", "9223372036854775808"]
@@ -103,7 +109,7 @@ extension ChannelEvent {
         case let .pokeAck(id, result): return ack(id, "poke", result)
         case let .watchAck(id, result): return ack(id, "subscribe", result)
         case let .fact(id, json, mark):
-            var fields: [String: JSONValue] = ["id": .int(Int64(id)), "response": .string("diff"), "json": json]
+            var fields: JSONObject = ["id": .int(Int64(id)), "response": .string("diff"), "json": json]
             fields["mark"] = mark.map(JSONValue.string)
             return .object(fields)
         case let .kick(id), let .interrupted(id):

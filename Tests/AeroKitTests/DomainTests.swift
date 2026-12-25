@@ -47,10 +47,14 @@ import Testing
     #expect(try ShipPath("/groups/~zod/1.2.3").wire == "/groups/~zod/1.2.3")
     #expect(try ShipPath("/~/negotiate/status/json").wire == "/~/negotiate/status/json")
     #expect(try ShipPath("/desk/_v2").wire == "/desk/_v2")
+    #expect(try ShipPath("/a/.../.b/c.").knots == ["a", "...", ".b", "c."])
     #expect(throws: AeroError.invalidPath("charges")) { try ShipPath("charges") }
     #expect(throws: AeroError.invalidPath("/Foo")) { try ShipPath("/Foo") }
     #expect(throws: AeroError.invalidPath("/a//b")) { try ShipPath("/a//b") }
     #expect(throws: AeroError.invalidPath("")) { try ShipPath("") }
+    for raw in ["/.", "/..", "/a/./b", "/a/../b", "/a/.."] {
+        #expect(throws: AeroError.invalidPath(raw)) { try ShipPath(raw) }
+    }
 }
 
 @Test func jsonRoundTrip() throws {

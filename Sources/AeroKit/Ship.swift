@@ -34,9 +34,7 @@ public struct Ship: Hashable, Sendable {
     }
 
     public init?(_ raw: String) {
-        guard let value = Phonemes.obscured(raw), Phonemes.render(value) == raw else {
-            return nil
-        }
+        guard let value = Phonemes.obscured(raw) else { return nil }
         name = raw
         obscured = value
     }
@@ -44,10 +42,8 @@ public struct Ship: Hashable, Sendable {
 
 private enum Phonemes {
     // @p phoneme tables from urbit. The rendering, not the feistel, decides which names are canonical.
-    static let prefixes = chunks(of: "dozmarbinwansamlitsighidfidlissogdirwacsabwissibrigsoldopmodfoglidhopdardorlorhodfolrintogsilmirholpaslacrovlivdalsatlibtabhanticpidtorbolfosdotlosdilforpilramtirwintadbicdifrocwidbisdasmidloprilnardapmolsanlocnovsitnidtipsicropwitnatpanminritpodmottamtolsavposnapnopsomfinfonbanmorworsipronnorbotwicsocwatdolmagpicdavbidbaltimtasmalligsivtagpadsaldivdactansidfabtarmonranniswolmispallasdismaprabtobrollatlonnodnavfignomnibpagsopralbilhaddocridmocpacravripfaltodtiltinhapmicfanpattaclabmogsimsonpinlomrictapfirhasbosbatpochactidhavsaplindibhosdabbitbarracparloddosbortochilmactomdigfilfasmithobharmighinradmashalraglagfadtopmophabnilnosmilfopfamdatnoldinhatnacrisfotribhocnimlarfitwalrapsarnalmoslandondanladdovrivbacpollaptalpitnambonrostonfodponsovnocsorlavmatmipfip")
-    static let suffixes = chunks(of: "zodnecbudwessevpersutletfulpensytdurwepserwylsunrypsyxdyrnuphebpeglupdepdysputlughecryttyvsydnexlunmeplutseppesdelsulpedtemledtulmetwenbynhexfebpyldulhetmevruttylwydtepbesdexsefwycburderneppurrysrebdennutsubpetrulsynregtydsupsemwynrecmegnetsecmulnymtevwebsummutnyxrextebfushepbenmuswyxsymselrucdecwexsyrwetdylmynmesdetbetbeltuxtugmyrpelsyptermebsetdutdegtexsurfeltudnuxruxrenwytnubmedlytdusnebrumtynseglyxpunresredfunrevrefmectedrusbexlebduxrynnumpyxrygryxfeptyrtustyclegnemfermertenlusnussyltecmexpubrymtucfyllepdebbermughuttunbylsudpemdevlurdefbusbeprunmelpexdytbyttyplevmylwedducfurfexnulluclennerlexrupnedlecrydlydfenwelnydhusrelrudneshesfetdesretdunlernyrsebhulrylludremlysfynwerrycsugnysnyllyndyndemluxfedsedbecmunlyrtesmudnytbyrsenwegfyrmurtelreptegpecnelnevfes")
-    static let prefixIndex = Dictionary(uniqueKeysWithValues: prefixes.enumerated().map { ($1, $0) })
-    static let suffixIndex = Dictionary(uniqueKeysWithValues: suffixes.enumerated().map { ($1, $0) })
+    private static let prefixIndex = index("dozmarbinwansamlitsighidfidlissogdirwacsabwissibrigsoldopmodfoglidhopdardorlorhodfolrintogsilmirholpaslacrovlivdalsatlibtabhanticpidtorbolfosdotlosdilforpilramtirwintadbicdifrocwidbisdasmidloprilnardapmolsanlocnovsitnidtipsicropwitnatpanminritpodmottamtolsavposnapnopsomfinfonbanmorworsipronnorbotwicsocwatdolmagpicdavbidbaltimtasmalligsivtagpadsaldivdactansidfabtarmonranniswolmispallasdismaprabtobrollatlonnodnavfignomnibpagsopralbilhaddocridmocpacravripfaltodtiltinhapmicfanpattaclabmogsimsonpinlomrictapfirhasbosbatpochactidhavsaplindibhosdabbitbarracparloddosbortochilmactomdigfilfasmithobharmighinradmashalraglagfadtopmophabnilnosmilfopfamdatnoldinhatnacrisfotribhocnimlarfitwalrapsarnalmoslandondanladdovrivbacpollaptalpitnambonrostonfodponsovnocsorlavmatmipfip")
+    private static let suffixIndex = index("zodnecbudwessevpersutletfulpensytdurwepserwylsunrypsyxdyrnuphebpeglupdepdysputlughecryttyvsydnexlunmeplutseppesdelsulpedtemledtulmetwenbynhexfebpyldulhetmevruttylwydtepbesdexsefwycburderneppurrysrebdennutsubpetrulsynregtydsupsemwynrecmegnetsecmulnymtevwebsummutnyxrextebfushepbenmuswyxsymselrucdecwexsyrwetdylmynmesdetbetbeltuxtugmyrpelsyptermebsetdutdegtexsurfeltudnuxruxrenwytnubmedlytdusnebrumtynseglyxpunresredfunrevrefmectedrusbexlebduxrynnumpyxrygryxfeptyrtustyclegnemfermertenlusnussyltecmexpubrymtucfyllepdebbermughuttunbylsudpemdevlurdefbusbeprunmelpexdytbyttyplevmylwedducfurfexnulluclennerlexrupnedlecrydlydfenwelnydhusrelrudneshesfetdesretdunlernyrsebhulrylludremlysfynwerrycsugnysnyllyndyndemluxfedsedbecmunlyrtesmudnytbyrsenwegfyrmurtelreptegpecnelnevfes")
 
     /// `++fynd:ob`: invert the four-round permutation of the planet portion of a name.
     static func planetAtom(_ value: UInt32) -> UInt32 {
@@ -77,46 +73,24 @@ private enum Phonemes {
         return h ^ (h >> 16)
     }
 
+    /// The value `raw` spells, if `raw` is how Urbit prints it.
     static func obscured(_ raw: String) -> UInt128? {
-        guard raw.first == "~" else { return nil }
-        let body = String(raw.dropFirst())
-        if body.count == 3, let index = suffixIndex[body] {
-            return UInt128(lo: UInt64(index))
+        let length = raw.utf8.count, pairs = length / 7
+        var letters = raw.utf8.makeIterator()
+        func syllable(_ index: [UInt32: UInt8]) -> UInt64? {
+            guard let a = letters.next(), let b = letters.next(), let c = letters.next() else { return nil }
+            return index[key(a, b, c)].map(UInt64.init)
         }
-        var pairs: [UInt16] = []
-        for piece in body.split(separator: "-", omittingEmptySubsequences: false) {
-            if piece.isEmpty { continue }
-            guard piece.count == 6 else { return nil }
-            let text = String(piece)
-            let pre = String(text.prefix(3))
-            let suf = String(text.suffix(3))
-            guard let left = prefixIndex[pre], let right = suffixIndex[suf] else { return nil }
-            pairs.append(UInt16((left << 8) | right))
-        }
-        guard !pairs.isEmpty else { return nil }
+        guard letters.next() == UInt8(ascii: "~"), pairs <= 8 else { return nil }
+        if length == 4 { return syllable(suffixIndex).map { UInt128(lo: $0) } }
         var value = UInt128()
-        for pair in pairs {
-            value = (value << 16) | UInt128(lo: UInt64(pair))
+        for left in (0..<pairs).reversed() {
+            guard let prefix = syllable(prefixIndex), let suffix = syllable(suffixIndex) else { return nil }
+            value = (value << 16) | UInt128(lo: prefix << 8 | suffix)
+            let dashes = left == 0 ? 0 : left.isMultiple(of: 4) ? 2 : 1
+            for _ in 0..<dashes where letters.next() != UInt8(ascii: "-") { return nil }
         }
-        return value
-    }
-
-    static func render(_ value: UInt128) -> String {
-        if byteLength(value) <= 1 {
-            return "~" + suffixes[Int(value.lo)]
-        }
-        var chunks: [UInt16] = []
-        var rest = value
-        while rest != UInt128() {
-            chunks.append(UInt16(rest.lo & 0xffff))
-            rest = rest >> 16
-        }
-        var text = syllable(chunks[0])
-        for index in 1..<chunks.count {
-            let separator = index.isMultiple(of: 4) ? "--" : "-"
-            text = syllable(chunks[index]) + separator + text
-        }
-        return "~" + text
+        return letters.next() == nil && byteLength(value) > max(1, 2 * pairs - 2) ? value : nil
     }
 
     static func clan(_ value: UInt128) -> Ship.Class {
@@ -128,21 +102,21 @@ private enum Phonemes {
         return .comet
     }
 
-    private static func syllable(_ log: UInt16) -> String {
-        prefixes[Int((log >> 8) & 0xff)] + suffixes[Int(log & 0xff)]
-    }
-
     static func byteLength(_ value: UInt128) -> Int {
         let bits = value.hi == 0 ? 64 - value.lo.leadingZeroBitCount : 128 - value.hi.leadingZeroBitCount
         return (bits + 7) / 8
     }
 
-    private static func chunks(of text: String) -> [String] {
-        stride(from: 0, to: text.count, by: 3).map { offset in
-            let start = text.index(text.startIndex, offsetBy: offset)
-            let end = text.index(start, offsetBy: 3)
-            return String(text[start..<end])
-        }
+    private static func index(_ syllables: String) -> [UInt32: UInt8] {
+        let letters = Array(syllables.utf8)
+        return Dictionary(uniqueKeysWithValues: (0...UInt8.max).map { number in
+            let at = Int(number) * 3
+            return (key(letters[at], letters[at + 1], letters[at + 2]), number)
+        })
+    }
+
+    private static func key(_ a: UInt8, _ b: UInt8, _ c: UInt8) -> UInt32 {
+        UInt32(a) << 16 | UInt32(b) << 8 | UInt32(c)
     }
 }
 
