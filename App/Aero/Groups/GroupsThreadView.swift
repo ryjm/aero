@@ -1953,7 +1953,7 @@ private struct GalleryGrid: View {
         let count = GalleryColumns.count(layout: layout, accessibility: typeSize.isAccessibilitySize)
         let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: count)
         ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 ChannelThreshold(room: room)
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                     ForEach(Array(thread.posts.reversed())) { post in
