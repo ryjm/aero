@@ -713,7 +713,13 @@ struct GroupsScreen: View {
     }
 
     private func back() {
-        selection.back()
+        selection = Self.stepBack(from: selection, in: state.phase.home)
+    }
+
+    static func stepBack(from selection: GroupsSelection, in home: GroupsHome?) -> GroupsSelection {
+        var next = home.map { resolved(selection, in: $0) } ?? selection
+        next.back()
+        return next
     }
 
     static func resolved(_ selection: GroupsSelection, in home: GroupsHome) -> GroupsSelection {
