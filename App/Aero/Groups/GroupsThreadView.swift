@@ -182,7 +182,8 @@ struct ReplyView: View {
     let back: (@MainActor () -> Void)?
     let markRead: @MainActor (Ship) async -> Void
     @Environment(\.groupsNames) private var names
-    @State private var following = false
+    /// The height last scrolled to the end of while a sent reply is kept in view, and nil otherwise.
+    @State private var followed: CGFloat?
     private static let floor = "replies-floor"
 
     private struct Extent: Equatable {
@@ -266,20 +267,18 @@ struct ReplyView: View {
                             height: geometry.size.height,
                             atEnd: end.map { geometry.frame(in: .scrollView).maxY <= $0 } ?? false
                         )
-                    } action: { old, new in
-                        guard following, !new.atEnd else { return }
-                        if new.height == old.height {
-                            following = false
-                        } else {
-                            proxy.scrollTo(Self.floor, anchor: .bottom)
-                        }
+                    } action: { extent in
+                        guard let followed else { return }
+                        let scrolledAway = !extent.atEnd && extent.height == followed
+                        self.followed = scrolledAway ? nil : extent.height
+                        if !extent.atEnd && !scrolledAway { proxy.scrollTo(Self.floor, anchor: .bottom) }
                     }
                 }
                 .refreshable { await threads.refreshReplies(nest: nest, id: id) }
                 .modifier(ComposerScrollEdge())
                 .onChange(of: threads.pending(.replies(key)).count) { old, new in
                     guard new > old else { return }
-                    following = true
+                    followed = 0
                     proxy.scrollTo(Self.floor, anchor: .bottom)
                 }
             }
