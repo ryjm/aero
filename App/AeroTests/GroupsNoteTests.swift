@@ -188,6 +188,13 @@ private func me() throws -> Ship {
     }
 }
 
+@Test func aLinkKeepsTheParenthesesInItsAddress() {
+    let page = "https://example.com/wiki/Lantern_(film)"
+    #expect(GroupsNoteMarkdown.inlines("[Lantern](\(page)) tonight") == [link(page, "Lantern"), .string(" tonight")])
+    #expect(GroupsNoteMarkdown.inlines("([Lantern](\(page)))") == [.string("("), link(page, "Lantern"), .string(")")])
+    #expect(GroupsNoteMarkdown.inlines("[a](https://example.com/(b)") == [link("https://example.com/(b", "a")])
+}
+
 @Test func unclosedOrStrayMarkersStayLiteral() {
     for text in [
         "**open", "*open", "~~open", "`open", "[text](", "[text] (x)", "snake_case_name",

@@ -314,12 +314,25 @@ private struct InlineParser {
     private func link(at index: Int, end: Int) -> (JSONValue, Int)? {
         guard let close = first("]", from: index + 1, end: end),
               close + 1 < end, chars[close + 1] == "(",
-              let paren = first(")", from: close + 2, end: end)
+              let paren = closingParenthesis(from: close + 2, end: end)
         else { return nil }
         let href = String(chars[(close + 2)..<paren]).trimmingCharacters(in: .whitespaces)
         guard !href.isEmpty, !href.contains(where: { $0.isWhitespace }) else { return nil }
         let label = String(chars[(index + 1)..<close])
         return (Self.link(href: href, content: label.isEmpty ? href : label), paren + 1)
+    }
+
+    private func closingParenthesis(from start: Int, end: Int) -> Int? {
+        var depth = 0
+        for cursor in start..<max(start, end) {
+            if chars[cursor] == "(" {
+                depth += 1
+            } else if chars[cursor] == ")" {
+                if depth == 0 { return cursor }
+                depth -= 1
+            }
+        }
+        return first(")", from: start, end: end)
     }
 
     private func bareLink(at index: Int, end: Int) -> (JSONValue, Int)? {
