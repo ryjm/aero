@@ -17,16 +17,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: one test on 26, os: macos-26, ref: 022d2051f9ecb72078816a9e00273055ed0d29b8, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
-          - { name: all on 26, os: macos-26, ref: 022d2051f9ecb72078816a9e00273055ed0d29b8, batch: "AeroTests" }
-          - { name: one test on 27, os: xcode-27, ref: 022d2051f9ecb72078816a9e00273055ed0d29b8, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
+          - { name: variant 1, os: macos-26, patch: v1, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
+          - { name: variant 2, os: macos-26, patch: v2, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
+          - { name: variant 3, os: macos-26, patch: v3, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
+          - { name: variant 4, os: macos-26, patch: v4, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ matrix.ref }}
       - name: Say where the scroll view ends up
         run: |
+          git apply .github/scroll/${{ matrix.patch }}.patch
           python3 - <<'PY'
           p = "App/AeroTests/GroupsReplyScrollTests.swift"
           s = open(p).read()
