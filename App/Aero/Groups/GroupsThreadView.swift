@@ -75,8 +75,13 @@ struct ThreadView: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: GroupsStyle.Space.section) {
                     ChannelThreshold(room: room, newNote: newNote)
-                    GroupsStateView.empty(title: nest.kind == .diary ? "No notes yet." : "No posts yet.")
-                        .frame(maxWidth: .infinity)
+                    switch EmptyChannel(nest.kind, pending: threads.pending(place)) {
+                    case let .notice(title):
+                        GroupsStateView.empty(title: title)
+                            .frame(maxWidth: .infinity)
+                    case let .pending(items):
+                        pendingRows(items)
+                    }
                 }
                 .padding(GroupsStyle.Space.inset)
             }
@@ -123,6 +128,16 @@ struct ThreadView: View {
         }
     }
 
+    private func pendingRows(_ items: [PendingPost]) -> some View {
+        let store = threads
+        let target = place
+        return PendingRows(
+            items: items,
+            retry: { (id: UUID) in Task { await store.retry(id, in: target) } },
+            discard: { (id: UUID) in store.discard(id, in: target) }
+        )
+    }
+
     private func chat(_ rows: VisiblePosts, opening: ChatOpening) -> some View {
         let store = threads
         let target = place
@@ -146,6 +161,15 @@ struct ThreadView: View {
         .toolbarBackground(.thickMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .refreshable { await threads.refresh(nest) }
+    }
+}
+
+enum EmptyChannel: Equatable {
+    case notice(String)
+    case pending([PendingPost])
+
+    init(_ kind: ChannelKind, pending: [PendingPost]) {
+        self = pending.isEmpty ? .notice(kind == .diary ? "No notes yet." : "No posts yet.") : .pending(pending)
     }
 }
 

@@ -276,6 +276,22 @@ private func settle(_ done: () async -> Bool) async {
 }
 
 @MainActor
+@Test func aFailedFirstPostShowsInAnEmptyChannel() async throws {
+    let nest = try #require(writeNest)
+    let log = PokeLog()
+    await log.fail(["channel-action-2"])
+    let access = PokingAccess(log: log) { _, _ in pageJSON([:]) }
+    let threads = GroupsThreads(client: GroupsClient(access), me: try ship("~sampel-palnet"), clock: { sentAt })
+    await threads.load(nest)
+    #expect(threads.channel(nest)?.value?.posts.isEmpty == true)
+    #expect(EmptyChannel(nest.kind, pending: threads.pending(.channel(nest))) == .notice("No posts yet."))
+    await threads.send("keep this", to: .channel(nest))
+    let failed = try #require(threads.pending(.channel(nest)).first)
+    #expect(failed.state == .failed)
+    #expect(EmptyChannel(nest.kind, pending: threads.pending(.channel(nest))) == .pending([failed]))
+}
+
+@MainActor
 @Test func whitespaceDraftsSendNothing() async throws {
     let nest = try #require(writeNest)
     let log = PokeLog()
