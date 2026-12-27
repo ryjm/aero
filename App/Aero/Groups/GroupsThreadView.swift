@@ -182,6 +182,7 @@ struct ReplyView: View {
     let back: (@MainActor () -> Void)?
     let markRead: @MainActor (Ship) async -> Void
     @Environment(\.groupsNames) private var names
+    private static let floor = "replies-floor"
 
     private var nest: ChannelNest { room.channel.nest }
 
@@ -240,17 +241,26 @@ struct ReplyView: View {
     @ViewBuilder private var content: some View {
         let state = threads.thread(nest: nest, id: id)
         if let post = threads.post(nest: nest, id: id) {
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    lead(post)
-                    replies(state)
-                    pending
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        lead(post)
+                        replies(state)
+                        pending
+                        Color.clear
+                            .frame(height: GroupsStyle.Space.hairline)
+                            .accessibilityHidden(true)
+                            .id(Self.floor)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 12)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 12)
+                .refreshable { await threads.refreshReplies(nest: nest, id: id) }
+                .modifier(ComposerScrollEdge())
+                .onChange(of: threads.pending(.replies(key)).count) { old, new in
+                    if new > old { proxy.scrollTo(Self.floor, anchor: .bottom) }
+                }
             }
-            .refreshable { await threads.refreshReplies(nest: nest, id: id) }
-            .modifier(ComposerScrollEdge())
         } else if case .failed? = state {
             failedReplies
         } else {
