@@ -17,9 +17,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: head on 26, os: macos-26, ref: 22eee3782d59a6bb10f5a2b74f6e3a95c56da7ba, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
-          - { name: that fix alone on 26, os: macos-26, ref: 07c2feac0a40e06e6f071d394b650e6c5ccb8f28, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
-          - { name: head on 27, os: xcode-27, ref: 22eee3782d59a6bb10f5a2b74f6e3a95c56da7ba, batch: "AeroTests" }
+          - { name: one test on 26, os: macos-26, ref: 3a85527f5959f6b5e75de93ce2e168a359256284, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
+          - { name: all on 26, os: macos-26, ref: 3a85527f5959f6b5e75de93ce2e168a359256284, batch: "AeroTests" }
+          - { name: one test on 27, os: xcode-27, ref: 3a85527f5959f6b5e75de93ce2e168a359256284, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
