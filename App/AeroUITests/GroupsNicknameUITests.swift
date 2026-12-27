@@ -14,13 +14,13 @@ final class GroupsNicknameUITests: XCTestCase {
         let last = app.element("groups-post-1795545420000")
 
         assertAuthor("Robin", on: last)
-        toggleNicknames(in: app)
+        tapGroupsAction("groups-show-nicknames", titled: "Show nicknames", in: app)
         assertAuthor("~sampel-palnet", on: last)
 
         app.terminate()
         app.launch()
         assertAuthor("~sampel-palnet", on: last)
-        toggleNicknames(in: app)
+        tapGroupsAction("groups-show-nicknames", titled: "Show nicknames", in: app)
         assertAuthor("Robin", on: last)
     }
 
@@ -28,19 +28,5 @@ final class GroupsNicknameUITests: XCTestCase {
         assertSettled(post)
         waitFor(post.label.hasPrefix("\(name), "), "Expected \(name) as author, got \(post.label)")
         XCTAssertTrue(post.label.contains("night all"), post.label)
-    }
-
-    private func toggleNicknames(in app: XCUIApplication) {
-        let toggle = app.element("groups-show-nicknames")
-        let more = app.navigationBars.buttons["More"].firstMatch
-        waitFor((toggle.exists && toggle.isHittable) || (more.exists && more.isHittable), "Cannot reach Show nicknames")
-        let inMenu = !toggle.exists || !toggle.isHittable
-        if inMenu { more.tap() }
-        assertSettled(toggle)
-        toggle.tap()
-        if inMenu && !toggle.waitForAbsence(timeout: 1) {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.7)).tap()
-            XCTAssertTrue(toggle.waitForAbsence(timeout: 5))
-        }
     }
 }

@@ -47,7 +47,7 @@ struct SeerFormSheet<Fields: View>: View {
     var chosen: SeerChoice? = nil
     var keyboardAction: (title: String, perform: () -> Void)? = nil
     var showsConfirmTitle = false
-    var keepEditing: () -> Void = {}
+    var focusEditor: (@MainActor () -> Void)? = nil
     var sourceForm: SeerSourceForm? = nil
     var destructive = false
     var canSubmit: SeerPresentationCheck = { true }
@@ -61,7 +61,6 @@ struct SeerFormSheet<Fields: View>: View {
     @State private var unknownOperation: SeerOperationID?
     private enum Exit: Hashable { case close, settings }
     @State private var discard: Exit?
-    @State private var discardEdits = false
     @State private var stoppedWaiting = false
     @State private var problem: String?
     @State private var errors = 0
@@ -75,21 +74,19 @@ struct SeerFormSheet<Fields: View>: View {
                     scroll.scrollTo(store.mutationUnknown ? "seer-form-check-mutation" : "seer-form-problem", anchor: .top)
                 }
             }
+            .background {
+                if let focusEditor { SeerEditorFocus(activate: focusEditor) }
+            }
             .navigationDestination(item: $discard) { destination in
-                SeerConfirmation(title: "Discard draft?", message: store.mutationPending || stoppedWaiting
-                                 ? "Your edits will be lost. Discarding does not cancel the request."
-                                 : "Your edits will be lost.",
-                                 action: destination == .settings ? "Discard and open Settings" : "Discard",
+                let message = discardMessage(for: destination)
+                let action = destination == .settings ? "Discard and open Settings" : (message == nil ? "Discard draft" : "Discard")
+                SeerConfirmation(title: "Discard draft?", message: message, action: action,
                                  identifier: "seer-discard-draft", cancelTitle: "Keep editing",
                                  cancel: { discard = nil }, confirm: { exit(destination) })
                     .navigationBarBackButtonHidden()
             }
         }
         .interactiveDismissDisabled(dirty)
-        .alert("Discard draft?", isPresented: $discardEdits) {
-            Button("Discard draft", role: .destructive) { leave() }
-            Button("Keep editing", role: .cancel, action: keepEditing)
-        }
         .onAppear { store.mutationFormPresented = true }
         .onDisappear {
             store.mutationFormPresented = false
@@ -191,7 +188,7 @@ struct SeerFormSheet<Fields: View>: View {
 
     private var submitButton: some View {
         Button(role: destructive ? .destructive : nil) {
-            guard !observing, !discardEdits, discard == nil, canSubmit(), let action else { return }
+            guard !observing, discard == nil, canSubmit(), let action else { return }
             let origin = instance
             if let inboxForm {
                 observe(inboxForm.submit(action, in: store, while: { origin == instance && discard == nil }))
@@ -214,13 +211,18 @@ struct SeerFormSheet<Fields: View>: View {
         .accessibilityIdentifier("seer-form-confirm")
     }
 
+    private func discardMessage(for destination: Exit) -> String? {
+        if store.mutationPending || stoppedWaiting {
+            return "Your edits will be lost. Discarding does not cancel the request."
+        }
+        if destination == .settings || destructive || isInboxForm || sourceForm != nil || observing {
+            return "Your edits will be lost."
+        }
+        return nil
+    }
+
     private func requestExit(_ destination: Exit) {
         guard dirty else { exit(destination); return }
-        if destination == .close, !destructive, !isInboxForm, sourceForm == nil,
-           !observing, !store.mutationPending, !stoppedWaiting {
-            discardEdits = true
-            return
-        }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         discard = destination
     }
@@ -279,33 +281,55 @@ struct SeerField<Control: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(.subheadline.weight(.semibold)).accessibilityHidden(true)
+            SeerReadingLabel(text: label, textStyle: .headline, alignment: .left)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(true)
             control.accessibilityLabel(label)
         }
     }
 }
 
+private struct SeerEditorFocus: UIViewControllerRepresentable {
+    let activate: @MainActor () -> Void
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.activate = activate
+    }
+
+    final class Controller: UIViewController {
+        var activate: (@MainActor () -> Void)?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            activate?()
+        }
+    }
+}
+
+private enum SeerLibraryField { case title, id, question, answer }
+
 private struct SeerSingleLineField: View {
     @Binding var text: String
-    var focusOnOpen = false
-    @FocusState private var focused: Bool
+    let field: SeerLibraryField
+    let focus: FocusState<SeerLibraryField?>.Binding
 
     var body: some View {
         TextField("", text: $text, axis: .vertical)
-            .focused($focused)
-            .onAppear { if focusOnOpen && text.isEmpty { focused = true } }
+            .focused(focus, equals: field)
             .submitLabel(.done)
-            .onSubmit { focused = false }
-            .onChange(of: focused) {
-                if !focused {
-                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if text != trimmed { text = trimmed }
-                }
+            .onSubmit { focus.wrappedValue = nil }
+            .onChange(of: focus.wrappedValue) { previous, _ in
+                guard previous == field else { return }
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if text != trimmed { text = trimmed }
             }
             .onChange(of: text) { _, value in
                 if value.contains(where: \.isNewline) {
                     text = value.split(whereSeparator: \.isNewline).joined(separator: " ")
-                    focused = false
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    focus.wrappedValue = nil
                 }
             }
     }
@@ -317,6 +341,7 @@ struct SeerNewStackSheet: View {
     @State private var title = ""
     @State private var id = ""
     @State private var editedID = false
+    @FocusState private var focus: SeerLibraryField?
 
     private var name: StackName? { try? StackName(id.trimmingCharacters(in: .whitespacesAndNewlines)) }
     private var action: SeerAction? {
@@ -327,19 +352,21 @@ struct SeerNewStackSheet: View {
 
     var body: some View {
         SeerFormSheet(store: store, title: "New stack", confirm: "Create", action: action,
-                      dirty: !title.isEmpty || !id.isEmpty, done: { _, refreshed in
+                      dirty: !title.isEmpty || !id.isEmpty, focusEditor: {
+            if title.isEmpty && id.isEmpty && focus == nil { focus = .title }
+        }, done: { _, refreshed in
             if refreshed, let name { created(StackKey(owner: store.our, name: name)) }
         }) {
             Section {
                 SeerField(label: "Display name") {
-                    SeerSingleLineField(text: $title, focusOnOpen: true)
+                    SeerSingleLineField(text: $title, field: .title, focus: $focus)
                         .accessibilityIdentifier("seer-new-stack-title")
                         .onChange(of: title) {
                             if !editedID { id = title.isEmpty ? "" : SeerSlug.make(from: title, fallback: "stack") }
                         }
                 }
                 SeerField(label: "Stack ID") {
-                    SeerSingleLineField(text: Binding(get: { id }, set: { id = $0; editedID = true }))
+                    SeerSingleLineField(text: Binding(get: { id }, set: { id = $0; editedID = true }), field: .id, focus: $focus)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .font(.body.monospaced())
                         .accessibilityIdentifier("seer-new-stack-id")
@@ -377,9 +404,14 @@ struct SeerFollowSheet: View {
     }
     private var name: StackName? { try? StackName(stack.trimmingCharacters(in: .whitespacesAndNewlines)) }
 
-    private func splitAddress() {
+    private var address: StackKey? {
         guard let key = StackKey(followAddress: ship),
-              stack.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name == key.name else { return }
+              stack.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name == key.name else { return nil }
+        return key
+    }
+
+    private func splitAddress() {
+        guard let key = address else { return }
         ship = key.owner.name
         stack = key.name.rawValue
     }
@@ -389,18 +421,21 @@ struct SeerFollowSheet: View {
             return "The address uses a different stack ID. Clear Stack ID or enter only the ship."
         }
         if owner == store.our { return "Choose another ship. Your stacks are already in Library." }
-        return owner == nil && checkedShip != nil ? "Enter a valid ship name, such as ~nec." : nil
+        return owner == nil && !ship.isEmpty && checkedShip == ship ? "Enter a valid ship name, such as ~nec." : nil
     }
     private var stackError: String? { name == nil && checkedStack != nil ? "Invalid stack ID. " + idRule : nil }
     private var action: SeerAction? {
+        if let address, address.owner != store.our {
+            return .follow(ship: address.owner, stack: address.name)
+        }
         guard let owner, owner != store.our, let name else { return nil }
         return .follow(ship: owner, stack: name)
     }
 
     var body: some View {
         SeerFormSheet(store: store, title: "Follow a stack", confirm: "Follow", action: action,
-                      dirty: !ship.isEmpty || !stack.isEmpty, keepEditing: {
-            if shipError != nil { focus = .ship }
+                      dirty: !ship.isEmpty || !stack.isEmpty, focusEditor: {
+            if shipError != nil || (ship.isEmpty && checkedShip == nil) { focus = .ship }
             else if stackError != nil { focus = .stack }
         }) {
             Section {
@@ -408,10 +443,6 @@ struct SeerFollowSheet: View {
                     TextField("", text: $ship)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.asciiCapable)
                         .focused($focus, equals: .ship)
-                        .onAppear { if ship.isEmpty && checkedShip == nil { focus = .ship } }
-                        .onChange(of: ship) { previous, _ in
-                            if !previous.contains("/") { splitAddress() }
-                        }
                         .submitLabel(.next).onSubmit { focus = .stack }
                         .accessibilityIdentifier("seer-follow-ship")
                 }
@@ -458,12 +489,14 @@ struct SeerAddCardSheet: View {
     @State private var editedID = false
     @State private var front = ""
     @State private var back = ""
-    @FocusState private var focus: Field?
-    private enum Field { case question, answer }
+    @FocusState private var focus: SeerLibraryField?
 
     private var keyboardAction: (title: String, perform: () -> Void)? {
-        guard let focus else { return nil }
-        return (focus == .question ? "Next" : "Done", { self.focus = focus == .question ? .answer : nil })
+        switch focus {
+        case .question: return ("Next", { focus = .answer })
+        case .answer: return ("Done", { focus = nil })
+        case .title, .id, nil: return nil
+        }
     }
 
     private var name: ItemName? { try? ItemName(id.trimmingCharacters(in: .whitespacesAndNewlines)) }
@@ -477,10 +510,12 @@ struct SeerAddCardSheet: View {
     var body: some View {
         SeerFormSheet(store: store, title: "Add a card", confirm: "Add", action: action,
                       dirty: !title.isEmpty || !id.isEmpty || !front.isEmpty || !back.isEmpty, chosen: chosen,
-                      keyboardAction: keyboardAction) {
+                      keyboardAction: keyboardAction, focusEditor: {
+            if title.isEmpty && id.isEmpty && front.isEmpty && back.isEmpty && focus == nil { focus = .title }
+        }) {
             Section {
                 SeerField(label: "Title") {
-                    SeerSingleLineField(text: $title, focusOnOpen: true)
+                    SeerSingleLineField(text: $title, field: .title, focus: $focus)
                         .accessibilityIdentifier("seer-card-title")
                         .onChange(of: title) {
                             if !editedID { id = title.isEmpty ? "" : SeerSlug.make(from: title, fallback: "card") }
@@ -497,7 +532,7 @@ struct SeerAddCardSheet: View {
                         .accessibilityIdentifier("seer-card-back-field")
                 }
                 SeerField(label: "Card ID") {
-                    SeerSingleLineField(text: Binding(get: { id }, set: { id = $0; editedID = true }))
+                    SeerSingleLineField(text: Binding(get: { id }, set: { id = $0; editedID = true }), field: .id, focus: $focus)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .font(.body.monospaced())
                         .accessibilityIdentifier("seer-card-id")

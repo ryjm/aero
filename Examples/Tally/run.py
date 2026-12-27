@@ -113,6 +113,19 @@ def install(vere, pier):
     return port, code, auth
 
 
+def check_served_manifest(env):
+    root = HERE.parents[1]
+    result = subprocess.run(["swift", "run", "aero-check", "tally", "1.0.0", "--desk", "tally"],
+                            cwd=root, env=env, check=True, stdout=subprocess.PIPE, text=True)
+    print(result.stdout, end="", flush=True)
+    if "/apps/tally/aero.json" not in result.stdout or "minimum 1.0.0" not in result.stdout:
+        sys.exit("aero-check did not report the installed Tally manifest path and minimum version.")
+    older = subprocess.run(["swift", "run", "--skip-build", "aero-check", "tally", "0.9.0", "--desk", "tally"],
+                           cwd=root, env=env, stderr=subprocess.PIPE, text=True)
+    if older.returncode != 1 or "1.0.0" not in older.stderr:
+        sys.exit("aero-check must reject Tally 0.9.0 and report the required version, 1.0.0.")
+
+
 def run(root, args):
     binary = download(root) if args.download else shutil.which(args.urbit)
     if not binary:
@@ -137,11 +150,11 @@ def run(root, args):
                                 "-only-testing:AeroUITests/TallyUITests"], cwd=HERE.parents[1], env=env, check=True)
                 expected = 2
             elif args.check:
-                env = dict(os.environ, AERO_SHIP_URL=url, AERO_SHIP_CODE=code)
-                subprocess.run(["swift", "run", "aero-check", "tally", "1.0.0", "--desk", "tally"],
+                env = dict(os.environ, AERO_SHIP_URL=url, AERO_SHIP_CODE=code,
+                           AERO_TALLY_PORT=str(port), AERO_TALLY_CODE=code)
+                check_served_manifest(env)
+                subprocess.run(["swift", "test", "--filter", "AeroKitLiveTests"],
                                cwd=HERE.parents[1], env=env, check=True)
-                env = dict(os.environ, AERO_TALLY_PORT=str(port), AERO_TALLY_CODE=code)
-                subprocess.run(["swift", "test", "--filter", "tallyRoundTrip"], cwd=HERE.parents[1], env=env, check=True)
                 expected = 1
             else:
                 print(f"Ship URL: {url}\nAccess code: {code}\nBrowser: {url}/apps/tally\nCtrl-C stops the ship and discards its data.", flush=True)

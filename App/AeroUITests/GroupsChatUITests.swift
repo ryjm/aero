@@ -26,11 +26,13 @@ final class GroupsChatUITests: XCTestCase {
         defer { app.terminate() }
         let divider = app.element("groups-new")
         assertOneUnreadAtBottom(divider, in: app)
-        assertHolds(divider.isHittable, for: 1, "One second is too soon to mark the post read")
         let workshop = leaveWorkshop(app)
         assertHolds(workshop.label.contains("1 unread"), for: 4, "Leaving chat must cancel the read timer")
         workshop.tap()
         assertOneUnreadAtBottom(divider, in: app)
+        assertHolds(divider.isHittable, for: 1, "One second is too soon to mark the post read")
+        XCTAssertTrue(divider.waitForAbsence(timeout: 10))
+        assertLatest(app)
     }
 
     func testReturningFromRepliesClearsOneUnreadPostWithoutScrolling() {
