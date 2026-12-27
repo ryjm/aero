@@ -1,0 +1,36 @@
+name: App tests (temporary)
+
+on:
+  push:
+    branches:
+      - ci/app-tests-dec-24-review
+
+permissions:
+  contents: read
+
+jobs:
+  app-tests:
+    name: App tests ${{ matrix.name }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: before
+            ref: a94f450a31d18d1b67f50ab8b524288c33889eb5
+          - name: after
+            ref: 8fdc9bc24e23093af09ba45ee8c1a293c7404676
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+      - name: Run the app's unit tests on a simulator
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+        run: |
+          sim=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print([x["udid"] for k in sorted(d) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone")][-1])')
+          xcrun simctl boot "$sim"
+          xcrun simctl bootstatus "$sim" -b
+          bash scripts/gate.sh "$sim" "$RUNNER_TEMP/gate" AeroTests || { tail -60 "$RUNNER_TEMP/gate/build.log"; exit 1; }
