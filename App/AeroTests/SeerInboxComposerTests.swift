@@ -247,6 +247,26 @@ struct SeerInboxComposerTests {
         }
     }
 
+    @Test @MainActor func creationThatNeverLeftCanBeSentAgainFromTheSameSheet() async throws {
+        let rig = try await ComposerRig(), consent = SeerInboxCreationConsent()
+        let action = SeerAction.inbox(.beginCapture(title: "Map", goal: "Read charts", source: ""))
+        let form = try await rig.origin().form(.capture, model: nil, consent: consent) { action }
+        await rig.ship.failNext(.epoch)
+        let sending = form.submit(action, in: rig.store, while: { true })
+        let unsent = try #require(sending)
+        guard case .notSent = await unsent.value else {
+            Issue.record("A form whose preparation failed was dispatched")
+            return
+        }
+        #expect(await rig.ship.posts.isEmpty)
+        #expect(!consent.consumed)
+        let again = form.submit(action, in: rig.store, while: { true })
+        let sent = try #require(again)
+        _ = await sent.value
+        #expect(await rig.ship.posts.map(\.route) == ["begin-capture"])
+        #expect(consent.consumed)
+    }
+
     @Test @MainActor func aLateCreationReceiptNavigatesOnlyItsOwnOpenSheet() async throws {
         for kind in [SeerInboxCreation.capture, .change] {
             let rig = try await ComposerRig(), visit = ComposerVisit(), original = try #require(visit.id)

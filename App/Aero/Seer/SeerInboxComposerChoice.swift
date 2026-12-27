@@ -74,14 +74,19 @@ struct SeerInboxModelSelection {
     }
 }
 
-/// A receipt check finishes this creation; it never supplies consent to create a second draft.
+/// A receipt check finishes this creation; it never supplies consent to create a second draft. Only a form
+/// that provably never left gives its consent back.
 @MainActor @Observable final class SeerInboxCreationConsent {
     private(set) var consumed = false
 
     func submit(_ start: () -> Task<SeerMutationOutcome, Never>?) -> Task<SeerMutationOutcome, Never>? {
         guard !consumed, let task = start() else { return nil }
         consumed = true
-        return task
+        return Task {
+            let outcome = await task.value
+            if case .notSent = outcome { consumed = false }
+            return outcome
+        }
     }
 }
 
