@@ -182,7 +182,14 @@ struct ReplyView: View {
     let back: (@MainActor () -> Void)?
     let markRead: @MainActor (Ship) async -> Void
     @Environment(\.groupsNames) private var names
+    /// The height last scrolled to the end of while a sent reply is kept in view, and nil otherwise.
+    @State private var followed: CGFloat?
     private static let floor = "replies-floor"
+
+    private struct Extent: Equatable {
+        let height: CGFloat
+        let atEnd: Bool
+    }
 
     private var nest: ChannelNest { room.channel.nest }
 
@@ -254,11 +261,25 @@ struct ReplyView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 12)
+                    .onGeometryChange(for: Extent.self) { geometry in
+                        let end = geometry.bounds(of: .scrollView).map { $0.height + GroupsStyle.Space.inset }
+                        return Extent(
+                            height: geometry.size.height,
+                            atEnd: end.map { geometry.frame(in: .scrollView).maxY <= $0 } ?? false
+                        )
+                    } action: { extent in
+                        guard let followed else { return }
+                        let scrolledAway = !extent.atEnd && extent.height == followed
+                        self.followed = scrolledAway ? nil : extent.height
+                        if !extent.atEnd && !scrolledAway { proxy.scrollTo(Self.floor, anchor: .bottom) }
+                    }
                 }
                 .refreshable { await threads.refreshReplies(nest: nest, id: id) }
                 .modifier(ComposerScrollEdge())
                 .onChange(of: threads.pending(.replies(key)).count) { old, new in
-                    if new > old { proxy.scrollTo(Self.floor, anchor: .bottom) }
+                    guard new > old else { return }
+                    followed = 0
+                    proxy.scrollTo(Self.floor, anchor: .bottom)
                 }
             }
         } else if threads.deleted.contains(key) {
