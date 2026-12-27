@@ -128,8 +128,21 @@ struct ReactTarget: Hashable, Sendable {
     let reply: PostID?
 }
 
+private struct ReactPlace: Hashable {
+    let nest: ChannelNest
+    let target: ReactTarget
+}
+
+/// Our reactions on one message while any is on its way: what the ship last accepted, and what is shown.
+private struct Reacting {
+    var settled: Reaction?
+    var shown: String?
+    var running = 0
+    var failed = false
+}
+
 extension Message {
-    func reacting(_ ship: Ship, emoji: String?) -> Message {
+    func reacting(_ ship: Ship, emoji: String?, isShortcode: Bool = false) -> Message {
         var list: [Reaction] = []
         for reaction in reactions {
             let others = reaction.ships.filter { $0 != ship }
@@ -142,7 +155,7 @@ extension Message {
                 let lit = list[index]
                 list[index] = Reaction(emoji: lit.emoji, isShortcode: lit.isShortcode, ships: lit.ships + [ship])
             } else {
-                list.append(Reaction(emoji: emoji, isShortcode: false, ships: [ship]))
+                list.append(Reaction(emoji: emoji, isShortcode: isShortcode, ships: [ship]))
             }
         }
         return Message(id: id, author: author, sent: sent, content: content, reactions: list)
@@ -170,6 +183,7 @@ final class GroupsThreads {
     @ObservationIgnored private var newest: [ChannelNest: Task<Bool, Never>] = [:]
     @ObservationIgnored private var replies: [ThreadKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var refreshDepth: [ChannelNest: Int] = [:]
+    @ObservationIgnored private var reacting: [ReactPlace: Reacting] = [:]
     @ObservationIgnored private var heldFacts: [ChannelNest: [ChannelUpdate]] = [:]
     @ObservationIgnored private var stale: Set<ThreadKey> = []
     @ObservationIgnored private var lastShown: ThreadKey?
@@ -276,22 +290,38 @@ final class GroupsThreads {
 
     func toggleReaction(_ emoji: String, on target: ReactTarget, in nest: ChannelNest) async {
         guard let me, let original = message(nest: nest, target: target) else { return }
-        let current = original.reactions.first { $0.ships.contains(me) }?.emoji
-        let adding = current != emoji
+        let mine = original.reactions.first { $0.ships.contains(me) }
+        let adding = mine?.emoji != emoji
         if adding && Reaction.display(emoji).shortcode { return }
-        let changed = original.reacting(me, emoji: adding ? emoji : nil).reactions
-        replaceReactions(changed, nest: nest, target: target)
+        let place = ReactPlace(nest: nest, target: target)
+        let wanted = adding ? emoji : nil
+        var state = reacting[place] ?? Reacting(settled: mine)
+        state.running += 1
+        state.shown = wanted
+        reacting[place] = state
+        replaceReactions(original.reacting(me, emoji: wanted).reactions, nest: nest, target: target)
         do {
             if adding {
                 try await client.react(nest: nest, post: target.post, reply: target.reply, emoji: emoji, ship: me)
             } else {
                 try await client.unreact(nest: nest, post: target.post, reply: target.reply, ship: me)
             }
+            reacting[place]?.settled = wanted.map { Reaction(emoji: $0, isShortcode: false, ships: [me]) }
+            reacting[place]?.failed = false
         } catch {
-            if message(nest: nest, target: target)?.reactions == changed {
-                replaceReactions(original.reactions, nest: nest, target: target)
-            }
+            reacting[place]?.failed = true
         }
+        finishReacting(place, me: me)
+    }
+
+    private func finishReacting(_ place: ReactPlace, me: Ship) {
+        guard var state = reacting[place] else { return }
+        state.running -= 1
+        reacting[place] = state.running > 0 ? state : nil
+        guard state.running == 0, state.failed, let message = message(nest: place.nest, target: place.target),
+              message.reactions.first(where: { $0.ships.contains(me) })?.emoji == state.shown else { return }
+        let settled = message.reacting(me, emoji: state.settled?.emoji, isShortcode: state.settled?.isShortcode ?? false)
+        replaceReactions(settled.reactions, nest: place.nest, target: place.target)
     }
 
     private func deliver(_ id: UUID, in place: ComposePlace) async {

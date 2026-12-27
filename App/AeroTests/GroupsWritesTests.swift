@@ -418,6 +418,61 @@ func retryingAPostThatMayHaveLandedLooksForItBeforeSendingAgain(_ failure: AeroE
     #expect(await log.pokes.count == 3)
 }
 
+private actor PokeQueue {
+    private var waiting: [CheckedContinuation<Void, Error>] = []
+    var count: Int { waiting.count }
+
+    func wait() async throws {
+        try await withCheckedThrowingContinuation { waiting.append($0) }
+    }
+
+    func finishFirst(failing: Bool) {
+        let next = waiting.removeFirst()
+        if failing { next.resume(throwing: AeroError.pokeRejected("nack")) } else { next.resume() }
+    }
+}
+
+private struct QueuedAccess: ShipAccess {
+    let queue: PokeQueue
+    let page: JSONValue
+
+    func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse { throw AeroError.closed }
+    func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
+    func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription { throw AeroError.closed }
+    func unsubscribe(_ subscription: Subscription) async throws {}
+    func scry(app: Term, path: ShipPath) async throws -> JSONValue { page }
+    func poke(app: Term, mark: Term, json: JSONValue) async throws { try await queue.wait() }
+}
+
+@MainActor
+@Test(arguments: [
+    (["👍", "👍"], [true, true], nil as String?),
+    (["👍", "🔥"], [true, true], nil),
+    (["👍", "🔥"], [false, true], "👍"),
+    (["👍", "🔥"], [true, false], "🔥"),
+])
+func overlappingReactionsSettleOnWhatTheShipAccepted(_ taps: [String], _ failing: [Bool], _ settled: String?) async throws {
+    let nest = try #require(writeNest)
+    let me = try ship("~sampel-palnet")
+    let post = try #require(PostID(longID))
+    let queue = PokeQueue()
+    let page = pageJSON([longDotted: postJSON(id: longID, author: "~nocsyx-lassul", sent: sentMillis, text: "hi", reacts: ["~hastuc-dibtux": "👍"])])
+    let threads = GroupsThreads(client: GroupsClient(QueuedAccess(queue: queue, page: page)), me: me, clock: { sentAt })
+    await threads.load(nest)
+    var running: [Task<Void, Never>] = []
+    for (index, emoji) in taps.enumerated() {
+        running.append(Task { await threads.toggleReaction(emoji, on: ReactTarget(post: post, reply: nil), in: nest) })
+        await settle { await queue.count == index + 1 }
+    }
+    for (index, fails) in failing.enumerated() {
+        await queue.finishFirst(failing: fails)
+        await running[index].value
+    }
+    let reactions = try #require(threads.post(nest: nest, id: post)?.reactions)
+    #expect(reactions.first { $0.ships.contains(me) }?.emoji == settled)
+    #expect(reactions.contains { $0.ships.contains { $0.name == "~hastuc-dibtux" } })
+}
+
 #if DEBUG
 private func homeAnswer(_ app: String, _ path: String) async throws -> JSONValue {
     try await GroupsStageAccess(scene: .channel).scry(app: try Term(app), path: try ShipPath(path))
