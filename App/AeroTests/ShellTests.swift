@@ -594,6 +594,36 @@ func homeSeerScopeEndsForAppAndResumesOnReturn(web: Bool) async throws {
     withExtendedLifetime(watch) {}
 }
 
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func aRefreshRestartsAHomeSeerWatchThatEndedOrNeverStarted(listFailed: Bool) async throws {
+    let ship = ScriptedShip()
+    ship.shipValue = try planet()
+    ship.rows = [try charge("seer")]
+    let address = try shipAddress()
+    let screen = ProbeScreen(id: try ModuleID("seer"), version: try ModuleVersion("1.0.0"))
+    let shell = ShipShell(registry: try NativeRegistry([screen]), codes: MemoryCodes(), fleet: MemoryFleet(), makeSession: { _ in ship })
+    if listFailed { ship.chargesError = AeroError.http(status: 503, body: "") }
+    let connecting = Task { await shell.connect(urlText: address.url.absoluteString, codeText: "test-code") }
+    if !listFailed {
+        await ship.waitUntilEntered("seer")
+        ship.finish("seer", manifest: try manifest("seer"))
+    }
+    await connecting.value
+    if !listFailed {
+        try await ship.scopedAccess.subscriptionEntered.wait()
+        await ship.scopedAccess.endFeeds()
+    }
+    ship.chargesError = nil
+    let expected = listFailed ? 1 : 2
+    for _ in 0..<2_000 where await ship.scopedAccess.subscriptions.count < expected {
+        await shell.refreshCharges()
+        ship.finish("seer", manifest: try manifest("seer"))
+        await Task.yield()
+    }
+    #expect(await ship.scopedAccess.subscriptions == Array(repeating: "seer /seertile", count: expected))
+    await shell.disconnect()
+}
+
 @Test(.timeLimit(.minutes(1)), arguments: ["board", "disconnect", "native"]) @MainActor
 func homeSeerScopeEndsWhenLeavingHome(path: String) async throws {
     func waitUntil(_ condition: @MainActor () async -> Bool) async throws {
@@ -865,6 +895,7 @@ private final class ScriptedShip: ShipSession, @unchecked Sendable {
     var shipValue: Ship?
     let scopedAccess = ContextShip(manifest: nil)
     var rows: [Charge] = []
+    var chargesError: Error?
     var holdCharges = false
     let chargesEntered = ContextGate()
     let releaseCharges = ContextGate()
@@ -897,6 +928,7 @@ private final class ScriptedShip: ShipSession, @unchecked Sendable {
             await chargesEntered.open()
             try await releaseCharges.wait()
         }
+        if let chargesError { throw chargesError }
         return rows
     }
 

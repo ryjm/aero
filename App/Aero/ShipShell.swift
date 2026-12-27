@@ -600,6 +600,7 @@ final class ShipShell {
         connection = .ready(address, ship, .loaded(registry.labeled(fetched)))
         lastListed = now()
         recordGlance()
+        resumeHomeScope()
     }
 
     private static func refusesSignIn(_ error: Error) -> Bool {
@@ -653,6 +654,8 @@ final class ShipShell {
                     }
                 }
             } catch {}
+            guard !Task.isCancelled, let self, self.homeScope === scope else { return }
+            await self.endHomeScope()
         }
     }
 
