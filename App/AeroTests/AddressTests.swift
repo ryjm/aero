@@ -18,6 +18,12 @@ import Testing
     #expect(ShipAddress("ftp://ship.example") == nil)
 }
 
+@Test func pastedSpacesAroundTheAddressAndCodeAreIgnored() {
+    #expect(ShipAddress(" https://ship.example \n")?.url.absoluteString == "https://ship.example")
+    #expect(AccessCode(" lidlut-tabwed-pillex-ridrup\n")?.text == "lidlut-tabwed-pillex-ridrup")
+    #expect(AccessCode(" \n") == nil)
+}
+
 @Test func accessCodeRedactsItsDescription() throws {
     let code = try #require(AccessCode("lidlut-tabwed-pillex-ridrup"))
     let rendered = String(describing: code)

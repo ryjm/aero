@@ -19,7 +19,7 @@ struct ShipAddress: Codable, Equatable, Sendable {
     }
 
     init?(_ raw: String) {
-        guard let parsed = URL(string: raw),
+        guard let parsed = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
               let components = URLComponents(url: parsed, resolvingAgainstBaseURL: false),
               let scheme = components.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
@@ -46,8 +46,9 @@ struct AccessCode: Equatable, Sendable, CustomStringConvertible, CustomReflectab
     let text: String
 
     init?(_ raw: String) {
-        guard !raw.isEmpty else { return nil }
-        text = raw
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        text = trimmed
     }
 
     var description: String {
