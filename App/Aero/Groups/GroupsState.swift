@@ -51,8 +51,9 @@ final class GroupsState {
         }
         if phase.home == nil { phase = .loading }
         do {
-            let result = try await client.home()
+            let read = try await client.homeRead()
             guard mine == generation, !Task.isCancelled else { return }
+            let result = read.home(keeping: phase.home)
             let home = heldList.map { replacingGroups($0, in: result) } ?? result
             let store = GroupsHomeStore(home, sort: groupSort)
             for batch in held ?? [] { store.apply(batch.activity, posts: batch.posts, messages: batch.direct) }
