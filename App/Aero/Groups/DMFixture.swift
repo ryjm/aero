@@ -103,8 +103,15 @@ actor DMFixture {
     private(set) var writes: [String] = []
     private var reject = false
     private var losesAck = false
+    private var beforeWrite: (@Sendable () async -> Void)?
     func rejectNext() { reject = true }
     func loseNextAck() { losesAck = true }
+    func onNextWrite(_ action: @escaping @Sendable () async -> Void) { beforeWrite = action }
+    func willWrite() async {
+        let action = beforeWrite
+        beforeWrite = nil
+        await action?()
+    }
 
     func read(_ path: String, rich: Bool) throws -> JSONValue {
         switch path {

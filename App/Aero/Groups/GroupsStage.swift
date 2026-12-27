@@ -47,6 +47,7 @@ struct GroupsStageAccess: ShipAccess {
 
     func poke(app: Term, mark: Term, json: JSONValue) async throws {
         if app.value == "chat" || scene == .dms {
+            await direct.willWrite()
             try await direct.record(mark.value, json)
             return
         }

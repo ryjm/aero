@@ -171,7 +171,10 @@ final class DMConversation {
     private func finish(_ text: String, parent: WritID?) {
         attempts[parent] = nil
         error = nil
-        if draft(parent) == text { setDraft("", parent: parent) }
+        let typed = draft(parent)
+        if typed.hasPrefix(text) {
+            setDraft(String(typed.dropFirst(text.count).drop(while: \.isWhitespace)), parent: parent)
+        }
     }
 
     func react(_ emoji: String?, to letter: DMLetter) async {

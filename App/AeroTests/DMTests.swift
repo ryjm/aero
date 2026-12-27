@@ -179,6 +179,21 @@ struct DMTests {
         #expect(try await GroupsClient(access).clubs().count == before + 2)
     }
 
+    @Test(arguments: [
+        ("Hello", "Hello are you there", "are you there"),
+        ("Hello", "Hello", ""),
+        ("Hello", "", ""),
+        ("Hello", "Well, Hello", "Well, Hello"),
+    ])
+    func sendingLeavesOnlyWhatWasTypedAfterIt(_ sent: String, _ typed: String, _ left: String) async throws {
+        let dm = messages.conversation(robin)
+        await dm.enter()
+        dm.setDraft(sent, parent: nil)
+        await access.direct.onNextWrite { await dm.setDraft(typed, parent: nil) }
+        #expect(await dm.send(sent, parent: nil))
+        #expect(dm.draft(nil) == left)
+    }
+
     @Test func clubsOpenWithMembershipAndPreserveNoticesAndDeletions() async throws {
         let dm = messages.conversation(sailing)
         await dm.enter()
