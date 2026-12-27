@@ -92,6 +92,7 @@ struct PendingPost: Hashable, Sendable, Identifiable {
     var sent: Date
     var state: PendingState
     var cite: Cite? = nil
+    var mayHaveLanded = false
 }
 
 enum ComposePlace: Hashable, Sendable {
@@ -199,12 +200,47 @@ final class GroupsThreads {
     }
 
     func retry(_ id: UUID, in place: ComposePlace) async {
+        guard let item = pending(place).first(where: { $0.id == id }), item.state == .failed else { return }
+        if item.mayHaveLanded {
+            update(id, in: place) { (item: inout PendingPost) in item.state = .sending }
+            do {
+                if try await landed(item, in: place) {
+                    await refresh(place)
+                    discard(id, in: place)
+                    return
+                }
+            } catch {
+                update(id, in: place) { (item: inout PendingPost) in item.state = .failed }
+                return
+            }
+            guard pending(place).contains(where: { $0.id == id }) else { return }
+        }
         let sent = clock()
         update(id, in: place) { (item: inout PendingPost) in
             item.state = .sending
             item.sent = sent
+            item.mayHaveLanded = false
         }
         await deliver(id, in: place)
+    }
+
+    private func landed(_ item: PendingPost, in place: ComposePlace) async throws -> Bool {
+        let messages = switch place {
+        case let .channel(nest): try await client.posts(nest: nest).posts.map(\.message)
+        case let .replies(key): try await client.post(nest: key.nest, id: key.post).thread.map(\.message)
+        }
+        let sent = GroupsWrites.millis(item.sent)
+        return messages.contains { $0.author.ship == me && GroupsWrites.millis($0.sent) == sent }
+    }
+
+    private func refresh(_ place: ComposePlace) async {
+        switch place {
+        case let .channel(nest):
+            await refresh(nest)
+        case let .replies(key):
+            await refreshReplies(nest: key.nest, id: key.post)
+            if channel(key.nest)?.value != nil { await refresh(key.nest) }
+        }
     }
 
     func discard(_ id: UUID, in place: ComposePlace) {
@@ -246,17 +282,15 @@ final class GroupsThreads {
                 try await client.reply(nest: key.nest, parent: key.post, text: item.text, author: me, sent: item.sent)
             }
         } catch {
-            update(id, in: place) { (item: inout PendingPost) in item.state = .failed }
+            let unknown = [AeroError.outcomeUnknown, .pokeTimedOut].contains(error as? AeroError)
+            update(id, in: place) { (item: inout PendingPost) in
+                item.state = .failed
+                item.mayHaveLanded = unknown
+            }
             return
         }
         guard !channelsLive else { return }
-        switch place {
-        case let .channel(nest):
-            await refresh(nest)
-        case let .replies(key):
-            await refreshReplies(nest: key.nest, id: key.post)
-            if channel(key.nest)?.value != nil { await refresh(key.nest) }
-        }
+        await refresh(place)
     }
 
     private func update(_ id: UUID, in place: ComposePlace, _ change: (inout PendingPost) -> Void) {
