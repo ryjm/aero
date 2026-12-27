@@ -17,10 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: before
-            ref: a94f450a31d18d1b67f50ab8b524288c33889eb5
           - name: after
-            ref: 8fdc9bc24e23093af09ba45ee8c1a293c7404676
+            ref: 22eee3782d59a6bb10f5a2b74f6e3a95c56da7ba
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
