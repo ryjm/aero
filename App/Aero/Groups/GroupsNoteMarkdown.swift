@@ -281,6 +281,7 @@ private struct InlineParser {
         var cursor = open + 1
         while cursor + 1 < end {
             if chars[cursor] == mark && chars[cursor + 1] == mark && !chars[cursor - 1].isWhitespace {
+                if mark == "*", run(of: mark, at: cursor, end: end) == 3 { cursor += 1 }
                 return (.object([tag: .array(parse(open, cursor))]), cursor + 2)
             }
             cursor += 1

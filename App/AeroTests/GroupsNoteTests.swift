@@ -173,6 +173,21 @@ private func me() throws -> Ship {
     ])
 }
 
+@Test func boldAndItalicCombineOnTheSameWords() {
+    let both = tagged("bold", .array([tagged("italics", .array([.string("word")]))]))
+    #expect(GroupsNoteMarkdown.inlines("***word***") == [both])
+    #expect(GroupsNoteMarkdown.inlines("**lit *warm***") == [
+        tagged("bold", .array([.string("lit "), tagged("italics", .array([.string("warm")]))])),
+    ])
+    for order in [[NoteFormat.bold, .italic], [.italic, .bold]] {
+        var edit = NoteEdit(text: "word", selection: 0..<4)
+        for format in order { edit = format.apply(to: edit.text, selection: edit.selection) }
+        #expect(edit == NoteEdit(text: "***word***", selection: 3..<7))
+        for format in order { edit = format.apply(to: edit.text, selection: edit.selection) }
+        #expect(edit == NoteEdit(text: "word", selection: 0..<4))
+    }
+}
+
 @Test func unclosedOrStrayMarkersStayLiteral() {
     for text in [
         "**open", "*open", "~~open", "`open", "[text](", "[text] (x)", "snake_case_name",

@@ -312,12 +312,20 @@ enum NoteFormat: String, CaseIterable, Identifiable, Sendable {
         let right = Array(close)
         if range.lowerBound >= left.count, range.upperBound + right.count <= chars.count,
            Array(chars[(range.lowerBound - left.count)..<range.lowerBound]) == left,
-           Array(chars[range.upperBound..<(range.upperBound + right.count)]) == right {
+           Array(chars[range.upperBound..<(range.upperBound + right.count)]) == right,
+           open != "*" || italicized(chars, range) {
             let text = Self.splice(chars, (range.lowerBound - left.count)..<(range.upperBound + right.count), Array(chars[range]))
             return NoteEdit(text: text, selection: (range.lowerBound - left.count)..<(range.upperBound - left.count))
         }
         let text = Self.splice(chars, range, left + Array(chars[range]) + right)
         return NoteEdit(text: text, selection: (range.lowerBound + left.count)..<(range.upperBound + left.count))
+    }
+
+    /// Two marks on both sides are bold's; one or three include italic's own.
+    private static func italicized(_ chars: [Character], _ range: Range<Int>) -> Bool {
+        let before = chars[..<range.lowerBound].reversed().prefix { $0 == "*" }.count
+        let after = chars[range.upperBound...].prefix { $0 == "*" }.count
+        return min(before, after) != 2
     }
 
     private static func splice(_ chars: [Character], _ range: Range<Int>, _ insert: [Character]) -> String {
