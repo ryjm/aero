@@ -209,7 +209,7 @@ struct ReplyView: View {
     }
 
     private var writable: Bool {
-        nest.kind != .heap && threads.me != nil
+        nest.kind != .heap && threads.me != nil && !threads.deleted.contains(key)
     }
 
     private var key: ThreadKey { ThreadKey(nest: nest, post: id) }
@@ -261,6 +261,8 @@ struct ReplyView: View {
                     if new > old { proxy.scrollTo(Self.floor, anchor: .bottom) }
                 }
             }
+        } else if threads.deleted.contains(key) {
+            GroupsStateView.empty(title: "Message deleted")
         } else if case .failed? = state {
             failedReplies
         } else {

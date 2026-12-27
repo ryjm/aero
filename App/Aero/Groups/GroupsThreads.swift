@@ -138,6 +138,7 @@ final class GroupsThreads {
     private var channels: [ChannelNest: ChannelStore] = [:]
     private var threads: [ThreadKey: GroupsStore<GroupsLoad<Post>>] = [:]
     @ObservationIgnored private var outbox: [ComposePlace: GroupsStore<[PendingPost]>] = [:]
+    private(set) var deleted: Set<ThreadKey> = []
     private(set) var quotes: [ComposePlace: StagedQuote] = [:]
     @ObservationIgnored private(set) var drafts: [ComposePlace: String] = [:]
     @ObservationIgnored var channelsLive = false
@@ -434,7 +435,10 @@ final class GroupsThreads {
             }
         }
         if channelChanged, let channel { channels[nest]?.value = .loaded(channel) }
-        for (key, load) in changed { threads[key]?.value = load }
+        for (key, load) in changed {
+            threads[key]?.value = load
+            if case .failed = load { deleted.insert(key) }
+        }
         var stores = changed.count + (channelChanged ? 1 : 0)
         for (place, messages) in landed {
             if reconcile(place, with: messages) { stores += 1 }
@@ -509,7 +513,12 @@ final class GroupsThreads {
             let page = try await client.posts(nest: nest)
             let current = channel(nest)?.value ?? previous
             channels[nest]?.value = .loaded(ChannelThread.merged(page, previous: current))
-            for id in page.deleted { threads[ThreadKey(nest: nest, post: id)]?.value = .failed }
+            for id in page.deleted {
+                let key = ThreadKey(nest: nest, post: id)
+                guard let store = threads[key] else { continue }
+                store.value = .failed
+                deleted.insert(key)
+            }
             for post in page.posts {
                 let key = ThreadKey(nest: nest, post: post.id)
                 guard let previous = thread(nest: nest, id: post.id)?.value else { continue }

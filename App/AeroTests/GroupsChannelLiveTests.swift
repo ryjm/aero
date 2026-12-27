@@ -432,6 +432,20 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     #expect(await reads().count == 5)
 }
 
+@MainActor @Test func aThreadWhoseParentIsDeletedIsNotAFailedRead() async throws {
+    let session = LiveSession()
+    let nest = try #require(ChannelNest(testNest))
+    let parent = try #require(PostID(olderID))
+    let key = ThreadKey(nest: nest, post: parent)
+    await session.threads.loadReplies(nest: nest, id: parent)
+    #expect(!session.threads.deleted.contains(key))
+    session.threads.apply([.deletePost(parent)], to: nest)
+    #expect(session.threads.thread(nest: nest, id: parent)?.value == nil)
+    #expect(session.threads.deleted == [key])
+    session.threads.apply([.deletePost(try #require(PostID("12")))], to: nest)
+    #expect(session.threads.deleted == [key])
+}
+
 @MainActor @Test func structuralChangesCoalesceAndKeepActivity() async throws {
     let session = LiveSession()
     await session.state.load()
