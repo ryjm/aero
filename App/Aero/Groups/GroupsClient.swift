@@ -94,11 +94,12 @@ struct GroupsClient: Sendable {
         try GroupsWire.groups(try await scry("groups", "/v3/groups"))
     }
 
-    func contacts() async -> [Ship: ContactProfile] {
+    /// Nil when the ship could not be read, so a caller can ask again; an empty book is a loaded answer.
+    func contacts() async -> [Ship: ContactProfile]? {
         if let directory = await optional("contacts", "/v1/directory"), case .object = directory {
             return GroupsContactsWire.profiles(directory)
         }
-        guard !Task.isCancelled, let book = await optional("contacts", "/v1/book") else { return [:] }
+        guard !Task.isCancelled, let book = await optional("contacts", "/v1/book") else { return nil }
         return GroupsContactsWire.profiles(book)
     }
 

@@ -101,6 +101,6 @@ import Testing
     let profiles = await GroupsClient(GroupsStageAccess(scene: .thread)).contacts()
     #expect(profiles == [author: ContactProfile(nickname: "Robin")])
     let unavailable = await GroupsClient(GroupsStageAccess(scene: .live)).contacts()
-    #expect(unavailable.isEmpty)
+    #expect(unavailable == nil)
 }
 #endif

@@ -362,12 +362,7 @@ struct GroupsScreen: View {
             }
             .environment(\.groupsNames, names)
             .environment(\.shipProfiles, contacts ?? [:])
-            .task {
-                guard contacts == nil else { return }
-                var profiles = await client.contacts()
-                if let me = threads.me, profiles[me] == nil { profiles[me] = ownProfiles[me] }
-                if !Task.isCancelled { contacts = profiles }
-            }
+            .task { await loadContacts() }
             .task { await live.run() }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .background { live.background() }
@@ -467,7 +462,10 @@ struct GroupsScreen: View {
             GroupsStateView.loading(.groups)
                 .accessibilityIdentifier("groups-loading")
         case .failed:
-            GroupsStateView.failed(.groups) { await state.retry() }
+            GroupsStateView.failed(.groups) {
+                await state.retry()
+                await loadContacts()
+            }
                 .accessibilityIdentifier("groups-failed")
         case let .loaded(store), let .empty(store):
             let home = store.snapshot
@@ -701,6 +699,12 @@ struct GroupsScreen: View {
         case .web:
             Task { await openWeb() }
         }
+    }
+
+    private func loadContacts() async {
+        guard contacts == nil, var profiles = await client.contacts() else { return }
+        if let me = threads.me, profiles[me] == nil { profiles[me] = ownProfiles[me] }
+        if !Task.isCancelled { contacts = profiles }
     }
 
     private func back() {
