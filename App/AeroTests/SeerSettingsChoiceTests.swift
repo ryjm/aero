@@ -197,3 +197,17 @@ private enum ProviderForm: CaseIterable, Sendable {
     #expect(second == nil)
     #expect(await ship.posts.map(\.route) == ["request-login"])
 }
+
+@Test func aSignInPollKeepsWhatIsShownWhenItsReadIsIncomplete() throws {
+    let epoch = try #require(SeerEpoch("~2026.11.23")), next = try #require(SeerEpoch("~2026.11.24"))
+    func providers(_ epoch: SeerEpoch?, slots: Bool = true, logins: Bool = true) -> SeerSettingsProviders {
+        SeerSettingsProviders(epoch: epoch, accounts: epoch == nil ? nil : [:], slots: slots ? [:] : nil, logins: logins ? [] : nil)
+    }
+    let shown = providers(epoch)
+    #expect(SeerSignInPoll(shown: shown, read: providers(epoch)) == .publish)
+    #expect(SeerSignInPoll(shown: shown, read: providers(nil)) == .wait)
+    #expect(SeerSignInPoll(shown: shown, read: providers(epoch, slots: false)) == .wait)
+    #expect(SeerSignInPoll(shown: shown, read: providers(epoch, logins: false)) == .wait)
+    #expect(SeerSignInPoll(shown: shown, read: providers(next)) == .reload)
+    #expect(SeerSignInPoll(shown: providers(nil), read: providers(epoch)) == .reload)
+}
