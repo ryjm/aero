@@ -314,7 +314,7 @@ struct SeerScreen: View {
     }
 
     private func push(_ route: SeerRoute) {
-        if route == .review { store.enterReview() }
+        if route == .review { store.showReviewQueue() }
         navigate { $0.append(route) }
     }
 

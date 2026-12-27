@@ -243,6 +243,7 @@ struct SeerInboxScreen: View {
             })
             .seerSheetMutationStatus(store)
         }
+        .presentationDetents([.medium])
     }
 
     static func history(_ capture: SeerCapture) -> String {

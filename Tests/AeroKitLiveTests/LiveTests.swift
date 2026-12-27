@@ -21,8 +21,12 @@ func liveShipRoundTrip() async throws {
     let shipURL = try #require(URL(string: env["AERO_SHIP_URL"] ?? ""))
     let code = try #require(env["AERO_SHIP_CODE"])
     let session = AeroSession(shipURL: shipURL)
+    await #expect(throws: AeroError.notAuthenticated) {
+        try await session.charges()
+    }
     do {
         try await session.login(code: code)
+        try #require(await session.ship != nil)
         let watch = try await session.subscribe(app: Term("docket"), path: ShipPath("/charges"))
         let charges = try await session.charges()
         try await session.unsubscribe(watch)
@@ -35,4 +39,8 @@ func liveShipRoundTrip() async throws {
         throw error
     }
     try await session.close()
+    #expect(await session.ship == nil)
+    await #expect(throws: AeroError.closed) {
+        try await session.charges()
+    }
 }

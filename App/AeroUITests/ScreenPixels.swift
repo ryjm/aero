@@ -68,6 +68,13 @@ struct ScreenPixels {
     }
 
     func read(_ frame: CGRect, recognition: VNRequestTextRecognitionLevel = .accurate) throws -> Crop? {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = recognition
+        request.usesLanguageCorrection = false
+        return try read(frame, using: request)
+    }
+
+    private func read(_ frame: CGRect, using request: VNRecognizeTextRequest) throws -> Crop? {
         guard !frame.isEmpty, bounds.contains(frame) else { return nil }
         let rect = frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
             .applying(CGAffineTransform(scaleX: scale, y: scale))
@@ -76,9 +83,6 @@ struct ScreenPixels {
                             height: floor(rect.maxY) - ceil(rect.minY))
         // Vision cannot recognize a one- or two-pixel sliver at the scroll edge.
         guard region.width > 2, region.height > 2, let image = image.cropping(to: region) else { return nil }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = recognition
-        request.usesLanguageCorrection = false
         request.recognitionLanguages = ["en-US"]
         try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
         var words: [Word] = []
@@ -103,6 +107,25 @@ struct ScreenPixels {
             }
         }
         return Crop(image: image, words: words)
+    }
+
+    /// Vision 3 can rotate a lone digit with a disclosure indicator. Read the upright row with Vision 2,
+    /// accepting only words centered in the value and measuring their ink in the original crop.
+    func readValue(_ crop: Crop, at frame: CGRect, in row: CGRect) throws -> Crop? {
+        let request = VNRecognizeTextRequest()
+        request.revision = VNRecognizeTextRequestRevision2
+        guard row.contains(frame), let context = try read(row, using: request) else { return nil }
+        let dx = ceil((row.minX - bounds.minX) * scale) - ceil((frame.minX - bounds.minX) * scale)
+        let dy = ceil((row.minY - bounds.minY) * scale) - ceil((frame.minY - bounds.minY) * scale)
+        let area = CGRect(x: 0, y: 0, width: crop.image.width, height: crop.image.height)
+        let words = context.words.compactMap { word -> Word? in
+            let box = word.box.offsetBy(dx: dx, dy: dy)
+            let visible = box.intersection(area)
+            guard !visible.isEmpty else { return nil }
+            let centered = area.contains(CGPoint(x: box.midX, y: box.midY))
+            return Word(text: word.text, box: visible, ink: centered ? Self.measureWord(in: crop.image, box: visible) : nil)
+        }
+        return Crop(image: crop.image, words: words)
     }
 
     /// Establish a flat backing at the word's perimeter. Measure only interior

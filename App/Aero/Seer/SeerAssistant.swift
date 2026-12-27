@@ -133,13 +133,15 @@ struct SeerAssistantSheet: View {
             conversation
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if let snapshot, !snapshot.models.isEmpty, card.isFormAddressable {
+                        let reading = typeSize.isAccessibilitySize && focused == nil
+                        let limit = geometry.size.height * (reading ? 0.4 : 0.6)
                         ScrollView {
                             composer(snapshot)
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 8)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
                         }
-                        .frame(height: min(composerHeight ?? geometry.size.height, geometry.size.height * 0.6))
+                        .frame(height: min(composerHeight ?? limit, limit))
                         .scrollBounceBehavior(.basedOnSize)
                         .scrollDismissesKeyboard(.interactively)
                         .background(SeerInk.card)

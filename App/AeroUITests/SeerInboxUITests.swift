@@ -240,7 +240,8 @@ extension SeerUITests {
             XCTAssertTrue(added.label.contains("Call a gate") && added.value as? String == "Collapsed, due", added.label)
             ui.tap("seer-card-bartis")
             let revised = ui.element("seer-card-answer-bartis")
-            XCTAssertTrue(revised.waitForLabel("A gate.", timeout: 10), "The actual card did not acquire its approved answer")
+            XCTAssertTrue(revised.waitForLabel("Answer", timeout: 10))
+            XCTAssertTrue(revised.waitForValue("A gate.", timeout: 10), "The actual card did not acquire its approved answer")
             XCTAssertEqual(ship.seer.formPosts.map(\.route), ["approve-proposal", "apply-change", "delete-change"])
         }
     }

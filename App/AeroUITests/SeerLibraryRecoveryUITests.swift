@@ -19,9 +19,10 @@ extension SeerUITests {
             let warning = element("seer-confirm-consequence", in: app)
             close.tap()
             XCTAssertTrue(warning.waitForExistence(timeout: 5) && warning.label.contains("does not cancel"))
-            XCTAssertGreaterThanOrEqual(keep.frame.height, 44)
+            let keepFrame = try XCTUnwrap(keep.settledFrame())
+            XCTAssertGreaterThanOrEqual(keepFrame.height, 44)
             keep.tap()
-            XCTAssertEqual(title.value as? String, "Moon journal")
+            XCTAssertTrue(title.waitForValue("Moon journal", timeout: 5))
 
             ship.setPage(lookup, nil)
             let stopID = "seer-form-stop-waiting"
@@ -29,8 +30,9 @@ extension SeerUITests {
             XCTAssertTrue(element("seer-form-check-mutation", in: app).exists)
             close.tap()
             XCTAssertTrue(warning.waitForExistence(timeout: 5) && warning.label.contains("does not cancel"))
+            assertSettled(keep)
             keep.tap()
-            XCTAssertEqual(title.value as? String, "Moon journal")
+            XCTAssertTrue(title.waitForValue("Moon journal", timeout: 5))
             ship.setPage(snapshot, .held)
             let stop = element(stopID, in: app)
             waitFor(stop.isHittable && stop.isEnabled, "Keep editing must restore the sheet’s recovery controls")
