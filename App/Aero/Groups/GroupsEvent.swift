@@ -118,6 +118,13 @@ struct GroupsBatch {
         posts.isEmpty && activity.isEmpty && !groupsChanged && direct.isEmpty && clubs.isEmpty && writs.isEmpty
     }
 
+    mutating func takeFacts() -> GroupsBatch {
+        var facts = GroupsBatch()
+        swap(&facts.posts, &posts)
+        swap(&facts.activity, &activity)
+        return facts
+    }
+
     mutating func append(_ event: GroupsEvent) {
         eventCount += 1
         switch event {

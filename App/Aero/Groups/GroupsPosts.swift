@@ -677,6 +677,10 @@ extension ChannelThread {
         guard let point else { return .latest }
         let start = posts.lowerBound(point)
         if start == posts.startIndex, older != nil { return .earlier }
+        if let gap, point > gap.below, start > posts.startIndex, start < posts.endIndex,
+           posts[start - 1].id <= gap.below, posts[start].id != point {
+            return .earlier
+        }
         guard start < posts.endIndex else { return .latest }
         return .unread(ChatUnread(lastRead: posts[..<start].last?.id, first: posts[start].id, count: posts.count - start))
     }

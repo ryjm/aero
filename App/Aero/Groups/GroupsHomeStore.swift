@@ -160,7 +160,10 @@ final class GroupsHomeStore {
     }
 
     @discardableResult
-    func apply(_ changes: [ActivityChange], posts: [ChannelNest: [ChannelUpdate]], messages: [DMUpdate] = []) -> Int {
+    func apply(
+        _ changes: [ActivityChange], posts: [ChannelNest: [ChannelUpdate]], messages: [DMUpdate] = [],
+        newest: (ChannelNest) -> Post? = { _ in nil }
+    ) -> Int {
         var stores = 0
         var touched = Set<ChannelNest>()
         var flags = Set<GroupFlag>()
@@ -193,8 +196,8 @@ final class GroupsHomeStore {
                 case let .setEssay(id, post) where latest == id:
                     preview = post
                 case let .deletePost(id) where latest == id:
-                    latest = nil
-                    preview = nil
+                    preview = newest(nest)
+                    latest = preview?.id
                 default:
                     continue
                 }
@@ -264,6 +267,16 @@ final class GroupsHomeStore {
             if next != inboxOrder { inboxOrder = next }
         }
         return stores
+    }
+
+    func restore(_ heads: GroupsHeads, in nests: Set<ChannelNest>) {
+        for nest in nests where snapshot.heads.channels[nest] == nil {
+            guard let head = heads.channels[nest] else { continue }
+            snapshot.heads.channels[nest] = head
+            channels[nest]?.value = snapshot.roomActivity(nest)
+        }
+        let next = snapshot.inbox
+        if next != inboxOrder { inboxOrder = next }
     }
 
     private func updateGroups(_ flags: Set<GroupFlag>) -> Int {

@@ -86,6 +86,7 @@ struct SeerStackSourcesSheet: View {
         let ticket = UUID()
         generation = ticket
         guard request.active else { loadedRevision = nil; return }
+        var patience = SeerPollPatience()
         repeat {
             do {
                 let observed = try await store.client.assistantSubject(for: chosen)
@@ -100,10 +101,15 @@ struct SeerStackSourcesSheet: View {
                 sources = rows
                 problem = nil
                 loadedRevision = request.revision
+                patience = SeerPollPatience()
                 guard rows.contains(where: \.loading) else { return }
                 try await Task.sleep(for: .seconds(2))
             } catch {
                 guard !Task.isCancelled, generation == ticket, readKey == request else { return }
+                if loadedRevision == request.revision, patience.allowsAnotherRead(after: error) {
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    continue
+                }
                 problem = SeerStore.describe(error)
                 loadedRevision = nil
                 return
@@ -285,8 +291,7 @@ private struct SeerSourceDetail: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.seerOpenWeb) private var openWeb
     @State private var source: SeerSource?
-    @State private var providers: Set<SeerProvider> = []
-    @State private var label = ""
+    @State private var draft = SeerSourceDraft()
     @State private var loadedRevision: Int?
     @State private var problem: String?
     @State private var retry = 0
@@ -365,24 +370,24 @@ private struct SeerSourceDetail: View {
         Section {
             ForEach(SeerProvider.allCases) { provider in
                 Toggle(provider == .codex ? "Codex" : "Claude", isOn: Binding(
-                    get: { providers.contains(provider) },
-                    set: { if $0 { providers.insert(provider) } else { providers.remove(provider) } }
+                    get: { draft.providers.contains(provider) },
+                    set: { if $0 { draft.providers.insert(provider) } else { draft.providers.remove(provider) } }
                 ))
                 .disabled(!writable)
                 .accessibilityIdentifier("seer-source-allow-\(provider.rawValue)")
             }
-            let sharing = SeerAssistantAction.shareSource(source, providers: providers)
+            let sharing = SeerAssistantAction.shareSource(source, providers: draft.providers)
             Button("Save sharing permissions") { send(sharing, for: choice) }
-                .disabled(!writable || providers == source.providers)
+                .disabled(!writable || draft.providers == source.providers)
                 .accessibilityIdentifier("seer-save-sharing")
         } header: { heading("Allow this source to be sent to") } footer: {
             Text("Text already sent cannot be recalled.")
                 .foregroundStyle(Color(uiColor: .label))
         }
         Section {
-            TextField("Source name", text: $label, axis: .vertical)
+            TextField("Source name", text: $draft.label, axis: .vertical)
                 .disabled(!writable)
-            let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = draft.label.trimmingCharacters(in: .whitespacesAndNewlines)
             Button("Rename source") { send(.renameSource(source, label: name), for: choice) }
                 .disabled(!writable || name == source.label || name.isEmpty || name.utf8.count > 240)
         } header: { heading("Source name") }
@@ -405,8 +410,8 @@ private struct SeerSourceDetail: View {
         choice.submit(action, in: store, while: {
             guard shows(choice), removing.item == nil else { return false }
             switch action {
-            case let .renameSource(_, sent): return label.trimmingCharacters(in: .whitespacesAndNewlines) == sent
-            case let .shareSource(_, sent): return providers == sent
+            case let .renameSource(_, sent): return draft.label.trimmingCharacters(in: .whitespacesAndNewlines) == sent
+            case let .shareSource(_, sent): return draft.providers == sent
             default: return true
             }
         })
@@ -416,23 +421,26 @@ private struct SeerSourceDetail: View {
         let ticket = UUID()
         generation = ticket
         guard request.active else { loadedRevision = nil; return }
+        var patience = SeerPollPatience()
         repeat {
             do {
                 let rows = try await store.client.read(SeerReadQuery(kind: .context, id: original.id, detail: true))
                 let row = try rows.count == 1 ? SeerSource(rows[0]) : nil
                 let current = row.flatMap { $0.active && $0.sameAttachment(as: original) ? $0 : nil }
                 guard !Task.isCancelled, isPresented(), generation == ticket, readKey == request else { return }
-                if loadedRevision != request.revision || source != current {
-                    providers = current?.providers ?? []
-                    label = current?.label ?? ""
-                }
+                draft.observe(current)
                 source = current
                 loadedRevision = request.revision
                 problem = nil
+                patience = SeerPollPatience()
                 guard current?.loading == true else { return }
                 try await Task.sleep(for: .seconds(2))
             } catch {
                 guard !Task.isCancelled, isPresented(), generation == ticket, readKey == request else { return }
+                if loadedRevision == request.revision, patience.allowsAnotherRead(after: error) {
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    continue
+                }
                 problem = SeerStore.describe(error)
                 loadedRevision = nil
                 return

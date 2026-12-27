@@ -47,3 +47,36 @@ import Testing
         #expect(receipt.result(for:form) == .confirmed(receipt))
     }
 }
+
+@Test func anUnsavedSourceEditLastsUntilTheShipsOwnValuesChange() throws {
+    func source(label: String = "Notes", status: String = "ready", snapshot: String = "0v1", updated: String = "~2026.11.23") throws -> SeerSource {
+        try SeerSource(SeerCursor(JSONValue.parse(Data("""
+        {"context_id":"ctx-one","scope":{"kind":"stack","owner":"~zod","stack_id":"practice","card_id":"remote"},"kind":"note",
+         "label":"\(label)","status":"\(status)","active":true,"snapshot_ref":"\(snapshot)","updated_at":"\(updated)"}
+        """.utf8))))
+    }
+    var draft = SeerSourceDraft()
+    draft.observe(try source(status: "working"))
+    #expect(draft.label == "Notes")
+    draft.label = "Chart notes"
+    draft.providers = [.codex]
+    let edited = draft
+    draft.observe(try source(status: "ready", updated: "~2026.11.24"))
+    #expect(draft == edited)
+    draft.observe(try source(snapshot: "0v2"))
+    #expect(draft.label == "Notes")
+    #expect(draft.providers.isEmpty)
+    draft.label = "Chart notes"
+    draft.observe(try source(label: "Renamed", snapshot: "0v2"))
+    #expect(draft.label == "Renamed")
+}
+
+@Test func aPollRidesOutAFewLostReadsButNotARefusal() {
+    var patience = SeerPollPatience()
+    let answers = (0..<6).map { _ in patience.allowsAnotherRead(after: AeroError.http(status: 503, body: "")) }
+    #expect(answers == [true, true, true, true, true, false])
+    patience = SeerPollPatience()
+    let others: [AeroError] = [.http(status: 0, body: ""), .http(status: 404, body: ""), .unauthorized]
+    let verdicts = others.map { patience.allowsAnotherRead(after: $0) }
+    #expect(verdicts == [true, false, false])
+}

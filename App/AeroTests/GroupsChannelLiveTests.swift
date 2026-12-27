@@ -34,7 +34,14 @@ private actor WatchAccess: ShipAccess {
     private var groupGate: AsyncStream<Void>?
     private var groups: JSONValue = .object([:])
 
+    private var heads: JSONValue = .object([:])
+    private var newestFailures: [AeroError] = []
+    private var activityFailures: [AeroError] = []
+
     func setGroups(_ json: JSONValue) { groups = json }
+    func setHeads(_ json: JSONValue) { heads = json }
+    func failNewest(_ errors: [AeroError]) { newestFailures = errors }
+    func failActivity(_ errors: [AeroError]) { activityFailures = errors }
     func blockNewest(_ stream: AsyncStream<Void>) { gate = stream }
     func blockGroups(_ stream: AsyncStream<Void>) { groupGate = stream }
     func send(_ event: ChannelEvent, on feed: GroupsFeed) { feeds[feed.rawValue]?.yield(event) }
@@ -64,7 +71,10 @@ private actor WatchAccess: ShipAccess {
             }
             return result
         case "chat": return .array([])
-        case "activity", "groups-ui": return .object([:])
+        case "activity":
+            if !activityFailures.isEmpty { throw activityFailures.removeFirst() }
+            return .object([:])
+        case "groups-ui": return heads
         case "channels" where path.wire.contains("/posts/post/"):
             return try liveFixture("post-master-single.json")
         case "channels":
@@ -72,6 +82,7 @@ private actor WatchAccess: ShipAccess {
                 self.gate = nil
                 for await _ in gate { break }
             }
+            if !newestFailures.isEmpty { throw newestFailures.removeFirst() }
             return try liveFixture("posts-master-newest.json")
         default: throw AeroError.closed
         }
@@ -406,6 +417,121 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     #expect(await session.access.scries.count == 20)
 }
 
+@MainActor @Test func recoveryReadsAReplyThreadThatNoNewestPageCovers() async throws {
+    let session = LiveSession()
+    let nest = try #require(ChannelNest(testNest))
+    let flag = try #require(GroupFlag("~master-littel-wolfur/v2im5thq"))
+    let shown = try #require(PostID("12"))
+    let left = try #require(PostID("13"))
+    let covered = try #require(PostID(olderID))
+    await session.threads.load(nest)
+    for id in [left, covered, shown] { await session.threads.show(.replies(flag, nest, id)) }
+    func reads() async -> [String] {
+        await session.access.scries.filter { $0.contains("/posts/post/") }.map { String($0.split(separator: "/").last ?? "") }
+    }
+    #expect(await reads() == ["13", covered.dotted, "12"])
+    await session.threads.resync()
+    #expect(await reads() == ["13", covered.dotted, "12", "12"])
+    await session.threads.show(.replies(flag, nest, left))
+    #expect(await reads() == ["13", covered.dotted, "12", "12", "13"])
+    await session.threads.show(.replies(flag, nest, left))
+    await session.threads.show(.replies(flag, nest, covered))
+    #expect(await reads().count == 5)
+}
+
+@MainActor @Test func aThreadWhoseParentIsDeletedIsNotAFailedRead() async throws {
+    let session = LiveSession()
+    let nest = try #require(ChannelNest(testNest))
+    let parent = try #require(PostID(olderID))
+    let key = ThreadKey(nest: nest, post: parent)
+    await session.threads.loadReplies(nest: nest, id: parent)
+    #expect(!session.threads.deleted.contains(key))
+    session.threads.apply([.deletePost(parent)], to: nest)
+    #expect(session.threads.thread(nest: nest, id: parent)?.value == nil)
+    #expect(session.threads.deleted == [key])
+    session.threads.apply([.deletePost(try #require(PostID("12")))], to: nest)
+    #expect(session.threads.deleted == [key])
+}
+
+@MainActor @Test func aCancelledRefreshDoesNotDiscardTheLoadItOvertook() async throws {
+    let session = LiveSession()
+    let gate = AsyncStream<Void>.makeStream()
+    await session.access.setGroups(try liveFixture("groups-master.json"))
+    await session.access.blockGroups(gate.stream)
+    let recovery = Task { await session.state.load() }
+    for await key in session.access.reads.stream where key == "groups/v3/groups" { break }
+    let refresh = Task { await session.state.load() }
+    await Task.yield()
+    refresh.cancel()
+    gate.continuation.finish()
+    _ = await refresh.value
+    _ = await recovery.value
+    #expect(session.state.phase.home?.groups.count == 1)
+}
+
+@MainActor @Test func factsFromBeforeASecondGapDoNotUndoWhatRecoveryReads() async throws {
+    let session = LiveSession()
+    let nest = try #require(ChannelNest(testNest))
+    let post = try #require(PostID(olderID))
+    for feed in GroupsFeed.allCases { session.live.connected(feed) }
+    await session.threads.load(nest)
+    #expect(session.threads.post(nest: nest, id: post)?.reactions.isEmpty == true)
+    let gate = AsyncStream<Void>.makeStream()
+    await session.access.blockNewest(gate.stream)
+    session.live.disconnected(.channels)
+    session.live.connected(.channels)
+    await session.advance()
+    let first = try #require(session.live.recovery)
+    let stale = Reaction.grouped([try #require(Ship("~zod")): "🔥"])
+    session.live.enqueue(.channel(ChannelFact(nest: nest, update: .setReacts(post, stale))))
+    session.live.disconnected(.channels)
+    session.live.connected(.channels)
+    gate.continuation.finish()
+    await first.value
+    await session.live.recovery?.value
+    #expect(session.threads.post(nest: nest, id: post)?.reactions.isEmpty == true)
+}
+
+@MainActor @Test(arguments: [(AeroError.http(status: 502, body: ""), 4), (.http(status: 404, body: ""), 2)])
+func recoveryReadsAgainOnlyWhatMayAnswerShortly(_ failure: AeroError, _ expected: Int) async throws {
+    let session = LiveSession()
+    let nest = try #require(ChannelNest(testNest))
+    for feed in GroupsFeed.allCases { session.live.connected(feed) }
+    await session.threads.load(nest)
+    await session.access.failNewest([failure, failure])
+    session.live.disconnected(.channels)
+    session.live.connected(.channels)
+    await session.advance()
+    await session.live.recovery?.value
+    while let retry = session.live.recoveryRetry {
+        session.clock.advance()
+        await retry.value
+        await session.advance()
+        await session.live.recovery?.value
+    }
+    #expect(await session.access.scries.filter { $0.contains("/posts/newest/") }.count == expected)
+    let backoffs = await session.clock.delays.filter { $0 >= .seconds(1) }
+    #expect(backoffs == (expected == 4 ? [.seconds(1), .seconds(2)] : []))
+}
+
+@MainActor @Test func recoveryReadsAgainWhenOnlyPartOfTheHomeFailed() async throws {
+    let session = LiveSession()
+    for feed in GroupsFeed.allCases { session.live.connected(feed) }
+    await session.state.load()
+    await session.access.failActivity([.http(status: 502, body: "")])
+    session.live.disconnected(.channels)
+    session.live.connected(.channels)
+    await session.advance()
+    await session.live.recovery?.value
+    let retry = try #require(session.live.recoveryRetry)
+    session.clock.advance()
+    await retry.value
+    await session.advance()
+    await session.live.recovery?.value
+    #expect(session.live.recoveryRetry == nil)
+    #expect(await session.access.scries.filter { $0.hasPrefix("activity") }.count == 3)
+}
+
 @MainActor @Test func structuralChangesCoalesceAndKeepActivity() async throws {
     let session = LiveSession()
     await session.state.load()
@@ -442,7 +568,7 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     await session.advance()
     #expect(session.threads.channel(nest)?.value?.posts.last?.id.digits == liveID)
     gate.continuation.finish()
-    await refresh.value
+    _ = await refresh.value
     #expect(session.threads.channel(nest)?.value?.posts.map(\.id.digits) == [olderID, liveID])
 }
 
@@ -496,6 +622,35 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
 }
 
 #if DEBUG
+@MainActor @Test(arguments: [true, false])
+func deletingTheNewestPostShowsTheOneBeforeIt(loaded: Bool) async throws {
+    let session = LiveSession()
+    let nest = try #require(ChannelNest(GroupsFixture.workshop))
+    await session.access.setGroups(GroupsFixture.groups)
+    await session.access.setHeads(GroupsFixture.heads)
+    await session.state.load()
+    let home = try #require(session.state.phase.store)
+    let first = try #require(home.channels[nest]?.value.head)
+    if loaded {
+        await session.threads.load(nest)
+        session.live.enqueue(.channel(ChannelFact(nest: nest, update: .upsertPost(try livePost(1, text: "before", prefix: liveID)))))
+    }
+    let post = try livePost(2, text: "newest", prefix: liveID)
+    session.live.enqueue(.channel(ChannelFact(nest: nest, update: .upsertPost(post))))
+    await session.advance()
+    #expect(home.channels[nest]?.value.head?.id == post.id)
+    session.live.enqueue(.channel(ChannelFact(nest: nest, update: .deletePost(post.id))))
+    await session.advance()
+    await session.live.heads?.value
+    let head = try #require(home.channels[nest]?.value.head)
+    if loaded {
+        #expect(Story.plain(head.preview) == "before")
+    } else {
+        #expect(head == first)
+    }
+    #expect(home.inboxOrder.contains(.room(nest)))
+}
+
 @MainActor @Test func aThousandMixedEventsPublishOncePerStoreAndVisibleModel() async throws {
     let session = LiveSession()
     let nest = try #require(ChannelNest(GroupsFixture.workshop))

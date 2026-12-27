@@ -75,8 +75,13 @@ struct ThreadView: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: GroupsStyle.Space.section) {
                     ChannelThreshold(room: room, newNote: newNote)
-                    GroupsStateView.empty(title: nest.kind == .diary ? "No notes yet." : "No posts yet.")
-                        .frame(maxWidth: .infinity)
+                    switch EmptyChannel(nest.kind, pending: threads.pending(place)) {
+                    case let .notice(title):
+                        GroupsStateView.empty(title: title)
+                            .frame(maxWidth: .infinity)
+                    case let .pending(items):
+                        pendingRows(items)
+                    }
                 }
                 .padding(GroupsStyle.Space.inset)
             }
@@ -123,6 +128,16 @@ struct ThreadView: View {
         }
     }
 
+    private func pendingRows(_ items: [PendingPost]) -> some View {
+        let store = threads
+        let target = place
+        return PendingRows(
+            items: items,
+            retry: { (id: UUID) in Task { await store.retry(id, in: target) } },
+            discard: { (id: UUID) in store.discard(id, in: target) }
+        )
+    }
+
     private func chat(_ rows: VisiblePosts, opening: ChatOpening) -> some View {
         let store = threads
         let target = place
@@ -149,6 +164,15 @@ struct ThreadView: View {
     }
 }
 
+enum EmptyChannel: Equatable {
+    case notice(String)
+    case pending([PendingPost])
+
+    init(_ kind: ChannelKind, pending: [PendingPost]) {
+        self = pending.isEmpty ? .notice(kind == .diary ? "No notes yet." : "No posts yet.") : .pending(pending)
+    }
+}
+
 struct ReplyView: View {
     let room: RoomChannel
     let id: PostID
@@ -158,6 +182,9 @@ struct ReplyView: View {
     let back: (@MainActor () -> Void)?
     let markRead: @MainActor (Ship) async -> Void
     @Environment(\.groupsNames) private var names
+    @State private var atEnd = false
+    @State private var following: Task<Void, Never>?
+    private static let floor = "replies-floor"
 
     private var nest: ChannelNest { room.channel.nest }
 
@@ -184,7 +211,7 @@ struct ReplyView: View {
     }
 
     private var writable: Bool {
-        nest.kind != .heap && threads.me != nil
+        nest.kind != .heap && threads.me != nil && !threads.deleted.contains(key)
     }
 
     private var key: ThreadKey { ThreadKey(nest: nest, post: id) }
@@ -216,21 +243,50 @@ struct ReplyView: View {
     @ViewBuilder private var content: some View {
         let state = threads.thread(nest: nest, id: id)
         if let post = threads.post(nest: nest, id: id) {
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    lead(post)
-                    replies(state)
-                    pending
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        lead(post)
+                        replies(state)
+                        pending
+                        Color.clear
+                            .frame(height: GroupsStyle.Space.hairline)
+                            .accessibilityHidden(true)
+                            .id(Self.floor)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 12)
+                    .onGeometryChange(for: Bool.self) { geometry in
+                        guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+                        return geometry.frame(in: .scrollView).maxY <= viewport.height + GroupsStyle.Space.inset
+                    } action: { atEnd = $0 }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 12)
+                .refreshable { await threads.refreshReplies(nest: nest, id: id) }
+                .modifier(ComposerScrollEdge())
+                .onChange(of: threads.pending(.replies(key)).count) { old, new in
+                    if new > old { follow(proxy) }
+                }
+                .onDisappear { following?.cancel() }
             }
-            .refreshable { await threads.refreshReplies(nest: nest, id: id) }
-            .modifier(ComposerScrollEdge())
+        } else if threads.deleted.contains(key) {
+            GroupsStateView.empty(title: "Message deleted")
         } else if case .failed? = state {
             failedReplies
         } else {
             GroupsStateView.loading(.replies)
+        }
+    }
+
+    /// The lazy stack learns how tall its rows are only as they appear, so one scroll can stop short of the end.
+    private func follow(_ proxy: ScrollViewProxy) {
+        following?.cancel()
+        proxy.scrollTo(Self.floor, anchor: .bottom)
+        following = Task {
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled else { return }
+                if !atEnd { proxy.scrollTo(Self.floor, anchor: .bottom) }
+            }
         }
     }
 
@@ -615,6 +671,7 @@ private struct ChatScroll: View {
                 OlderProbe(
                     anchor: $anchor,
                     ids: content.rows.prefetch,
+                    rows: content.rows.prefetchRows,
                     open: thread.older != nil && !thread.loadingOlder && !thread.olderFailed,
                     loadOlder: loadOlder
                 )
@@ -781,11 +838,12 @@ private struct ChatScroll: View {
 private struct OlderProbe: View {
     @Binding var anchor: String?
     let ids: [String]
+    let rows: Int
     let open: Bool
     let loadOlder: @MainActor () async -> Void
 
     var body: some View {
-        let due = open && OlderPrefetch.due(first: anchor, ids: ids)
+        let due = open && OlderPrefetch.due(first: anchor, ids: ids, within: rows)
         Color.clear
             .accessibilityHidden(true)
             .onChange(of: due, initial: true) { _, isDue in
@@ -1101,6 +1159,8 @@ struct MessageBody: View {
     var delete: (@MainActor () -> Void)?
     @Environment(\.openURL) private var openURL
     @Environment(\.groupsNames) private var names
+    @Environment(GroupsQuotes.self) private var quotes: GroupsQuotes?
+    @Environment(\.openQuote) private var openQuote
 
     private var toggle: (@MainActor (String) -> Void)? {
         guard let reacting else { return nil }
@@ -1146,6 +1206,14 @@ struct MessageBody: View {
             .accessibilityActions {
                 ForEach(RichInline.links(message.content), id: \.self) { url in
                     Button("Open \(url.host() ?? "link")") { openURL(url) }
+                }
+                ForEach(QuoteAction.all(message.content) { quotes?.state($0) }, id: \.self) { action in
+                    switch action {
+                    case let .open(cite):
+                        Button("Open quoted post") { openQuote?(cite) }
+                    case let .retry(cite):
+                        Button("Retry quoted post") { Task { await quotes?.retry(cite) } }
+                    }
                 }
                 if let toggle {
                     if let me = reacting?.me, let mine = message.reactions.first(where: { $0.ships.contains(me) }) {
@@ -1915,7 +1983,7 @@ private struct GalleryGrid: View {
         let count = GalleryColumns.count(layout: layout, accessibility: typeSize.isAccessibilitySize)
         let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: count)
         ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 ChannelThreshold(room: room)
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                     ForEach(Array(thread.posts.reversed())) { post in

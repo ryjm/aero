@@ -118,8 +118,8 @@ struct ShipLogbook: View {
             .animation(reduceMotion ? LogbookMotion.fade : LogbookMotion.roll.delay(0.10), value: sentence)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(sentence)
-            if case .connection? = stage.failure {
-                Button(stage.failure == .connection(.unreachable) ? "Try again" : "Enter code", action: retry)
+            if let title = stage.failure?.retryTitle {
+                Button(title, action: retry)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(Color(.label))
                     .padding(.horizontal, 20)

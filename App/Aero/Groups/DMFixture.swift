@@ -102,7 +102,49 @@ actor DMFixture {
 
     private(set) var writes: [String] = []
     private var reject = false
+    private var losesAck = false
+    private var beforeWrite: (@Sendable () async -> Void)?
     func rejectNext() { reject = true }
+    func loseNextAck() { losesAck = true }
+    func onNextWrite(_ action: @escaping @Sendable () async -> Void) { beforeWrite = action }
+    func willWrite() async {
+        let action = beforeWrite
+        beforeWrite = nil
+        await action?()
+    }
+
+    private var pageLimit = Int.max
+    private var beforeRead: (@Sendable () async throws -> Void)?
+    func limitPages(to count: Int) { pageLimit = count }
+    func onNextRead(_ action: @escaping @Sendable () async throws -> Void) { beforeRead = action }
+    func willRead() async throws {
+        let action = beforeRead
+        beforeRead = nil
+        try await action?()
+    }
+
+    private func page(_ rows: [String: JSONValue], range: [String]) -> JSONValue {
+        let keys = rows.keys.compactMap(Int.init).sorted()
+        func number(_ raw: String) -> Int { Int(raw.replacingOccurrences(of: ".", with: "")) ?? 0 }
+        var reach = keys[...]
+        if range.first == "older", range.count > 1 {
+            reach = keys.prefix { $0 <= number(range[1]) }
+        } else if range.first == "around", range.count > 2 {
+            let id = JSONValue.string(range[1] + "/" + range[2].replacingOccurrences(of: ".", with: ""))
+            let match = keys.filter { key in
+                guard case let .object(row)? = rows[String(key)], case let .object(seal) = row["seal"] else { return false }
+                return seal["id"] == id
+            }
+            return Self.page(rows, keys: match[...], older: nil)
+        }
+        let shown = reach.suffix(pageLimit)
+        return Self.page(rows, keys: shown, older: reach.dropLast(shown.count).last)
+    }
+
+    private static func page(_ rows: [String: JSONValue], keys: ArraySlice<Int>, older: Int?) -> JSONValue {
+        let shown = Dictionary(uniqueKeysWithValues: keys.map { (String($0), rows[String($0)] ?? .null) })
+        return .object(["writs": .object(shown), "older": older.map { .string(String($0)) } ?? .null, "newer": .null])
+    }
 
     func read(_ path: String, rich: Bool) throws -> JSONValue {
         switch path {
@@ -115,12 +157,19 @@ actor DMFixture {
             let parts = path.split(separator: "/")
             guard parts.count > 4, parts[3] == "writs" else { throw AeroError.closed }
             let whom = String(parts[2])
-            let writs = pages[whom] ?? [:]
-            return .object(["writs": .object(writs), "older": .null, "newer": .null])
+            return page(pages[whom] ?? [:], range: parts.dropFirst(4).map(String.init))
         }
     }
 
     func record(_ mark: String, _ json: JSONValue) throws {
+        try run(mark, json)
+        if losesAck {
+            losesAck = false
+            throw AeroError.outcomeUnknown
+        }
+    }
+
+    private func run(_ mark: String, _ json: JSONValue) throws {
         writes.append(mark)
         if reject {
             reject = false
@@ -153,6 +202,10 @@ actor DMFixture {
         if case let .object(add) = delta["add"] {
             let field = add["essay"] == nil ? "reply-essay" : "essay"
             guard let essay = add[field] else { throw AeroError.closed }
+            if rows.values.contains(where: { row in
+                guard case let .object(fields) = row, case let .object(seal) = fields["seal"] else { return false }
+                return seal["id"] == id
+            }) { return }
             rows[key] = .object([
                 "type": .string("post"), field: essay,
                 "seal": .object(["time": .string(key), "id": id, "reacts": .object([:]), "replies": .object([:])]),

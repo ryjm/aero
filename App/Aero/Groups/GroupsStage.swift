@@ -47,6 +47,7 @@ struct GroupsStageAccess: ShipAccess {
 
     func poke(app: Term, mark: Term, json: JSONValue) async throws {
         if app.value == "chat" || scene == .dms {
+            await direct.willWrite()
             try await direct.record(mark.value, json)
             return
         }
@@ -94,6 +95,7 @@ struct GroupsStageAccess: ShipAccess {
         case (_, "groups-ui", "/v4/heads"):
             return GroupsFixture.heads
         case (_, "chat", let path):
+            if path.contains("/writs/") { try await direct.willRead() }
             return try await direct.read(path, rich: scene == .dms)
         case (.thread, "contacts", "/v1/book"):
             return .object(["~sampel-palnet": .array([

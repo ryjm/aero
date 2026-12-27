@@ -97,6 +97,18 @@ private func me() throws -> Ship {
     ]))
 }
 
+@Test func blankLinesBetweenNumberedItemsKeepOneList() {
+    #expect(GroupsNoteMarkdown.story("1. light\n\n2. air\n\n\n3. shade\n") == .array([
+        list("ordered", [[.string("light")], [.string("air")], [.string("shade")]]),
+    ]))
+    #expect(GroupsNoteMarkdown.story("1. light\n\nthen\n\n- garden\n\n- porch") == .array([
+        list("ordered", [[.string("light")]]),
+        inline([.string("then")]),
+        list("unordered", [[.string("garden")]]),
+        list("unordered", [[.string("porch")]]),
+    ]))
+}
+
 @Test func fencesBecomeCodeBlocksWithTheirTextUntouched() {
     #expect(GroupsNoteMarkdown.story("```\nlet lit = **true**\n  indent()\n```") == .array([
         block("code", .object(["code": .string("let lit = **true**\n  indent()"), "lang": .string("plaintext")])),
@@ -159,6 +171,28 @@ private func me() throws -> Ship {
     #expect(GroupsNoteMarkdown.inlines("**lit *warm* rooms**") == [
         tagged("bold", .array([.string("lit "), tagged("italics", .array([.string("warm")])), .string(" rooms")])),
     ])
+}
+
+@Test func boldAndItalicCombineOnTheSameWords() {
+    let both = tagged("bold", .array([tagged("italics", .array([.string("word")]))]))
+    #expect(GroupsNoteMarkdown.inlines("***word***") == [both])
+    #expect(GroupsNoteMarkdown.inlines("**lit *warm***") == [
+        tagged("bold", .array([.string("lit "), tagged("italics", .array([.string("warm")]))])),
+    ])
+    for order in [[NoteFormat.bold, .italic], [.italic, .bold]] {
+        var edit = NoteEdit(text: "word", selection: 0..<4)
+        for format in order { edit = format.apply(to: edit.text, selection: edit.selection) }
+        #expect(edit == NoteEdit(text: "***word***", selection: 3..<7))
+        for format in order { edit = format.apply(to: edit.text, selection: edit.selection) }
+        #expect(edit == NoteEdit(text: "word", selection: 0..<4))
+    }
+}
+
+@Test func aLinkKeepsTheParenthesesInItsAddress() {
+    let page = "https://example.com/wiki/Lantern_(film)"
+    #expect(GroupsNoteMarkdown.inlines("[Lantern](\(page)) tonight") == [link(page, "Lantern"), .string(" tonight")])
+    #expect(GroupsNoteMarkdown.inlines("([Lantern](\(page)))") == [.string("("), link(page, "Lantern"), .string(")")])
+    #expect(GroupsNoteMarkdown.inlines("[a](https://example.com/(b)") == [link("https://example.com/(b", "a")])
 }
 
 @Test func unclosedOrStrayMarkersStayLiteral() {

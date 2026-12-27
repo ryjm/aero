@@ -786,6 +786,9 @@ actor ContextShip: ShipSession, ShipAccess {
         #expect(streams.isEmpty)
         events.append("close")
     }
+    func endFeeds() {
+        for stream in streams.values { stream.finish() }
+    }
     func holdUnsubscribe() { blockUnsubscribe = true }
     func holdManifest() { blockManifest = true }
     func holdAuth() { blockAuth = true }

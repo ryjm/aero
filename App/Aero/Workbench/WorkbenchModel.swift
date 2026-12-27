@@ -29,6 +29,7 @@ final class WorkbenchModel {
     var ring = PaneRing()
     @ObservationIgnored private var runToken = UUID()
     @ObservationIgnored private var openToken = UUID()
+    @ObservationIgnored private var referenceLoad: Task<Void, Never>?
     @ObservationIgnored private var lastItem: ReferenceItem?
 
     init(adapter: any WorkbenchAdapter) { self.adapter = adapter }
@@ -41,11 +42,17 @@ final class WorkbenchModel {
         }
     }
 
+    /// The load belongs to the model, so leaving its page neither cancels it nor shows its sections as failed.
     func loadReference() async {
-        if case .loading = reference { return }
+        if let referenceLoad { return await referenceLoad.value }
         reference = .loading
-        do { reference = .loaded(try await adapter.reference()) }
-        catch { reference = Task.isCancelled ? .idle : .failed(WorkbenchProblem.friendly(error)) }
+        let load = Task {
+            do { reference = .loaded(try await adapter.reference()) }
+            catch { reference = .failed(WorkbenchProblem.friendly(error)) }
+            referenceLoad = nil
+        }
+        referenceLoad = load
+        await load.value
     }
 
     func retrySection(_ section: ReferenceSection) async {

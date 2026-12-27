@@ -129,10 +129,14 @@ final class ChannelStore {
 final class VisiblePosts: Sendable, Equatable {
     let thread: ChannelThread
     let prefetch: [String]
+    /// How many rows from the top ask for older posts: the first few, or everything up to a few past a gap.
+    let prefetchRows: Int
 
     init(_ thread: ChannelThread) {
         self.thread = thread
-        prefetch = thread.posts.prefix(OlderPrefetch.rows + 1).map(\.id.digits)
+        let start = thread.gap.map { gap in thread.posts.prefix { $0.id <= gap.below }.count } ?? 0
+        prefetchRows = start + OlderPrefetch.rows
+        prefetch = thread.posts.prefix(prefetchRows + 1).map(\.id.digits)
     }
 
     static func == (lhs: VisiblePosts, rhs: VisiblePosts) -> Bool { lhs === rhs }

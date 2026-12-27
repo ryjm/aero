@@ -140,6 +140,60 @@ struct DMTests {
         #expect(await access.direct.writes == ["chat-dm-action-2", "chat-dm-action-2"])
     }
 
+    @Test func resendingAMessageWhoseAckWasLostDoesNotRepeatIt() async throws {
+        let dm = messages.conversation(robin)
+        await dm.enter()
+        let before = dm.letters.count
+        dm.setDraft("Hello", parent: nil)
+        await access.direct.loseNextAck()
+        #expect(!(await dm.send("Hello", parent: nil)))
+        #expect(dm.draft(nil) == "Hello")
+        #expect(await dm.send("Hello", parent: nil))
+        #expect(dm.draft(nil).isEmpty)
+        #expect(dm.letters.count == before + 1)
+
+        dm.setDraft("Again", parent: nil)
+        await access.direct.loseNextAck()
+        #expect(!(await dm.send("Again", parent: nil)))
+        await dm.refresh()
+        #expect(dm.letters.count == before + 2)
+        let writes = await access.direct.writes.count
+        #expect(await dm.send("Again", parent: nil))
+        #expect(await access.direct.writes.count == writes)
+        #expect(dm.draft(nil).isEmpty)
+        #expect(dm.error == nil)
+
+        #expect(await dm.send("Again", parent: nil))
+        #expect(dm.letters.count == before + 3)
+    }
+
+    @Test func startingAChatWhoseAckWasLostOpensTheSameChat() async throws {
+        let contacts = [DMFixture.robin, DMFixture.hester].compactMap(Ship.init)
+        let before = try await GroupsClient(access).clubs().count
+        await access.direct.loseNextAck()
+        await #expect(throws: AeroError.outcomeUnknown) { try await messages.start(contacts) }
+        _ = try await messages.start(contacts)
+        #expect(try await GroupsClient(access).clubs().count == before + 1)
+        #expect(await access.direct.writes == ["chat-club-create"])
+        _ = try await messages.start(contacts)
+        #expect(try await GroupsClient(access).clubs().count == before + 2)
+    }
+
+    @Test(arguments: [
+        ("Hello", "Hello are you there", "are you there"),
+        ("Hello", "Hello", ""),
+        ("Hello", "", ""),
+        ("Hello", "Well, Hello", "Well, Hello"),
+    ])
+    func sendingLeavesOnlyWhatWasTypedAfterIt(_ sent: String, _ typed: String, _ left: String) async throws {
+        let dm = messages.conversation(robin)
+        await dm.enter()
+        dm.setDraft(sent, parent: nil)
+        await access.direct.onNextWrite { await dm.setDraft(typed, parent: nil) }
+        #expect(await dm.send(sent, parent: nil))
+        #expect(dm.draft(nil) == left)
+    }
+
     @Test func clubsOpenWithMembershipAndPreserveNoticesAndDeletions() async throws {
         let dm = messages.conversation(sailing)
         await dm.enter()
@@ -242,6 +296,46 @@ struct DMTests {
         let updated = try #require(dm.letters.first { $0.id == parent.id })
         #expect(updated.replies.last?.message?.reactions.first?.emoji == "👍")
         #expect(state.phase.home?.summary(robin)?.head?.id == PostID("104"))
+    }
+
+    @Test(arguments: [false, true])
+    func aChangeToAnEarlierMessageSurvivesAnInterruptedRefresh(failed: Bool) async throws {
+        await access.direct.limitPages(to: 2)
+        let dm = messages.conversation(robin)
+        await dm.enter()
+        await dm.older()
+        #expect(dm.letters.map(\.key.digits) == ["101", "102", "103", "104"])
+        let early = try #require(dm.letters.first { $0.key == PostID("102") })
+        let action = try #require(DMWrite.react(robin, post: early.id, reply: nil, emoji: "👍", ship: me))
+        try await access.direct.record(action.mark, action.json)
+        await access.direct.onNextRead {
+            if failed { throw AeroError.http(status: 503, body: "") }
+            await dm.refresh()
+        }
+        var batch = GroupsBatch()
+        batch.append(.chat(.writ(robin, early.id)))
+        messages.receive(batch)
+        await messages.syncing?.value
+        await dm.refresh()
+        let updated = try #require(dm.letters.first { $0.id == early.id })
+        #expect(updated.message?.reactions.first?.emoji == "👍")
+    }
+
+    @Test func aPreviewThatCouldNotBeReadIsReadWithTheNextEvents() async throws {
+        let sent = GroupsFixture.now
+        let id = WritID.generate(author: me, sent: sent)
+        let content = try #require(GroupsWrites.story(from: "Fresh"))
+        let write = DMWrite.send(robin, id: id, content: content, sent: sent, parent: nil)
+        try await access.direct.record(write.mark, write.json)
+        await access.direct.onNextRead { throw AeroError.http(status: 503, body: "") }
+        var batch = GroupsBatch()
+        batch.append(.chat(.writ(robin, id)))
+        messages.receive(batch)
+        await messages.syncing?.value
+        #expect(state.phase.home?.summary(robin)?.preview(names: GroupsNames(), me: me) != "You: Fresh")
+        messages.receive(GroupsBatch())
+        await messages.syncing?.value
+        #expect(state.phase.home?.summary(robin)?.preview(names: GroupsNames(), me: me) == "You: Fresh")
     }
 
     @Test func pagedHistoryUsesLocalKeysAndKeepsEarlierMessagesOnRefresh() throws {

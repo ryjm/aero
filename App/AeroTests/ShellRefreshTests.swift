@@ -82,6 +82,32 @@ func refreshedChargesOpenAnUpdatedDeskNativelyWithoutSigningInAgain(path: String
     await h.shell.disconnect()
 }
 
+@Test(.timeLimit(.minutes(1)), arguments: [AeroError.loginRejected(status: 400), .unauthorized, .forbidden]) @MainActor
+func aRefreshTheShipRefusesAsksForANewCode(_ refusal: AeroError) async throws {
+    let h = try refreshHarness(versions: ["11.4.0"])
+    await h.signIn()
+    h.ship.chargesError = refusal
+    h.ship.loginError = AeroError.loginRejected(status: 400)
+    h.clock.now += 31
+    await h.shell.foregrounded()
+    #expect(h.shell.connection == .failed(h.address, .rejected))
+    #expect(h.shell.fleet.ship(h.key)?.credential == .needsCode)
+    #expect(h.ship.logins == 2)
+    await h.shell.disconnect()
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func aRefusedRefreshWithAGoodCodeSignsBackIn() async throws {
+    let h = try refreshHarness(versions: ["11.4.0", "12.5.0"])
+    await h.signIn()
+    h.ship.nextChargesError = AeroError.forbidden
+    h.clock.now += 31
+    await h.shell.foregrounded()
+    #expect(try h.groups().version == DocketVersion("12.5.0"))
+    #expect(h.shell.fleet.ship(h.key)?.credential != .needsCode)
+    #expect(h.ship.logins == 2)
+    await h.shell.disconnect()
+}
+
 @Test(.timeLimit(.minutes(1))) @MainActor func aRefreshWhileAnAppIsOpenDoesNothing() async throws {
     let h = try refreshHarness(versions: ["11.4.0", "12.5.0"])
     await h.signIn()
@@ -162,6 +188,8 @@ private final class RefreshShip: ShipSession, @unchecked Sendable {
     private(set) var chargeCalls = 0
     var hold = false
     var chargesError: Error?
+    var nextChargesError: Error?
+    var loginError: Error?
     let scopedAccess = ContextShip(manifest: nil)
 
     init(lists: [[Charge]]) {
@@ -170,6 +198,7 @@ private final class RefreshShip: ShipSession, @unchecked Sendable {
 
     func login(code: String) async throws {
         lock.withLock { logins += 1 }
+        if let loginError { throw loginError }
     }
 
     var ship: Ship? {
@@ -193,6 +222,7 @@ private final class RefreshShip: ShipSession, @unchecked Sendable {
             }
         }
         if let chargesError { throw chargesError }
+        if let error = lock.withLock({ defer { nextChargesError = nil }; return nextChargesError }) { throw error }
         return lock.withLock { lists.count > 1 ? lists.removeFirst() : lists[0] }
     }
 

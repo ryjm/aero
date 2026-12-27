@@ -24,6 +24,9 @@ final class GroupsLive {
     private(set) var frame: Task<Void, Never>?
     private(set) var recovery: Task<Void, Never>?
     private(set) var structure: Task<Void, Never>?
+    private(set) var heads: Task<Void, Never>?
+    private(set) var recoveryRetry: Task<Void, Never>?
+    private var failedRecoveries = 0
     private var structureChanged = false
 
     init(
@@ -60,9 +63,12 @@ final class GroupsLive {
         frame?.cancel()
         recovery?.cancel()
         structure?.cancel()
+        recoveryRetry?.cancel()
         frame = nil
         recovery = nil
         structure = nil
+        recoveryRetry = nil
+        failedRecoveries = 0
         pending = GroupsBatch()
         interrupted.removeAll()
         needsRecovery = false
@@ -157,6 +163,7 @@ final class GroupsLive {
 
     private func flush() {
         if needsRecovery, interrupted.isEmpty {
+            applyBeforeReading()
             recover()
             return
         }
@@ -171,27 +178,63 @@ final class GroupsLive {
                 threads.apply(updates, to: nest)
             }
         }
-        stores += log.withIntervalSignpost("Home apply", id: log.makeSignpostID()) { state.apply(batch) }
+        stores += log.withIntervalSignpost("Home apply", id: log.makeSignpostID()) {
+            state.apply(batch) { nest in threads.channel(nest)?.value?.posts.last }
+        }
+        restoreHeads(batch)
         if batch.groupsChanged { refreshStructure() }
         messages.receive(batch)
         log.endInterval("GroupsLive.flush", interval, "stores=\(stores)")
     }
 
+    private func restoreHeads(_ batch: GroupsBatch) {
+        let deleted = batch.posts.filter { nest, updates in
+            updates.contains { if case .deletePost = $0 { true } else { false } }
+                && state.phase.home?.heads.channels[nest] == nil
+        }
+        guard !deleted.isEmpty else { return }
+        heads = Task { await state.reloadHeads(Set(deleted.keys)) }
+    }
+
+    /// What arrived before the gap is older than the reads that close it, so it must not land after them.
+    private func applyBeforeReading() {
+        let early = pending.takeFacts()
+        for (nest, updates) in early.posts { threads.apply(updates, to: nest) }
+        state.apply(early) { nest in threads.channel(nest)?.value?.posts.last }
+    }
+
     private func recover() {
         needsRecovery = false
+        recoveryRetry?.cancel()
+        recoveryRetry = nil
         messages.stop()
         structure?.cancel()
         structure = nil
         structureChanged = false
         recovery = Task {
             guard !Task.isCancelled else { return }
-            async let home: Void = state.load()
-            async let pages: Void = threads.resync()
-            async let direct: Void = messages.resync()
-            _ = await (home, pages, direct)
+            async let home = state.loadAfterGap()
+            async let pages = threads.resync()
+            async let direct = messages.resync()
+            let complete = await [home, pages, direct].allSatisfy(\.self)
             guard !Task.isCancelled else { return }
             recovery = nil
+            if complete { failedRecoveries = 0 } else { retryRecovery() }
             flush()
+        }
+    }
+
+    /// Reads that failed would leave a hole nothing else fills, so recovery runs again after a pause.
+    private func retryRecovery() {
+        guard failedRecoveries < 5 else { return }
+        let backoff = Duration.seconds(1 << failedRecoveries)
+        failedRecoveries += 1
+        recoveryRetry = Task {
+            try? await pause(backoff)
+            guard !Task.isCancelled else { return }
+            recoveryRetry = nil
+            needsRecovery = true
+            schedule()
         }
     }
 

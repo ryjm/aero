@@ -27,6 +27,23 @@ struct SeerSettingsProviders: Sendable {
     }
 }
 
+/// What a sign-in poll does with the accounts it just read.
+enum SeerSignInPoll: Equatable {
+    /// The read was incomplete; what is shown stays and the next poll reads again.
+    case wait
+    case publish
+    /// The history was replaced, so the whole page is out of date.
+    case reload
+
+    init(shown: SeerSettingsProviders?, read: SeerSettingsProviders) {
+        if read.epoch == nil || read.accounts == nil || read.slots == nil || read.logins == nil {
+            self = .wait
+        } else {
+            self = read.epoch == shown?.epoch ? .publish : .reload
+        }
+    }
+}
+
 struct SeerSettingsScreen: View {
     let store: SeerStore
     let isPresented: SeerPresentationCheck
@@ -36,6 +53,7 @@ struct SeerSettingsScreen: View {
     @Environment(\.openURL) private var openURL
     @State private var snapshot: Snapshot?
     @State private var generation = 0
+    @State private var reloads = 0
     @State private var retirement: FormTarget?
     @State private var acknowledged = false
 
@@ -72,9 +90,12 @@ struct SeerSettingsScreen: View {
     private struct ReadKey: Equatable {
         let active: Bool
         let revision: Int
+        let reloads: Int
     }
 
-    private var readKey: ReadKey { ReadKey(active: phase == .active && isPresented(), revision: store.contentRevision) }
+    private var readKey: ReadKey {
+        ReadKey(active: phase == .active && isPresented(), revision: store.contentRevision, reloads: reloads)
+    }
     private var fresh: Bool {
         phase == .active && snapshot?.generation == generation && snapshot?.revision == store.contentRevision
     }
@@ -107,8 +128,13 @@ struct SeerSettingsScreen: View {
                 guard pollGeneration == ticket, !Task.isCancelled, isPresented() else { return }
                 let providers = await SeerSettingsProviders.read(store.client)
                 guard pollGeneration == ticket, !Task.isCancelled, isPresented() else { return }
-                guard providers.epoch == snapshot?.providers.epoch else { await load(); return }
-                snapshot?.publish(providers)
+                switch SeerSignInPoll(shown: snapshot?.providers, read: providers) {
+                case .wait: continue
+                case .publish: snapshot?.publish(providers)
+                case .reload:
+                    reloads += 1
+                    return
+                }
             }
         }
         .refreshable { await load() }

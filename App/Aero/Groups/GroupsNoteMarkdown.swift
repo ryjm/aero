@@ -69,11 +69,20 @@ private struct StoryBuilder {
 
     var verses: [JSONValue] = []
     private var open: Open = .none
+    private var gap = false
 
     mutating func add(_ line: String, trimmed: String) {
         if trimmed.isEmpty {
-            close()
-        } else if trimmed == "---" {
+            if case .list(ordered: true, items: _) = open {
+                gap = true
+            } else {
+                close()
+            }
+            return
+        }
+        if gap, Self.listItem(trimmed)?.ordered != true { close() }
+        gap = false
+        if trimmed == "---" {
             close()
             verses.append(GroupsNoteMarkdown.block(["rule": .null]))
         } else if let header = Self.header(trimmed) {
@@ -272,6 +281,7 @@ private struct InlineParser {
         var cursor = open + 1
         while cursor + 1 < end {
             if chars[cursor] == mark && chars[cursor + 1] == mark && !chars[cursor - 1].isWhitespace {
+                if mark == "*", run(of: mark, at: cursor, end: end) == 3 { cursor += 1 }
                 return (.object([tag: .array(parse(open, cursor))]), cursor + 2)
             }
             cursor += 1
@@ -304,12 +314,25 @@ private struct InlineParser {
     private func link(at index: Int, end: Int) -> (JSONValue, Int)? {
         guard let close = first("]", from: index + 1, end: end),
               close + 1 < end, chars[close + 1] == "(",
-              let paren = first(")", from: close + 2, end: end)
+              let paren = closingParenthesis(from: close + 2, end: end)
         else { return nil }
         let href = String(chars[(close + 2)..<paren]).trimmingCharacters(in: .whitespaces)
         guard !href.isEmpty, !href.contains(where: { $0.isWhitespace }) else { return nil }
         let label = String(chars[(index + 1)..<close])
         return (Self.link(href: href, content: label.isEmpty ? href : label), paren + 1)
+    }
+
+    private func closingParenthesis(from start: Int, end: Int) -> Int? {
+        var depth = 0
+        for cursor in start..<max(start, end) {
+            if chars[cursor] == "(" {
+                depth += 1
+            } else if chars[cursor] == ")" {
+                if depth == 0 { return cursor }
+                depth -= 1
+            }
+        }
+        return first(")", from: start, end: end)
     }
 
     private func bareLink(at index: Int, end: Int) -> (JSONValue, Int)? {

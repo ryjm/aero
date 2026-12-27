@@ -362,12 +362,7 @@ struct GroupsScreen: View {
             }
             .environment(\.groupsNames, names)
             .environment(\.shipProfiles, contacts ?? [:])
-            .task {
-                guard contacts == nil else { return }
-                var profiles = await client.contacts()
-                if let me = threads.me, profiles[me] == nil { profiles[me] = ownProfiles[me] }
-                if !Task.isCancelled { contacts = profiles }
-            }
+            .task { await loadContacts() }
             .task { await live.run() }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .background { live.background() }
@@ -467,7 +462,10 @@ struct GroupsScreen: View {
             GroupsStateView.loading(.groups)
                 .accessibilityIdentifier("groups-loading")
         case .failed:
-            GroupsStateView.failed(.groups) { await state.retry() }
+            GroupsStateView.failed(.groups) {
+                await state.retry()
+                await loadContacts()
+            }
                 .accessibilityIdentifier("groups-failed")
         case let .loaded(store), let .empty(store):
             let home = store.snapshot
@@ -578,10 +576,15 @@ struct GroupsScreen: View {
         .background(Color(.systemBackground))
     }
 
+    static func accepted(_ id: DMID, from start: GroupsSelection, now current: GroupsSelection) -> GroupsSelection {
+        current == start || current.dm == id ? GroupsSelection(dm: id, chats: true) : current
+    }
+
     private func respond(_ invitation: DMSummary, accept: Bool) async throws {
+        let start = selection
         try await live.messages.respond(invitation, accept: accept)
         if accept {
-            selection = GroupsSelection(dm: invitation.id, chats: true)
+            selection = Self.accepted(invitation.id, from: start, now: selection)
         } else if selection.dm == invitation.id {
             selection.back()
         }
@@ -703,8 +706,20 @@ struct GroupsScreen: View {
         }
     }
 
+    private func loadContacts() async {
+        guard contacts == nil, var profiles = await client.contacts() else { return }
+        if let me = threads.me, profiles[me] == nil { profiles[me] = ownProfiles[me] }
+        if !Task.isCancelled { contacts = profiles }
+    }
+
     private func back() {
-        selection.back()
+        selection = Self.stepBack(from: selection, in: state.phase.home)
+    }
+
+    static func stepBack(from selection: GroupsSelection, in home: GroupsHome?) -> GroupsSelection {
+        var next = home.map { resolved(selection, in: $0) } ?? selection
+        next.back()
+        return next
     }
 
     static func resolved(_ selection: GroupsSelection, in home: GroupsHome) -> GroupsSelection {

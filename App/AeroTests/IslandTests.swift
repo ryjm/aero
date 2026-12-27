@@ -79,3 +79,19 @@ private func charge(_ desk: String) throws -> Charge {
     let parsed = try charges(in: try JSONValue.parse(Data(raw.utf8)))
     return try #require(parsed.first)
 }
+
+@Test func everyHomeFailureOffersAWayBack() throws {
+    let address = try #require(ShipAddress("https://ship.example"))
+    let ship = try #require(Ship("~sampel-palnet"))
+    var fleet = Fleet.empty
+    fleet.board(address)
+    let entry = try #require(fleet.activeShip)
+    func title(_ connection: Connection) -> String? {
+        HomeStage(entry: entry, connection: connection, seerDue: nil).failure?.retryTitle
+    }
+    #expect(title(.ready(address, ship, .failed)) == "Try again")
+    #expect(title(.failed(address, .unreachable)) == "Try again")
+    #expect(title(.failed(address, .rejected)) == "Enter code")
+    #expect(title(.failed(address, .storage)) == "Enter code")
+    #expect(title(.ready(address, ship, .loaded([]))) == nil)
+}

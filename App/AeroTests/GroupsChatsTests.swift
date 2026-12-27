@@ -108,6 +108,30 @@ private func chatsHome() throws -> GroupsHome {
     #expect(store.chatRow(nest)?.recency == nil)
 }
 
+@MainActor @Test func anAcceptedInvitationOpensOnlyWhereItWasAnswered() throws {
+    let invited = try #require(DMID(whom: "~bud"))
+    let other = try #require(DMID(whom: "~sampel-palnet"))
+    let chats = GroupsSelection(chats: true)
+    let opened = GroupsSelection(dm: invited, chats: true)
+    #expect(GroupsScreen.accepted(invited, from: chats, now: chats) == opened)
+    #expect(GroupsScreen.accepted(invited, from: chats, now: GroupsSelection(dm: invited, chats: true)) == opened)
+    let elsewhere = GroupsSelection(dm: other, chats: true)
+    #expect(GroupsScreen.accepted(invited, from: chats, now: elsewhere) == elsewhere)
+}
+
+@MainActor @Test func oneBackLeavesTheGroupWhoseOpenRoomWasDeleted() throws {
+    let home = try chatsHome()
+    let flag = try #require(GroupFlag(GroupsFixture.tidepool))
+    let deleted = try #require(ChannelNest("chat/~zod/deleted"))
+    let open = try #require(ChannelNest(GroupsFixture.workshop))
+    let thread = try #require(PostID("1"))
+    let gone = GroupsSelection(group: flag, channel: deleted, thread: thread)
+    #expect(GroupsScreen.resolved(gone, in: home) == GroupsSelection(group: flag))
+    #expect(GroupsScreen.stepBack(from: gone, in: home) == GroupsSelection())
+    #expect(GroupsScreen.stepBack(from: GroupsSelection(group: flag, channel: open, thread: thread), in: home)
+        == GroupsSelection(group: flag, channel: open))
+}
+
 @MainActor @Test func chatsStayInTheMiddleAndBackReturnsToChatsInOneColumn() throws {
     let home = try chatsHome()
     let flag = try #require(GroupFlag(GroupsFixture.tidepool))

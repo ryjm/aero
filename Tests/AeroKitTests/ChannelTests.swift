@@ -1851,6 +1851,25 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     #expect(try await firstEvent(subscription) == nil)
 }
 
+@Test func closeSendsAgainTheDeleteThatFailedInTheBackground() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let oldUID = try #require(channelUID(fake.requests()))
+    fake.failNextChannelDeletes([500, 500])
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    fake.pushFact(.string("rebuilt"))
+    try await waitFor { subscribeCount(fake) == 2 }
+    try await waitFor { fake.requests().filter { $0.body.contains("\"delete\"") }.count == 2 }
+    try await waitFor { await session.deletesUnderway == 0 }
+    try await session.close()
+    #expect(!fake.channelLive(oldUID))
+    #expect(fake.liveChannelCount() == 0)
+    #expect(await session.pendingCleanups == 0)
+    _ = subscription
+}
+
 @Test(arguments: ["{}", #"{"id":"bad"}"#, #"{"id":-1}"#, "{"])
 func unattributableMalformedEventRecoversChannelConsumers(_ payload: String) async throws {
     let (fake, session) = try await loggedIn(ackEvery: 100)
@@ -2164,6 +2183,33 @@ func closeReleasesRefreshCallersBeforeLoginReturns(_ joinedBeforeClose: Bool) as
     try await session.close()
 }
 
+@Test func aLoginThatFailedInTransitIsTriedAgainByTheNextRequest() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.failNextScrys([401, 401])
+    fake.failNextLogin(503)
+    let app = try Term("docket")
+    let path = try ShipPath("/charges")
+    await #expect(throws: AeroError.http(status: 503, body: "no")) { try await session.scry(app: app, path: path) }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    _ = try await session.scry(app: app, path: path)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 3)
+    try await session.close()
+}
+
+@Test func aRefusedLoginIsNotTriedAgain() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.failNextScrys([401, 401])
+    fake.failNextLogin(400)
+    let app = try Term("docket")
+    let path = try ShipPath("/charges")
+    await #expect(throws: AeroError.loginRejected(status: 400)) { try await session.scry(app: app, path: path) }
+    await #expect(throws: AeroError.unauthorized) { try await session.scry(app: app, path: path) }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    try await session.close()
+}
+
 @Test(arguments: [401, 403])
 func oldCookieSuccessDoesNotForgiveReplacementFailure(_ status: Int) async throws {
     let (fake, session) = try await loggedIn(ackEvery: 100)
@@ -2440,6 +2486,37 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     #expect(fake.pokeExecutions() == ["retry once"])
     #expect(fake.requests().filter { $0.body.contains("\"action\":\"poke\"") }.count == 2)
     #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    fake.pushFact(.string("healthy"))
+    #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("healthy"), mark: nil))
+    try await session.close()
+}
+
+@Test func twoRefusalsOfOneSignInStillRebindEveryWatch() async throws {
+    let gate = RecoveryGate()
+    let (fake, session) = try await loggedIn(
+        ackEvery: 100, ackTimeout: .seconds(5),
+        recoveryStarting: { await gate.pauseOnce() }
+    )
+    defer {
+        Task { await gate.release() }
+        fake.releaseHeldPuts(status: 401)
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.holdNextPuts(2)
+    let pokes = ["first", "second"].map { text in
+        Task { try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string(text)) }
+    }
+    try await waitFor { fake.heldPutCount() == 2 }
+    fake.releaseHeldPuts(status: 401)
+    try await waitFor { await gate.reached }
+    try await waitFor { await session.queuedAuthRecovery }
+    await gate.release()
+    for poke in pokes { try await poke.value }
+    try await waitFor { await session.isSettled }
+    #expect(subscribeCount(fake) == 2)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    try #require(fake.subscriptionIDs().count == 1)
     fake.pushFact(.string("healthy"))
     #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("healthy"), mark: nil))
     try await session.close()

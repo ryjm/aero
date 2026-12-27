@@ -12,14 +12,16 @@ private struct SentPoke: Equatable, Sendable {
 private actor PokeLog {
     private(set) var pokes: [SentPoke] = []
     private var failing: Set<String> = []
+    private var failure = AeroError.pokeRejected("nack")
 
-    func fail(_ marks: Set<String>) {
+    func fail(_ marks: Set<String>, with error: AeroError = .pokeRejected("nack")) {
         failing = marks
+        failure = error
     }
 
     func record(_ poke: SentPoke) throws {
         pokes.append(poke)
-        if failing.contains(poke.mark) { throw AeroError.pokeRejected("nack") }
+        if failing.contains(poke.mark) { throw failure }
     }
 }
 
@@ -275,6 +277,106 @@ private func settle(_ done: () async -> Bool) async {
     #expect(threads.pending(.channel(nest)).isEmpty)
 }
 
+private actor ChannelPages {
+    private(set) var page: JSONValue? = pageJSON([:])
+
+    func set(_ page: JSONValue?) { self.page = page }
+    func read() throws -> JSONValue {
+        guard let page else { throw AeroError.http(status: 503, body: "") }
+        return page
+    }
+}
+
+@MainActor
+@Test(arguments: [AeroError.outcomeUnknown, .pokeTimedOut])
+func retryingAPostThatMayHaveLandedLooksForItBeforeSendingAgain(_ failure: AeroError) async throws {
+    let nest = try #require(writeNest)
+    let log = PokeLog()
+    let pages = ChannelPages()
+    let access = PokingAccess(log: log) { _, _ in try await pages.read() }
+    var now = sentAt
+    let threads = GroupsThreads(client: GroupsClient(access), me: try ship("~sampel-palnet"), clock: {
+        defer { now += 60 }
+        return now
+    })
+    threads.channelsLive = true
+    await threads.load(nest)
+    await log.fail(["channel-action-2"], with: failure)
+    await threads.send("hello", to: .channel(nest))
+    let failed = try #require(threads.pending(.channel(nest)).first)
+    #expect(failed.state == .failed)
+    await log.fail([])
+
+    await pages.set(nil)
+    await threads.retry(failed.id, in: .channel(nest))
+    #expect(threads.pending(.channel(nest)).map(\.state) == [.failed])
+    #expect(await log.pokes.count == 1)
+
+    await pages.set(pageJSON([longDotted: postJSON(id: longID, author: "~sampel-palnet", sent: sentMillis, text: "hello")]))
+    await threads.retry(failed.id, in: .channel(nest))
+    #expect(threads.pending(.channel(nest)).isEmpty)
+    #expect(threads.channel(nest)?.value?.posts.count == 1)
+    #expect(await log.pokes.count == 1)
+}
+
+@MainActor
+@Test func retryingAPostThatDidNotLandSendsTheSameTextAgain() async throws {
+    let nest = try #require(writeNest)
+    let me = try ship("~sampel-palnet")
+    let log = PokeLog()
+    let access = PokingAccess(log: log) { _, _ in pageJSON([:]) }
+    var now = sentAt
+    let threads = GroupsThreads(client: GroupsClient(access), me: me, clock: {
+        defer { now += 60 }
+        return now
+    })
+    await log.fail(["channel-action-2"], with: .outcomeUnknown)
+    await threads.send("hello", to: .channel(nest))
+    let failed = try #require(threads.pending(.channel(nest)).first)
+    await log.fail([])
+    await threads.retry(failed.id, in: .channel(nest))
+    let resent = try #require(GroupsWrites.post(nest: nest, text: "hello", author: me, sent: sentAt + 60))
+    #expect(await log.pokes.last == SentPoke(app: resent.app, mark: resent.mark, json: resent.json))
+    await threads.retry(failed.id, in: .channel(nest))
+    #expect(await log.pokes.count == 2)
+}
+
+@MainActor
+@Test func aFailedFirstPostShowsInAnEmptyChannel() async throws {
+    let nest = try #require(writeNest)
+    let log = PokeLog()
+    await log.fail(["channel-action-2"])
+    let access = PokingAccess(log: log) { _, _ in pageJSON([:]) }
+    let threads = GroupsThreads(client: GroupsClient(access), me: try ship("~sampel-palnet"), clock: { sentAt })
+    await threads.load(nest)
+    #expect(threads.channel(nest)?.value?.posts.isEmpty == true)
+    #expect(EmptyChannel(nest.kind, pending: threads.pending(.channel(nest))) == .notice("No posts yet."))
+    await threads.send("keep this", to: .channel(nest))
+    let failed = try #require(threads.pending(.channel(nest)).first)
+    #expect(failed.state == .failed)
+    #expect(EmptyChannel(nest.kind, pending: threads.pending(.channel(nest))) == .pending([failed]))
+}
+
+@MainActor
+@Test func theComposerCanSendAgainOnceTheShipAcceptsAPostItsHostHasNotEchoed() async throws {
+    let nest = try #require(writeNest)
+    let log = PokeLog()
+    let gate = Gate()
+    let access = PokingAccess(log: log, gate: gate) { _, _ in pageJSON([:]) }
+    let threads = GroupsThreads(client: GroupsClient(access), me: try ship("~sampel-palnet"), clock: { sentAt })
+    threads.channelsLive = true
+    let composer = ComposerModel(place: .channel(nest), threads: threads)
+    composer.text = "first"
+    let sending = try #require(composer.submit())
+    await settle { await log.pokes.isEmpty == false }
+    composer.text = "second"
+    #expect(!composer.showsSend)
+    gate.release()
+    await sending.value
+    #expect(threads.pending(.channel(nest)).map(\.text) == ["first"])
+    #expect(composer.showsSend)
+}
+
 @MainActor
 @Test func whitespaceDraftsSendNothing() async throws {
     let nest = try #require(writeNest)
@@ -314,6 +416,61 @@ private func settle(_ done: () async -> Bool) async {
     await threads.toggleReaction("🔥", on: target, in: nest)
     #expect(threads.post(nest: nest, id: post)?.reactions == before)
     #expect(await log.pokes.count == 3)
+}
+
+private actor PokeQueue {
+    private var waiting: [CheckedContinuation<Void, Error>] = []
+    var count: Int { waiting.count }
+
+    func wait() async throws {
+        try await withCheckedThrowingContinuation { waiting.append($0) }
+    }
+
+    func finishFirst(failing: Bool) {
+        let next = waiting.removeFirst()
+        if failing { next.resume(throwing: AeroError.pokeRejected("nack")) } else { next.resume() }
+    }
+}
+
+private struct QueuedAccess: ShipAccess {
+    let queue: PokeQueue
+    let page: JSONValue
+
+    func request(_ request: ShipRequest, route: ShipRoute) async throws -> ShipResponse { throw AeroError.closed }
+    func fetchJSON(path: ShipPath) async throws -> JSONValue { throw AeroError.closed }
+    func subscribe(app: Term, path: ShipPath, ship: Ship?) async throws -> Subscription { throw AeroError.closed }
+    func unsubscribe(_ subscription: Subscription) async throws {}
+    func scry(app: Term, path: ShipPath) async throws -> JSONValue { page }
+    func poke(app: Term, mark: Term, json: JSONValue) async throws { try await queue.wait() }
+}
+
+@MainActor
+@Test(arguments: [
+    (["👍", "👍"], [true, true], nil as String?),
+    (["👍", "🔥"], [true, true], nil),
+    (["👍", "🔥"], [false, true], "👍"),
+    (["👍", "🔥"], [true, false], "🔥"),
+])
+func overlappingReactionsSettleOnWhatTheShipAccepted(_ taps: [String], _ failing: [Bool], _ settled: String?) async throws {
+    let nest = try #require(writeNest)
+    let me = try ship("~sampel-palnet")
+    let post = try #require(PostID(longID))
+    let queue = PokeQueue()
+    let page = pageJSON([longDotted: postJSON(id: longID, author: "~nocsyx-lassul", sent: sentMillis, text: "hi", reacts: ["~hastuc-dibtux": "👍"])])
+    let threads = GroupsThreads(client: GroupsClient(QueuedAccess(queue: queue, page: page)), me: me, clock: { sentAt })
+    await threads.load(nest)
+    var running: [Task<Void, Never>] = []
+    for (index, emoji) in taps.enumerated() {
+        running.append(Task { await threads.toggleReaction(emoji, on: ReactTarget(post: post, reply: nil), in: nest) })
+        await settle { await queue.count == index + 1 }
+    }
+    for (index, fails) in failing.enumerated() {
+        await queue.finishFirst(failing: fails)
+        await running[index].value
+    }
+    let reactions = try #require(threads.post(nest: nest, id: post)?.reactions)
+    #expect(reactions.first { $0.ships.contains(me) }?.emoji == settled)
+    #expect(reactions.contains { $0.ships.contains { $0.name == "~hastuc-dibtux" } })
 }
 
 #if DEBUG

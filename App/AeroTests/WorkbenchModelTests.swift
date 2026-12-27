@@ -364,3 +364,38 @@ struct WorkbenchModelTests {
     }
 
 }
+
+private actor SlowReference: WorkbenchAdapter {
+    nonisolated let app = WorkbenchApp.obelisk
+    nonisolated let started = AsyncStream<Void>.makeStream()
+    nonisolated let released = AsyncStream<Void>.makeStream()
+
+    func reference() async throws -> [ReferenceSection] {
+        started.continuation.finish()
+        for await _ in released.stream {}
+        var section = ReferenceSection(id: "files", title: "Files", items: [])
+        if Task.isCancelled { section.problem = WorkbenchProblem(title: "Ship unavailable", message: "", retryable: true) }
+        return [section]
+    }
+    func children(of item: ReferenceItem) async throws -> [ReferenceItem] { [] }
+    func open(_ item: ReferenceItem) async throws -> WorkbenchDocument { throw CancellationError() }
+    func run(_ source: String, document: WorkbenchDocument?) async throws -> WorkbenchResult { throw CancellationError() }
+}
+
+@MainActor @Test func leavingTheReferenceWhileItLoadsDoesNotFailItsSections() async throws {
+    let adapter = SlowReference()
+    let model = WorkbenchModel(adapter: adapter)
+    let page = Task { await model.loadReference() }
+    for await _ in adapter.started.stream {}
+    page.cancel()
+    let returned = Task { await model.loadReference() }
+    adapter.released.continuation.finish()
+    await page.value
+    await returned.value
+    guard case let .loaded(sections) = model.reference else {
+        Issue.record("The reference did not finish loading")
+        return
+    }
+    #expect(sections.map(\.id) == ["files"])
+    #expect(sections.allSatisfy { $0.problem == nil })
+}

@@ -129,6 +129,7 @@ public actor AeroSession {
     var recoveries: Int { recoveryCount }
     var sharedLogins: Int { loginJoins }
     var pendingCleanups: Int { pendingDeletes.count }
+    var deletesUnderway: Int { pendingDeletes.filter { $0.cleanup != nil }.count }
     var activeWatchdogs: Int { watchdogs.active }
     var receivedStreamBytes: Int { streamBytes }
     var malformedAllowance: Int { malformedRetriesRemaining }
@@ -743,6 +744,8 @@ public actor AeroSession {
             try await performLogin(code: flight.auth.code, refreshing: flight.auth)
             finishRefresh(flight, result: .success(()))
         } catch {
+            let codeRefused = (error as? AeroError)?.isCredentialRejection == true
+            if !codeRefused { flight.auth.allowance = .available }
             finishRefresh(flight, result: .failure(error))
         }
     }
@@ -1622,7 +1625,7 @@ public actor AeroSession {
                 return left < right
             }
         for watch in plan {
-            if queuedFailure != nil || isClosed || live !== channel { return }
+            if queuedFailureConcerns(channel) || isClosed || live !== channel { return }
             if watch.finished || watch.dropping { continue }
             let id = allocate(channel)
             bind(watch, on: channel, id: id)
@@ -1642,6 +1645,12 @@ public actor AeroSession {
                 failWatch(watch, error)
             }
         }
+    }
+
+    /// A failure that names an older sign-in says nothing about `channel`, so its watches still need binding.
+    private func queuedFailureConcerns(_ channel: Incarnation) -> Bool {
+        guard let queuedFailure else { return false }
+        return queuedFailure.auth == nil || queuedFailure.auth === channel.auth
     }
 
     private func retireLive() {
@@ -1668,21 +1677,21 @@ public actor AeroSession {
         if !pendingDeletes.contains(where: { $0 === channel }) {
             pendingDeletes.append(channel)
         }
-        channel.cleanup = Task { try await self.drainAndDelete(channel) }
+        channel.cleanup = Task {
+            do {
+                try await self.drainAndDelete(channel)
+            } catch {
+                channel.cleanup = nil
+                channel.deleteStarted = false
+                throw error
+            }
+        }
     }
 
     private func awaitDelete(_ channel: Incarnation) async throws {
         if channel.cleanup == nil { scheduleDelete(channel) }
         guard let task = channel.cleanup else { return }
-        do {
-            try await task.value
-        } catch {
-            if channel.cleanup == task {
-                channel.cleanup = nil
-                channel.deleteStarted = false
-            }
-            throw error
-        }
+        try await task.value
     }
 
     private func drainAndDelete(_ channel: Incarnation) async throws {

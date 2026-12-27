@@ -1,6 +1,14 @@
 import AeroKit
 import Foundation
 
+extension Error {
+    /// Whether the same read may succeed shortly: no answer, a timeout, or a busy or failing server.
+    var isTransientRead: Bool {
+        guard case let .http(status, _)? = self as? AeroError else { return false }
+        return status == 0 || status == 408 || status == 429 || (500...599).contains(status)
+    }
+}
+
 enum GroupsWriteError: Error, Equatable {
     case empty
 }
@@ -10,6 +18,66 @@ actor GroupsReadMark {
 
     func remember(_ mark: String) {
         known = mark
+    }
+}
+
+enum GroupsSideRead<Value: Sendable>: Sendable {
+    case answered(Value?)
+    case failed(transient: Bool)
+
+    func value(keeping previous: Value?) -> Value? {
+        switch self {
+        case let .answered(value): value
+        case .failed: previous
+        }
+    }
+
+    var failed: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+
+    var mayAnswerShortly: Bool {
+        if case .failed(transient: true) = self { return true }
+        return false
+    }
+}
+
+struct GroupsHomeRead: Sendable {
+    let list: GroupList
+    let activity: GroupsSideRead<GroupsActivity>
+    let heads: GroupsSideRead<GroupsHeads>
+    let accepted: GroupsSideRead<[Ship]>
+    let invited: GroupsSideRead<[Ship]>
+    let archived: GroupsSideRead<[Ship]>
+    let clubs: GroupsSideRead<[ClubID: DMClub]>
+
+    var mayAnswerShortly: Bool {
+        activity.mayAnswerShortly || heads.mayAnswerShortly || accepted.mayAnswerShortly
+            || invited.mayAnswerShortly || archived.mayAnswerShortly || clubs.mayAnswerShortly
+    }
+
+    func home(keeping previous: GroupsHome?) -> GroupsHome {
+        GroupsHome(
+            list: list,
+            activity: activity.value(keeping: previous?.activity),
+            heads: heads.value(keeping: previous?.heads),
+            conversations: conversations(keeping: previous?.dms ?? [])
+        )
+    }
+
+    private func conversations(keeping previous: [DMSummary]) -> [DMSummary] {
+        let roster = DMSummary.roster(
+            accepted: accepted.value(keeping: nil) ?? [],
+            invited: invited.value(keeping: nil) ?? [],
+            archived: archived.value(keeping: nil) ?? [],
+            clubs: clubs.value(keeping: nil) ?? [:]
+        )
+        guard !previous.isEmpty else { return roster }
+        let shipsFailed = accepted.failed || invited.failed || archived.failed
+        return [(true, shipsFailed), (false, clubs.failed)].flatMap { ships, failed in
+            (failed ? previous : roster).filter { ($0.club == nil) == ships }
+        }
     }
 }
 
@@ -26,42 +94,47 @@ struct GroupsClient: Sendable {
         try GroupsWire.groups(try await scry("groups", "/v3/groups"))
     }
 
-    func contacts() async -> [Ship: ContactProfile] {
+    /// Nil when the ship could not be read, so a caller can ask again; an empty book is a loaded answer.
+    func contacts() async -> [Ship: ContactProfile]? {
         if let directory = await optional("contacts", "/v1/directory"), case .object = directory {
             return GroupsContactsWire.profiles(directory)
         }
-        guard !Task.isCancelled, let book = await optional("contacts", "/v1/book") else { return [:] }
+        guard !Task.isCancelled, let book = await optional("contacts", "/v1/book") else { return nil }
         return GroupsContactsWire.profiles(book)
     }
 
+    func heads() async throws -> GroupsHeads {
+        try GroupsWire.heads(try await scry("groups-ui", "/v4/heads"))
+    }
+
     func home() async throws -> GroupsHome {
+        try await homeRead().home(keeping: nil)
+    }
+
+    func homeRead() async throws -> GroupsHomeRead {
         async let groups = self.groups()
-        async let activity = optional("activity", "/v6/activity")
-        async let heads = optional("groups-ui", "/v4/heads")
-        async let dms = conversations()
-        let list = try await groups
-        let activityJSON = await activity
-        let headsJSON = await heads
-        let roster = await dms
-        return GroupsHome(
-            list: list,
-            activity: activityJSON.flatMap { try? GroupsWire.activity($0) },
-            heads: headsJSON.flatMap { try? GroupsWire.heads($0) },
-            conversations: roster
+        async let activity = side("activity", "/v6/activity", GroupsWire.activity)
+        async let heads = side("groups-ui", "/v4/heads", GroupsWire.heads)
+        async let accepted = side("chat", "/dm") { DMWire.ships($0) }
+        async let invited = side("chat", "/dm/invited") { DMWire.ships($0) }
+        async let archived = side("chat", "/dm/archive") { DMWire.ships($0) }
+        async let clubs = side("chat", "/clubs") { DMWire.clubs($0) }
+        return try await GroupsHomeRead(
+            list: groups, activity: activity, heads: heads,
+            accepted: accepted, invited: invited, archived: archived, clubs: clubs
         )
     }
 
-    private func conversations() async -> [DMSummary] {
-        async let accepted = optional("chat", "/dm")
-        async let invited = optional("chat", "/dm/invited")
-        async let archived = optional("chat", "/dm/archive")
-        async let clubs = optional("chat", "/clubs")
-        return await DMSummary.roster(
-            accepted: DMWire.ships(accepted ?? .null),
-            invited: DMWire.ships(invited ?? .null),
-            archived: DMWire.ships(archived ?? .null),
-            clubs: DMWire.clubs(clubs ?? .null)
-        )
+    private func side<Value: Sendable>(
+        _ app: String, _ path: String, _ decode: @Sendable (JSONValue) throws -> Value
+    ) async -> GroupsSideRead<Value> {
+        do {
+            return .answered(try decode(try await scry(app, path)))
+        } catch AeroError.http(status: 404, body: _) {
+            return .answered(nil)
+        } catch {
+            return .failed(transient: error.isTransientRead)
+        }
     }
 
     func clubs() async throws -> [ClubID: DMClub] {

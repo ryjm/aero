@@ -34,11 +34,35 @@ final class GroupsState {
     @ObservationIgnored private var reading: Set<ChannelNest> = []
     @ObservationIgnored private var readingThreads: Set<ThreadKey> = []
 
+    @ObservationIgnored private var loading: Task<Bool, Never>?
+
     init(client: GroupsClient) {
         self.client = client
     }
 
-    func load() async {
+    /// Joins a load that is already running, so leaving the page that asked for it cannot discard it.
+    /// False when a read that may succeed shortly left the loaded home out of date.
+    @discardableResult
+    func load() async -> Bool {
+        if let loading { return await loading.value }
+        let task = Task {
+            let complete = await read()
+            loading = nil
+            return complete
+        }
+        loading = task
+        return await task.value
+    }
+
+    /// Reads after the caller's gap: a load that began before it may have missed the same changes.
+    @discardableResult
+    func loadAfterGap() async -> Bool {
+        _ = await loading?.value
+        guard !Task.isCancelled else { return true }
+        return await load()
+    }
+
+    private func read() async -> Bool {
         generation += 1
         let mine = generation
         held = []
@@ -51,15 +75,18 @@ final class GroupsState {
         }
         if phase.home == nil { phase = .loading }
         do {
-            let result = try await client.home()
-            guard mine == generation, !Task.isCancelled else { return }
+            let read = try await client.homeRead()
+            guard mine == generation, !Task.isCancelled else { return true }
+            let result = read.home(keeping: phase.home)
             let home = heldList.map { replacingGroups($0, in: result) } ?? result
             let store = GroupsHomeStore(home, sort: groupSort)
             for batch in held ?? [] { store.apply(batch.activity, posts: batch.posts, messages: batch.direct) }
             phase = store.snapshot.isEmpty ? .empty(store) : .loaded(store)
+            return !read.mayAnswerShortly
         } catch {
-            guard mine == generation, !Task.isCancelled else { return }
+            guard mine == generation, !Task.isCancelled else { return true }
             if phase.home == nil { phase = .failed }
+            return !error.isTransientRead
         }
     }
 
@@ -78,6 +105,12 @@ final class GroupsState {
         phase = store.snapshot.isEmpty ? .empty(store) : .loaded(store)
     }
 
+    /// Previews for rooms whose newest post was deleted and whose earlier posts are not loaded.
+    func reloadHeads(_ nests: Set<ChannelNest>) async {
+        guard let heads = try? await client.heads(), !Task.isCancelled else { return }
+        phase.store?.restore(heads, in: nests)
+    }
+
     func updateDM(_ update: DMUpdate) {
         var batch = GroupsBatch()
         batch.direct = [update]
@@ -85,9 +118,9 @@ final class GroupsState {
     }
 
     @discardableResult
-    func apply(_ batch: GroupsBatch) -> Int {
+    func apply(_ batch: GroupsBatch, newest: (ChannelNest) -> Post? = { _ in nil }) -> Int {
         held?.append(batch)
-        let stores = phase.store?.apply(batch.activity, posts: batch.posts, messages: batch.direct) ?? 0
+        let stores = phase.store?.apply(batch.activity, posts: batch.posts, messages: batch.direct, newest: newest) ?? 0
         if !batch.direct.isEmpty, let store = phase.store {
             switch phase {
             case .empty where !store.snapshot.isEmpty: phase = .loaded(store)
