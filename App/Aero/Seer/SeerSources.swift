@@ -1,6 +1,29 @@
 import AeroKit
 import Foundation
 
+/// The name and sharing being edited for a source. An edit lasts until the ship's own name, sharing or saved
+/// text changes, so sharing chosen for one text is never offered for another.
+struct SeerSourceDraft: Equatable {
+    var label = ""
+    var providers: Set<SeerProvider> = []
+    private var shown: Shown?
+
+    private struct Shown: Equatable {
+        let id: String
+        let label: String
+        let providers: Set<SeerProvider>
+        let snapshot: String?
+    }
+
+    mutating func observe(_ source: SeerSource?) {
+        let next = source.map { Shown(id: $0.id, label: $0.label, providers: $0.providers, snapshot: $0.snapshot) }
+        guard next == nil || next != shown else { return }
+        shown = next
+        label = next?.label ?? ""
+        providers = next?.providers ?? []
+    }
+}
+
 /// A source the assistant may read: a note, a ship file, a local file or a web page, attached to a stack, a card, a card draft or a change request (`context-source-json`).
 struct SeerSource: Equatable, Sendable, Identifiable {
     enum Scope: Hashable, Sendable {
