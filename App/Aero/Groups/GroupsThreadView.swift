@@ -182,14 +182,9 @@ struct ReplyView: View {
     let back: (@MainActor () -> Void)?
     let markRead: @MainActor (Ship) async -> Void
     @Environment(\.groupsNames) private var names
-    /// The height last scrolled to the end of while a sent reply is kept in view, and nil otherwise.
-    @State private var followed: CGFloat?
+    @State private var atEnd = false
+    @State private var following: Task<Void, Never>?
     private static let floor = "replies-floor"
-
-    private struct Extent: Equatable {
-        let height: CGFloat
-        let atEnd: Bool
-    }
 
     private var nest: ChannelNest { room.channel.nest }
 
@@ -261,26 +256,17 @@ struct ReplyView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 12)
-                    .onGeometryChange(for: Extent.self) { geometry in
-                        let end = geometry.bounds(of: .scrollView).map { $0.height + GroupsStyle.Space.inset }
-                        return Extent(
-                            height: geometry.size.height,
-                            atEnd: end.map { geometry.frame(in: .scrollView).maxY <= $0 } ?? false
-                        )
-                    } action: { extent in
-                        guard let followed else { return }
-                        let scrolledAway = !extent.atEnd && extent.height == followed
-                        self.followed = scrolledAway ? nil : extent.height
-                        if !extent.atEnd && !scrolledAway { proxy.scrollTo(Self.floor, anchor: .bottom) }
-                    }
+                    .onGeometryChange(for: Bool.self) { geometry in
+                        guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+                        return geometry.frame(in: .scrollView).maxY <= viewport.height + GroupsStyle.Space.inset
+                    } action: { atEnd = $0 }
                 }
                 .refreshable { await threads.refreshReplies(nest: nest, id: id) }
                 .modifier(ComposerScrollEdge())
                 .onChange(of: threads.pending(.replies(key)).count) { old, new in
-                    guard new > old else { return }
-                    followed = 0
-                    proxy.scrollTo(Self.floor, anchor: .bottom)
+                    if new > old { follow(proxy) }
                 }
+                .onDisappear { following?.cancel() }
             }
         } else if threads.deleted.contains(key) {
             GroupsStateView.empty(title: "Message deleted")
@@ -288,6 +274,19 @@ struct ReplyView: View {
             failedReplies
         } else {
             GroupsStateView.loading(.replies)
+        }
+    }
+
+    /// The lazy stack learns how tall its rows are only as they appear, so one scroll can stop short of the end.
+    private func follow(_ proxy: ScrollViewProxy) {
+        following?.cancel()
+        proxy.scrollTo(Self.floor, anchor: .bottom)
+        following = Task {
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled else { return }
+                if !atEnd { proxy.scrollTo(Self.floor, anchor: .bottom) }
+            }
         }
     }
 
