@@ -24,6 +24,19 @@ struct SeerSourceDraft: Equatable {
     }
 }
 
+/// How many failed polls in a row leave a loaded page usable. The forms on it recheck what they name before
+/// they are sent, so one lost read need not disable them.
+struct SeerPollPatience {
+    private var failures = 0
+
+    mutating func allowsAnotherRead(after error: Error) -> Bool {
+        guard case let .http(status, _)? = error as? AeroError,
+              status == 0 || status == 408 || status == 429 || (500...599).contains(status) else { return false }
+        failures += 1
+        return failures <= 5
+    }
+}
+
 /// A source the assistant may read: a note, a ship file, a local file or a web page, attached to a stack, a card, a card draft or a change request (`context-source-json`).
 struct SeerSource: Equatable, Sendable, Identifiable {
     enum Scope: Hashable, Sendable {

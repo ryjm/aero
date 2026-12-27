@@ -70,3 +70,13 @@ import Testing
     draft.observe(try source(label: "Renamed", snapshot: "0v2"))
     #expect(draft.label == "Renamed")
 }
+
+@Test func aPollRidesOutAFewLostReadsButNotARefusal() {
+    var patience = SeerPollPatience()
+    let answers = (0..<6).map { _ in patience.allowsAnotherRead(after: AeroError.http(status: 503, body: "")) }
+    #expect(answers == [true, true, true, true, true, false])
+    patience = SeerPollPatience()
+    let others: [AeroError] = [.http(status: 0, body: ""), .http(status: 404, body: ""), .unauthorized]
+    let verdicts = others.map { patience.allowsAnotherRead(after: $0) }
+    #expect(verdicts == [true, false, false])
+}

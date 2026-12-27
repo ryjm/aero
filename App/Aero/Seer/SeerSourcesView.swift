@@ -86,6 +86,7 @@ struct SeerStackSourcesSheet: View {
         let ticket = UUID()
         generation = ticket
         guard request.active else { loadedRevision = nil; return }
+        var patience = SeerPollPatience()
         repeat {
             do {
                 let observed = try await store.client.assistantSubject(for: chosen)
@@ -100,10 +101,15 @@ struct SeerStackSourcesSheet: View {
                 sources = rows
                 problem = nil
                 loadedRevision = request.revision
+                patience = SeerPollPatience()
                 guard rows.contains(where: \.loading) else { return }
                 try await Task.sleep(for: .seconds(2))
             } catch {
                 guard !Task.isCancelled, generation == ticket, readKey == request else { return }
+                if loadedRevision == request.revision, patience.allowsAnotherRead(after: error) {
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    continue
+                }
                 problem = SeerStore.describe(error)
                 loadedRevision = nil
                 return
@@ -415,6 +421,7 @@ private struct SeerSourceDetail: View {
         let ticket = UUID()
         generation = ticket
         guard request.active else { loadedRevision = nil; return }
+        var patience = SeerPollPatience()
         repeat {
             do {
                 let rows = try await store.client.read(SeerReadQuery(kind: .context, id: original.id, detail: true))
@@ -425,10 +432,15 @@ private struct SeerSourceDetail: View {
                 source = current
                 loadedRevision = request.revision
                 problem = nil
+                patience = SeerPollPatience()
                 guard current?.loading == true else { return }
                 try await Task.sleep(for: .seconds(2))
             } catch {
                 guard !Task.isCancelled, isPresented(), generation == ticket, readKey == request else { return }
+                if loadedRevision == request.revision, patience.allowsAnotherRead(after: error) {
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    continue
+                }
                 problem = SeerStore.describe(error)
                 loadedRevision = nil
                 return
