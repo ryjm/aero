@@ -2164,6 +2164,33 @@ func closeReleasesRefreshCallersBeforeLoginReturns(_ joinedBeforeClose: Bool) as
     try await session.close()
 }
 
+@Test func aLoginThatFailedInTransitIsTriedAgainByTheNextRequest() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.failNextScrys([401, 401])
+    fake.failNextLogin(503)
+    let app = try Term("docket")
+    let path = try ShipPath("/charges")
+    await #expect(throws: AeroError.http(status: 503, body: "no")) { try await session.scry(app: app, path: path) }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    _ = try await session.scry(app: app, path: path)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 3)
+    try await session.close()
+}
+
+@Test func aRefusedLoginIsNotTriedAgain() async throws {
+    let (fake, session) = try await loggedIn()
+    defer { fake.stop() }
+    fake.failNextScrys([401, 401])
+    fake.failNextLogin(400)
+    let app = try Term("docket")
+    let path = try ShipPath("/charges")
+    await #expect(throws: AeroError.loginRejected(status: 400)) { try await session.scry(app: app, path: path) }
+    await #expect(throws: AeroError.unauthorized) { try await session.scry(app: app, path: path) }
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    try await session.close()
+}
+
 @Test(arguments: [401, 403])
 func oldCookieSuccessDoesNotForgiveReplacementFailure(_ status: Int) async throws {
     let (fake, session) = try await loggedIn(ackEvery: 100)

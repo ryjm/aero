@@ -743,6 +743,8 @@ public actor AeroSession {
             try await performLogin(code: flight.auth.code, refreshing: flight.auth)
             finishRefresh(flight, result: .success(()))
         } catch {
+            let codeRefused = (error as? AeroError)?.isCredentialRejection == true
+            if !codeRefused { flight.auth.allowance = .available }
             finishRefresh(flight, result: .failure(error))
         }
     }
