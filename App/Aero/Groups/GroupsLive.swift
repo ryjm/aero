@@ -158,6 +158,7 @@ final class GroupsLive {
 
     private func flush() {
         if needsRecovery, interrupted.isEmpty {
+            applyBeforeReading()
             recover()
             return
         }
@@ -188,6 +189,13 @@ final class GroupsLive {
         }
         guard !deleted.isEmpty else { return }
         heads = Task { await state.reloadHeads(Set(deleted.keys)) }
+    }
+
+    /// What arrived before the gap is older than the reads that close it, so it must not land after them.
+    private func applyBeforeReading() {
+        let early = pending.takeFacts()
+        for (nest, updates) in early.posts { threads.apply(updates, to: nest) }
+        state.apply(early) { nest in threads.channel(nest)?.value?.posts.last }
     }
 
     private func recover() {

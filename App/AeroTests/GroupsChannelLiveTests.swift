@@ -462,6 +462,29 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     #expect(session.state.phase.home?.groups.count == 1)
 }
 
+@MainActor @Test func factsFromBeforeASecondGapDoNotUndoWhatRecoveryReads() async throws {
+    let session = LiveSession()
+    let nest = try #require(ChannelNest(testNest))
+    let post = try #require(PostID(olderID))
+    for feed in GroupsFeed.allCases { session.live.connected(feed) }
+    await session.threads.load(nest)
+    #expect(session.threads.post(nest: nest, id: post)?.reactions.isEmpty == true)
+    let gate = AsyncStream<Void>.makeStream()
+    await session.access.blockNewest(gate.stream)
+    session.live.disconnected(.channels)
+    session.live.connected(.channels)
+    await session.advance()
+    let first = try #require(session.live.recovery)
+    let stale = Reaction.grouped([try #require(Ship("~zod")): "🔥"])
+    session.live.enqueue(.channel(ChannelFact(nest: nest, update: .setReacts(post, stale))))
+    session.live.disconnected(.channels)
+    session.live.connected(.channels)
+    gate.continuation.finish()
+    await first.value
+    await session.live.recovery?.value
+    #expect(session.threads.post(nest: nest, id: post)?.reactions.isEmpty == true)
+}
+
 @MainActor @Test func structuralChangesCoalesceAndKeepActivity() async throws {
     let session = LiveSession()
     await session.state.load()
