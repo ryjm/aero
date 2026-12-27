@@ -69,11 +69,20 @@ private struct StoryBuilder {
 
     var verses: [JSONValue] = []
     private var open: Open = .none
+    private var gap = false
 
     mutating func add(_ line: String, trimmed: String) {
         if trimmed.isEmpty {
-            close()
-        } else if trimmed == "---" {
+            if case .list(ordered: true, items: _) = open {
+                gap = true
+            } else {
+                close()
+            }
+            return
+        }
+        if gap, Self.listItem(trimmed)?.ordered != true { close() }
+        gap = false
+        if trimmed == "---" {
             close()
             verses.append(GroupsNoteMarkdown.block(["rule": .null]))
         } else if let header = Self.header(trimmed) {

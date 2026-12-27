@@ -97,6 +97,18 @@ private func me() throws -> Ship {
     ]))
 }
 
+@Test func blankLinesBetweenNumberedItemsKeepOneList() {
+    #expect(GroupsNoteMarkdown.story("1. light\n\n2. air\n\n\n3. shade\n") == .array([
+        list("ordered", [[.string("light")], [.string("air")], [.string("shade")]]),
+    ]))
+    #expect(GroupsNoteMarkdown.story("1. light\n\nthen\n\n- garden\n\n- porch") == .array([
+        list("ordered", [[.string("light")]]),
+        inline([.string("then")]),
+        list("unordered", [[.string("garden")]]),
+        list("unordered", [[.string("porch")]]),
+    ]))
+}
+
 @Test func fencesBecomeCodeBlocksWithTheirTextUntouched() {
     #expect(GroupsNoteMarkdown.story("```\nlet lit = **true**\n  indent()\n```") == .array([
         block("code", .object(["code": .string("let lit = **true**\n  indent()"), "lang": .string("plaintext")])),
