@@ -1139,6 +1139,8 @@ struct MessageBody: View {
     var delete: (@MainActor () -> Void)?
     @Environment(\.openURL) private var openURL
     @Environment(\.groupsNames) private var names
+    @Environment(GroupsQuotes.self) private var quotes: GroupsQuotes?
+    @Environment(\.openQuote) private var openQuote
 
     private var toggle: (@MainActor (String) -> Void)? {
         guard let reacting else { return nil }
@@ -1184,6 +1186,14 @@ struct MessageBody: View {
             .accessibilityActions {
                 ForEach(RichInline.links(message.content), id: \.self) { url in
                     Button("Open \(url.host() ?? "link")") { openURL(url) }
+                }
+                ForEach(QuoteAction.all(message.content) { quotes?.state($0) }, id: \.self) { action in
+                    switch action {
+                    case let .open(cite):
+                        Button("Open quoted post") { openQuote?(cite) }
+                    case let .retry(cite):
+                        Button("Retry quoted post") { Task { await quotes?.retry(cite) } }
+                    }
                 }
                 if let toggle {
                     if let me = reacting?.me, let mine = message.reactions.first(where: { $0.ships.contains(me) }) {

@@ -55,6 +55,16 @@ private func nest(_ raw: String) throws -> ChannelNest {
     #expect(GroupsCite.parse(.object(["mystery": .null])) == .other("mystery"))
 }
 
+@Test func aQuoteAfterTextCanBeOpenedAndRetriedFromTheMessage() throws {
+    let first = Cite.post(nest: try nest("chat/~zod/porch"), post: try post("1"), reply: nil)
+    let later = Cite.post(nest: try nest("chat/~zod/porch"), post: try post("2"), reply: nil)
+    let group = Cite.group(try #require(GroupFlag("~zod/tidepool")))
+    let verses: [Verse] = [.block(.cite(first)), .inline([.text("see also")]), .block(.cite(group)), .block(.cite(later))]
+    #expect(QuoteAction.all(verses) { _ in .loading } == [.open(later)])
+    #expect(QuoteAction.all(verses) { _ in .failed } == [.open(later), .retry(later)])
+    #expect(QuoteAction.all([.block(.cite(first))]) { _ in .failed }.isEmpty)
+}
+
 @Test func aStoryCiteBlockParsesThroughTheWire() throws {
     let verse = GroupsPostsWire.verse(.object(["block": .object(["cite": chan("chat/~zod/porch", "/msg/1")])]))
     #expect(verse == .block(.cite(.post(nest: try nest("chat/~zod/porch"), post: try post("1"), reply: nil))))

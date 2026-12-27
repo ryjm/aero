@@ -50,6 +50,19 @@ enum QuoteSpeech {
     }
 }
 
+enum QuoteAction: Hashable {
+    case open(Cite)
+    case retry(Cite)
+
+    /// Quotes after a message's first words are drawn inside the element that speaks for the whole message.
+    static func all(_ verses: [Verse], state: (Cite) -> QuoteState?) -> [QuoteAction] {
+        verses.drop { if case .block(.cite) = $0 { true } else { false } }.flatMap { verse -> [QuoteAction] in
+            guard case let .block(.cite(cite)) = verse, case .post = cite else { return [] }
+            return state(cite) == .failed ? [.open(cite), .retry(cite)] : [.open(cite)]
+        }
+    }
+}
+
 private struct QuoteCard: View {
     let cite: Cite
     @Environment(GroupsQuotes.self) private var quotes: GroupsQuotes?
