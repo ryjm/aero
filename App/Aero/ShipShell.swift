@@ -583,13 +583,35 @@ final class ShipShell {
         let token = connectToken
         refreshing = true
         defer { refreshing = false }
-        guard let fetched = try? await session.charges() else { return }
+        let fetched: [Charge]?
+        let refused: Bool
+        do {
+            fetched = try await session.charges()
+            refused = false
+        } catch {
+            fetched = nil
+            refused = Self.refusesSignIn(error)
+        }
         guard self.session === session, !disconnecting, connectToken == token, opened == nil, openToken == nil,
               case let .ready(currentAddress, currentShip, current) = connection,
               currentAddress == address, currentShip == ship, current != .loading else { return }
+        if refused { await signInAgain() }
+        guard let fetched else { return }
         connection = .ready(address, ship, .loaded(registry.labeled(fetched)))
         lastListed = now()
         recordGlance()
+    }
+
+    private static func refusesSignIn(_ error: Error) -> Bool {
+        guard let error = error as? AeroError else { return false }
+        return error.isCredentialRejection || error == .unauthorized || error == .forbidden
+    }
+
+    private func signInAgain() async {
+        disconnecting = true
+        await leave()
+        disconnecting = false
+        await restore()
     }
 
     private func endHomeScope() async {
