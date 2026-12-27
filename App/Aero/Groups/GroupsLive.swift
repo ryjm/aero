@@ -25,6 +25,8 @@ final class GroupsLive {
     private(set) var recovery: Task<Void, Never>?
     private(set) var structure: Task<Void, Never>?
     private(set) var heads: Task<Void, Never>?
+    private(set) var recoveryRetry: Task<Void, Never>?
+    private var failedRecoveries = 0
     private var structureChanged = false
 
     init(
@@ -61,9 +63,12 @@ final class GroupsLive {
         frame?.cancel()
         recovery?.cancel()
         structure?.cancel()
+        recoveryRetry?.cancel()
         frame = nil
         recovery = nil
         structure = nil
+        recoveryRetry = nil
+        failedRecoveries = 0
         pending = GroupsBatch()
         interrupted.removeAll()
         needsRecovery = false
@@ -200,19 +205,36 @@ final class GroupsLive {
 
     private func recover() {
         needsRecovery = false
+        recoveryRetry?.cancel()
+        recoveryRetry = nil
         messages.stop()
         structure?.cancel()
         structure = nil
         structureChanged = false
         recovery = Task {
             guard !Task.isCancelled else { return }
-            async let home: Void = state.loadAfterGap()
-            async let pages: Void = threads.resync()
-            async let direct: Void = messages.resync()
-            _ = await (home, pages, direct)
+            async let home = state.loadAfterGap()
+            async let pages = threads.resync()
+            async let direct = messages.resync()
+            let complete = await [home, pages, direct].allSatisfy(\.self)
             guard !Task.isCancelled else { return }
             recovery = nil
+            if complete { failedRecoveries = 0 } else { retryRecovery() }
             flush()
+        }
+    }
+
+    /// Reads that failed would leave a hole nothing else fills, so recovery runs again after a pause.
+    private func retryRecovery() {
+        guard failedRecoveries < 5 else { return }
+        let backoff = Duration.seconds(1 << failedRecoveries)
+        failedRecoveries += 1
+        recoveryRetry = Task {
+            try? await pause(backoff)
+            guard !Task.isCancelled else { return }
+            recoveryRetry = nil
+            needsRecovery = true
+            schedule()
         }
     }
 

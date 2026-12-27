@@ -133,10 +133,13 @@ final class DMMessages {
         clubs.removeAll()
     }
 
-    func resync() async {
+    @discardableResult
+    func resync() async -> Bool {
+        var complete = true
         for (id, store) in conversations where state.phase.home?.summary(id)?.visible == true {
-            guard !Task.isCancelled else { return }
-            await store.refresh()
+            guard !Task.isCancelled else { return true }
+            if await !store.refresh() { complete = false }
         }
+        return complete
     }
 }

@@ -1,6 +1,14 @@
 import AeroKit
 import Foundation
 
+extension Error {
+    /// Whether the same read may succeed shortly: no answer, a timeout, or a busy or failing server.
+    var isTransientRead: Bool {
+        guard case let .http(status, _)? = self as? AeroError else { return false }
+        return status == 0 || status == 408 || status == 429 || (500...599).contains(status)
+    }
+}
+
 enum GroupsWriteError: Error, Equatable {
     case empty
 }
@@ -15,7 +23,7 @@ actor GroupsReadMark {
 
 enum GroupsSideRead<Value: Sendable>: Sendable {
     case answered(Value?)
-    case failed
+    case failed(transient: Bool)
 
     func value(keeping previous: Value?) -> Value? {
         switch self {
@@ -28,6 +36,11 @@ enum GroupsSideRead<Value: Sendable>: Sendable {
         if case .failed = self { return true }
         return false
     }
+
+    var mayAnswerShortly: Bool {
+        if case .failed(transient: true) = self { return true }
+        return false
+    }
 }
 
 struct GroupsHomeRead: Sendable {
@@ -38,6 +51,11 @@ struct GroupsHomeRead: Sendable {
     let invited: GroupsSideRead<[Ship]>
     let archived: GroupsSideRead<[Ship]>
     let clubs: GroupsSideRead<[ClubID: DMClub]>
+
+    var mayAnswerShortly: Bool {
+        activity.mayAnswerShortly || heads.mayAnswerShortly || accepted.mayAnswerShortly
+            || invited.mayAnswerShortly || archived.mayAnswerShortly || clubs.mayAnswerShortly
+    }
 
     func home(keeping previous: GroupsHome?) -> GroupsHome {
         GroupsHome(
@@ -114,7 +132,7 @@ struct GroupsClient: Sendable {
         } catch AeroError.http(status: 404, body: _) {
             return .answered(nil)
         } catch {
-            return .failed
+            return .failed(transient: error.isTransientRead)
         }
     }
 

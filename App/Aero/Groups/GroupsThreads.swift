@@ -145,7 +145,7 @@ final class GroupsThreads {
     @ObservationIgnored let me: Ship?
     @ObservationIgnored private let client: GroupsClient
     @ObservationIgnored private let clock: @MainActor () -> Date
-    @ObservationIgnored private var newest: [ChannelNest: Task<Void, Never>] = [:]
+    @ObservationIgnored private var newest: [ChannelNest: Task<Bool, Never>] = [:]
     @ObservationIgnored private var replies: [ThreadKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var refreshDepth: [ChannelNest: Int] = [:]
     @ObservationIgnored private var heldFacts: [ChannelNest: [ChannelUpdate]] = [:]
@@ -371,33 +371,40 @@ final class GroupsThreads {
         await fetchNewest(nest)
     }
 
-    func refresh(_ nest: ChannelNest) async {
+    @discardableResult
+    func refresh(_ nest: ChannelNest) async -> Bool {
         await fetchNewest(nest)
     }
 
     /// Reads the newest page of each loaded channel, then the reply threads no page covered: at once for
     /// the one on screen and those with a reply on its way, and when next opened for the rest.
-    func resync() async {
+    /// False when a page could not be read now but may be shortly.
+    @discardableResult
+    func resync() async -> Bool {
         stale = Set(threads.filter { $0.value.value.value != nil }.keys)
         let loaded = channels.keys.filter { channel($0)?.value != nil || newest[$0] != nil }
-        await withTaskGroup(of: Void.self) { group in
+        let complete = await withTaskGroup(of: Bool.self) { group in
+            var complete = true
             for (index, nest) in loaded.enumerated() {
-                if index >= 4 { await group.next() }
+                if index >= 4, await group.next() == false { complete = false }
                 guard !Task.isCancelled else { break }
                 group.addTask { await self.refreshAfterGap(nest) }
             }
+            for await done in group where !done { complete = false }
+            return complete
         }
         for key in stale where key == lastShown || !pending(.replies(key)).isEmpty {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return true }
             await replies[key]?.value
             await fetchReplies(key)
         }
+        return complete
     }
 
-    private func refreshAfterGap(_ nest: ChannelNest) async {
-        await newest[nest]?.value
-        guard !Task.isCancelled else { return }
-        await refresh(nest)
+    private func refreshAfterGap(_ nest: ChannelNest) async -> Bool {
+        _ = await newest[nest]?.value
+        guard !Task.isCancelled else { return true }
+        return await refresh(nest)
     }
 
     @discardableResult
@@ -489,21 +496,20 @@ final class GroupsThreads {
         await fetchReplies(ThreadKey(nest: nest, post: id))
     }
 
-    private func fetchNewest(_ nest: ChannelNest) async {
-        if let running = newest[nest] {
-            await running.value
-            return
-        }
+    @discardableResult
+    private func fetchNewest(_ nest: ChannelNest) async -> Bool {
+        if let running = newest[nest] { return await running.value }
         let task = Task { [weak self] in
-            guard let self else { return }
-            await self.applyNewest(nest)
+            guard let self else { return true }
+            let complete = await self.applyNewest(nest)
             self.newest[nest] = nil
+            return complete
         }
         newest[nest] = task
-        await task.value
+        return await task.value
     }
 
-    private func applyNewest(_ nest: ChannelNest) async {
+    private func applyNewest(_ nest: ChannelNest) async -> Bool {
         let previous = channel(nest)?.value
         if channels[nest] == nil { channels[nest] = ChannelStore() }
         else if previous == nil { channels[nest]?.value = .loading }
@@ -527,8 +533,10 @@ final class GroupsThreads {
                 reconcile(.replies(key), with: post.thread.map(\.message))
             }
             reconcile(.channel(nest), with: page.posts.map(\.message))
+            return true
         } catch {
             if previous == nil { channels[nest]?.value = .failed }
+            return !error.isTransientRead
         }
     }
 

@@ -64,7 +64,8 @@ final class DMConversation {
         unread = thread.divider(for: entry, in: letters)
     }
 
-    func refresh(changed: Set<WritID> = []) async {
+    @discardableResult
+    func refresh(changed: Set<WritID> = []) async -> Bool {
         revision += 1
         let mine = revision
         outstanding.formUnion(changed)
@@ -72,7 +73,7 @@ final class DMConversation {
         defer { if mine == revision { loading = false } }
         do {
             let page = try await client.writs(id)
-            guard mine == revision, !Task.isCancelled else { return }
+            guard mine == revision, !Task.isCancelled else { return true }
             thread.merge(page, request: .newest)
             publish()
             loaded = true
@@ -83,14 +84,17 @@ final class DMConversation {
             for letter in letters where outside.contains(letter.id) {
                 let request = DMPageRequest.aroundID(letter.id)
                 let update = try await client.writs(id, request, count: 1)
-                guard mine == revision, !Task.isCancelled else { return }
+                guard mine == revision, !Task.isCancelled else { return true }
                 thread.merge(update, request: request)
                 outstanding.remove(letter.id)
             }
             if !outside.isEmpty { publish() }
             if let latest = letters.last { state.updateDM(.head(id, latest.head)) }
+            return true
         } catch {
-            if mine == revision, !Task.isCancelled { self.error = "Couldn’t load messages." }
+            guard mine == revision, !Task.isCancelled else { return true }
+            self.error = "Couldn’t load messages."
+            return !error.isTransientRead
         }
     }
 

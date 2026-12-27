@@ -35,9 +35,13 @@ private actor WatchAccess: ShipAccess {
     private var groups: JSONValue = .object([:])
 
     private var heads: JSONValue = .object([:])
+    private var newestFailures: [AeroError] = []
+    private var activityFailures: [AeroError] = []
 
     func setGroups(_ json: JSONValue) { groups = json }
     func setHeads(_ json: JSONValue) { heads = json }
+    func failNewest(_ errors: [AeroError]) { newestFailures = errors }
+    func failActivity(_ errors: [AeroError]) { activityFailures = errors }
     func blockNewest(_ stream: AsyncStream<Void>) { gate = stream }
     func blockGroups(_ stream: AsyncStream<Void>) { groupGate = stream }
     func send(_ event: ChannelEvent, on feed: GroupsFeed) { feeds[feed.rawValue]?.yield(event) }
@@ -67,7 +71,9 @@ private actor WatchAccess: ShipAccess {
             }
             return result
         case "chat": return .array([])
-        case "activity": return .object([:])
+        case "activity":
+            if !activityFailures.isEmpty { throw activityFailures.removeFirst() }
+            return .object([:])
         case "groups-ui": return heads
         case "channels" where path.wire.contains("/posts/post/"):
             return try liveFixture("post-master-single.json")
@@ -76,6 +82,7 @@ private actor WatchAccess: ShipAccess {
                 self.gate = nil
                 for await _ in gate { break }
             }
+            if !newestFailures.isEmpty { throw newestFailures.removeFirst() }
             return try liveFixture("posts-master-newest.json")
         default: throw AeroError.closed
         }
@@ -457,8 +464,8 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     await Task.yield()
     refresh.cancel()
     gate.continuation.finish()
-    await refresh.value
-    await recovery.value
+    _ = await refresh.value
+    _ = await recovery.value
     #expect(session.state.phase.home?.groups.count == 1)
 }
 
@@ -483,6 +490,46 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     await first.value
     await session.live.recovery?.value
     #expect(session.threads.post(nest: nest, id: post)?.reactions.isEmpty == true)
+}
+
+@MainActor @Test(arguments: [(AeroError.http(status: 502, body: ""), 4), (.http(status: 404, body: ""), 2)])
+func recoveryReadsAgainOnlyWhatMayAnswerShortly(_ failure: AeroError, _ expected: Int) async throws {
+    let session = LiveSession()
+    let nest = try #require(ChannelNest(testNest))
+    for feed in GroupsFeed.allCases { session.live.connected(feed) }
+    await session.threads.load(nest)
+    await session.access.failNewest([failure, failure])
+    session.live.disconnected(.channels)
+    session.live.connected(.channels)
+    await session.advance()
+    await session.live.recovery?.value
+    while let retry = session.live.recoveryRetry {
+        session.clock.advance()
+        await retry.value
+        await session.advance()
+        await session.live.recovery?.value
+    }
+    #expect(await session.access.scries.filter { $0.contains("/posts/newest/") }.count == expected)
+    let backoffs = await session.clock.delays.filter { $0 >= .seconds(1) }
+    #expect(backoffs == (expected == 4 ? [.seconds(1), .seconds(2)] : []))
+}
+
+@MainActor @Test func recoveryReadsAgainWhenOnlyPartOfTheHomeFailed() async throws {
+    let session = LiveSession()
+    for feed in GroupsFeed.allCases { session.live.connected(feed) }
+    await session.state.load()
+    await session.access.failActivity([.http(status: 502, body: "")])
+    session.live.disconnected(.channels)
+    session.live.connected(.channels)
+    await session.advance()
+    await session.live.recovery?.value
+    let retry = try #require(session.live.recoveryRetry)
+    session.clock.advance()
+    await retry.value
+    await session.advance()
+    await session.live.recovery?.value
+    #expect(session.live.recoveryRetry == nil)
+    #expect(await session.access.scries.filter { $0.hasPrefix("activity") }.count == 3)
 }
 
 @MainActor @Test func structuralChangesCoalesceAndKeepActivity() async throws {
@@ -521,7 +568,7 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     await session.advance()
     #expect(session.threads.channel(nest)?.value?.posts.last?.id.digits == liveID)
     gate.continuation.finish()
-    await refresh.value
+    _ = await refresh.value
     #expect(session.threads.channel(nest)?.value?.posts.map(\.id.digits) == [olderID, liveID])
 }
 
