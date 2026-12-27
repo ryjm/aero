@@ -19,7 +19,7 @@ final class ComposerModel {
     var quote: StagedQuote? { threads.quote(place) }
 
     var showsSend: Bool {
-        let sending = threads.pending(place).contains { $0.state == .sending }
+        let sending = threads.pending(place).contains { $0.state == .sending && !$0.acknowledged }
         return ComposerRules.showsSend(text: text, me: threads.me, sending: sending)
     }
 

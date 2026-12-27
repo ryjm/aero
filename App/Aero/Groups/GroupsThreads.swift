@@ -93,6 +93,7 @@ struct PendingPost: Hashable, Sendable, Identifiable {
     var state: PendingState
     var cite: Cite? = nil
     var mayHaveLanded = false
+    var acknowledged = false
 }
 
 enum ComposePlace: Hashable, Sendable {
@@ -289,6 +290,7 @@ final class GroupsThreads {
             }
             return
         }
+        update(id, in: place) { (item: inout PendingPost) in item.acknowledged = true }
         guard !channelsLive else { return }
         await refresh(place)
     }

@@ -358,6 +358,26 @@ func retryingAPostThatMayHaveLandedLooksForItBeforeSendingAgain(_ failure: AeroE
 }
 
 @MainActor
+@Test func theComposerCanSendAgainOnceTheShipAcceptsAPostItsHostHasNotEchoed() async throws {
+    let nest = try #require(writeNest)
+    let log = PokeLog()
+    let gate = Gate()
+    let access = PokingAccess(log: log, gate: gate) { _, _ in pageJSON([:]) }
+    let threads = GroupsThreads(client: GroupsClient(access), me: try ship("~sampel-palnet"), clock: { sentAt })
+    threads.channelsLive = true
+    let composer = ComposerModel(place: .channel(nest), threads: threads)
+    composer.text = "first"
+    let sending = try #require(composer.submit())
+    await settle { await log.pokes.isEmpty == false }
+    composer.text = "second"
+    #expect(!composer.showsSend)
+    gate.release()
+    await sending.value
+    #expect(threads.pending(.channel(nest)).map(\.text) == ["first"])
+    #expect(composer.showsSend)
+}
+
+@MainActor
 @Test func whitespaceDraftsSendNothing() async throws {
     let nest = try #require(writeNest)
     let log = PokeLog()
