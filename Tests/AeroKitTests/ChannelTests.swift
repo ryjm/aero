@@ -2472,6 +2472,37 @@ private func assertInFlightPokeReset(status: Int?) async throws {
     try await session.close()
 }
 
+@Test func twoRefusalsOfOneSignInStillRebindEveryWatch() async throws {
+    let gate = RecoveryGate()
+    let (fake, session) = try await loggedIn(
+        ackEvery: 100, ackTimeout: .seconds(5),
+        recoveryStarting: { await gate.pauseOnce() }
+    )
+    defer {
+        Task { await gate.release() }
+        fake.releaseHeldPuts(status: 401)
+        fake.stop()
+    }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    fake.holdNextPuts(2)
+    let pokes = ["first", "second"].map { text in
+        Task { try await session.poke(app: try Term("hood"), mark: try Term("helm-hi"), json: .string(text)) }
+    }
+    try await waitFor { fake.heldPutCount() == 2 }
+    fake.releaseHeldPuts(status: 401)
+    try await waitFor { await gate.reached }
+    try await waitFor { await session.queuedAuthRecovery }
+    await gate.release()
+    for poke in pokes { try await poke.value }
+    try await waitFor { await session.isSettled }
+    #expect(subscribeCount(fake) == 2)
+    #expect(fake.requests().filter { $0.path == "/~/login" }.count == 2)
+    try #require(fake.subscriptionIDs().count == 1)
+    fake.pushFact(.string("healthy"))
+    #expect(try await eventAfterRebind(subscription) == .fact(id: 1, json: .string("healthy"), mark: nil))
+    try await session.close()
+}
+
 @Test func reconnectBackoffDoublesFromTheBaseUpToTheCap() {
     let delays = (1...8).map { AeroSession.backoff(attempt: $0, baseMS: 750, capMS: 5000) }
     #expect(delays == [750, 1500, 3000, 5000, 5000, 5000, 5000, 5000].map { Duration.milliseconds($0) })

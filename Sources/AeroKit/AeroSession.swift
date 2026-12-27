@@ -1624,7 +1624,7 @@ public actor AeroSession {
                 return left < right
             }
         for watch in plan {
-            if queuedFailure != nil || isClosed || live !== channel { return }
+            if queuedFailureConcerns(channel) || isClosed || live !== channel { return }
             if watch.finished || watch.dropping { continue }
             let id = allocate(channel)
             bind(watch, on: channel, id: id)
@@ -1644,6 +1644,12 @@ public actor AeroSession {
                 failWatch(watch, error)
             }
         }
+    }
+
+    /// A failure that names an older sign-in says nothing about `channel`, so its watches still need binding.
+    private func queuedFailureConcerns(_ channel: Incarnation) -> Bool {
+        guard let queuedFailure else { return false }
+        return queuedFailure.auth == nil || queuedFailure.auth === channel.auth
     }
 
     private func retireLive() {
