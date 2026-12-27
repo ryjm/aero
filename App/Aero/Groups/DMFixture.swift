@@ -102,7 +102,9 @@ actor DMFixture {
 
     private(set) var writes: [String] = []
     private var reject = false
+    private var losesAck = false
     func rejectNext() { reject = true }
+    func loseNextAck() { losesAck = true }
 
     func read(_ path: String, rich: Bool) throws -> JSONValue {
         switch path {
@@ -121,6 +123,14 @@ actor DMFixture {
     }
 
     func record(_ mark: String, _ json: JSONValue) throws {
+        try run(mark, json)
+        if losesAck {
+            losesAck = false
+            throw AeroError.outcomeUnknown
+        }
+    }
+
+    private func run(_ mark: String, _ json: JSONValue) throws {
         writes.append(mark)
         if reject {
             reject = false
@@ -153,6 +163,10 @@ actor DMFixture {
         if case let .object(add) = delta["add"] {
             let field = add["essay"] == nil ? "reply-essay" : "essay"
             guard let essay = add[field] else { throw AeroError.closed }
+            if rows.values.contains(where: { row in
+                guard case let .object(fields) = row, case let .object(seal) = fields["seal"] else { return false }
+                return seal["id"] == id
+            }) { return }
             rows[key] = .object([
                 "type": .string("post"), field: essay,
                 "seal": .object(["time": .string(key), "id": id, "reacts": .object([:]), "replies": .object([:])]),

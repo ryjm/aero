@@ -140,6 +140,45 @@ struct DMTests {
         #expect(await access.direct.writes == ["chat-dm-action-2", "chat-dm-action-2"])
     }
 
+    @Test func resendingAMessageWhoseAckWasLostDoesNotRepeatIt() async throws {
+        let dm = messages.conversation(robin)
+        await dm.enter()
+        let before = dm.letters.count
+        dm.setDraft("Hello", parent: nil)
+        await access.direct.loseNextAck()
+        #expect(!(await dm.send("Hello", parent: nil)))
+        #expect(dm.draft(nil) == "Hello")
+        #expect(await dm.send("Hello", parent: nil))
+        #expect(dm.draft(nil).isEmpty)
+        #expect(dm.letters.count == before + 1)
+
+        dm.setDraft("Again", parent: nil)
+        await access.direct.loseNextAck()
+        #expect(!(await dm.send("Again", parent: nil)))
+        await dm.refresh()
+        #expect(dm.letters.count == before + 2)
+        let writes = await access.direct.writes.count
+        #expect(await dm.send("Again", parent: nil))
+        #expect(await access.direct.writes.count == writes)
+        #expect(dm.draft(nil).isEmpty)
+        #expect(dm.error == nil)
+
+        #expect(await dm.send("Again", parent: nil))
+        #expect(dm.letters.count == before + 3)
+    }
+
+    @Test func startingAChatWhoseAckWasLostOpensTheSameChat() async throws {
+        let contacts = [DMFixture.robin, DMFixture.hester].compactMap(Ship.init)
+        let before = try await GroupsClient(access).clubs().count
+        await access.direct.loseNextAck()
+        await #expect(throws: AeroError.outcomeUnknown) { try await messages.start(contacts) }
+        _ = try await messages.start(contacts)
+        #expect(try await GroupsClient(access).clubs().count == before + 1)
+        #expect(await access.direct.writes == ["chat-club-create"])
+        _ = try await messages.start(contacts)
+        #expect(try await GroupsClient(access).clubs().count == before + 2)
+    }
+
     @Test func clubsOpenWithMembershipAndPreserveNoticesAndDeletions() async throws {
         let dm = messages.conversation(sailing)
         await dm.enter()

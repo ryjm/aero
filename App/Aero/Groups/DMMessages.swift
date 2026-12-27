@@ -17,6 +17,7 @@ final class DMMessages {
     private var pending: [DMID: Set<WritID>] = [:]
     private var clubs: Set<ClubID> = []
     private(set) var syncing: Task<Void, Never>?
+    private var unconfirmedClub: (id: ClubID, members: Set<Ship>)?
 
     init(client: GroupsClient, state: GroupsState, me: Ship?, clock: @escaping @MainActor () -> Date) {
         self.client = client
@@ -41,8 +42,12 @@ final class DMMessages {
         let members = Set(recipients)
         if members.count == 1 { return .ship(first) }
         guard !members.contains(me) else { throw GroupsWriteError.empty }
-        let id = ClubID.random()
-        try await client.write(.create(id, hive: members))
+        let earlier = unconfirmedClub.flatMap { $0.members == members ? $0.id : nil }
+        let id = earlier ?? ClubID.random()
+        unconfirmedClub = (id, members)
+        let created = earlier == nil ? false : try await client.clubs()[id] != nil
+        if !created { try await client.write(.create(id, hive: members)) }
+        unconfirmedClub = nil
         if state.phase.home?.summary(.club(id)) == nil {
             let club = ClubMetadata(team: [me], hive: members)
             state.updateDM(.upsert(DMSummary(peer: .club(id, club))))
