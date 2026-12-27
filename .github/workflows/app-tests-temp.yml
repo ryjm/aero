@@ -10,25 +10,47 @@ permissions:
 
 jobs:
   app-tests:
-    name: App tests ${{ matrix.name }}
-    runs-on: macos-26
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: after
-            ref: 22eee3782d59a6bb10f5a2b74f6e3a95c56da7ba
+          - { name: head on 26, os: macos-26, ref: 22eee3782d59a6bb10f5a2b74f6e3a95c56da7ba, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
+          - { name: that fix alone on 26, os: macos-26, ref: 07c2feac0a40e06e6f071d394b650e6c5ccb8f28, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
+          - { name: head on 27, os: xcode-27, ref: 22eee3782d59a6bb10f5a2b74f6e3a95c56da7ba, batch: "AeroTests" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ matrix.ref }}
-      - name: Run the app's unit tests on a simulator
-        env:
-          DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      - name: Say where the scroll view ends up
         run: |
+          python3 - <<'PY'
+          p = "App/AeroTests/GroupsReplyScrollTests.swift"
+          s = open(p).read()
+          old = "    await hosted.turn(until: { isAtEnd() })\n"
+          assert s.count(old) == 1
+          s = s.replace(old, """    func say(_ when: String) {
+                  print("SCROLL", when, scroll.contentOffset.y, scroll.bounds.height, scroll.contentSize.height, scroll.adjustedContentInset.bottom, isAtEnd())
+              }
+              say("before")
+              for step in 1...6 { await hosted.turn(1); say("turn \(step)") }
+              await hosted.turn(until: { isAtEnd() })
+              say("after 200")
+              try await Task.sleep(for: .seconds(2))
+              say("after 2 s")
+          """.replace("\n        ", "\n"))
+          open(p, "w").write(s)
+          PY
+          git diff
+      - name: Run the app's unit tests on a simulator
+        run: |
+          app=/Applications/Xcode_27.2.app; [ -d "$app" ] || app=/Applications/Xcode_26.6.app; export DEVELOPER_DIR="$app/Contents/Developer"
+          xcodebuild -version
           sim=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print([x["udid"] for k in sorted(d) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone")][-1])')
-          xcrun simctl boot "$sim"
-          xcrun simctl bootstatus "$sim" -b
-          bash scripts/gate.sh "$sim" "$RUNNER_TEMP/gate" AeroTests || { tail -60 "$RUNNER_TEMP/gate/build.log"; exit 1; }
+          xcrun simctl boot "$sim"; xcrun simctl bootstatus "$sim" -b
+          rc=0; bash scripts/gate.sh "$sim" "$RUNNER_TEMP/gate" '${{ matrix.batch }}' || rc=$?
+          cat "$RUNNER_TEMP"/gate/*.log | grep -E '^SCROLL|error:|sendingAReply' | sort -u | cut -c1-300 | head -60
+          exit $rc
