@@ -576,10 +576,15 @@ struct GroupsScreen: View {
         .background(Color(.systemBackground))
     }
 
+    static func accepted(_ id: DMID, from start: GroupsSelection, now current: GroupsSelection) -> GroupsSelection {
+        current == start || current.dm == id ? GroupsSelection(dm: id, chats: true) : current
+    }
+
     private func respond(_ invitation: DMSummary, accept: Bool) async throws {
+        let start = selection
         try await live.messages.respond(invitation, accept: accept)
         if accept {
-            selection = GroupsSelection(dm: invitation.id, chats: true)
+            selection = Self.accepted(invitation.id, from: start, now: selection)
         } else if selection.dm == invitation.id {
             selection.back()
         }

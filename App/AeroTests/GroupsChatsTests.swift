@@ -108,6 +108,17 @@ private func chatsHome() throws -> GroupsHome {
     #expect(store.chatRow(nest)?.recency == nil)
 }
 
+@MainActor @Test func anAcceptedInvitationOpensOnlyWhereItWasAnswered() throws {
+    let invited = try #require(DMID(whom: "~bud"))
+    let other = try #require(DMID(whom: "~sampel-palnet"))
+    let chats = GroupsSelection(chats: true)
+    let opened = GroupsSelection(dm: invited, chats: true)
+    #expect(GroupsScreen.accepted(invited, from: chats, now: chats) == opened)
+    #expect(GroupsScreen.accepted(invited, from: chats, now: GroupsSelection(dm: invited, chats: true)) == opened)
+    let elsewhere = GroupsSelection(dm: other, chats: true)
+    #expect(GroupsScreen.accepted(invited, from: chats, now: elsewhere) == elsewhere)
+}
+
 @MainActor @Test func chatsStayInTheMiddleAndBackReturnsToChatsInOneColumn() throws {
     let home = try chatsHome()
     let flag = try #require(GroupFlag(GroupsFixture.tidepool))
