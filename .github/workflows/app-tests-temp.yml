@@ -17,35 +17,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: variant 1, os: macos-26, patch: v1, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
-          - { name: variant 2, os: macos-26, patch: v2, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
-          - { name: variant 3, os: macos-26, patch: v3, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
-          - { name: variant 4, os: macos-26, patch: v4, batch: "AeroTests/sendingAReplyBringsItIntoView()" }
+          - { name: all on 26, os: macos-26, ref: 296dd461cbe8813ae7a42169db391e123a933071, batch: "AeroTests" }
+          - { name: all on 27, os: xcode-27, ref: 296dd461cbe8813ae7a42169db391e123a933071, batch: "AeroTests" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Say where the scroll view ends up
-        run: |
-          git apply .github/scroll/${{ matrix.patch }}.patch
-          python3 - <<'PY'
-          p = "App/AeroTests/GroupsReplyScrollTests.swift"
-          s = open(p).read()
-          old = "    await hosted.turn(until: { isAtEnd() })\n"
-          assert s.count(old) == 1
-          s = s.replace(old, """    func say(_ when: String) {
-                  print("SCROLL", when, scroll.contentOffset.y, scroll.bounds.height, scroll.contentSize.height, scroll.adjustedContentInset.bottom, isAtEnd())
-              }
-              say("before")
-              for step in 1...6 { await hosted.turn(1); say("turn \(step)") }
-              await hosted.turn(until: { isAtEnd() })
-              say("after 200")
-              try await Task.sleep(for: .seconds(2))
-              say("after 2 s")
-          """.replace("\n        ", "\n"))
-          open(p, "w").write(s)
-          PY
-          git diff
+          ref: ${{ matrix.ref }}
       - name: Run the app's unit tests on a simulator
         run: |
           app=/Applications/Xcode_27.2.app; [ -d "$app" ] || app=/Applications/Xcode_26.6.app; export DEVELOPER_DIR="$app/Contents/Developer"
