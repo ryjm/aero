@@ -14,6 +14,7 @@ final class DMConversation {
     @ObservationIgnored private var visiting = false
     @ObservationIgnored private var reading = false
     @ObservationIgnored private var revision = 0
+    @ObservationIgnored private var outstanding: Set<WritID> = []
     private var drafts: [WritID?: String] = [:]
     @ObservationIgnored private var attempts: [WritID?: Attempt] = [:]
     private(set) var letters: [DMLetter] = []
@@ -66,6 +67,7 @@ final class DMConversation {
     func refresh(changed: Set<WritID> = []) async {
         revision += 1
         let mine = revision
+        outstanding.formUnion(changed)
         loading = true
         defer { if mine == revision { loading = false } }
         do {
@@ -75,18 +77,25 @@ final class DMConversation {
             publish()
             loaded = true
             error = nil
-            let outside = changed.subtracting(page.writs.map(\.id))
+            outstanding.subtract(page.writs.map(\.id))
+            outstanding.formIntersection(letters.map(\.id))
+            let outside = outstanding
             for letter in letters where outside.contains(letter.id) {
                 let request = DMPageRequest.aroundID(letter.id)
                 let update = try await client.writs(id, request, count: 1)
                 guard mine == revision, !Task.isCancelled else { return }
                 thread.merge(update, request: request)
+                outstanding.remove(letter.id)
             }
             if !outside.isEmpty { publish() }
             if let latest = letters.last { state.updateDM(.head(id, latest.head)) }
         } catch {
             if mine == revision, !Task.isCancelled { self.error = "Couldn’t load messages." }
         }
+    }
+
+    func expect(_ changed: Set<WritID>) {
+        outstanding.formUnion(changed)
     }
 
     func older() async {

@@ -16,6 +16,7 @@ final class DMMessages {
     private var conversations: [DMID: DMConversation] = [:]
     private var pending: [DMID: Set<WritID>] = [:]
     private var clubs: Set<ClubID> = []
+    private var unread: (previews: Set<DMID>, clubs: Set<ClubID>) = ([], [])
     private(set) var syncing: Task<Void, Never>?
     private var unconfirmedClub: (id: ClubID, members: Set<Ship>)?
 
@@ -85,7 +86,11 @@ final class DMMessages {
         for (id, changes) in batch.writs {
             pending[id, default: []].formUnion(changes)
         }
-        guard syncing == nil, !pending.isEmpty || !clubs.isEmpty else { return }
+        guard syncing == nil else { return }
+        for id in unread.previews { pending[id, default: []].formUnion([]) }
+        clubs.formUnion(unread.clubs)
+        unread = ([], [])
+        guard !pending.isEmpty || !clubs.isEmpty else { return }
         syncing = Task {
             while !pending.isEmpty || !clubs.isEmpty {
                 guard !Task.isCancelled else { return }
@@ -93,7 +98,9 @@ final class DMMessages {
                 let changedClubs = clubs
                 clubs.removeAll()
                 pending.removeAll()
-                if !changedClubs.isEmpty, let roster = try? await client.clubs(), !Task.isCancelled {
+                let roster = changedClubs.isEmpty ? nil : try? await client.clubs()
+                if roster == nil { unread.clubs.formUnion(changedClubs) }
+                if let roster, !Task.isCancelled {
                     for id in changedClubs {
                         if let club = roster[id], club.status != .archived {
                             state.updateDM(.upsert(DMSummary(peer: .club(id, club.metadata), status: club.status)))
@@ -107,9 +114,10 @@ final class DMMessages {
                     guard !Task.isCancelled else { return }
                     if let store = conversations[id] {
                         await store.refresh(changed: targets)
-                    } else if let page = try? await client.writs(id, count: 1, mode: .light),
-                              let last = page.writs.last, !Task.isCancelled {
-                        state.updateDM(.head(id, DMLetter(last).head))
+                    } else if let page = try? await client.writs(id, count: 1, mode: .light) {
+                        if let last = page.writs.last, !Task.isCancelled { state.updateDM(.head(id, DMLetter(last).head)) }
+                    } else {
+                        unread.previews.insert(id)
                     }
                 }
             }
@@ -118,6 +126,7 @@ final class DMMessages {
     }
 
     func stop() {
+        for (id, changes) in pending { conversations[id]?.expect(changes) }
         syncing?.cancel()
         syncing = nil
         pending.removeAll()

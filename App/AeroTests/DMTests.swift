@@ -298,6 +298,46 @@ struct DMTests {
         #expect(state.phase.home?.summary(robin)?.head?.id == PostID("104"))
     }
 
+    @Test(arguments: [false, true])
+    func aChangeToAnEarlierMessageSurvivesAnInterruptedRefresh(failed: Bool) async throws {
+        await access.direct.limitPages(to: 2)
+        let dm = messages.conversation(robin)
+        await dm.enter()
+        await dm.older()
+        #expect(dm.letters.map(\.key.digits) == ["101", "102", "103", "104"])
+        let early = try #require(dm.letters.first { $0.key == PostID("102") })
+        let action = try #require(DMWrite.react(robin, post: early.id, reply: nil, emoji: "👍", ship: me))
+        try await access.direct.record(action.mark, action.json)
+        await access.direct.onNextRead {
+            if failed { throw AeroError.http(status: 503, body: "") }
+            await dm.refresh()
+        }
+        var batch = GroupsBatch()
+        batch.append(.chat(.writ(robin, early.id)))
+        messages.receive(batch)
+        await messages.syncing?.value
+        await dm.refresh()
+        let updated = try #require(dm.letters.first { $0.id == early.id })
+        #expect(updated.message?.reactions.first?.emoji == "👍")
+    }
+
+    @Test func aPreviewThatCouldNotBeReadIsReadWithTheNextEvents() async throws {
+        let sent = GroupsFixture.now
+        let id = WritID.generate(author: me, sent: sent)
+        let content = try #require(GroupsWrites.story(from: "Fresh"))
+        let write = DMWrite.send(robin, id: id, content: content, sent: sent, parent: nil)
+        try await access.direct.record(write.mark, write.json)
+        await access.direct.onNextRead { throw AeroError.http(status: 503, body: "") }
+        var batch = GroupsBatch()
+        batch.append(.chat(.writ(robin, id)))
+        messages.receive(batch)
+        await messages.syncing?.value
+        #expect(state.phase.home?.summary(robin)?.preview(names: GroupsNames(), me: me) != "You: Fresh")
+        messages.receive(GroupsBatch())
+        await messages.syncing?.value
+        #expect(state.phase.home?.summary(robin)?.preview(names: GroupsNames(), me: me) == "You: Fresh")
+    }
+
     @Test func pagedHistoryUsesLocalKeysAndKeepsEarlierMessagesOnRefresh() throws {
         func page(_ time: String, older: String? = nil) throws -> DMPage {
             let json = """
