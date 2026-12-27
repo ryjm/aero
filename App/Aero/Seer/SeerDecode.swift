@@ -147,3 +147,13 @@ struct SeerCursor {
         try ItemName(stored: string(), path: path)
     }
 }
+
+enum SeerEvidence {
+    /// An evidence ID as `scot %ux` prints it, at most 256 bits.
+    static func reference(_ raw: String) throws(SeerDecodeError) -> String {
+        guard raw.utf8.count <= 81, SeerAura.isUX(raw) else {
+            throw SeerDecodeError(path: "evidence", reason: "invalid evidence reference")
+        }
+        return raw
+    }
+}

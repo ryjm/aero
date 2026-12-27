@@ -9,6 +9,9 @@ public enum JSONValue: Hashable, Sendable {
     case array([JSONValue])
     case object([String: JSONValue])
 
+    static let maxDepth = 128
+
+    /// Throws `AeroError.invalidJSON` for malformed text and for more than 128 nested arrays and objects.
     public static func parse(_ data: Data) throws -> JSONValue {
         try data.withUnsafeBytes { raw in
             var parser = JSONParser(bytes: raw.bindMemory(to: UInt8.self))
@@ -52,7 +55,7 @@ public enum JSONValue: Hashable, Sendable {
             out += "]"
         case let .object(fields):
             out += "{"
-            for (index, field) in fields.sorted(by: { $0.key < $1.key }).enumerated() {
+            for (index, field) in fields.sorted(by: { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }).enumerated() {
                 if index > 0 { out += "," }
                 Self.writeString(field.key, to: &out)
                 out += ":"
@@ -91,6 +94,7 @@ public enum JSONValue: Hashable, Sendable {
 private struct JSONParser {
     let bytes: UnsafeBufferPointer<UInt8>
     var index = 0
+    var depth = 0
 
     var reachedEnd: Bool { index >= bytes.count }
 
@@ -100,10 +104,13 @@ private struct JSONParser {
             throw AeroError.invalidJSON("empty")
         }
         switch scalar {
-        case "{":
-            return try parseObject()
-        case "[":
-            return try parseArray()
+        case "{", "[":
+            guard depth < JSONValue.maxDepth else {
+                throw AeroError.invalidJSON("nested too deeply")
+            }
+            depth += 1
+            defer { depth -= 1 }
+            return scalar == "{" ? try parseObject() : try parseArray()
         case "\"":
             return .string(try parseString())
         case "t":

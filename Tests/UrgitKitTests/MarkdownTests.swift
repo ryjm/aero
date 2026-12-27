@@ -131,3 +131,14 @@ private typealias Block = MarkdownBlocks.Block
     #expect(small.blocks == [.heading(level: 1, text: "T"), .paragraph("end")])
     #expect(!small.truncated)
 }
+
+@Test func markdownTakesAnyLimit() {
+    let unlimited = MarkdownBlocks("# a\n\ntext", limits: .init(blocks: .max, characters: .max))
+    #expect(unlimited.blocks == [.heading(level: 1, text: "a"), .paragraph("text")])
+    #expect(!unlimited.truncated)
+    for characters in [0, -1, Int.min] {
+        let none = MarkdownBlocks("# a\n\ntext", limits: .init(blocks: 5, characters: characters))
+        #expect(none.blocks.isEmpty)
+        #expect(none.truncated)
+    }
+}

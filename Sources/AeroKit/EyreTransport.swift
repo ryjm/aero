@@ -330,7 +330,7 @@ struct SessionCookie: Equatable, Sendable {
     var ship: Ship
 
     init?(setCookie: String) {
-        let pair = setCookie.split(separator: ";", maxSplits: 1).first.map(String.init) ?? setCookie
+        let pair = String(Substring(setCookie.utf8.prefix { $0 != UInt8(ascii: ";") }))
         let trimmed = pair.trimmingCharacters(in: .whitespaces)
         guard let split = trimmed.firstIndex(of: "=") else { return nil }
         let name = String(trimmed[..<split])

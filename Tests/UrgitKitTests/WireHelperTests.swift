@@ -73,3 +73,10 @@ func hoonDecimalRejectsOtherText(_ text: String) {
     #expect(try cursor(.int(0)).count() == 0)
     #expect(try cursor(.int(Int64(Int.max))).count() == Int.max)
 }
+
+@Test(arguments: ["ABCD", "+001", "-001", "00g0", "001", "00001", "\u{FF10}000"])
+func hoonDateRefusesFractionsHoonNeverPrints(_ word: String) {
+    #expect(HoonDate.parse("~2024.7.3..12.30.00..8000") != nil)
+    #expect(HoonDate.parse("~2024.7.3..12.30.00..\(word)") == nil)
+    #expect(HoonDate.parse("~2024.7.3..12.30.00..8000.\(word)") == nil)
+}

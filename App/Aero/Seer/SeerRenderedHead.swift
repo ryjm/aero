@@ -18,16 +18,6 @@ enum SeerRenderedHead: Equatable, Sendable {
     case empty, missing
     case card(CardKey, SeerRenderedText)
 
-    /// True only when this render is `face` as the learner reads it: the same key, title, origin, box, prompt
-    /// and answer. The desk prints the origin as the stack title, followed by ` · ~owner` for a followed stack.
-    func shows(_ face: SeerReviewFace) -> Bool {
-        let content = face.item.content
-        let origin = face.followedOwner.map { "\(face.stackTitle) · \($0.name)" } ?? face.stackTitle
-        return self == .card(face.key, SeerRenderedText(title: content.title, origin: origin,
-                                                        box: "box \(Self.decimal(face.item.learn.box))",
-                                                        front: SeerBody.text(content.front), back: SeerBody.text(content.back)))
-    }
-
     /// An atom as Hoon prints `@ud`: groups of three digits joined by dots (`1.000`).
     static func decimal(_ value: Int) -> String {
         var digits = String(value)

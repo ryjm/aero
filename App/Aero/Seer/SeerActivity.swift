@@ -111,7 +111,7 @@ struct SeerActivityLookup: View {
             return
         }
         let digest = fields.fingerprint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard digest.isEmpty || digest.wholeMatch(of: #/0x(0|[1-9a-f][0-9a-f]{0,3}(\.[0-9a-f]{4})*)/#) != nil else {
+        guard digest.isEmpty || SeerAura.isUX(digest) else {
             advanced = true
             result = .failed("Copy the request fingerprint from Activity, or leave it blank.")
             return

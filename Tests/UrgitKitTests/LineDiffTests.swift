@@ -406,3 +406,9 @@ private final class PollCounter: @unchecked Sendable {
         return true
     }
 }
+
+@Test func lineDiffShowsTheWholeFileForAnyLargeContext() throws {
+    let whole = try patch("a\nb\nc\nd\n", "a\nb\nx\nd\n", context: 10)
+    #expect(try patch("a\nb\nc\nd\n", "a\nb\nx\nd\n", context: .max) == whole)
+    #expect(whole.hunks.map(\.oldRange) == [1..<5])
+}

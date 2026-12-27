@@ -110,3 +110,29 @@ func filePathRejectsInvalidInput(_ raw: String) {
     #expect(Revision.git(.ref(try ref("refs/heads/main"))).wire == "refs/heads/main")
     #expect(Revision.clay(try clay(7)).wire == "r7")
 }
+
+@Test(arguments: ["\u{301}x", "\u{200D}", "\u{FE0F}/a"])
+func namesSplitAtSlashBytesBeforeACombiningMark(_ name: String) throws {
+    let branch = try ref("refs/heads/" + name)
+    #expect(branch.kind == .branch)
+    #expect(branch.short == name)
+    let tag = try ref("refs/tags/" + name)
+    #expect(tag.kind == .tag)
+    #expect(tag.short == name)
+    let segments = ["src"] + name.unicodeScalars.split(separator: "/").map(String.init)
+    #expect(FilePath("/src/" + name)?.segments == segments)
+    #expect(DirectoryPath("/src/" + name + "/")?.segments == segments)
+    #expect(FilePath("/" + name)?.segments == Array(segments.dropFirst()))
+}
+
+@Test func slashedPathsKeepTheirEdges() {
+    #expect(FilePath("") == nil)
+    #expect(FilePath("/") == nil)
+    #expect(FilePath("a/") == nil)
+    #expect(FilePath("//a") == nil)
+    #expect(DirectoryPath("") == .root)
+    #expect(DirectoryPath("/") == .root)
+    #expect(DirectoryPath("//") == nil)
+    #expect(DirectoryPath("a//") == nil)
+    #expect(DirectoryPath("/a/b/")?.segments == ["a", "b"])
+}

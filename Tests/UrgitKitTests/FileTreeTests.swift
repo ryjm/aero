@@ -252,3 +252,16 @@ private func commit(_ hex: String, committer: Int?, author: Int?) throws -> GitC
     let bare = FileTree(FileListing(commit: try oid(OIDs.main), files: [FileEntry(path: try file("README"), size: 1, lastCommit: nil)]))
     #expect(bare.readme(at: .root)?.path == (try file("README")))
 }
+
+@Test func deepestPathStillFitsATree() throws {
+    let deepest = Array(repeating: "a", count: PathSegment.maxDepth)
+    let path = try #require(FilePath(segments: deepest))
+    let listing = FileListing(commit: try oid(String(repeating: "a", count: 40)), files: [FileEntry(path: path, size: 1, lastCommit: nil)])
+    let tree = FileTree(listing)
+    #expect(tree == FileTree(listing))
+    #expect(tree.file(at: path) == listing.files[0])
+    #expect(FilePath(segments: deepest + ["a"]) == nil)
+    #expect(FilePath(String(repeating: "a/", count: 100_000) + "a") == nil)
+    #expect(DirectoryPath(segments: deepest + ["a"]) == nil)
+    #expect(DirectoryPath(segments: deepest)?.appending("a") == nil)
+}

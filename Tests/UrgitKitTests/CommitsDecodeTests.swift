@@ -355,3 +355,10 @@ private func decodeDetail(_ cursor: WireCursor) throws -> CommitDetail {
         .replacing("$.changesTruncated", with: .bool(false))
     #expect(!(try CommitDetail.decode(cursor(clayShort)).changes.isComplete))
 }
+
+@Test func commitPageRefusesAnOffsetPastTheLargestInteger() throws {
+    let json = try Fixture.json("commits-git.json")
+        .replacing("$.offset", with: .int(.max))
+        .replacing("$.nextOffset", with: .int(.max))
+    #expect(throws: UrgitError.self) { try decodePage(cursor(json)) }
+}

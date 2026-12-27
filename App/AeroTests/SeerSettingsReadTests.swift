@@ -129,7 +129,9 @@ private func modelPath(_ cursor: String?) throws -> ShipPath {
 @Test func modelReadFollowsScopedPagesAndSortsAllRows() async throws {
     let access = try PageAccess([modelPath(nil): modelPage("beta", next: "0v2"), modelPath("0v2"): modelPage("a", next: nil)])
     let client = SeerClient(access: access, our: try #require(Ship("~zod")))
-    #expect(try await client.models().map(\.id) == ["a", "beta"])
+    let models = try await client.models()
+    #expect(models.map(\.id) == ["beta", "a"])
+    #expect(SeerModel.ordered(models, codexSignedIn: false).map(\.id) == ["a", "beta"])
 }
 
 @Test func modelReadRejectsCursorCyclesAndIncompleteResults() async throws {

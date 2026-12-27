@@ -88,3 +88,25 @@ import Testing
 func jsonRejectsMalformedBoundaries(_ text: String) {
     #expect(throws: AeroError.self) { try JSONValue.parse(Data(text.utf8)) }
 }
+
+@Test(arguments: [("[", "]"), ("{\"a\":", "}")])
+func jsonNestsOnlyAsDeepAsTheStackCanHold(open: String, close: String) throws {
+    func nested(_ depth: Int) -> Data {
+        Data((String(repeating: open, count: depth) + "1" + String(repeating: close, count: depth)).utf8)
+    }
+    let deepest = try JSONValue.parse(nested(JSONValue.maxDepth))
+    #expect(deepest.utf8() == nested(JSONValue.maxDepth))
+    #expect(Set([deepest, deepest]).count == 1)
+    #expect(throws: AeroError.invalidJSON("nested too deeply")) { try JSONValue.parse(nested(JSONValue.maxDepth + 1)) }
+    #expect(throws: AeroError.invalidJSON("nested too deeply")) { try JSONValue.parse(Data(String(repeating: open, count: 100_000).utf8)) }
+}
+
+@Test func jsonDepthCountsOnlyOpenContainers() throws {
+    let siblings = Array(repeating: "[[]]", count: JSONValue.maxDepth * 2).joined(separator: ",")
+    #expect(try JSONValue.parse(Data("[\(siblings)]".utf8)).utf8() == Data("[\(siblings)]".utf8))
+}
+
+@Test func jsonKeysSortByBytes() throws {
+    let text = #"{"Z":1,"a":2,"e\#u{301}":3,"\#u{E9}2":4,"\#u{FF5E}":5,"\#u{1F600}":6}"#
+    #expect(try JSONValue.parse(Data(text.utf8)).jsonText().utf8.elementsEqual(text.utf8))
+}
