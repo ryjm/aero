@@ -69,3 +69,12 @@ import Testing
     #expect(await ship.receiptQueries == [query, query])
     #expect(await ship.posts.map(\.route) == ["request-login"])
 }
+
+@Test func pastedSignInTextReachesTheFormUnchanged() throws {
+    let epoch = try #require(SeerEpoch("~2026.11.23"))
+    let pasted = "{\"token\": \"sample+value&more=1%20\",\n \"note\": \"naïve\"}"
+    let account = try SeerEnvelope(action: .settings(.importAccount(.claude, credentials: pasted)), epoch: epoch)
+    #expect(SeerTestShip.decode(account.body)["credentials"] == pasted)
+    let login = try SeerEnvelope(action: .settings(.submitLoginCode(id: "login-claude", code: "sample#code+1")), epoch: epoch)
+    #expect(SeerTestShip.decode(login.body)["code"] == "sample#code+1")
+}
