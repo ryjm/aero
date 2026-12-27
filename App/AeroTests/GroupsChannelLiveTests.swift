@@ -410,6 +410,28 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     #expect(await session.access.scries.count == 20)
 }
 
+@MainActor @Test func recoveryReadsAReplyThreadThatNoNewestPageCovers() async throws {
+    let session = LiveSession()
+    let nest = try #require(ChannelNest(testNest))
+    let flag = try #require(GroupFlag("~master-littel-wolfur/v2im5thq"))
+    let shown = try #require(PostID("12"))
+    let left = try #require(PostID("13"))
+    let covered = try #require(PostID(olderID))
+    await session.threads.load(nest)
+    for id in [left, covered, shown] { await session.threads.show(.replies(flag, nest, id)) }
+    func reads() async -> [String] {
+        await session.access.scries.filter { $0.contains("/posts/post/") }.map { String($0.split(separator: "/").last ?? "") }
+    }
+    #expect(await reads() == ["13", covered.dotted, "12"])
+    await session.threads.resync()
+    #expect(await reads() == ["13", covered.dotted, "12", "12"])
+    await session.threads.show(.replies(flag, nest, left))
+    #expect(await reads() == ["13", covered.dotted, "12", "12", "13"])
+    await session.threads.show(.replies(flag, nest, left))
+    await session.threads.show(.replies(flag, nest, covered))
+    #expect(await reads().count == 5)
+}
+
 @MainActor @Test func structuralChangesCoalesceAndKeepActivity() async throws {
     let session = LiveSession()
     await session.state.load()

@@ -31,7 +31,9 @@ After a connection gap, wait for the watches to recover. After a kick, retry
 the watch with backoff. When the app returns from the background, use the
 same recovery path. Read home and the newest page of each loaded channel
 and active conversation.
-Keep older pages, page boundaries and pending messages. Replay changes that
+A reply thread that no newest page
+covers is read again if it is on screen or has a reply on its way, and when next
+opened otherwise. Keep older pages, page boundaries and pending messages. Replay changes that
 arrived during the reads.
 
 ## Alternatives

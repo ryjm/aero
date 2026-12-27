@@ -148,6 +148,8 @@ final class GroupsThreads {
     @ObservationIgnored private var replies: [ThreadKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var refreshDepth: [ChannelNest: Int] = [:]
     @ObservationIgnored private var heldFacts: [ChannelNest: [ChannelUpdate]] = [:]
+    @ObservationIgnored private var stale: Set<ThreadKey> = []
+    @ObservationIgnored private var lastShown: ThreadKey?
 
     init(client: GroupsClient, me: Ship? = nil, clock: @escaping @MainActor () -> Date = { Date() }) {
         self.client = client
@@ -338,6 +340,7 @@ final class GroupsThreads {
                 await load(nest)
             }
         case let .replies(_, nest, id):
+            lastShown = ThreadKey(nest: nest, post: id)
             await loadReplies(nest: nest, id: id)
         case .rail, .home, .chats, .dm, .group, .pickChannel:
             break
@@ -371,7 +374,10 @@ final class GroupsThreads {
         await fetchNewest(nest)
     }
 
+    /// Reads the newest page of each loaded channel, then the reply threads no page covered: at once for
+    /// the one on screen and those with a reply on its way, and when next opened for the rest.
     func resync() async {
+        stale = Set(threads.filter { $0.value.value.value != nil }.keys)
         let loaded = channels.keys.filter { channel($0)?.value != nil || newest[$0] != nil }
         await withTaskGroup(of: Void.self) { group in
             for (index, nest) in loaded.enumerated() {
@@ -379,6 +385,11 @@ final class GroupsThreads {
                 guard !Task.isCancelled else { break }
                 group.addTask { await self.refreshAfterGap(nest) }
             }
+        }
+        for key in stale where key == lastShown || !pending(.replies(key)).isEmpty {
+            guard !Task.isCancelled else { return }
+            await replies[key]?.value
+            await fetchReplies(key)
         }
     }
 
@@ -466,7 +477,7 @@ final class GroupsThreads {
     }
 
     func loadReplies(nest: ChannelNest, id: PostID) async {
-        if thread(nest: nest, id: id)?.value != nil { return }
+        if thread(nest: nest, id: id)?.value != nil, !stale.contains(ThreadKey(nest: nest, post: id)) { return }
         await fetchReplies(ThreadKey(nest: nest, post: id))
     }
 
@@ -503,6 +514,7 @@ final class GroupsThreads {
                 let key = ThreadKey(nest: nest, post: post.id)
                 guard let previous = thread(nest: nest, id: post.id)?.value else { continue }
                 threads[key]?.value = .loaded(previous.applying(.upsertPost(post)))
+                if post.replies.count == 0 || !post.thread.isEmpty { stale.remove(key) }
                 reconcile(.replies(key), with: post.thread.map(\.message))
             }
             reconcile(.channel(nest), with: page.posts.map(\.message))
@@ -534,6 +546,7 @@ final class GroupsThreads {
         do {
             let full = try await client.post(nest: key.nest, id: key.post)
             threads[key]?.value = .loaded(full)
+            stale.remove(key)
             reconcile(.replies(key), with: full.thread.map(\.message))
         } catch {
             if previous == nil { threads[key]?.value = .failed }
