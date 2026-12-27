@@ -1851,6 +1851,25 @@ func unsubscribeWaitsForReplacementWatchInstallation(_ throughScope: Bool) async
     #expect(try await firstEvent(subscription) == nil)
 }
 
+@Test func closeSendsAgainTheDeleteThatFailedInTheBackground() async throws {
+    let (fake, session) = try await loggedIn(ackEvery: 100)
+    defer { fake.stop() }
+    let subscription = try await session.subscribe(app: try Term("docket"), path: try ShipPath("/charges"))
+    let oldUID = try #require(channelUID(fake.requests()))
+    fake.failNextChannelDeletes([500, 500])
+    fake.failNextChannelGets([404])
+    fake.dropStreams()
+    fake.pushFact(.string("rebuilt"))
+    try await waitFor { subscribeCount(fake) == 2 }
+    try await waitFor { fake.requests().filter { $0.body.contains("\"delete\"") }.count == 2 }
+    try await waitFor { await session.deletesUnderway == 0 }
+    try await session.close()
+    #expect(!fake.channelLive(oldUID))
+    #expect(fake.liveChannelCount() == 0)
+    #expect(await session.pendingCleanups == 0)
+    _ = subscription
+}
+
 @Test(arguments: ["{}", #"{"id":"bad"}"#, #"{"id":-1}"#, "{"])
 func unattributableMalformedEventRecoversChannelConsumers(_ payload: String) async throws {
     let (fake, session) = try await loggedIn(ackEvery: 100)

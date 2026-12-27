@@ -129,6 +129,7 @@ public actor AeroSession {
     var recoveries: Int { recoveryCount }
     var sharedLogins: Int { loginJoins }
     var pendingCleanups: Int { pendingDeletes.count }
+    var deletesUnderway: Int { pendingDeletes.filter { $0.cleanup != nil }.count }
     var activeWatchdogs: Int { watchdogs.active }
     var receivedStreamBytes: Int { streamBytes }
     var malformedAllowance: Int { malformedRetriesRemaining }
@@ -1676,21 +1677,21 @@ public actor AeroSession {
         if !pendingDeletes.contains(where: { $0 === channel }) {
             pendingDeletes.append(channel)
         }
-        channel.cleanup = Task { try await self.drainAndDelete(channel) }
+        channel.cleanup = Task {
+            do {
+                try await self.drainAndDelete(channel)
+            } catch {
+                channel.cleanup = nil
+                channel.deleteStarted = false
+                throw error
+            }
+        }
     }
 
     private func awaitDelete(_ channel: Incarnation) async throws {
         if channel.cleanup == nil { scheduleDelete(channel) }
         guard let task = channel.cleanup else { return }
-        do {
-            try await task.value
-        } catch {
-            if channel.cleanup == task {
-                channel.cleanup = nil
-                channel.deleteStarted = false
-            }
-            throw error
-        }
+        try await task.value
     }
 
     private func drainAndDelete(_ channel: Incarnation) async throws {
