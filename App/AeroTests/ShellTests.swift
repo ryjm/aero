@@ -624,6 +624,33 @@ func aRefreshRestartsAHomeSeerWatchThatEndedOrNeverStarted(listFailed: Bool) asy
     await shell.disconnect()
 }
 
+@Test(.timeLimit(.minutes(1))) @MainActor
+func submittingAgainWhileConnectingSignsInOnce() async throws {
+    let ship = ScriptedShip()
+    ship.shipValue = try planet()
+    let entered = ContextGate(), release = ContextGate()
+    ship.beforeLogin = {
+        await entered.open()
+        try? await release.wait()
+    }
+    let address = try shipAddress()
+    let shell = ShipShell(registry: try NativeRegistry([]), codes: MemoryCodes(), fleet: MemoryFleet(), makeSession: { _ in ship })
+    let connecting = Task { await shell.connect(urlText: address.url.absoluteString, codeText: "test-code") }
+    try await entered.wait()
+    #expect(shell.connection == .connecting(address))
+    ship.beforeLogin = nil
+    await shell.connect(urlText: "https://other.example", codeText: "other-code")
+    #expect(shell.connection == .connecting(address))
+    await release.open()
+    await connecting.value
+    guard case .ready(address, _, _) = shell.connection else {
+        Issue.record("The first sign-in did not finish")
+        return
+    }
+    #expect(ship.events.recorded.filter { $0 == "ship.login" }.count == 1)
+    await shell.disconnect()
+}
+
 @Test(.timeLimit(.minutes(1)), arguments: ["board", "disconnect", "native"]) @MainActor
 func homeSeerScopeEndsWhenLeavingHome(path: String) async throws {
     func waitUntil(_ condition: @MainActor () async -> Bool) async throws {
