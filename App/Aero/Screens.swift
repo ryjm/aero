@@ -367,6 +367,13 @@ struct HomeStage: Equatable {
             case .apps: "The app list could not be loaded."
             }
         }
+
+        var retryTitle: String {
+            switch self {
+            case .connection(.unreachable), .apps: "Try again"
+            case .connection(.rejected), .connection(.storage): "Enter code"
+            }
+        }
     }
 
     let entry: SavedShip
