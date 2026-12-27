@@ -24,6 +24,7 @@ final class GroupsLive {
     private(set) var frame: Task<Void, Never>?
     private(set) var recovery: Task<Void, Never>?
     private(set) var structure: Task<Void, Never>?
+    private(set) var heads: Task<Void, Never>?
     private var structureChanged = false
 
     init(
@@ -171,10 +172,22 @@ final class GroupsLive {
                 threads.apply(updates, to: nest)
             }
         }
-        stores += log.withIntervalSignpost("Home apply", id: log.makeSignpostID()) { state.apply(batch) }
+        stores += log.withIntervalSignpost("Home apply", id: log.makeSignpostID()) {
+            state.apply(batch) { nest in threads.channel(nest)?.value?.posts.last }
+        }
+        restoreHeads(batch)
         if batch.groupsChanged { refreshStructure() }
         messages.receive(batch)
         log.endInterval("GroupsLive.flush", interval, "stores=\(stores)")
+    }
+
+    private func restoreHeads(_ batch: GroupsBatch) {
+        let deleted = batch.posts.filter { nest, updates in
+            updates.contains { if case .deletePost = $0 { true } else { false } }
+                && state.phase.home?.heads.channels[nest] == nil
+        }
+        guard !deleted.isEmpty else { return }
+        heads = Task { await state.reloadHeads(Set(deleted.keys)) }
     }
 
     private func recover() {

@@ -34,7 +34,10 @@ private actor WatchAccess: ShipAccess {
     private var groupGate: AsyncStream<Void>?
     private var groups: JSONValue = .object([:])
 
+    private var heads: JSONValue = .object([:])
+
     func setGroups(_ json: JSONValue) { groups = json }
+    func setHeads(_ json: JSONValue) { heads = json }
     func blockNewest(_ stream: AsyncStream<Void>) { gate = stream }
     func blockGroups(_ stream: AsyncStream<Void>) { groupGate = stream }
     func send(_ event: ChannelEvent, on feed: GroupsFeed) { feeds[feed.rawValue]?.yield(event) }
@@ -64,7 +67,8 @@ private actor WatchAccess: ShipAccess {
             }
             return result
         case "chat": return .array([])
-        case "activity", "groups-ui": return .object([:])
+        case "activity": return .object([:])
+        case "groups-ui": return heads
         case "channels" where path.wire.contains("/posts/post/"):
             return try liveFixture("post-master-single.json")
         case "channels":
@@ -496,6 +500,35 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
 }
 
 #if DEBUG
+@MainActor @Test(arguments: [true, false])
+func deletingTheNewestPostShowsTheOneBeforeIt(loaded: Bool) async throws {
+    let session = LiveSession()
+    let nest = try #require(ChannelNest(GroupsFixture.workshop))
+    await session.access.setGroups(GroupsFixture.groups)
+    await session.access.setHeads(GroupsFixture.heads)
+    await session.state.load()
+    let home = try #require(session.state.phase.store)
+    let first = try #require(home.channels[nest]?.value.head)
+    if loaded {
+        await session.threads.load(nest)
+        session.live.enqueue(.channel(ChannelFact(nest: nest, update: .upsertPost(try livePost(1, text: "before", prefix: liveID)))))
+    }
+    let post = try livePost(2, text: "newest", prefix: liveID)
+    session.live.enqueue(.channel(ChannelFact(nest: nest, update: .upsertPost(post))))
+    await session.advance()
+    #expect(home.channels[nest]?.value.head?.id == post.id)
+    session.live.enqueue(.channel(ChannelFact(nest: nest, update: .deletePost(post.id))))
+    await session.advance()
+    await session.live.heads?.value
+    let head = try #require(home.channels[nest]?.value.head)
+    if loaded {
+        #expect(Story.plain(head.preview) == "before")
+    } else {
+        #expect(head == first)
+    }
+    #expect(home.inboxOrder.contains(.room(nest)))
+}
+
 @MainActor @Test func aThousandMixedEventsPublishOncePerStoreAndVisibleModel() async throws {
     let session = LiveSession()
     let nest = try #require(ChannelNest(GroupsFixture.workshop))

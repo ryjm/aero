@@ -84,6 +84,10 @@ struct GroupsClient: Sendable {
         return GroupsContactsWire.profiles(book)
     }
 
+    func heads() async throws -> GroupsHeads {
+        try GroupsWire.heads(try await scry("groups-ui", "/v4/heads"))
+    }
+
     func home() async throws -> GroupsHome {
         try await homeRead().home(keeping: nil)
     }

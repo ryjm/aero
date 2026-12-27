@@ -79,6 +79,12 @@ final class GroupsState {
         phase = store.snapshot.isEmpty ? .empty(store) : .loaded(store)
     }
 
+    /// Previews for rooms whose newest post was deleted and whose earlier posts are not loaded.
+    func reloadHeads(_ nests: Set<ChannelNest>) async {
+        guard let heads = try? await client.heads(), !Task.isCancelled else { return }
+        phase.store?.restore(heads, in: nests)
+    }
+
     func updateDM(_ update: DMUpdate) {
         var batch = GroupsBatch()
         batch.direct = [update]
@@ -86,9 +92,9 @@ final class GroupsState {
     }
 
     @discardableResult
-    func apply(_ batch: GroupsBatch) -> Int {
+    func apply(_ batch: GroupsBatch, newest: (ChannelNest) -> Post? = { _ in nil }) -> Int {
         held?.append(batch)
-        let stores = phase.store?.apply(batch.activity, posts: batch.posts, messages: batch.direct) ?? 0
+        let stores = phase.store?.apply(batch.activity, posts: batch.posts, messages: batch.direct, newest: newest) ?? 0
         if !batch.direct.isEmpty, let store = phase.store {
             switch phase {
             case .empty where !store.snapshot.isEmpty: phase = .loaded(store)
