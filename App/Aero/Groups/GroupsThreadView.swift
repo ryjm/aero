@@ -651,6 +651,7 @@ private struct ChatScroll: View {
                 OlderProbe(
                     anchor: $anchor,
                     ids: content.rows.prefetch,
+                    rows: content.rows.prefetchRows,
                     open: thread.older != nil && !thread.loadingOlder && !thread.olderFailed,
                     loadOlder: loadOlder
                 )
@@ -817,11 +818,12 @@ private struct ChatScroll: View {
 private struct OlderProbe: View {
     @Binding var anchor: String?
     let ids: [String]
+    let rows: Int
     let open: Bool
     let loadOlder: @MainActor () async -> Void
 
     var body: some View {
-        let due = open && OlderPrefetch.due(first: anchor, ids: ids)
+        let due = open && OlderPrefetch.due(first: anchor, ids: ids, within: rows)
         Color.clear
             .accessibilityHidden(true)
             .onChange(of: due, initial: true) { _, isDue in

@@ -22,6 +22,13 @@ final class GroupsStore<Value> {
     }
 }
 
+/// Posts missing between two loaded stretches: `older` pages into it until it meets `below`, then paging
+/// goes on from `resume`.
+struct ThreadGap: Hashable, Sendable {
+    let below: PostID
+    let resume: PostID?
+}
+
 struct ChannelThread: Hashable, Sendable {
     var posts: [Post]
     var older: PostID?
@@ -29,6 +36,7 @@ struct ChannelThread: Hashable, Sendable {
     var loadingOlder = false
     var olderFailed = false
     var seams: Set<PostID> = []
+    var gap: ThreadGap?
 
     init(posts: [Post], older: PostID?, total: Int) {
         self.posts = posts
@@ -46,13 +54,20 @@ struct ChannelThread: Hashable, Sendable {
             kept.total = max(page.total, kept.posts.count)
             return kept
         }
-        let kept = previous.posts.prefix(previous.posts.lowerBound(oldestNew)).filter { !page.deleted.contains($0.id) }
+        var kept = previous.posts.prefix(previous.posts.lowerBound(oldestNew)).filter { !page.deleted.contains($0.id) }
+        let opensGap = page.older.map { cursor in kept.last.map { $0.id < cursor } ?? false } ?? false
+        if opensGap, let earlier = previous.gap { kept.removeAll { $0.id <= earlier.below } }
         var merged = ChannelThread(posts: kept + page.posts, older: previous.older, total: max(page.total, kept.count + page.posts.count))
         merged.seams = previous.seams.subtracting(page.deleted)
         merged.loadingOlder = previous.loadingOlder
         if let cursor = page.older, kept.last.map({ $0.id < cursor }) ?? true {
             merged.older = cursor
-            if !kept.isEmpty { merged.seams.insert(oldestNew) }
+            if let below = kept.last?.id {
+                merged.seams.insert(oldestNew)
+                merged.gap = ThreadGap(below: below, resume: previous.older)
+            }
+        } else {
+            merged.gap = previous.gap
         }
         return merged
     }
@@ -69,7 +84,14 @@ struct ChannelThread: Hashable, Sendable {
                 for post in fresh { posts.insert(post, at: posts.lowerBound(post.id)) }
             }
         }
-        if older == cursor { older = page.older.flatMap { $0 < cursor ? $0 : nil } }
+        for post in page.posts { apply(.upsertPost(post)) }
+        if older == cursor {
+            older = page.older.flatMap { $0 < cursor ? $0 : nil }
+            if let gap, older.map({ $0 <= gap.below }) ?? true {
+                older = gap.resume
+                self.gap = nil
+            }
+        }
         total = max(total, page.total)
         loadingOlder = false
         olderFailed = false

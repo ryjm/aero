@@ -366,6 +366,56 @@ private struct RecordingAccess: ShipAccess {
     #expect(gap.older?.digits == "39")
 }
 
+private func numbered(_ id: Int, text: String = "hi") throws -> Post {
+    let message = Message(
+        id: try #require(PostID(String(id))), author: Author(ship: try #require(Ship("~zod"))),
+        sent: Date(timeIntervalSince1970: Double(id)), content: [.inline([.text(text)])], reactions: []
+    )
+    return Post(message: message, kind: .chat, title: nil, cover: nil, replies: .empty, thread: [])
+}
+
+private func numberedPage(_ ids: ClosedRange<Int>, older: Int?, text: String = "hi") throws -> ThreadPage {
+    ThreadPage(
+        posts: try ids.map { try numbered($0, text: text) }, older: older.flatMap { PostID(String($0)) },
+        newer: nil, total: 200, deleted: [], skipped: 0
+    )
+}
+
+@Test func aGapWiderThanAPageLoadsFromItsEdgeAndThenResumesPaging() throws {
+    let before = ChannelThread(posts: try (20...60).map { try numbered($0) }, older: PostID("19"), total: 60)
+    #expect(VisiblePosts(before).prefetchRows == OlderPrefetch.rows)
+    var thread = ChannelThread.merged(try numberedPage(121...170, older: 120), previous: before)
+    let rows = VisiblePosts(thread)
+    #expect(OlderPrefetch.due(first: "125", ids: rows.prefetch, within: rows.prefetchRows))
+    #expect(!OlderPrefetch.due(first: "140", ids: rows.prefetch, within: rows.prefetchRows))
+    #expect(thread.opening(newSince: PostID("61")) == .earlier)
+    #expect(thread.opening(newSince: PostID("121")) != .earlier)
+
+    thread.prepend(try numberedPage(71...120, older: 70), cursor: try #require(thread.older))
+    #expect(thread.gap != nil)
+    thread.prepend(try numberedPage(21...70, older: 20, text: "edited"), cursor: try #require(thread.older))
+    #expect(thread.gap == nil)
+    #expect(thread.posts.map(\.id.digits) == (20...170).map(String.init))
+    #expect(thread.older == PostID("19"))
+    let kept = try #require(thread.posts.first { $0.id == PostID("60") })
+    #expect(Story.plain(kept.content) == "edited")
+    #expect(VisiblePosts(thread).prefetchRows == OlderPrefetch.rows)
+    guard case let .unread(unread) = thread.opening(newSince: PostID("61")) else {
+        Issue.record("the first unread post is loaded now")
+        return
+    }
+    #expect(unread.first == PostID("61"))
+    #expect(unread.count == 110)
+}
+
+@Test func aSecondGapDropsThePostsBelowTheFirst() throws {
+    let before = ChannelThread(posts: try (20...60).map { try numbered($0) }, older: PostID("19"), total: 60)
+    let first = ChannelThread.merged(try numberedPage(121...170, older: 120), previous: before)
+    let second = ChannelThread.merged(try numberedPage(301...350, older: 300), previous: first)
+    #expect(second.posts.first?.id == PostID("121"))
+    #expect(second.gap == ThreadGap(below: try #require(PostID("170")), resume: PostID("120")))
+}
+
 @Test func backFromRepliesReturnsToTheThread() throws {
     let flag = try #require(GroupFlag("~zod/plaza"))
     let nest = try #require(ChannelNest("chat/~zod/porch"))
