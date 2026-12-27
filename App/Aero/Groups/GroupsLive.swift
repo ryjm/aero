@@ -198,7 +198,7 @@ final class GroupsLive {
         structureChanged = false
         recovery = Task {
             guard !Task.isCancelled else { return }
-            async let home: Void = state.load()
+            async let home: Void = state.loadAfterGap()
             async let pages: Void = threads.resync()
             async let direct: Void = messages.resync()
             _ = await (home, pages, direct)

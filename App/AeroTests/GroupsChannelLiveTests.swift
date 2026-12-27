@@ -446,6 +446,22 @@ private func livePost(_ id: Int, text: String = "hello", prefix: String = "") th
     #expect(session.threads.deleted == [key])
 }
 
+@MainActor @Test func aCancelledRefreshDoesNotDiscardTheLoadItOvertook() async throws {
+    let session = LiveSession()
+    let gate = AsyncStream<Void>.makeStream()
+    await session.access.setGroups(try liveFixture("groups-master.json"))
+    await session.access.blockGroups(gate.stream)
+    let recovery = Task { await session.state.load() }
+    for await key in session.access.reads.stream where key == "groups/v3/groups" { break }
+    let refresh = Task { await session.state.load() }
+    await Task.yield()
+    refresh.cancel()
+    gate.continuation.finish()
+    await refresh.value
+    await recovery.value
+    #expect(session.state.phase.home?.groups.count == 1)
+}
+
 @MainActor @Test func structuralChangesCoalesceAndKeepActivity() async throws {
     let session = LiveSession()
     await session.state.load()

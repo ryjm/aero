@@ -34,11 +34,31 @@ final class GroupsState {
     @ObservationIgnored private var reading: Set<ChannelNest> = []
     @ObservationIgnored private var readingThreads: Set<ThreadKey> = []
 
+    @ObservationIgnored private var loading: Task<Void, Never>?
+
     init(client: GroupsClient) {
         self.client = client
     }
 
+    /// Joins a load that is already running, so leaving the page that asked for it cannot discard it.
     func load() async {
+        if let loading { return await loading.value }
+        let task = Task {
+            await read()
+            loading = nil
+        }
+        loading = task
+        await task.value
+    }
+
+    /// Reads after the caller's gap: a load that began before it may have missed the same changes.
+    func loadAfterGap() async {
+        await loading?.value
+        guard !Task.isCancelled else { return }
+        await load()
+    }
+
+    private func read() async {
         generation += 1
         let mine = generation
         held = []
